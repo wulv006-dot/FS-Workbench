@@ -47,6 +47,7 @@ FS 由创建者吴律统一掌控，是以 Hermes 为智能中枢的 AI 驱动�
 | 合并或 rebase 冲突 | `resolving-merge-conflicts` |
 | 术语、ADR | `domain-modeling` |
 | FC27 月报 | `fc27-monthly-report` |
+| FC 增长、SEO、Google Ads、GEO、页面改版复盘或主站/Figma 支付转化页审查 | `fc-growth-page-audit`（`.agents/skills/` 供 Codex 与 Antigravity，`.claude/skills/` 供 Claude，两份同内容） |
 | 核对经营数据口径 | `data:validate-data` |
 | 活动页的发券、登录态、结账交接、页面追踪、优惠码/券归因，及发布到 187 与线上验收 | `fc-activity-wiring`（`.claude/skills/` 供 Claude，`.agents/skills/` 供 Codex，两份同内容） |
 | 活动页、落地页设计（含发布到主站 MMOEXP 的跨域页面） | `design:design-critique`、`design:accessibility-review`、`design:ux-copy`，交接时用 `design:design-handoff` |
