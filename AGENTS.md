@@ -26,7 +26,7 @@ Codex、Antigravity 和 Claude Code 共用本入口。项目技能只编辑 `.ag
 - FS 授权、Hermes 职责与成员边界 → [FS 核心原则](docs/agents/agent-workflow.md#fs-principles)。
 - 新任务、续做、Worktree、CI 与交付 → [任务归属、Worktree 与交付](docs/agents/agent-workflow.md#start-work)。
 - 按场景选择项目技能 → [开工技能与技能选择](docs/agents/agent-workflow.md#skill-selection)。
-- 制订大方案、独立起草、合成与处理分歧 → [大方案流程](docs/agents/large-proposals.md)。
+- 开工定级，按需读取 [S、A、B 与 T0 任务分工](docs/agents/large-proposals.md)。
 - 定位代码、查询调用关系、初始化或修复索引 → [CodeGraph 与源码核对](docs/agents/agent-workflow.md#codegraph)。
 - 执行任务、查负责人或来源映射、对账历史 UNKNOWN、写 FC27 或绿茵计划文档 → [AI 执行入口](docs/agents/agent-workflow.md#execution)。
 - 判断全局偏好、项目执行规则和模块合同的适用范围 → [全局偏好与项目规则分层](docs/agents/agent-workflow.md#rule-layers)。
