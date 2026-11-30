@@ -24,7 +24,8 @@ export async function report(params,options={}){
  filter.activity=core.canonicalActivity(filter.activity);
  if(typeof filter.activity!=='string'||filter.activity!=='all'&&!ids.some(id=>core.activityMatches(filter.activity,id)))return {status:400,body:{status:'invalid',message:'活动未部署到服务端白名单'}};
  const validDate=v=>/^\d{4}-\d{2}-\d{2}$/.test(v||'')&&Number.isFinite(Date.parse(v))&&new Date(v).toISOString().slice(0,10)===v;
- if(!validDate(filter.from)||!validDate(filter.to)||filter.from>filter.to||Date.parse(filter.to)-Date.parse(filter.from)>30*86400000)return {status:400,body:{status:'invalid',message:'日期必须有效，且最多查询 31 天'}};
+ const segmented=options.scheduledCampaign===true&&filter.activity==='fc27-season2'&&filter.mode==='live';
+ if(!validDate(filter.from)||!validDate(filter.to)||filter.from>filter.to||!segmented&&Date.parse(filter.to)-Date.parse(filter.from)>30*86400000)return {status:400,body:{status:'invalid',message:'日期必须有效，且最多查询 31 天'}};
  if(carnival){
   const start=Date.parse(carnivalContext.startsAt);
   if((options.now??Date.now)()<start||Date.parse(filter.to)+86400000<=start)
@@ -47,12 +48,20 @@ export async function report(params,options={}){
   const fields=carnival?carnivalFields:['distinct_id','activity_id','activity_visit_id','activity_session_id','source','device','platform','event_id','product_id','product_ids','active_seconds','include_sbc','order_key','currency','activity_paid_minor','match_id','reward_journey_id','game_id','model_id','off_percent','discount_code','slot','release_id','config_hash','server_id','quantity_value','quantity_unit','test_run_id','action','target','complete','confirmed_ids','failed_count','page_id','coupon_state','coupon_reused'];
   const utc=value=>new Date(value).toISOString().slice(0,19).replace('T',' ');
   const carnivalScope=carnival?`AND properties.page_id = 'carnival-2026' AND properties.release_id = '${carnivalContext.releaseId}' AND properties.config_hash = '${carnivalContext.configHash}' AND timestamp >= toDateTime('${utc(carnivalContext.startsAt)}','UTC') AND timestamp < toDateTime('${utc(carnivalContext.endsAt)}','UTC')`:'';
-  const query=`SELECT event, timestamp, ${fields.map(k=>k==='distinct_id'?'distinct_id':'properties.'+k).join(', ')} FROM events WHERE timestamp >= toDateTime('${filter.from} 00:00:00') AND timestamp < toDateTime('${end} 00:00:00') AND properties.environment = '${environment}' ${filter.testRunId?"AND properties.test_run_id = '"+filter.testRunId+"'":''} AND properties.activity_id IN (${ids.filter(id=>core.activityMatches(filter.activity,id)).map(x=>"'"+x+"'").join(',')}) ${carnivalScope} AND event IN (${names.map(x=>"'"+x+"'").join(',')}) ORDER BY timestamp LIMIT 50000`;
-  const response=await fetch(`${host}/api/projects/${project}/query/`,{method:'POST',headers:{Authorization:'Bearer '+token,'Content-Type':'application/json'},body:JSON.stringify({query:{kind:'HogQLQuery',query},refresh:'force_blocking'}),signal:AbortSignal.timeout(15000)});
-  if(!response.ok)throw Object.assign(Error('PostHog query returned '+response.status),{retryAfterMs:retryAfterMs(response.headers?.get('Retry-After'))});
-  const data=await response.json();if(!Array.isArray(data.results))throw Error('Unexpected query response');
-  if(data.results.length>=50000||data.hasMore||data.has_more||data.error)throw Error('Query incomplete or exceeds 50,000 events; narrow the date range');
-  const events=data.results.map(row=>({event:row[0],timestamp:row[1].replace(' ','T')+(/Z$|[+-]\d\d:\d\d$/.test(row[1])?'':'Z'),properties:Object.fromEntries(fields.map((k,i)=>[k,row[i+2]]))}));
+  const events=[];
+  for(let from=filter.from;from<end;){
+   const until=segmented?new Date(Math.min(Date.parse(end),Date.parse(from)+31*86400000)).toISOString().slice(0,10):end;
+   if(segmented&&Date.now()+15000>options.deadline)throw Error('RUN_TIME_BUDGET_EXHAUSTED');
+   const query=`SELECT event, timestamp, ${fields.map(k=>k==='distinct_id'?'distinct_id':'properties.'+k).join(', ')} FROM events WHERE timestamp >= toDateTime('${from} 00:00:00') AND timestamp < toDateTime('${until} 00:00:00') AND properties.environment = '${environment}' ${filter.testRunId?"AND properties.test_run_id = '"+filter.testRunId+"'":''} AND properties.activity_id IN (${ids.filter(id=>core.activityMatches(filter.activity,id)).map(x=>"'"+x+"'").join(',')}) ${carnivalScope} AND event IN (${names.map(x=>"'"+x+"'").join(',')}) ORDER BY timestamp LIMIT 50000`;
+   const response=await fetch(`${host}/api/projects/${project}/query/`,{method:'POST',headers:{Authorization:'Bearer '+token,'Content-Type':'application/json'},body:JSON.stringify({query:{kind:'HogQLQuery',query},refresh:'force_blocking'}),signal:AbortSignal.timeout(15000)});
+   if(!response.ok)throw Object.assign(Error('PostHog query returned '+response.status),{retryAfterMs:retryAfterMs(response.headers?.get('Retry-After'))});
+   const data=await response.json();if(!Array.isArray(data.results))throw Error('Unexpected query response');
+   if(data.results.length>=50000||data.hasMore||data.has_more||data.error)throw Error('Query incomplete or exceeds 50,000 events; narrow the date range');
+   const rows=data.results.map(row=>({event:row[0],timestamp:row[1].replace(' ','T')+(/Z$|[+-]\d\d:\d\d$/.test(row[1])?'':'Z'),properties:Object.fromEntries(fields.map((k,i)=>[k,row[i+2]]))}));
+   if(events.length+rows.length>50000)throw Error('CAMPAIGN_EVENT_LIMIT');
+   for(const row of rows)events.push(row);
+   from=until;
+  }
   for(const e of events){const p=e.properties;for(const k of ['product_ids','confirmed_ids','include_sbc','complete','coupon_reused','off_percent','active_seconds','activity_paid_minor'])if(typeof p[k]==='string'){try{p[k]=JSON.parse(p[k]);}catch{p[k]=null;}}if(!Array.isArray(p.product_ids))p.product_ids=[];p.include_sbc=p.include_sbc===true;}
   const value={status:200,body:{status:'available',eventCount:events.length,eventTypes:[...new Set(events.map(e=>e.event))],generatedAt:new Date().toISOString(),coverage:'有界查询完成；浏览器拦截与未授权流量不在覆盖内',diagnostics:eventDiagnostics(events,filter),context:carnival?carnivalContext:options.context||null,...(environment==='test'&&filter.testRunId?{testRun:{id:filter.testRunId,eventIds:[...new Set(events.map(e=>e.properties.event_id).filter(Boolean))]}}:{}),report:core.summarize(events,filter)}};
   if(cache.size>30)cache.clear();cache.set(key,{time:Date.now(),value});return value;

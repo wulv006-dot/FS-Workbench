@@ -104,6 +104,63 @@ export function compactSource(name,value,activity='mmoexp-seasonal'){
  const currencies=v.paid_currencies.map(c=>{if(!/^[A-Z]{3}$/.test(c.currency)||!/^\d{1,15}(?:\.\d{1,6})?$/.test(c.amount))throw Error('INVALID_AGGREGATE');return {currency:c.currency,amount:c.amount};});
  return {status:'available',data:{source:'paid_dedicated_code_orders',generatedAt:iso(v.generated_at),paidOrders:count(v.totals?.paid_orders),paidUsdMinor:count(v.totals?.paid_usd_minor),paidCurrencies:currencies,codes,...(fc?{refundedOrders:count(v.totals?.refunded_orders),completed,...(daily?{daily}:{}),...(productSales?{product_sales:productSales}:{}),attributionLevel:'shared_activity_group',pageAllocation:'not_available'}:{}),refundsNotDeducted:true,notVisitorAttribution:true}};
 }
+// Source money and product quantities carry up to six decimal places.
+function addDecimal(a,b){
+ const units=v=>{const [whole,fraction='']=v.split('.');return BigInt(whole)*1000000n+BigInt(fraction.padEnd(6,'0'));};
+ const n=units(a)+units(b),fraction=(n%1000000n).toString().padStart(6,'0').replace(/0+$/,'');
+ return String(n/1000000n)+(fraction?'.'+fraction:'');
+}
+function combineRevenue(parts){
+ const data=structuredClone(parts[0]);
+ const total=(key,rows=parts)=>count(rows.reduce((n,row)=>n+row[key],0));
+ for(const k of ['paidOrders','paidUsdMinor','refundedOrders'])data[k]=total(k);
+ const codes=parts.map(p=>p.codes[0]);
+ for(const k of ['paidOrders','paidUsdMinor'])data.codes[0][k]=total(k,codes);
+ const currencies=new Map();
+ for(const p of parts)for(const c of p.paidCurrencies)currencies.set(c.currency,addDecimal(currencies.get(c.currency)||'0',c.amount));
+ data.paidCurrencies=Array.from(currencies,([currency,amount])=>({currency,amount}));
+ data.completed=parts.every(p=>p.completed)?Object.fromEntries(['orders','usd_minor','unknown_orders'].map(k=>[k,total(k,parts.map(p=>p.completed))])):null;
+ if(parts.every(p=>p.daily))data.daily=parts.flatMap(p=>p.daily);else delete data.daily;
+ data.generatedAt=parts.at(-1).generatedAt;
+ const products=parts.map(p=>p.product_sales);
+ delete data.product_sales;
+ if(products.every(Boolean)){
+  const coverage=products.map(p=>p.coverage);
+  const complete=coverage.every(c=>c.complete);
+  const sales={...products[0],coverage:{complete,eligible_paid_orders:total('eligible_paid_orders',coverage),covered_paid_orders:total('covered_paid_orders',coverage)},rows:null,total_products:null};
+  if(products.every(p=>p.status==='available'&&Array.isArray(p.rows)&&!p.rows_truncated)){
+   const items=new Map();
+   for(const p of products)for(const row of p.rows){
+    const key=JSON.stringify([row.product_id,row.attribute_id,row.platform,row.unit]),prior=items.get(key);
+    if(!prior){items.set(key,{...row});continue;}
+    for(const k of ['quantity','refunded_quantity'])prior[k]=addDecimal(prior[k],row[k]);
+    for(const k of ['paid_orders','refunded_orders'])prior[k]=count(prior[k]+row[k]);
+   }
+   sales.total_products=items.size;sales.rows_truncated=items.size>50;sales.rows=Array.from(items.values()).slice(0,50);
+  }else{sales.status='partial';sales.reason='SEGMENT_PRODUCT_DETAIL_INCOMPLETE';sales.rows_truncated=products.some(p=>p.rows_truncated);}
+  data.product_sales=sales;
+ }
+ return data;
+}
+async function readCampaignSource(name,reader,window,activity,deadline){
+ const long=Date.parse(window.to)-Date.parse(window.from)>30*DAY;
+ if(!long)return compactSource(name,await reader(window),activity);
+ if(activity!=='fc27-season2'||window.kind!=='campaign')return {status:'unavailable',reason:'WINDOW_RANGE_TOO_LARGE'};
+ if(name==='behavior')return compactSource(name,await reader(window),activity);
+ const parts=[];
+ for(let start=Date.parse(window.from);start<=Date.parse(window.to);start+=31*DAY){
+  const reserve=name==='revenue'?120000:10000;
+  if(Date.now()+reserve>deadline)throw Error('RUN_TIME_BUDGET_EXHAUSTED');
+  const segment=windowFor(day(start),day(Math.min(start+30*DAY,Date.parse(window.to))),window.kind,Date.now());
+  const result=compactSource(name,await reader(segment),activity);
+  if(result.status!=='available')return {...result,data:undefined};
+  parts.push(result.data);
+ }
+ if(name==='revenue')return {status:'available',data:combineRevenue(parts)};
+ return {status:'available',data:{...parts[0],pageRequests:count(parts.reduce((n,p)=>n+p.pageRequests,0)),
+  observedPageRequests:parts.every(p=>p.observedPageRequests!=null)?count(parts.reduce((n,p)=>n+p.observedPageRequests,0)):null,
+  coverage:{complete:true,from:parts[0].coverage.from,through:parts.at(-1).coverage.through}}};
+}
 const slots=new Set(['status','today','campaign','yesterday']);
 function readSlot(dir,name){
  if(!slots.has(name))throw Error('INVALID_SNAPSHOT_SLOT');const file=path.join(dir,name+'.json');
@@ -136,9 +193,8 @@ export async function runStatisticsRefresh({directory,published,readers,now=Date
   const prior=readSlot(directory,window.kind),priorCompatible=prior?.activityId===activity&&prior.releaseId===published.release_id&&prior.configHash===published.config_hash&&prior.campaignStartsAt===plan.campaignStartsAt,output={schemaVersion:1,activityId:activity,releaseId:published.release_id,configHash:published.config_hash,runId,window,campaignStartsAt:plan.campaignStartsAt,updatedAt:new Date(now()).toISOString(),sources:{}};
   const results=await Promise.all(sources.map(async name=>{
    if(window.reason)return {status:'unavailable',reason:window.reason};
-   if(Date.parse(window.to)-Date.parse(window.from)>30*DAY)return {status:'unavailable',reason:'WINDOW_RANGE_TOO_LARGE'};
    if(state.blockedSources[name])return {status:'blocked',reason:state.blockedSources[name].reason};
-   return retrySource(async()=>{try{return compactSource(name,await readers[name](window),activity);}catch(error){return sourceFailure(error);}},{deadline,attemptTimeoutMs:({traffic:10000,behavior:15000,revenue:120000})[name],isCurrent});
+   return retrySource(async()=>{try{return await readCampaignSource(name,readers[name],window,activity,deadline);}catch(error){return sourceFailure(error);}},{deadline,attemptTimeoutMs:({traffic:10000,behavior:15000,revenue:120000})[name],isCurrent});
   }));
   for(let i=0;i<sources.length;i++){
    const name=sources[i],result=results[i],at=new Date(now()).toISOString(),lastSuccess=priorCompatible?prior?.sources?.[name]?.lastSuccess||null:null;
@@ -173,7 +229,7 @@ async function production(){
  const context={...JSON.parse(fs.readFileSync(path.join(publicDir,'current.json'),'utf8')),registry:JSON.parse(fs.readFileSync(path.join(dataDir,'state.json'),'utf8')).registry},box={window:{}};vm.runInNewContext(fs.readFileSync(path.join(root,'analytics-config.js'),'utf8'),box);
  const traffic=makeOriginTraffic(),revenue=makeDiscountRevenue();
  const readersFor=activity=>({traffic:w=>traffic(new URLSearchParams({activity,from:w.from,to:w.to,refresh:'1'})),
-  behavior:w=>{const state=JSON.parse(fs.readFileSync(path.join(dataDir,'state.json'),'utf8'));let secret;try{secret=JSON.parse(fs.readFileSync(path.join(dataDir,'posthog-secret.json'),'utf8')).key;}catch{throw Error('SOURCE_NOT_CONFIGURED');}return report(new URLSearchParams({activity,mode:'live',from:w.from,to:w.to,template:'commerce',windowHours:'24',game:'all',device:'all',platform:'all',source:'all'}),{token:secret,project:box.window.FC_ANALYTICS_CONFIG.projectId,registry:state.registry,revision:state.revision,context:reportContext(publicDir,activity)});},
+  behavior:w=>{const state=JSON.parse(fs.readFileSync(path.join(dataDir,'state.json'),'utf8'));let secret;try{secret=JSON.parse(fs.readFileSync(path.join(dataDir,'posthog-secret.json'),'utf8')).key;}catch{throw Error('SOURCE_NOT_CONFIGURED');}return report(new URLSearchParams({activity,mode:'live',from:w.from,to:w.to,template:'commerce',windowHours:'24',game:'all',device:'all',platform:'all',source:'all'}),{scheduledCampaign:w.kind==='campaign',deadline,token:secret,project:box.window.FC_ANALYTICS_CONFIG.projectId,registry:state.registry,revision:state.revision,context:reportContext(publicDir,activity)});},
   revenue:w=>revenue(new URLSearchParams({activity,mode:'live',from:w.from,to:w.to,game:'all',refresh:'1'}))});
  const initialDay=day(Date.now()),isCurrent=()=>{try{const p=JSON.parse(fs.readFileSync(path.join(publicDir,'current.json'),'utf8'));return day(Date.now())===initialDay&&p.release_id===context.release_id&&p.config_hash===context.config_hash&&p.halloween?.starts_at===context.halloween?.starts_at;}catch{return false;}};
  const deadline=Date.now()+360000,results=[];for(const activity of activities){
