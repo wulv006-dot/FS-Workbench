@@ -42,6 +42,16 @@ class Reconciliation:
     def run(self):
         reconcile(self.ledger, self.clock, read_job)
 
+    def job_receipt(self, ident):
+        if not isinstance(ident, str) or not re.fullmatch(r'm_[a-f0-9]{64}', ident):
+            raise ValueError('maintenance_id')
+        row = self.ledger.entry(ident)
+        if not row or not all(row[key] for key in ('job_id', 'email', 'batch', 'dispatch_at')):
+            raise ValueError('maintenance_job_missing')
+        receipt = read_job(row['job_id'], row['email'].lower(), row['batch'])
+        return dict(state=receipt['state'], checked_at=self.clock().isoformat(),
+                    error_code=receipt.get('error_code'))
+
     def manual_view(self, offset):
         rows = self.ledger.manual_queue(limit=21, offset=offset)
         items = []

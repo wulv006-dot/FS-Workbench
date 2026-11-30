@@ -475,7 +475,22 @@
       if (display.receipt?.state) receipt.append(node('div', '登记回执 ' + label(display.receipt.state)));
       const timestamp = t => new Date(t).toLocaleString('zh-CN', {timeZone:'Asia/Shanghai', hour12:false});
       if (display.receipt?.at) receipt.append(node('div', '回执时间 ' + timestamp(display.receipt.at)));
-      if (row.job_id) receipt.append(node('div', '对账查验时间 ' + (display.checked_at ? timestamp(display.checked_at) : '未记录')));
+      if (row.job_id) {
+        const checked = node('div', display.checked_at ? '上次有留档的对账 ' + timestamp(display.checked_at) : '暂无留档的对账时间');
+        const lookup = button('查验原任务', async () => {
+          lookup.disabled = true;
+          try {
+            const result = await read('job_receipt', {id: row.id});
+            checked.textContent = '本次查验 ' + timestamp(result.checked_at) + ' · ' + label(result.state)
+              + (result.error_code ? ' · ' + result.error_code : '');
+          } catch (error) {
+            checked.textContent = '本次查验失败 · ' + error.message;
+          } finally {
+            lookup.disabled = false;
+          }
+        });
+        receipt.append(checked, lookup);
+      }
       return [row.email, row.rule_id, state, decision || '尚无审核记录', display.review_day || '—', receipt, row.batch || '—', evidence, actions];
     });
     content.replaceChildren(table(['收件邮箱', '规则', '当前状态', '最近审核决定及原因', '最早重审日', '原任务登记（北京时间）', '原批次', '复核依据', '操作'], rows));

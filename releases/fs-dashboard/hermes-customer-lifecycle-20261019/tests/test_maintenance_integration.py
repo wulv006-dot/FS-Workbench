@@ -328,6 +328,16 @@ class Integration(unittest.TestCase):
         state('pending_register', 'batch', 'job', self.now.isoformat())
         self.assertEqual('dispatched', self.service.queue_view('delivery')['items'][0]['display']['state'])
         self.assertEqual(dict(issued=0, dispatched=1, total=1), self.service.group_view()['sent'])
+        from maintenance_reconcile import Reconciliation
+        reconciliation = Reconciliation(self.store)
+        reconciliation.clock = lambda: self.now
+        original = self.service.ledger.entry(ident)
+        with patch('maintenance_reconcile.read_job', return_value={'state': 'pending_register'}) as lookup:
+            receipt = reconciliation.job_receipt(ident)
+        lookup.assert_called_once_with('job', original['email'].lower(), 'batch')
+        self.assertEqual(self.now.isoformat(), receipt['checked_at'])
+        self.assertEqual('pending_register', receipt['state'])
+        self.assertEqual(original, self.service.ledger.entry(ident))
         state('issued', 'batch', 'job', self.now.isoformat())
         self.assertEqual(dict(issued=1, dispatched=0, total=1), self.service.group_view()['sent'])
 
