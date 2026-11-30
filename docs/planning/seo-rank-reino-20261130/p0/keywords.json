@@ -1,0 +1,54 @@
+[
+ {"code":"us","name":"美国","language":"en","groups":{
+   "coins-core":["fc 27 coins","fc27 coins","fifa coins","fc coins"],
+   "coins-buy":["buy fc 27 coins","buy fifa coins","buy fc coins"],
+   "coins-cheap":["cheap fc 27 coins","cheap fifa coins"],
+   "coins-platform":["fut coins ps5","fifa coins pc"],
+   "points-items":["fc 27 points"]}},
+ {"code":"gb","name":"英国","language":"en","groups":{
+   "coins-core":["fc27 coins","fc 27 coins","fifa coins","ea fc 27 coins"],
+   "coins-buy":["buy fc 27 coins","buy fc27 coins","buy fifa coins"],
+   "coins-cheap":["cheap fc 27 coins","cheap fifa coins"],
+   "coins-platform":["fifa coins pc","fifa coins ps5"],
+   "points-items":["fc27 points"]}},
+ {"code":"de","name":"德国","language":"de","groups":{
+   "coins-core":["fc27 coins","fc 27 coins","fc 27 münzen"],
+   "coins-buy":["fc27 coins kaufen","fc 27 münzen kaufen","coins kaufen fc 27","fc coins kaufen"],
+   "coins-platform":["fifa coins kaufen ps5"],
+   "points-items":["fc 27 points kaufen","fc 27 spieler kaufen"]}},
+ {"code":"fr","name":"法国","language":"fr","groups":{
+   "coins-core":["credit fc27","credit fc 27","crédits fc 27","credit fut"],
+   "coins-buy":["achat credit fc 27","acheter credit fc 27"],
+   "coins-cheap":["crédit fc 27 pas cher"],
+   "coins-platform":["point fc 27 pc"],
+   "points-items":["points fc 27","fc27 account"]}},
+ {"code":"es","name":"西班牙","language":"es","groups":{
+   "coins-core":["monedas fc 27","monedas fc27","monedas fifa 27"],
+   "coins-buy":["comprar monedas fc 27","comprar monedas fc27","comprar monedas fifa"],
+   "coins-cheap":["monedas fifa baratas"],
+   "points-items":["fifa points fc 27","fc points fc 27","comprar jugadores fc 27"]}},
+ {"code":"it","name":"意大利","language":"it","groups":{
+   "coins-core":["crediti fc 27","crediti fc27","crediti fifa 27"],
+   "coins-buy":["comprare crediti fc 27","compra crediti fc27","vendita crediti fc 27"],
+   "coins-platform":["crediti fc 27 ps5"],
+   "points-items":["fifa points fc 27","fc points fc 27","fc 27 account"]}},
+ {"code":"au","name":"澳大利亚","language":"en","groups":{
+   "coins-core":["fc27 coins","fc 27 coins","fifa coins","fc coins","fut coins"],
+   "coins-buy":["buy fifa coins"]}},
+ {"code":"pl","name":"波兰","language":"pl","groups":{
+   "coins-core":["fc coins","fc 27 coins","coins fc 27","fc27 coins","ea fc 27 coins"]}},
+ {"code":"br","name":"巴西","language":"pt","groups":{
+   "coins-core":["coins fc 27","coins fc27","coins ea fc 27"],
+   "coins-buy":["comprar coins fc 27","comprar moedas fc 27"]}},
+ {"code":"nl","name":"荷兰","language":"nl","groups":{
+   "coins-core":["fc 27 coins","fc27 coins"],
+   "points-items":["fc 27 points","fc27 points"]}},
+ {"code":"jp","name":"日本","language":"ja","groups":{
+   "coins-core":["fc27 コイン"],
+   "coins-buy":["fc27 コイン 購入","fc コイン 購入"]}},
+ {"code":"mx","name":"墨西哥","language":"es","groups":{
+   "coins-core":["monedas fc27","monedas fc 27"],
+   "points-items":["fifa points fc 27"]}},
+ {"code":"pt","name":"葡萄牙","language":"pt","groups":{
+   "coins-core":["fc27 coins","coins fc27","fc coins"]}}
+]
