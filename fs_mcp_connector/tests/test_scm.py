@@ -33,7 +33,11 @@ class SCMTests(unittest.TestCase):
         return self.backend.query(self.p, name, args)['data']
 
     def test_denied_and_hidden(self):
+        guide = self.catalog.list(self.p, module='scm-procurement')['data_methods']
+        self.assertEqual(guide['guides'][0]['operations'], ['scm.comparisons', 'scm.candidates', 'scm.shipments'])
+        self.assertEqual([s['id'] for s in guide['sources']], ['scm_procurement'])
         other = Principal('other', 'cookie')
+        self.assertNotIn('fc27_scm_procurement', str(self.catalog.list(other)['data_methods']))
         self.assertFalse(any(r['name'].startswith('scm.') for r in self.catalog.list(other)['operations']))
         with self.assertRaises(CatalogPermissionError):
             self.backend.query(other, 'scm.candidates', {'id': 1})
