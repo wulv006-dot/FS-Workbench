@@ -404,7 +404,7 @@ class LearningCatalog(unittest.TestCase):
         self.assertIn('同单采购成本与跨日查询', texts['fs.data.sources'])
         self.assertIn('验证未通过订单', texts['fs.data.sources'])
         self.assertIn('跨零点先归档昨日', texts['fs.data.sources'])
-        for token in ('view=same-order', 'business.summary', '三日快查不含今天', 'products.html', 'weekly.html'):
+        for token in ('view=same-order', 'business.summary', '最多七个已结束的北京自然日', '当前同单快查不含今天', 'products.html', 'weekly.html'):
             self.assertIn(token, texts['fs.data.sources'])
         self.assertIn('view=same-order', texts['fc.reporting.data'])
         pricing = kc.select(ROOT, 'knowledge/index.json', sha, ['FC27'], ['fc.pricing.v3'], preview=True)['entries'][0]
