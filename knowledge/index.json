@@ -1788,24 +1788,25 @@
     },
     {
       "id": "fc.reporting.data",
-      "revision": "fc_v61_same_order_query_20261120",
+      "revision": "fc27-seo-weekly-ranks-20261130",
       "layer": "current",
       "status": "effective",
       "modules": [
         "FC27",
         "reporting"
       ],
-      "effective_at": "2026-11-20",
+      "effective_at": "2026-11-30",
       "time_precision": "date_only",
       "owner": "吴律；获授权Codex维护",
       "authority": "git",
       "source_commit": null,
       "source": {
         "path": "knowledge/reporting/fc27-monthly/DATA.md",
-        "sha256": "f48285ba02e3020f4e50b55fa989de3f41455545c1391cb8fdcb3ae91cc08727",
+        "sha256": "651910f1509ab4b300e174bbf48632c23b97e325b6ba0f71a226e52d5f7c41bd",
         "hash_basis": "utf8_lf"
       },
       "supersedes": [
+        "fc.reporting.data@fc_v61_same_order_query_20261120",
         "fc.reporting.data@fc_v61_margin_band_20261118",
         "fc.reporting.data@20261113-v61-reporting-data",
         "fc.reporting.data@20261105-1",
@@ -1922,13 +1923,19 @@
           "date": "2026-11-20",
           "decision": "docs/planning/fs-query-perf-20261119/ORDER-ARCHIVE.md",
           "scope": "短查询按北京时间闭日读取共享证据，今天另读原付款汇总"
+        },
+        {
+          "kind": "confirmed_reporting_method",
+          "date": "2026-11-30",
+          "decision": "docs/planning/seo-rank-reino-20261130/IMPLEMENTATION.md",
+          "scope": "自然搜索先读已发布的双端排名，再核 GSC；缺数据不算掉排"
         }
       ],
       "consumers": [
         "Codex",
         "Hermes after original review and target-profile readback"
       ],
-      "knowledge_updated_at": "2026-11-20"
+      "knowledge_updated_at": "2026-11-30"
     },
     {
       "id": "fc.reporting.report",

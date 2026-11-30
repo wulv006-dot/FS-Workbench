@@ -201,6 +201,8 @@ class ApiTests(unittest.TestCase):
              patch.object(api,"read_program",side_effect=program),patch.object(api,"same_order_review",return_value=fact) as same:
             clock.now.return_value=api.datetime(2026,11,19,tzinfo=api.TZ)
             result=api.capture("FC27",source["start"],source["end"],"operator",None,None,lambda _:True)
+            self.assertEqual(result['traffic']['ranks']['status'], 'unavailable')
+            self.assertIsNone(result['traffic']['ranks']['top10_changes'])
             self.assertEqual(result["sameOrder"],fact)
             same.assert_called_once_with("FC27",source["start"],source["end"])
             with self.assertRaises(PermissionError):

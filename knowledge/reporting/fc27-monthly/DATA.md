@@ -147,6 +147,8 @@ Hermes只读已发布结果与覆盖；`fresh_after`、恢复、清理由原作�
 
 ## 自然搜索与页面购买
 
+先读 FS `seo.reino_health`、`seo.rank_overview` 等排名快照，再下钻 GSC。Reino 每天北京时间 03:00 采手机和电脑，深度设为 20，`rankGroup` 只数自然结果。能见度 = 100 × 有效词名次点击率的曝光加权均值；竞品份额 = 品牌加权得分 ÷ 全部品牌得分。失败、陈旧或缺档不算掉排。[取数、公式与复查分工](../../../docs/planning/fc-project-review-20261119/traffic.md#排名怎么读)。
+
 | 问题 | 来源、维度与指标 | 解释 |
 |---|---|---|
 | 自然访客看过商品页多少次 | GA4 `pagePath`精确URL + `sessionSourceMedium=google / organic`，`screenPageViews` | 可重复浏览，不是首次入口人数 |

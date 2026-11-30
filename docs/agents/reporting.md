@@ -6,6 +6,8 @@
 
 专项分析先读[取数入口](../../docs/planning/fc-project-review-20261119/README.md)和[经营复盘分工](../../knowledge/reporting/fc-project-owner.md)。SEO、广告投放的待核问题分别交该项负责人，其他 FC 经营环节由吴律亲自下钻和追踪。
 
+周报、月报写 FC27 自然搜索时，先用 FS 连接器 `seo` 排名操作看各国手机和电脑上的名次，再用 GSC 曝光、点击和 GA4 购买核是否同向。周复盘流量证据 `traffic.ranks` 对比截止日和上周同日，不把缺词或采样失败算掉排。SEO 负责人拿到具体日期、国家、词和页面，下周复查；公式和取数顺序见[自然搜索与页面购买](../../knowledge/reporting/fc27-monthly/DATA.md#自然搜索与页面购买)。
+
 <a name="report-review"></a>
 
 <!-- operator-report-core-current-20261025 -->

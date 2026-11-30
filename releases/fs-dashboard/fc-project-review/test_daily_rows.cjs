@@ -12,6 +12,9 @@ const {chromium} = require('playwright-core');
   const current = {...week, start:'2026-11-17', kpi:{salesUsd:0, profitCny:null}, daily:[
     {date:'2026-11-17', salesUsd:null, profitCny:null, marginPct:null},
     {date:'2026-11-18', salesUsd:0, profitCny:-5, marginPct:-10}]};
+  // Use the actual weekly projection with fixture API pages, no network or production data.
+  week.traffic = {ranks:JSON.parse(execFileSync(process.env.PYTHON || 'python', ['-X','utf8','-B','-c',
+    "import json; from traffic_test import RankFixture; from seo_week import weekly_ranks; RankFixture.days=('2026-11-11','2026-11-18'); print(json.dumps(weekly_ranks('2026-11-18',RankFixture().get)))"], {cwd:__dirname}))};
   const data = {asOf:'2026-11-18', defaultPeriod:current, packets:[week,current]};
   const html = execFileSync(process.env.PYTHON || 'python', ['-X','utf8','-B','-c',
     'import json,sys,package_dashboard; print(package_dashboard.build(json.load(sys.stdin)))'],
@@ -31,7 +34,10 @@ const {chromium} = require('playwright-core');
       assert.deepEqual(await rows(), ['2026-11-17——', '2026-11-18$0.00-¥5.00']);
       assert.match(await page.locator('#overview-coverage').textContent(), /缺 1 \/ 2 天/);
       assert.match(await page.locator('#kpis').innerText(), /—/);
+      assert.match(await page.locator('#weekly-ranks').textContent({timeout:1000}), /没有排名摘要/);
       await choose(week);
+      const ranks = await page.locator('#weekly-ranks').textContent();
+      for (const label of ['英国','手机','电脑','buy coins','新进','coins ps5','掉出','SEO 负责人','-20','失败率 0.00%']) assert.ok(ranks.includes(label),label);
       assert.deepEqual(await rows(), ['2026-11-16$100.00¥10.00', '2026-11-17$200.00¥20.00', '2026-11-18$300.00¥30.00']);
     }
     assert.deepEqual(errors, []);

@@ -42,6 +42,8 @@
 
 ## 3. Google Search Console（GSC）
 
+FC27 先从 FS 的 `seo` 排名操作读两端采样和质量，确认哪些国家和词确实变了，再进入下列 GSC 对照。两者的排名不是同一个数，见[排名与份额口径](knowledge/reporting/fc27-monthly/DATA.md#自然搜索与页面购买)。
+
 ### 必查四层结构
 1. **大盘与频道分层对比**：同时拉 `sc-domain:mmoexp.com` 全站日趋势、FC 相关查询/页面整体，以及精确目标 URL（如 `https://www.mmoexp.com/Fc-27/Coins.html`）与多语种路径（`/uk/` `/fr/` `/de/` `/es/`）。
 2. **词级下钻排查混杂因素**：拉目标 URL 在「改版前（拆开高峰异常日与常规日）」vs「改版后 W1/W2」Top Query 的 `clicks / impressions / ctr / position`。
