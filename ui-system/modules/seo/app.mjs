@@ -32,18 +32,20 @@ function keyValues(items, className='metric-pair') {
   const dl=text('dl',null,className);items.forEach(([label,val])=>{const group=text('div');group.append(text('dt',label),text('dd',val));dl.append(group);});return dl;
 }
 function empty(title, message, view) {const e=text('div',null,'empty');e.append(text('h3',title),text('p',message,'muted'));if(view)e.append(viewButton(view));return e;}
-function chart(rows, extract, title, tone='demand', events=[]) {
-  const segments=chartSegments(rows,extract), figure=text('figure',null,'trend-chart '+tone);
-  if(!segments.length){figure.append(text('p','暂无可绘制的真实历史。','chart-empty'));return figure;}
+function chart(rows, extract, title, tone='demand', events=[], secondary=null) {
+  const series=[chartSegments(rows,extract)];if(secondary)series.push(chartSegments(rows,secondary));
+  const figure=text('figure',null,'trend-chart '+tone);
+  if(!series.some(s=>s.length)){figure.append(text('p','暂无可绘制的真实历史。','chart-empty'));return figure;}
   const svg=document.createElementNS('http://www.w3.org/2000/svg','svg');svg.setAttribute('viewBox','0 0 480 142');svg.setAttribute('preserveAspectRatio','none');svg.setAttribute('role','img');svg.setAttribute('aria-label',title+'，缺失日期留空。完整数值见每日明细。');
   const titleNode=document.createElementNS(svg.namespaceURI,'title');titleNode.textContent=title;svg.append(titleNode);
-  const max=Math.max(...segments.flat().map(p=>p.value),1),x=i=>12+i*456/Math.max(1,rows.length-1),y=v=>126-v*110/max;
+  const max=Math.max(...series.flat(2).map(p=>p.value),1),x=i=>12+i*456/Math.max(1,rows.length-1),y=v=>126-v*110/max;
   for(const height of [16,71,126]){const line=document.createElementNS(svg.namespaceURI,'line');for(const [k,v] of Object.entries({x1:12,x2:468,y1:height,y2:height}))line.setAttribute(k,v);line.setAttribute('class','chart-grid');svg.append(line);}
   for(const event of events){const i=rows.findIndex(r=>r.source_date>=event.event_date);if(i<0)continue;const mark=document.createElementNS(svg.namespaceURI,'line');for(const [k,v] of Object.entries({x1:x(i),x2:x(i),y1:10,y2:126,class:'event-line'}))mark.setAttribute(k,v);const hint=document.createElementNS(svg.namespaceURI,'title');hint.textContent=event.event_date+' '+event.title;mark.append(hint);svg.append(mark);}
-  segments.forEach(points=>{
-    const path=document.createElementNS(svg.namespaceURI,'path');path.setAttribute('d',points.map((p,i)=>(i?'L':'M')+x(p.index).toFixed(2)+' '+y(p.value).toFixed(2)).join(' '));path.setAttribute('class','chart-line');svg.append(path);
-    points.forEach(p=>{const dot=document.createElementNS(svg.namespaceURI,'circle');dot.setAttribute('cx',x(p.index));dot.setAttribute('cy',y(p.value));dot.setAttribute('r','3');dot.setAttribute('class','chart-point');const hint=document.createElementNS(svg.namespaceURI,'title');hint.textContent=rows[p.index].source_date+'：'+value(p.value);dot.append(hint);svg.append(dot);});
-  });
+  series.forEach((segments,j)=>segments.forEach(points=>{
+    const path=document.createElementNS(svg.namespaceURI,'path');path.setAttribute('d',points.map((p,i)=>(i?'L':'M')+x(p.index).toFixed(2)+' '+y(p.value).toFixed(2)).join(' '));path.setAttribute('class','chart-line');if(j)path.setAttribute('stroke-dasharray','6 4');svg.append(path);
+    points.forEach(p=>{const dot=document.createElementNS(svg.namespaceURI,'circle');dot.setAttribute('cx',x(p.index));dot.setAttribute('cy',y(p.value));dot.setAttribute('r',j?'2':'3');dot.setAttribute('class','chart-point');const hint=document.createElementNS(svg.namespaceURI,'title');hint.textContent=rows[p.index].source_date+' '+(secondary?(j?'曝光':'点击'):title)+'：'+value(p.value);dot.append(hint);svg.append(dot);});
+  }));
+  if(secondary)figure.append(text('p','实线：点击　虚线：曝光　｜　同一刻度 0 – '+value(max)+' 次','muted'));
   figure.append(svg);const axis=text('figcaption',null,'chart-axis');[0,Math.floor((rows.length-1)/2),rows.length-1].forEach(i=>axis.append(text('span',rows[i].source_date.slice(5))));figure.append(axis);return figure;
 }
 function card(title, source, tone) {
