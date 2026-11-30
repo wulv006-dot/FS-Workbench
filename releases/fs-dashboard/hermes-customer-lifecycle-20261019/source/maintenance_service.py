@@ -795,6 +795,10 @@ class Maintenance:
                                  LEFT JOIN vip_cases v ON v.id=c.case_id LEFT JOIN maintenance_overrides o USING(customer_id)
                                  ORDER BY s.customer_id''')
             queue_counts = dict(db.execute('SELECT state,count(*) FROM maintenance_entries GROUP BY state').fetchall())
+            dispatched = db.execute("""SELECT count(*) FROM maintenance_entries WHERE state='pending_register'
+                                       AND length(batch)>0 AND length(job_id)>0 AND length(dispatch_at)>0""").fetchone()[0]
+            sent = dict(issued=queue_counts.get('issued', 0), dispatched=dispatched,
+                        total=queue_counts.get('issued', 0) + dispatched)
             counts, items, total = Counter(), [], 0
             for row in rows:
                 customer = json.loads(row['body'])
@@ -819,7 +823,7 @@ class Maintenance:
         return dict(status='ready' if last and last['day'] == expected.isoformat() else 'waiting',
                     waiting_for=expected.isoformat(), last_run=dict(last) if last else None,
                     groups=[dict(tier=t, stage=s, customer_type=c, count=n) for (t, s, c), n in sorted(counts.items())],
-                    queue_counts=queue_counts, items=items, total=total, offset=offset, page_size=page_size,
+                    queue_counts=queue_counts, sent=sent, items=items, total=total, offset=offset, page_size=page_size,
                     next_offset=offset+page_size if total > offset+page_size else None)
 
     def customer_view(self, ident):
@@ -913,6 +917,7 @@ class Maintenance:
             item = {key: value for key, value in row.items() if key != 'rule_body'}
             current_review = row['result'] or {}
             item['review'] = current_review if current_review.get('decision') else (reviews[-1] if reviews else None)
+            item['display'] = self.ledger.queue_display(row, item['review'])
             customer = customers.get(row['customer_id'], {})
             if view == 'ready':
                 event = events.get(row['event_id'], {})

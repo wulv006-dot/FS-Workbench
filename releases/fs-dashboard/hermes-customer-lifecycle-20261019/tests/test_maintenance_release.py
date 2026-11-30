@@ -55,6 +55,12 @@ def exercise_rollback_runtime(root):
         return {'state':'confirmed', 'member_coupon_id':'222'}
 
     with patch.object(maintenance_reconcile, 'read_job', lookup):
+        ident = expected['job'][0]
+        before = ledger.entry(ident)
+        query = dict(mode=['hermes'], structure=['customer_tracking'], view=['phase_job_receipt'], id=[ident])
+        code, receipt = controller.get(user, query)
+        assert code == 200 and receipt['state'] == 'confirmed' and receipt['checked_at']
+        assert ledger.entry(ident) == before
         controller.reconcile_maintenance()
     assert ledger.entry(expected['job'][0])['state'] == 'issued'
 
