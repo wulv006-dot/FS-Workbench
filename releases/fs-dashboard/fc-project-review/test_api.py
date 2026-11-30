@@ -1,5 +1,5 @@
 from datetime import date, timedelta
-from concurrent.futures import Future, ThreadPoolExecutor
+from concurrent.futures import Future, ThreadPoolExecutor, wait
 from importlib import import_module
 import json
 import os
@@ -201,11 +201,63 @@ class ApiTests(unittest.TestCase):
              patch.object(api,"read_program",side_effect=program),patch.object(api,"same_order_review",return_value=fact) as same:
             clock.now.return_value=api.datetime(2026,11,19,tzinfo=api.TZ)
             result=api.capture("FC27",source["start"],source["end"],"operator",None,None,lambda _:True)
+            self.assertEqual(result['seo_ranks']['status'], 'unavailable')
+            self.assertIsNone(result['seo_ranks']['top10_changes'])
             self.assertEqual(result["sameOrder"],fact)
             same.assert_called_once_with("FC27",source["start"],source["end"])
             with self.assertRaises(PermissionError):
                 api.capture("FC27",source["start"],source["end"],"operator",None,None,lambda _:False)
             self.assertEqual(same.call_count,1)
+
+    def test_malformed_successful_rank_read_still_archives_review(self):
+        from traffic_test import RankFixture
+        with patch.object(RankFixture, "days", ("2026-11-09", "2026-11-16")):
+            fixture = RankFixture()
+        del fixture.views['2026-11-16']['rank-keywords'][0]['rank']
+        from io import BytesIO
+        from urllib.parse import parse_qsl, urlsplit
+        class Http200:
+            def __init__(self, *args, **kwargs):
+                pass
+            def request(self, method, path, headers):
+                url = urlsplit(path)
+                ident, kind = url.path.split('/')[-2:]
+                query = dict(parse_qsl(url.query))
+                if 'cursor' in query:
+                    query['cursor'] = int(query['cursor'])
+                self.response = BytesIO(json.dumps(fixture.get(ident, kind, query)).encode())
+                self.response.status = 200
+            def getresponse(self):
+                return self.response
+            def close(self):
+                self.response.close()
+        source = core()
+        end = source['end']
+        self.params.update(start=[end], end=[end])
+        admin = source['admin']
+        admin.update(status='available', normalisedScope='all-websites', effective_scope=admin.pop('scope'))
+        def read(_get, game, start, end, mode, actor):
+            return {'profile':{'supplement':admin}} if mode=='summary' else {'history':{'daily':[]}}
+        def program(_python, script, *args):
+            if script == 'traffic.py':
+                raise OSError('fixture traffic unavailable')
+            return {'orders.py':{'discount':{}, 'products':[{}]}, 'prices.py':{},
+                    'fulfillment_completion_bridge.py':{'start':end, 'end':end}}[script]
+        with patch.object(api, 'read_range', read), patch.object(api, 'read_program', program), \
+                patch('http.client.HTTPConnection', Http200), \
+                patch.dict(sys.modules, admin_live_session=SimpleNamespace(session_cookie=lambda value:value)), \
+                patch.object(api, 'same_order_review', return_value={'status':'unavailable'}):
+            self.assertEqual(api.get(self.params, 'reviewer', None, None, lambda _:True, self.root,
+                                     seo_cookie='fixture=reviewer')[0], 202)
+            job = next(iter(api.JOBS.values()))[0]
+            wait([job], timeout=5)
+            status, doc = self.get()
+            self.assertEqual(status, 200, doc)
+            packet = doc['packets'][0]
+            self.assertEqual(packet['seo_ranks']['status'], 'unavailable')
+            self.assertEqual(packet['seo_ranks']['error'], 'KeyError')
+            self.assertNotIn('traffic', packet)
+            self.assertEqual(self.get(revision=[doc['revision']]), (200, doc))
 
     def test_access_and_explicit_scope(self):
         self.assertEqual(self.get(False)[0],403)

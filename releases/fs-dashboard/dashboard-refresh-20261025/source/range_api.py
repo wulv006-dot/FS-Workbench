@@ -437,7 +437,7 @@ class Handler(BaseHTTPRequestHandler):
   if params.get('mode')==['fc-project-review']:
    try:
     from fc_project_review.api import get as project_review
-    status,data=project_review(params,self.headers.get('X-Auth-User'),get_range,ORDER_FACTS,hermes_authorizer)
+    status,data=project_review(params,self.headers.get('X-Auth-User'),get_range,ORDER_FACTS,hermes_authorizer,seo_cookie=self.headers.get('Cookie'))
     self.reply(status,data)
    except Exception:self.reply(503,{'error':'project_review_unavailable'})
    return

@@ -15,6 +15,7 @@ import threading
 import time
 
 from .review import TZ, interval, packet, save
+from .seo_week import published_reader, weekly_ranks
 from .same_order import UNAVAILABLE_NOTE, same_order_archive_update, same_order_review
 
 ROOT = Path("/var/lib/fs-fc-project-review")
@@ -84,7 +85,7 @@ def read_order_attribution(order_facts, actor, periods):
     return channel_packet(periods, "all", replies, available_start)
 
 
-def capture(game, start, end, actor, get_range, order_facts, authorizer):
+def capture(game, start, end, actor, get_range, order_facts, authorizer, seo_cookie=None):
     started = datetime.now(TZ)
     if not authorizer(actor):
         raise PermissionError("authorization_changed")
@@ -143,6 +144,15 @@ def capture(game, start, end, actor, get_range, order_facts, authorizer):
         except (OSError,RuntimeError,ValueError,KeyError,subprocess.TimeoutExpired) as exc:
             LOG.warning("FC traffic: %s",type(exc).__name__)
             result["coverage"].append("流量或归因源本次未完整返回")
+        if length <= 7:
+            try:
+                ranks = weekly_ranks(end, published_reader(seo_cookie))
+                # Archive revisions require finite JSON numbers.
+                json.dumps(ranks, allow_nan=False)
+                result['seo_ranks'] = ranks
+            except Exception as exc:
+                LOG.warning('FC SEO ranks: %s', type(exc).__name__)
+                result['seo_ranks'] = dict(status='unavailable', error=type(exc).__name__)
         try:
             sampled=read_program(sys.executable,"fulfillment_completion_bridge.py","--start",start,"--end",end)
             if (sampled["start"],sampled["end"])!=(start,end):
@@ -270,7 +280,7 @@ def refresh_same_order_archive(doc, target, pointer_before, game, start, end, ac
             return 200, latest
 
 
-def get(params, actor, get_range, order_facts, authorizer, root=ROOT):
+def get(params, actor, get_range, order_facts, authorizer, root=ROOT, *, seo_cookie=None):
     if not actor or not authorizer(actor):
         return 403,{"error":"admin_required"}
     if set(params)-{"mode","profile","start","end","refresh","view","revision"} or not {"mode","profile","start","end"}<=set(params) or any(not isinstance(v,list) or len(v)!=1 for v in params.values()):
@@ -338,7 +348,7 @@ def get(params, actor, get_range, order_facts, authorizer, root=ROOT):
                         captured_from = read_archive(target, game, start, end)["revision"]
                     except FileNotFoundError:
                         captured_from = ""
-                    result = capture(game,start,end,actor,get_range,order_facts,authorizer)
+                    result = capture(game,start,end,actor,get_range,order_facts,authorizer,seo_cookie)
                     return publish(result, root, captured_from=captured_from)
                 except Exception:
                     LOG.exception("FC project review capture failed for %s %s %s",game,start,end)
