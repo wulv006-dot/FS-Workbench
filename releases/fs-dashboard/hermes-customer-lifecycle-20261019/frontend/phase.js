@@ -34,7 +34,8 @@
     ready: '待发区', confirmed: '已确认', auto_confirmed: '超时自动确认', expired: '已过期',
     removed: '已剔除', void: '已作废', deferred: '顺延', recheck_failed: '重验未过',
     dispatching: '派发中', issued: '已发放', limited: '限额', rejected: '已拒绝',
-    unknown: 'UNKNOWN', pending_register: '待注册', manually_closed: '已人工结清',
+    unknown: 'UNKNOWN', pending_register: '待登记', dispatched: '已派送', first_review: '待首审', review_again: '回到审核',
+    pass: '通过', hold: '拦截', defer: '延后', skip: '跳过', manually_closed: '已人工结清',
     paid_after_event: '阶段事件后已有 FC27 新付款', historical_refund: '有历史退款，之后已有正常 FC27 复购',
     review_retry_exhausted: '当天复核读取已失败 6 次', exceptions: '售后、退款或问题单', automatic: '30 天内已有自动券',
     manual_coupons: '30 天内已有人工券', contacts: '已联系',
@@ -192,7 +193,7 @@
       ['程序复核', stateCount('reviewing', 'needs_decision'), '当前待复核和需判断条目'],
       ['进入待发区', ready, '当前复核通过待确认'],
       ['确认或剔除', stateCount('confirmed', 'auto_confirmed', 'deferred'), '当前已确认、自动确认或顺延'],
-      ['发券并对账', stateCount('dispatching', 'unknown', 'pending_register'), '当前派发中、待注册或待对账 · 累计已发放 ' + count(stateCount('issued')) + ' 条'],
+      ['发券并对账', stateCount('dispatching', 'unknown', 'pending_register'), '累计已发 ' + count(groups?.sent?.total) + ' 条（账本已发 ' + count(groups?.sent?.issued) + '，已派送待登记 ' + count(groups?.sent?.dispatched) + '）'],
     ].entries()) {
       const item = node('li', undefined, index === 3 ? 'phase-you' : '');
       item.append(node('span', '第 ' + (index + 1) + ' 步 · ' + (index === 3 ? '你' : '自动')),
@@ -455,7 +456,8 @@
           {id: row.id, batch: row.batch, state: nextState.value, evidence: proof.value}));
         actions.append(form);
       }
-      let state = label(row.state);
+      const display = row.display || {};
+      let state = label(display.state || row.state);
       if (row.identity_status === 'pending_identity') {
         state += ' · ' + label(row.identity_status);
         if (row.identity_reason) state += '：' + label(row.identity_reason);
@@ -467,9 +469,16 @@
           evidence.append(checked);
         }
       }
-      return [row.email, row.rule_id, state, row.batch || '—', evidence, actions];
+      const decision = [display.decision && label(display.decision), ...(display.reasons || []).map(label)].filter(Boolean).join(' · ');
+      const receipt = node('div');
+      if (row.job_id) receipt.append(node('div', '原任务 ' + row.job_id));
+      if (display.receipt?.state) receipt.append(node('div', '登记回执 ' + label(display.receipt.state)));
+      const timestamp = t => new Date(t).toLocaleString('zh-CN', {timeZone:'Asia/Shanghai', hour12:false});
+      if (display.receipt?.at) receipt.append(node('div', '回执时间 ' + timestamp(display.receipt.at)));
+      if (row.job_id) receipt.append(node('div', '对账查验时间 ' + (display.checked_at ? timestamp(display.checked_at) : '未记录')));
+      return [row.email, row.rule_id, state, decision || '尚无审核记录', display.review_day || '—', receipt, row.batch || '—', evidence, actions];
     });
-    content.replaceChildren(table(['收件邮箱', '规则', '状态', '原批次', '复核依据', '操作'], rows));
+    content.replaceChildren(table(['收件邮箱', '规则', '当前状态', '最近审核决定及原因', '最早重审日', '原任务登记（北京时间）', '原批次', '复核依据', '操作'], rows));
   }
   function ruleForm(rule = {}) {
     const form = node('form', undefined, 'phase-form');

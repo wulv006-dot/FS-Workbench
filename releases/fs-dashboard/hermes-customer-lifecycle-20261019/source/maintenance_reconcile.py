@@ -48,7 +48,8 @@ class Reconciliation:
         for row in rows[:20]:
             reviews = self.ledger.reviews(row['id'])
             item = {key: value for key, value in row.items() if key != 'rule_body'}
-            items.append(dict(item, review=reviews[-1] if reviews else None))
+            review = reviews[-1] if reviews else None
+            items.append(dict(item, review=review, display=self.ledger.queue_display(row, review)))
         return dict(status='ready', items=items, next_offset=offset+20 if len(rows) > 20 else None)
 
     def manual_result(self, actor, body):
