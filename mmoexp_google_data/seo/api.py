@@ -24,7 +24,7 @@ class Service:
                 store = ActionStore(self.policy.root)
                 if method == 'GET':
                     rows = store.rows()
-                    return 200, dict(rows=rows,revision=rows[0]['id'] if rows else 0,can_manage=actor.manage)
+                    return 200, dict(rows=rows,revision=rows[0]['revision'] if rows else 0,can_manage=actor.manage)
                 if method != 'PATCH':
                     return 405, dict(error='METHOD_NOT_ALLOWED')
                 if not mutation_authorized:

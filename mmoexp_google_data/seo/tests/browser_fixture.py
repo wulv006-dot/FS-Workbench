@@ -33,6 +33,9 @@ def seed(root):
             fact('ga4',day,'all',dict(metrics=dict(sessions=24+i,engagedSessions=18,ecommercePurchases=3)))
             fact('admin',day,'all',dict(metrics=dict(admin_customer_price_usd='20')))
         fact('calendar','2026-11-28','event',dict(title='夹具活动日',event_date='2026-11-24'))
+    from mmoexp_google_data.seo.rank_actions import ActionStore
+    from mmoexp_google_data.seo.ai_policy import Actor
+    ActionStore(root/'control').append(dict(country='de',date='2026-11-16',group='coins-buy',keyword='',page='/fixture',owner='SEO',action_type='夹具',note=''),0,Actor('fixture',('FC27',),True))
     candidate,manifest=snapshot.build(store,ctx,['gsc','ga4','admin','calendar','reino'],control_root=root/'control')
     snapshot.publish_once(store.root,candidate,manifest)
 

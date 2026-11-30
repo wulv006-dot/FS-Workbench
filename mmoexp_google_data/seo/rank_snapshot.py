@@ -40,6 +40,12 @@ def aggregate(rows):
                 **{'top'+str(n):sum(0<(r['rank'] or 0)<=n for r in valid) for n in (3,10,20)}),points
 
 
+def top10_hit(row):
+    if row['state']!='valid': return None
+    if row['rank'] is not None: return int(row['rank']<=10)
+    return 0 if row['effective_depth']>=10 else None
+
+
 def cutoff_shares(batch, cutoff):
     scores=defaultdict(float)
     for r in batch:
@@ -91,7 +97,7 @@ def _freeze(db,today):
     for day,items in groupby(source('reino'),lambda r:r[0]):
         # 14 prior days are sufficient for medians even at the left edge of the trend window.
         if day<shift(start,-14): continue
-        buckets=defaultdict(list)
+        buckets=defaultdict(list); last_week={}; comparison_day=shift(day,-7)
         records=[(key,json.loads(raw)) for _,key,raw in items]
         if day==today:
             present={key for key,_ in records}
@@ -107,6 +113,8 @@ def _freeze(db,today):
                 history=histories[key,device];history.append(row)
                 while history[0]['source_date']<shift(day,-13): history.popleft()
                 valid=[v for v in history if v['state']=='valid']; cut=shift(day,-6)
+                prior=next((v for v in valid if v['source_date']==comparison_day),None)
+                if prior is not None and top10_hit(prior) is not None: last_week[key,device]=prior
                 previous=[v for v in valid if v['source_date']<cut]; current=[v for v in valid if v['source_date']>=cut]
                 # Each valid miss is an interval [depth+1, infinity), not rank 0 or an omitted day.
                 a,amax=median_bounds(previous); b,bmax=median_bounds(current)
@@ -126,7 +134,15 @@ def _freeze(db,today):
             dim=(country,grp,device,word)
             prev=summaries.get((shift(day,-7),dim))
             delta={k:(round(stats[k]-prev[k],5) if prev and prev[k] is not None and stats[k] is not None else None) for k in ('top3','top10','top20','visibility')}
-            record=dict(stats,source_date=day,country=country or None,group=grp or None,device=device,keyword=word or None,week_change=delta)
+            changes=[]
+            for r in batch:
+                other=last_week.get((r['keyword_id'],device)); hit=top10_hit(r)
+                if (other is not None and hit is not None and (not country or other['country']==country)
+                        and (not grp or other['group']==grp) and (not word or normalize(other['keyword'])==word)):
+                    changes.append(hit-top10_hit(other))
+            delta['top10']=sum(changes) if changes else None
+            record=dict(stats,source_date=day,country=country or None,group=grp or None,device=device,keyword=word or None,
+                        week_change=delta,week_comparable_top10=len(changes))
             if day>=start: put('rank-trends',record,'',country,grp,device,word)
             if not word:
                 summaries[day,dim]=stats

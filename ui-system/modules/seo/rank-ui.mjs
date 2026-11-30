@@ -8,6 +8,12 @@ const ruleText={R1:'核心词连续掉出前十',R2:'中位名次变差',R3:'桌
 const groups={'coins-core':'核心词','coins-buy':'购买词','coins-cheap':'价格词','coins-platform':'平台词','points-items':'点数与商品'};
 const name=g=>groups[g]??g;
 
+// Share a successful read within this view, but never memoize a rejected request.
+function shared(read) {
+  let pending;
+  return ()=>pending??=(read().catch(error=>{pending=null;throw error;}));
+}
+
 // All async work paints only its own still-mounted card. The ledger is live; every other read is pinned.
 export function rankView(view,ui) {
   const {client,panel,scope,text,button,table,details,chart,keyValues,viewButton,render}=ui;
@@ -43,7 +49,8 @@ export function rankView(view,ui) {
       fill(result,()=>load('action-effects'),rows=>{
         if(!rows.length)return message(result,client.meta.action_effects_status==='unavailable'?'本次评估不可用，经营快照仍可查看。':'此快照还没有到期评估。');
         if(client.meta.action_effects_status==='unavailable')message(result,'本次未能更新评估，以下沿用此前已冻结的证据。');
-        result.append(elem('p',`此快照有 ${rows.length} 条设备评估；缺少可比样本不下结论。`),table(['动作编号','国家','到期日','窗口','设备','处理词 / 对照词','两组变化差','同国点击变化','结论'],rows.map(r=>[r.action_id,r.country,r.source_date,r.days+' 天',devices[r.device],`${r.treated_count} / ${r.control_count}`,signed(r.difference),signed(r.click_change),r.verdict??'样本不足']),'已冻结的效果评估'));
+        const days=pair=>pair?`${pair[0]} / ${pair[1]} 天`:'—';
+        result.append(elem('p',`此快照有 ${rows.length} 条评估记录。同一词在前后各 7 天都至少要有 3 天有效，两组都有可比词才给结论。`),table(['动作编号','国家','到期日','窗口','设备','处理词 / 对照词','处理组有效日（前 / 后）','对照组有效日（前 / 后）','两组变化差','同国点击变化','结论'],rows.map(r=>[r.action_id,r.country,r.days?r.source_date:'—',r.days?r.days+' 天':'—',devices[r.device]??'—',r.treated_count==null?'—':`${r.treated_count} / ${r.control_count}`,days(r.valid_days?.treated),days(r.valid_days?.control),signed(r.difference),signed(r.click_change),r.status==='unavailable'?'此行动无法评估':r.verdict??'数据不足']),'已冻结的效果评估'));
       });
       const health=box('Reino 同步健康','有效率只看已采样的两端；灰色失败和没有记录都不解释为掉排。');
       fill(health,()=>load('reino-health'),rows=>{const h=rows[0];if(!h)return message(health,'此快照没有 Reino 同步记录。');health.append(elem('p',`最近观测：${h.latest_observation??'—'}；${h.failed_words?.length??'—'} 条失败。`),keyValues([['来源状态',h.status],['上次同步',h.sync_last_run_at??'—'],['有效率',value(h.valid_rate,true)],['实际深度',value(h.min_effective_depth)+' – '+value(h.max_effective_depth)]]));if(h.failed_words?.length)health.append(details('查看失败词',table(['国家','词','设备'],h.failed_words.map(w=>[w.country,w.keyword,devices[w.device]]),'失败采样')));});
@@ -61,10 +68,10 @@ export function rankView(view,ui) {
     const search=box('搜索｜被看见到被点击','GSC 是谷歌站长平台。这里是整个游戏的曝光和点击，不按排名设备切分。',strip);
     const visit=box('到站｜访问与购买','GA4 是站内访问统计。购买是事件次数，不等于逐笔已付款订单。',strip);
     const sales=box('成交｜金额预估','购买次数乘以同日后台客单价，得到预估美元金额，不能代替实收。',strip);
-    const history=load('history');
-    fill(search,()=>history,rows=>{ui.coverageStrip(rows);const r=latestRow(rows,'gsc');search.append(elem('strong',value(r?.metrics.gsc.clicks),'chain-value'),elem('p',`${value(r?.metrics.gsc.impressions)} 次展示带来这些点击。`),elem('small',r?.source_date??'暂无已发布日'),chart(rows,v=>v.metrics.gsc?.clicks,'近 30 天自然搜索点击','search'));});
-    fill(visit,()=>history,rows=>{const r=rows.at(-1);visit.append(elem('strong',value(r?.metrics.ga4?.sessions),'chain-value'),elem('p',`自然搜索会话，记录 ${value(r?.metrics.ga4?.purchase_events)} 次购买。`),elem('small',r?.source_date),chart(rows,v=>v.metrics.ga4?.sessions,'近 30 天自然搜索会话','search'));});
-    fill(sales,()=>history,rows=>{const r=rows.at(-1);sales.append(elem('strong',r?.estimate?.revenue_usd==null?'—':'$'+value(r.estimate.revenue_usd),'chain-value'),elem('p',r?.estimate?.revenue_usd==null?'缺少同日来源，不能估算。':'这是预估值。'),chart(rows,v=>v.estimate?.revenue_usd,'近 30 天预估成交额（美元）','sales'),viewButton('orders','核对成交明细'));});
+    const history=shared(()=>load('history'));
+    fill(search,history,rows=>{ui.coverageStrip(rows);const r=latestRow(rows,'gsc');search.append(elem('strong',value(r?.metrics.gsc.clicks),'chain-value'),elem('p',`${value(r?.metrics.gsc.impressions)} 次展示带来这些点击。`),elem('small',r?.source_date??'暂无已发布日'),chart(rows,v=>v.metrics.gsc?.clicks,'近 30 天自然搜索点击','search'));});
+    fill(visit,history,rows=>{const r=rows.at(-1);visit.append(elem('strong',value(r?.metrics.ga4?.sessions),'chain-value'),elem('p',`自然搜索会话，记录 ${value(r?.metrics.ga4?.purchase_events)} 次购买。`),elem('small',r?.source_date),chart(rows,v=>v.metrics.ga4?.sessions,'近 30 天自然搜索会话','search'));});
+    fill(sales,history,rows=>{const r=rows.at(-1);sales.append(elem('strong',r?.estimate?.revenue_usd==null?'—':'$'+value(r.estimate.revenue_usd),'chain-value'),elem('p',r?.estimate?.revenue_usd==null?'缺少同日来源，不能估算。':'这是预估值。'),chart(rows,v=>v.estimate?.revenue_usd,'近 30 天预估成交额（美元）','sales'),viewButton('orders','核对成交明细'));});
     const matrix=box('哪些国家和词组进了前十？','每格是一个国家、词组和设备。深色表示更多有效词进前十；灰色提示失败。选择格子可核对两端、落地页及竞品。');
     fill(matrix,()=>load('rank-matrix'),rows=>{
       const selected=rows.filter(r=>allDevices().includes(r.device));if(!selected.length)return message(matrix,'尚无国家 × 分组观测。');
@@ -76,7 +83,7 @@ export function rankView(view,ui) {
           const r=selected.find(s=>s.country===c&&s.group===group&&s.device===device);
           if(!r){band.append(elem('span',`${name(group)} / ${devices[device]}：缺样本`,'heat-cell heat-empty'));continue;}
           const cell=button('',()=>{const content=elem('div');drill.replaceChildren(elem('h3',`${c.toUpperCase()} / ${name(r.group)} · 两端词表`),content);drill.focus();fill(content,()=>load('rank-keywords',{country:c,group:r.group}),words=>keywordDetail(content,words));},'heat-cell '+(r.failed?'heat-failed':!r.valid?'heat-empty':r.top10/r.valid>=.5?'heat-high':r.top10?'heat-mid':'heat-low'));
-          cell.append(elem('span',name(r.group)+' / '+devices[r.device]),elem('strong',r.valid?`前十 ${r.top10} 词`:'无有效样本'),elem('small',`最佳 ${r.best_rank==null?'—':'#'+r.best_rank}，前十较上周 ${r.valid?signed(r.week_change?.top10):'—'}`));if(r.failed)cell.append(elem('small',`${r.failed} 条失败`));band.append(cell);
+          cell.append(elem('span',name(r.group)+' / '+devices[r.device]),elem('strong',r.valid?`前十 ${r.top10} 词`:'无有效样本'),elem('small',`最佳 ${r.best_rank==null?'—':'#'+r.best_rank}，前十较上周 ${r.week_comparable_top10?`${signed(r.week_change.top10)}（${r.week_comparable_top10} 个可比词）`:'样本不足'}`));if(r.failed)cell.append(elem('small',`${r.failed} 条失败`));band.append(cell);
         }matrix.append(band);
       }matrix.append(drill);
       const countries=elem('div');matrix.append(details('核对各国能见度与前 3 / 10 / 20 覆盖',countries));
@@ -92,10 +99,10 @@ export function rankView(view,ui) {
         const board=box(devices[d]+'｜品牌份额','在同国同端，把各品牌在前 3 或前 10 内的加权点击机会换算成占比。横条越长，份额越大。',area);
         const emerging=box(devices[d]+'｜新冒头竞品','表外域名在过去七天没出现、这次出现才列入；不是全网新增。',area);
         const match=box(devices[d]+'｜逐词对阵','按同国整体份额选前五竞品，再逐词对比实际自然名次。未采到与不在实际深度内分开。',area);
-        const brands=load('competitors',{country:filters.country,device:d});
-        fill(board,()=>brands,rs=>{const cols=elem('div',null,'brand-columns');for(const [key,label] of [['share_top3','前 3'],['share_top10','前 10']]){const list=elem('div');list.append(elem('h3',label));const sorted=brandBoard(rs,key);if(!sorted.length)message(list,'没有可比份额。');for(const b of sorted){const line=elem('div',null,'share-row'),bar=elem('progress');bar.max=100;bar.value=b[key];bar.setAttribute('aria-label',b.brand+' '+label+'份额');line.append(elem('span',b.brand),bar,elem('strong',value(b[key])+'%'));list.append(line);}cols.append(list);}board.append(cols);});
-        fill(emerging,()=>brands,rs=>{const items=rs.filter(r=>r.emerging);message(emerging,items.length?items.map(r=>r.brand+' '+value(r.share)+'%').join('、'):'本次没有新冒头域名。');});
-        fill(match,()=>Promise.all([brands,load('rank-keywords',{country:filters.country,device:d})]),([rs,words])=>{const top=brandBoard(rs.filter(r=>r.brand!=='MMOEXP'),'share').slice(0,5);match.append(table(['词','MMOEXP',...top.map(b=>b.brand)],words.map(w=>[w.keyword,rankLabel(w),...top.map(b=>w.state!=='valid'?rankLabel(w):w.competitors.find(c=>c.brand===b.brand)?.rank??'深度内未见')]),'逐词对阵'));});
+        const brands=shared(()=>load('competitors',{country:filters.country,device:d}));
+        fill(board,brands,rs=>{const cols=elem('div',null,'brand-columns');for(const [key,label] of [['share_top3','前 3'],['share_top10','前 10']]){const list=elem('div');list.append(elem('h3',label));const sorted=brandBoard(rs,key);if(!sorted.length)message(list,'没有可比份额。');for(const b of sorted){const line=elem('div',null,'share-row'),bar=elem('progress');bar.max=100;bar.value=b[key];bar.setAttribute('aria-label',b.brand+' '+label+'份额');line.append(elem('span',b.brand),bar,elem('strong',value(b[key])+'%'));list.append(line);}cols.append(list);}board.append(cols);});
+        fill(emerging,brands,rs=>{const items=rs.filter(r=>r.emerging);message(emerging,items.length?items.map(r=>r.brand+' '+value(r.share)+'%').join('、'):'本次没有新冒头域名。');});
+        fill(match,()=>Promise.all([brands(),load('rank-keywords',{country:filters.country,device:d})]),([rs,words])=>{const top=brandBoard(rs.filter(r=>r.brand!=='MMOEXP'),'share').slice(0,5);match.append(table(['词','MMOEXP',...top.map(b=>b.brand)],words.map(w=>[w.keyword,rankLabel(w),...top.map(b=>w.state!=='valid'?rankLabel(w):w.competitors.find(c=>c.brand===b.brand)?.rank??'深度内未见')]),'逐词对阵'));});
       }
     }else{
       const gs=[...new Set(matrix.filter(r=>r.country===filters.country).map(r=>r.group))];if(!gs.includes(filters.group))filters.group='';
@@ -124,9 +131,16 @@ export function rankView(view,ui) {
     if(!data.can_manage){message(root,'当前为只读权限，不能登记。');return;}
     const form=elem('form',null,'rank-form');const fields={};
     for(const [k,t,type,max] of [['date','动作日期','date',10],['country','国家代码','text',2],['group','词组（与词二选一）','text',160],['keyword','关键词（与组二选一）','text',160],['page','页面','text',1024],['action_type','动作类型','text',120],['owner','负责人','text',128],['note','备注','text',2000]]){const label=elem('label',t),input=elem('input');fields[k]=input;input.type=type;input.maxLength=max;input.required=!['group','keyword','note'].includes(k);label.append(input);form.append(label);}
-    fields.country.pattern='[A-Za-z]{2}';fields.date.value=client.meta.publication_date;const save=elem('button','登记动作');save.type='submit';const reply=elem('p');reply.setAttribute('role','status');form.append(save,reply);root.append(form);
+    fields.country.pattern='[A-Za-z]{2}';fields.date.value=new Intl.DateTimeFormat('sv-SE',{timeZone:'Asia/Shanghai',year:'numeric',month:'2-digit',day:'2-digit'}).format(new Date());const save=elem('button','登记动作');save.type='submit';const reply=elem('p');reply.setAttribute('role','status');form.append(save,reply);root.append(form);
     form.onsubmit=async e=>{e.preventDefault();if(save.disabled)return;const action=Object.fromEntries(Object.entries(fields).map(([k,v])=>[k,v.value.trim()]));if(Boolean(action.group)===Boolean(action.keyword)){reply.textContent='请只填写词组或关键词其中一个。';return;}save.disabled=true;
-      try{await client.get('actions',{method:'PATCH',headers:{'Content-Type':'application/json'},body:JSON.stringify({action,expected_revision:data.revision})});fill(root,()=>client.get('actions'),fresh=>{actionForm(root,fresh);message(root,'登记成功，已从控制库读回。');});}
+      try{
+        const receipt=await client.get('actions',{method:'PATCH',headers:{'Content-Type':'application/json'},body:JSON.stringify({action,expected_revision:data.revision})});
+        fill(root,()=>client.get('actions'),fresh=>{
+          if(receipt.revision!==data.revision+1 || !receipt.row?.id || !Number.isInteger(fresh.revision) || fresh.revision<receipt.revision ||
+             !fresh.rows.some(r=>r.id===receipt.row.id&&r.revision===receipt.revision))throw Error('未核对到本次登记，请重新读取，不要重复提交。');
+          actionForm(root,fresh);message(root,'登记成功，已从控制库读回。');
+        });
+      }
       catch(err){reply.textContent=err.message+'。请先重新读取并核对原动作，不要重复登记。';form.append(button('重新读取行动记录',()=>fill(root,()=>client.get('actions'),fresh=>actionForm(root,fresh))));}
     };
   }
