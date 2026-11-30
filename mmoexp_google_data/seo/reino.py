@@ -183,12 +183,17 @@ def save_day(store,day,facts,expected,quality,collected_at,*,error=None):
         prior=db.execute('SELECT quality FROM coverage WHERE source=? AND game=? AND source_date=?',key).fetchone()
         previously_missing={r['key']:r for r in json.loads(prior[0]).get('missing',[])} if prior else {}
         planned={**previously_missing,**expected}
-        stored={r[0] for r in db.execute('SELECT row_key FROM facts WHERE source=? AND game=? AND source_date=?',key)}
+        existing={r[0]:json.loads(r[1]) for r in db.execute('SELECT row_key,payload FROM facts WHERE source=? AND game=? AND source_date=?',key)}
+        stored=set(existing)
+        def stale(row): return any(row.get(d,{}).get('state')=='stale' for d in ('desktop','mobile'))
+        # A replayed sample never replaces a fresh fact already saved for the same word and report date.
+        keep={k for k,v in facts.items() if stale(v) and k in existing and not stale(existing[k])}
+        writes={k:v for k,v in facts.items() if k not in keep}
         missing=(stored | planned.keys())-facts.keys()
         quality=dict(quality,missing=[dict(planned[k],key=k) for k in sorted((missing-stored) & planned.keys())],
                      retained_keywords=sorted(missing & stored))
         partial=bool(error or missing or quality.get('stale_keywords'))
-        db.executemany('INSERT OR REPLACE INTO facts VALUES (?,?,?,?,?)',((*key,k,encode(v)) for k,v in facts.items()))
+        db.executemany('INSERT OR REPLACE INTO facts VALUES (?,?,?,?,?)',((*key,k,encode(v)) for k,v in writes.items()))
         db.execute('INSERT OR REPLACE INTO coverage VALUES (?,?,?,?,?,?,?,?)',
                    (*key,'Asia/Shanghai','partial' if partial else 'available',collected_at,encode(quality),error))
         if partial:
