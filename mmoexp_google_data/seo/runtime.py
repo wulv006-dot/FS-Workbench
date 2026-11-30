@@ -54,6 +54,14 @@ def run(config, clock=lambda: dt.datetime.now(dt.timezone.utc), *, order_reader=
         from .calendar import CalendarSource
         calendar_source=CalendarSource(configured['calendar'],http=limits,clock=clock,finish_margin_seconds=margin)
         sources.append(calendar_source)
+    reino = None
+    if isinstance(configured.get('reino'),dict) and configured['reino'].get('enabled') is True:
+        from .reino import ReinoSource
+        reino=ReinoSource(configured['reino'],limits,clock=clock)
+        sources.append(reino)
+        if configured.get('gsc'):
+            from .rank_gsc import DimensionSource
+            sources.extend(DimensionSource(name,transport,configured['gsc'],clock) for name in ('gsc_country','gsc_device','gsc_query'))
     growth = config['temporary_reserve_bytes']
     if type(growth) is not int or growth <= 0:
         raise ValueError('TEMPORARY_RESERVE_REQUIRED')
@@ -78,7 +86,7 @@ def run(config, clock=lambda: dt.datetime.now(dt.timezone.utc), *, order_reader=
         result = run_daily(core, sources, clock=clock, admit=admit, finish_margin_seconds=margin)
     finally:
         transport.close()
-    result.update(missing_sources=missing, upstream_requests=transport.calls+(summary_reader.calls if summary_reader else 0)+(serp_transport.calls+serp_transport.resolution_calls if serp_transport else 0)+(calendar_source.calls if calendar_source else 0)+getattr(order_reader,'calls',0), resource_states=decisions)
+    result.update(missing_sources=missing, upstream_requests=transport.calls+(reino.calls if reino else 0)+(summary_reader.calls if summary_reader else 0)+(serp_transport.calls+serp_transport.resolution_calls if serp_transport else 0)+(calendar_source.calls if calendar_source else 0)+getattr(order_reader,'calls',0), resource_states=decisions)
     maintenance = {}
     try:
         maintenance['cleanup'] = cleanup_owned_data(core,dt.date.fromisoformat(context.publication_date))

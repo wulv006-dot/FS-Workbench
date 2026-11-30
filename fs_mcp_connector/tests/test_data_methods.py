@@ -15,7 +15,13 @@ class DataMethodsTests(unittest.TestCase):
     def test_method_sources_and_operations_are_real_and_scope_is_business_data(self):
         catalog = Catalog(lambda *_: 200)
         listing = catalog.list(self.principal)
-        self.assertEqual(len(listing['operations']), 124)
+        self.assertEqual(len(listing['operations']), 131)
+        seo=catalog.list(self.principal,module='seo')['operations']
+        for row in seo:
+            original=catalog.operation(row['name'])
+            for field in ('provenance','limits'):
+                ref=row[field].get('$ref'); value=seo[int(ref.split('/')[2])][field] if ref else row[field]
+                self.assertEqual(value,original[field])
         maintenance = [row for row in catalog.operations.values() if row['name'].startswith('customer_tracking.stage_')]
         self.assertEqual(len(maintenance), 5)
         self.assertTrue(all(row['method'] == 'GET' and row['permission_path'] == '/dashboard/customers/'

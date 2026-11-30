@@ -92,6 +92,8 @@ class Store:
         with self.db() as db:
             key = source, scope, day
             old = db.execute('SELECT status,quality FROM coverage WHERE source=? AND game=? AND source_date=?', key).fetchone()
+            if source == 'reino' and status == 'failed':
+                db.execute('INSERT OR REPLACE INTO cursors VALUES (?,?,?,0)', key)
             # Failed refresh preserves the last successful facts and their source date.
             quality = json.loads(old['quality']) if old else {}
             if old and old['status'] in ('available', 'partial', 'provisional', 'stale'):

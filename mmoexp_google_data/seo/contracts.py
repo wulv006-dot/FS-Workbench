@@ -10,6 +10,11 @@ SNAPSHOT_ID = r'seo-\d{4}-\d{2}-\d{2}(?:-manual-[a-f0-9]{12})?'
 RANK_CONTRACT = 'google-organic-returned-depth-v1'
 
 
+def normalize_keyword(text):
+    import unicodedata
+    return ' '.join(unicodedata.normalize('NFKC',text).casefold().split())
+
+
 def game(value):
     if value not in GAMES:
         raise ValueError('INVALID_SEO_GAME')
@@ -34,6 +39,11 @@ def make_daily_context(now, tz=BUSINESS_TZ):
     return DailyContext(now, local.date().isoformat(), report.isoformat(),
                         (report - dt.timedelta(days=29)).isoformat(),
                         local.hour < 7, local.time().replace(tzinfo=None) < dt.time(6, 30))
+
+
+def collection_deadline(publication_date, finish_margin_seconds=0):
+    close=dt.datetime.combine(dt.date.fromisoformat(publication_date),dt.time(6,30),BUSINESS_TZ)
+    return close-dt.timedelta(seconds=finish_margin_seconds)
 
 
 def source_day_ended(source_date, source_timezone, now):

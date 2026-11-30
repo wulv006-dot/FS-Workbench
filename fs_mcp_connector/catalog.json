@@ -5476,6 +5476,457 @@
         "route_config": "/etc/nginx/fs-navigation-formal-analytics-20261006.locations.conf",
         "route_prefix": "/dashboard/fs-home/advisor.json"
       }
+    },
+    {
+      "name": "seo.rank_overview",
+      "module": "seo",
+      "path": "/dashboard/analytics/seo/api/v1/snapshots/{snapshot_id}/rank-overview",
+      "method": "GET",
+      "permission_path": "/dashboard/analytics/seo/api/v1/snapshots/current",
+      "description": "国家能见度和周变化",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "snapshot_id": {
+            "type": "string",
+            "pattern": "seo-\\d{4}-\\d{2}-\\d{2}(?:-manual-[a-f0-9]{12})?"
+          },
+          "game": {
+            "type": "string",
+            "enum": [
+              "FC27"
+            ]
+          },
+          "cursor": {
+            "type": "integer"
+          },
+          "limit": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 100
+          },
+          "country": {
+            "type": "string",
+            "minLength": 1
+          },
+          "device": {
+            "type": "string",
+            "minLength": 1,
+            "enum": [
+              "desktop",
+              "mobile"
+            ]
+          }
+        },
+        "required": [
+          "snapshot_id",
+          "game"
+        ],
+        "additionalProperties": false
+      },
+      "fixed": {},
+      "path_parameters": [
+        "snapshot_id"
+      ],
+      "limits": {
+        "request_bytes": 16384,
+        "response_bytes": 4194304,
+        "timeout_seconds": 25
+      },
+      "provenance": {
+        "source": "mmoexp_google_data/seo/api.py; mmoexp_google_data/seo/rank_snapshot.py",
+        "mapping_status": "current_FS_nginx_route_and_repository_source; backend_release_and_business_read_not_verified",
+        "route_config": "/etc/nginx/fs-navigation-formal-analytics-20261006.locations.conf",
+        "route_prefix": "/dashboard/analytics/seo/api/v1/",
+        "route_observed_date": "2026-11-09"
+      }
+    },
+    {
+      "name": "seo.rank_matrix",
+      "module": "seo",
+      "path": "/dashboard/analytics/seo/api/v1/snapshots/{snapshot_id}/rank-matrix",
+      "method": "GET",
+      "permission_path": "/dashboard/analytics/seo/api/v1/snapshots/current",
+      "description": "国家×分组排名",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "snapshot_id": {
+            "type": "string",
+            "pattern": "seo-\\d{4}-\\d{2}-\\d{2}(?:-manual-[a-f0-9]{12})?"
+          },
+          "game": {
+            "type": "string",
+            "enum": [
+              "FC27"
+            ]
+          },
+          "cursor": {
+            "type": "integer"
+          },
+          "limit": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 100
+          },
+          "country": {
+            "type": "string",
+            "minLength": 1
+          },
+          "group": {
+            "type": "string",
+            "minLength": 1
+          },
+          "device": {
+            "type": "string",
+            "minLength": 1,
+            "enum": [
+              "desktop",
+              "mobile"
+            ]
+          }
+        },
+        "required": [
+          "snapshot_id",
+          "game"
+        ],
+        "additionalProperties": false
+      },
+      "fixed": {},
+      "path_parameters": [
+        "snapshot_id"
+      ],
+      "limits": {
+        "request_bytes": 16384,
+        "response_bytes": 4194304,
+        "timeout_seconds": 25
+      },
+      "provenance": {
+        "source": "mmoexp_google_data/seo/api.py; mmoexp_google_data/seo/rank_snapshot.py",
+        "mapping_status": "current_FS_nginx_route_and_repository_source; backend_release_and_business_read_not_verified",
+        "route_config": "/etc/nginx/fs-navigation-formal-analytics-20261006.locations.conf",
+        "route_prefix": "/dashboard/analytics/seo/api/v1/",
+        "route_observed_date": "2026-11-09"
+      }
+    },
+    {
+      "name": "seo.rank_keywords",
+      "module": "seo",
+      "path": "/dashboard/analytics/seo/api/v1/snapshots/{snapshot_id}/rank-keywords",
+      "method": "GET",
+      "permission_path": "/dashboard/analytics/seo/api/v1/snapshots/current",
+      "description": "逐词名次与证据",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "snapshot_id": {
+            "type": "string",
+            "pattern": "seo-\\d{4}-\\d{2}-\\d{2}(?:-manual-[a-f0-9]{12})?"
+          },
+          "game": {
+            "type": "string",
+            "enum": [
+              "FC27"
+            ]
+          },
+          "cursor": {
+            "type": "integer"
+          },
+          "limit": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 100
+          },
+          "country": {
+            "type": "string",
+            "minLength": 1
+          },
+          "group": {
+            "type": "string",
+            "minLength": 1
+          },
+          "device": {
+            "type": "string",
+            "minLength": 1,
+            "enum": [
+              "desktop",
+              "mobile"
+            ]
+          },
+          "keyword": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "required": [
+          "snapshot_id",
+          "game"
+        ],
+        "additionalProperties": false
+      },
+      "fixed": {},
+      "path_parameters": [
+        "snapshot_id"
+      ],
+      "limits": {
+        "request_bytes": 16384,
+        "response_bytes": 4194304,
+        "timeout_seconds": 25
+      },
+      "provenance": {
+        "source": "mmoexp_google_data/seo/api.py; mmoexp_google_data/seo/rank_snapshot.py",
+        "mapping_status": "current_FS_nginx_route_and_repository_source; backend_release_and_business_read_not_verified",
+        "route_config": "/etc/nginx/fs-navigation-formal-analytics-20261006.locations.conf",
+        "route_prefix": "/dashboard/analytics/seo/api/v1/",
+        "route_observed_date": "2026-11-09"
+      }
+    },
+    {
+      "name": "seo.competitors",
+      "module": "seo",
+      "path": "/dashboard/analytics/seo/api/v1/snapshots/{snapshot_id}/competitors",
+      "method": "GET",
+      "permission_path": "/dashboard/analytics/seo/api/v1/snapshots/current",
+      "description": "品牌能见度份额和新域名",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "snapshot_id": {
+            "type": "string",
+            "pattern": "seo-\\d{4}-\\d{2}-\\d{2}(?:-manual-[a-f0-9]{12})?"
+          },
+          "game": {
+            "type": "string",
+            "enum": [
+              "FC27"
+            ]
+          },
+          "cursor": {
+            "type": "integer"
+          },
+          "limit": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 100
+          },
+          "country": {
+            "type": "string",
+            "minLength": 1
+          },
+          "device": {
+            "type": "string",
+            "minLength": 1,
+            "enum": [
+              "desktop",
+              "mobile"
+            ]
+          }
+        },
+        "required": [
+          "snapshot_id",
+          "game"
+        ],
+        "additionalProperties": false
+      },
+      "fixed": {},
+      "path_parameters": [
+        "snapshot_id"
+      ],
+      "limits": {
+        "request_bytes": 16384,
+        "response_bytes": 4194304,
+        "timeout_seconds": 25
+      },
+      "provenance": {
+        "source": "mmoexp_google_data/seo/api.py; mmoexp_google_data/seo/rank_snapshot.py",
+        "mapping_status": "current_FS_nginx_route_and_repository_source; backend_release_and_business_read_not_verified",
+        "route_config": "/etc/nginx/fs-navigation-formal-analytics-20261006.locations.conf",
+        "route_prefix": "/dashboard/analytics/seo/api/v1/",
+        "route_observed_date": "2026-11-09"
+      }
+    },
+    {
+      "name": "seo.rank_trends",
+      "module": "seo",
+      "path": "/dashboard/analytics/seo/api/v1/snapshots/{snapshot_id}/rank-trends",
+      "method": "GET",
+      "permission_path": "/dashboard/analytics/seo/api/v1/snapshots/current",
+      "description": "30/90 天排名与同国 GSC 数据",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "snapshot_id": {
+            "type": "string",
+            "pattern": "seo-\\d{4}-\\d{2}-\\d{2}(?:-manual-[a-f0-9]{12})?"
+          },
+          "game": {
+            "type": "string",
+            "enum": [
+              "FC27"
+            ]
+          },
+          "cursor": {
+            "type": "integer"
+          },
+          "limit": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 100
+          },
+          "country": {
+            "type": "string",
+            "minLength": 1
+          },
+          "group": {
+            "type": "string",
+            "minLength": 1
+          },
+          "device": {
+            "type": "string",
+            "minLength": 1,
+            "enum": [
+              "desktop",
+              "mobile"
+            ]
+          },
+          "keyword": {
+            "type": "string",
+            "minLength": 1
+          },
+          "window": {
+            "type": "integer",
+            "enum": [
+              30,
+              90
+            ]
+          }
+        },
+        "required": [
+          "snapshot_id",
+          "game"
+        ],
+        "additionalProperties": false
+      },
+      "fixed": {},
+      "path_parameters": [
+        "snapshot_id"
+      ],
+      "limits": {
+        "request_bytes": 16384,
+        "response_bytes": 4194304,
+        "timeout_seconds": 25
+      },
+      "provenance": {
+        "source": "mmoexp_google_data/seo/api.py; mmoexp_google_data/seo/rank_snapshot.py",
+        "mapping_status": "current_FS_nginx_route_and_repository_source; backend_release_and_business_read_not_verified",
+        "route_config": "/etc/nginx/fs-navigation-formal-analytics-20261006.locations.conf",
+        "route_prefix": "/dashboard/analytics/seo/api/v1/",
+        "route_observed_date": "2026-11-09"
+      }
+    },
+    {
+      "name": "seo.alerts",
+      "module": "seo",
+      "path": "/dashboard/analytics/seo/api/v1/snapshots/{snapshot_id}/alerts",
+      "method": "GET",
+      "permission_path": "/dashboard/analytics/seo/api/v1/snapshots/current",
+      "description": "五类有证据的告警",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "snapshot_id": {
+            "type": "string",
+            "pattern": "seo-\\d{4}-\\d{2}-\\d{2}(?:-manual-[a-f0-9]{12})?"
+          },
+          "game": {
+            "type": "string",
+            "enum": [
+              "FC27"
+            ]
+          },
+          "cursor": {
+            "type": "integer"
+          },
+          "limit": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 100
+          }
+        },
+        "required": [
+          "snapshot_id",
+          "game"
+        ],
+        "additionalProperties": false
+      },
+      "fixed": {},
+      "path_parameters": [
+        "snapshot_id"
+      ],
+      "limits": {
+        "request_bytes": 16384,
+        "response_bytes": 4194304,
+        "timeout_seconds": 25
+      },
+      "provenance": {
+        "source": "mmoexp_google_data/seo/api.py; mmoexp_google_data/seo/rank_snapshot.py",
+        "mapping_status": "current_FS_nginx_route_and_repository_source; backend_release_and_business_read_not_verified",
+        "route_config": "/etc/nginx/fs-navigation-formal-analytics-20261006.locations.conf",
+        "route_prefix": "/dashboard/analytics/seo/api/v1/",
+        "route_observed_date": "2026-11-09"
+      }
+    },
+    {
+      "name": "seo.reino_health",
+      "module": "seo",
+      "path": "/dashboard/analytics/seo/api/v1/snapshots/{snapshot_id}/reino-health",
+      "method": "GET",
+      "permission_path": "/dashboard/analytics/seo/api/v1/snapshots/current",
+      "description": "同步状态与失败词",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "snapshot_id": {
+            "type": "string",
+            "pattern": "seo-\\d{4}-\\d{2}-\\d{2}(?:-manual-[a-f0-9]{12})?"
+          },
+          "game": {
+            "type": "string",
+            "enum": [
+              "FC27"
+            ]
+          },
+          "cursor": {
+            "type": "integer"
+          },
+          "limit": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 100
+          }
+        },
+        "required": [
+          "snapshot_id",
+          "game"
+        ],
+        "additionalProperties": false
+      },
+      "fixed": {},
+      "path_parameters": [
+        "snapshot_id"
+      ],
+      "limits": {
+        "request_bytes": 16384,
+        "response_bytes": 4194304,
+        "timeout_seconds": 25
+      },
+      "provenance": {
+        "source": "mmoexp_google_data/seo/api.py; mmoexp_google_data/seo/rank_snapshot.py",
+        "mapping_status": "current_FS_nginx_route_and_repository_source; backend_release_and_business_read_not_verified",
+        "route_config": "/etc/nginx/fs-navigation-formal-analytics-20261006.locations.conf",
+        "route_prefix": "/dashboard/analytics/seo/api/v1/",
+        "route_observed_date": "2026-11-09"
+      }
     }
   ],
   "coverage": [
@@ -5686,8 +6137,8 @@
     {
       "module": "seo",
       "status": "partially_mapped_not_live_verified",
-      "operations": 11,
-      "reason": "Named candidate reads exist. Additional module reads and live/object-role acceptance remain pending.",
+      "operations": 18,
+      "reason": "只读已发布快照；Reino 区分桌面/移动、自然名次与实际深度，失败不是掉排。上线与业务读回待验。",
       "permission_path": "/dashboard/analytics/seo/"
     },
     {

@@ -148,6 +148,15 @@ class Catalog:
                                  for row in methods['guides'] if names.intersection(row['operations'])]
             referenced = {source for row in methods['guides'] for source in row.get('sources', [])}
             methods['sources'] = [row for row in methods['sources'] if row['id'] in referenced]
+        if module == 'seo':
+            # Keep each callable schema inline. Identical descriptive metadata is referenced
+            # within this authorized listing only (query results always carry full provenance).
+            for field in ('provenance','limits'):
+                first={}
+                for i, row in enumerate(visible):
+                    identity=json.dumps(row[field],sort_keys=True)
+                    if identity in first: row[field]={'$ref':f'#/operations/{first[identity]}/{field}'}
+                    else: first[identity]=i
         if module is None:
             visible = [{key: row[key] for key in ('name', 'module')} for row in visible]
             coverage = [{key: row[key] for key in ('module', 'status', 'operations')} for row in coverage]

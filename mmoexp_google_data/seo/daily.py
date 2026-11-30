@@ -2,7 +2,7 @@
 import datetime as dt
 from itertools import chain
 
-from .contracts import BUSINESS_TZ, GAMES, make_daily_context, source_day_ended
+from .contracts import GAMES, collection_deadline, make_daily_context, source_day_ended
 from .order_reader import NativeOrderFactsReader
 from .order_source import OrderSource
 from . import snapshot
@@ -26,6 +26,8 @@ def run_daily(store, sources, clock=lambda: dt.datetime.now(dt.timezone.utc), ad
             return dict(manifest, status='published')
         tasks = []
         for index, source in enumerate(sources):
+            if hasattr(source, 'collect'):
+                continue  # Optional rank sources run after every base source.
             for scope in GAMES:
                 if getattr(source,'is_observation',False):
                     import json
@@ -49,11 +51,10 @@ def run_daily(store, sources, clock=lambda: dt.datetime.now(dt.timezone.utc), ad
             backlog = [task for task in tasks if task[0] < context.report_date]
         else:
             immediate, backlog = tasks, []
+        cutoff=collection_deadline(context.publication_date,finish_margin_seconds)
         def may_continue():
             now = clock()
-            local = now.astimezone(BUSINESS_TZ)
-            remaining = (local.replace(hour=6, minute=30, second=0, microsecond=0)-local).total_seconds()
-            return make_daily_context(now).publication_allowed and remaining > finish_margin_seconds and admit()
+            return make_daily_context(now).publication_allowed and now < cutoff and admit()
         def deferred_orders():
             checked = set()
             for task in deferred:
@@ -88,6 +89,15 @@ def run_daily(store, sources, clock=lambda: dt.datetime.now(dt.timezone.utc), ad
                     for other in GAMES:
                         if other != scope:
                             store.mark(source.name, other, day, source.timezone, 'failed', clock().isoformat(), code)
+        for source in sources:
+            if hasattr(source, 'collect'):
+                try:
+                    source.collect(store, context.publication_date, may_continue, deadline=cutoff)
+                except (OSError,ValueError,TypeError,KeyError,RuntimeError):
+                    # Optional fine-grained sources must not veto a usable base snapshot.
+                    source_day=context.publication_date if source.name=='reino' else context.report_date
+                    store.mark(source.name,'FC27',source_day,getattr(source,'timezone','Asia/Shanghai'),
+                               'failed',clock().isoformat(),'OPTIONAL_SOURCE_UNAVAILABLE')
         with store.db() as db:
             usable = db.execute('SELECT 1 FROM facts WHERE source_date BETWEEN ? AND ? LIMIT 1',
                                 (context.history_start, context.report_date)).fetchone()

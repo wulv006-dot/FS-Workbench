@@ -22,7 +22,7 @@ config.example.json故意没有资源基线；不凭默认数值启动生产采�
 
     python -m mmoexp_google_data.seo.prepare --baseline BASELINE.json --formal FORMAL.conf --navigation NAVIGATION.json --config mmoexp_google_data/seo/config.187-calibrated.json --output NEW_STAGE
 
-构建只追加SEO路由与导航项，不替换旧壳或整个导航；沿用仓库原FS发布器SHA256 5548d9c8411eb5bb888672b0e58246bfd9043a5e519decb1f8407d2da9e71357 的锁、CAS、私有备份、原ID对账和回滚。新资产/代码独立不可变目录；仅SEO web/daily/timer三个unit。03:20为单个timer，Persistent=false，不在白天补跑。新安装AI默认全关，已保存选择留在独立控制库，不随发布覆盖。
+构建只追加SEO路由与导航项，不替换旧壳或整个导航；沿用仓库原FS发布器SHA256 5548d9c8411eb5bb888672b0e58246bfd9043a5e519decb1f8407d2da9e71357 的锁、CAS、私有备份、原ID对账和回滚。新资产/代码独立不可变目录；SEO web、daily service/timer、notify service/timer 各自独立。唯一采集 timer 仍是北京时间 03:20；09:30 的通知 timer 只读快照，两者 Persistent=false，不补跑。新安装AI默认全关，已保存选择留在独立控制库，不随发布覆盖。
 
 前端按参考demo分为经营全景、游戏日程、数据来源；概览呈现需求/搜索/成交预估、国家矩阵和行动中心。原明细与AI设置保留下钻和旧tab地址，无快照时也可独立打开AI设置。展示只读已发布事实，不回源、补采、模拟排名或更改日期；未配置的国家/日程/AI显示实际边界。说明见`docs/planning/seo-daily-four-games-20261104/UI-DEMO-ALIGNMENT-20261105.md`。
 
@@ -30,9 +30,20 @@ config.example.json故意没有资源基线；不凭默认数值启动生产采�
 
 ## 维护和恢复
 
-基础事实默认35天；当前和上一快照，两份验证备份。备份包括一致工作库和快照，复制到隔离目录重新打开并核hash，成功后才轮换。制作/恢复临时空间和过期候选计入占用。清理只作用SEO登记目录；AI关闭仍本地清理。记录逻辑删除及物理字节，不强删WAL，不重建主库，不全FS VACUUM或drop_caches。
+Reino 排名事实保留 400 天；其他基础事实默认35天；当前和上一快照，两份验证备份。备份包括一致工作库和快照，复制到隔离目录重新打开并核hash，成功后才轮换。制作/恢复临时空间和过期候选计入占用。清理只作用SEO登记目录；AI关闭仍本地清理。记录逻辑删除及物理字节，不强删WAL，不重建主库，不全FS VACUUM或drop_caches。
 
 `retention.restore_backup(backup, new_directory)`只允许不存在的目标目录，验证后返回可读工作库。正式恢复须沿本批维护授权先停SEO自身入口并保存现场，恢复到独立候选后读回，不能覆盖共享主库或凭据。
+
+## FC27 Reino（候选版本）
+
+基础源完成后才读 Reino；认证仅使用 daily 的 `/etc/fs-seo/reino.env`（root 0600），变量为 `REINO_SUPABASE_URL`、`REINO_PUBLISHABLE_KEY`、`REINO_EMAIL`、`REINO_PASSWORD`。只用获准的服务身份；不跟随重定向，不触发抓取、不写表。仅查询 FC27，首夜从 2026-10-30 回补，之后从完整日游标向前重读 3 天，若有更早的未完成日则从该日恢复。每页至多 1000 行，按日期和关键词排序；按词合并，部分重读不删除缺席词、不跳过待重读日。最晚等到 03:45，所有请求和等待还受夜间发布收尾线约束。采样时间按北京时间与报告日期不一致时标为 `stale`、覆盖为 partial，不作当日排名告警。首发保留现场 Bright Data 配置，daily 同时可选加载两个 env 文件；连续 3 个自然夜间验收通过后才关闭 Bright Data。旧 `rankings/markets` 接口仍可读已保留的旧快照。
+
+- 原 GSC、GA4、Admin、订单继续用昨日口径；**仅 Reino** 可将当天已实测排名写入当天快照。GSC 分国家、设备，以及已监控查询词×国家；按 GSC 源日使用最终数据。所有来源的空缺均不填零。
+- 排名是 `rankGroup`（自然名次），`rank_abs` 是绝对位置。没找到时只知道名次超过 `effective_depth`，不是第 21 名。失败不参与排名规则、权重和中位数。抓取不完整时只在中位名次能确定的情况下给出数字，否则返回 `null` 和可证明的下界。点击率曲线与同国该词近 28 天曝光用于能见度；无权重时用 1。竞品每词取品牌最佳自然位次，份额分母为包括 MMOEXP 的各品牌加权点击率之和。
+- `/dashboard/analytics/seo/api/v1/snapshots/{snapshot_id}/` 下有 `rank-overview`、`rank-matrix`、`rank-keywords`、`rank-trends`、`competitors`、`alerts`、`reino-health`。沿用 `game=FC27`、`cursor`、`limit`（最多 100）和 `facts_hash`。趋势窗口 `window=30|90`，可筛 `country/group/device/keyword`；按源日对齐同国 GSC，无同国或无实际数据则 `null`。排名明细 CSV：`export.csv?game=FC27&view=rank-keywords`，不改变原经营 CSV。连接器先取 `seo.current`，再用同名 `seo.*` 操作（端点中的 `-` 换为 `_`）。
+- 通知只由 notify unit 读取 `/etc/fs-seo/notify.json`（root 0600）。不存在、或 `enabled` 不是 true 时不发送。启用前由负责人确认群并在文件中配置 `group/webhook/secret`，不要写入基础配置。一次最多 15 条；控制库 `rank-notify.db` 记录成功、拒绝及未知，超时或崩溃按原日查回执，不盲目重发。白天不会回源。
+- 升级以现场 config 为底，首发只合入 `sources.reino`，保留现场 `sources.serp`、订单、日程和资源预算；不要用示例配置覆盖现役配置。沿原 `prepare → inspect → apply`，并另按既有连接器发布流程登记读操作。审核 5 个 unit 的目标/beforeSha256；不在候选中分发任何凭据。主控连续 3 晚自然批次对账并验收通过后，才将 `sources.serp.enabled` 设为 `false`。
+- 回滚沿原 manifest 与备份 CAS，用本批 `release.py rollback`；保留工作库、快照、通知去重库和私有配置。**回滚后旧清理器会按 35 天清除更早的 Reino 历史。** Reino 端保留全部历史；需要恢复时，先重新部署本版本，在批次未运行且工作库已备份的维护窗口，仅清除 `core.db` 中 `settings.key='reino_complete_through'` 与 `cursors` 中 `source='reino' AND game='FC27'` 的续读标记，勿删事实或其他来源游标。下一次自然夜间从 `history_start` 幂等回补，并按日期和词数读回验证。真实首夜回执与 3 晚对账不属于离线验收。
 
 ## 当前边界
 

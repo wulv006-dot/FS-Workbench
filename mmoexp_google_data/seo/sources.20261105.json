@@ -1,6 +1,6 @@
 {
   "serp": {
-    "enabled": true,
+    "enabled": false,
     "provider": "brightdata",
     "zone": "fs_seo_google",
     "api_key_env": "BRIGHTDATA_API_KEY",

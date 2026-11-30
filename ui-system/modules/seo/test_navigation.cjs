@@ -5,7 +5,8 @@ try{
  for(const name of ['build.cjs','prepare-current.cjs','hubnav.live.js','nav.live.js','navigation-experience.js','navigation-experience.css'])fs.copyFileSync(path.join(source,name),path.join(temp,name));
  const before=JSON.parse(fs.readFileSync(path.join(temp,'hubnav.live.js'),'utf8').match(/const BUILTIN=(.*);\r?\n/)[1]);
  const reg=structuredClone(before),section=reg.sections.find(s=>s.id==='analytics');
- section.ids.push('seo');reg.tools.push({id:'seo',label:'SEO监控台',path:'/dashboard/analytics/seo/',requiredGroup:'dashboard',section:'analytics'});
+ if(!section.ids.includes('seo'))section.ids.push('seo');
+ reg.tools=reg.tools.filter(t=>t.id!=='seo');reg.tools.push({id:'seo',label:'SEO夹具',path:'/dashboard/analytics/seo/',requiredGroup:'dashboard',section:'analytics'});
  const registry=path.join(temp,'navigation.json');fs.writeFileSync(registry,'\ufeff'+JSON.stringify(reg));
  const {prepare,targets}=require(path.join(temp,'prepare-current.cjs'));
  execFileSync(process.execPath,[path.join(temp,'build.cjs')]);
@@ -19,7 +20,9 @@ try{
  const output=path.join(temp,'release'),result=prepare(baseline,manifest,registry,output);assert.equal(result.files,16);
  for(const name of ['hubnav.js','nav.js']){
   const old=fs.readFileSync(path.join(baseline,name),'utf8'),next=fs.readFileSync(path.join(output,'candidate',name),'utf8');
-  assert.equal(next.replace(/const registry=.*;\r?\n/,''),old.replace(/const registry=.*;\r?\n/,''));
+  const registryLines=/\bconst (?:registry|BUILTIN)=.*;(?=\r?$)/gm;
+  assert.equal(next.replace(registryLines,''),old.replace(registryLines,''));
+  if(name==='hubnav.js')assert.deepEqual(JSON.parse(next.match(/const BUILTIN=(.*);\r?\n/)[1]),reg);
  }
  assert(fs.readFileSync(path.join(output,'candidate','home.html'),'utf8').endsWith('KEEP BUSINESS CONTENT\r\n'));
  fs.appendFileSync(path.join(baseline,'home.html'),'drift');
