@@ -249,6 +249,33 @@ class Ledger:
             return [json.loads(row['result']) for row in db.execute(
                 'SELECT result FROM maintenance_reviews WHERE entry_id=? ORDER BY at', (ident,))]
 
+    def queue_display(self, row, review):
+        """Project decisions and recorded receipts without polling or updating a job."""
+        decision = review or {}
+        receipt = {}
+        checked_at = None
+        with self.db() as db:
+            history = db.execute("SELECT actor,at,details FROM maintenance_transitions "
+                                 "WHERE entry_id=? ORDER BY at,rowid", (row['id'],))
+            for actor, at, raw in history:
+                details = json.loads(raw)
+                if details.get('decision'):
+                    decision = details
+                if details.get('bridge_state'):
+                    receipt = dict(state=details['bridge_state'], at=at)
+                    if actor == 'system-maintenance-reconcile':
+                        checked_at = at
+        state = row['state']
+        if state == 'pending_register' and all(row.get(k) for k in ('batch', 'job_id', 'dispatch_at')):
+            state = 'dispatched'
+        if state == 'reviewing':
+            state = 'review_again' if decision else 'first_review'
+        day = row.get('deferred_day')
+        next_day = (datetime.fromisoformat(day).date() + timedelta(days=1)).isoformat() if day and row['state'] in ('reviewing','deferred') else None
+        return dict(state=state, decision=decision.get('decision'), reasons=decision.get('reasons') or
+                    ([decision['reason']] if decision.get('reason') else []), review_day=next_day,
+                    receipt=receipt, checked_at=checked_at)
+
     def review_queue(self, at, limit=25):
         day = at.astimezone(SHANGHAI).date().isoformat()
         with self.db() as db:

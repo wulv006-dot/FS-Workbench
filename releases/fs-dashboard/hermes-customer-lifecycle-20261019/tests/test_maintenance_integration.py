@@ -315,6 +315,32 @@ class Integration(unittest.TestCase):
         self.assertNotIn('rule_body', ready)
         self.assertEqual({'ready': 1}, self.service.group_view()['queue_counts'])
 
+    def test_recorded_dispatch_counts_as_sent_only_with_original_receipt_identity(self):
+        entry = self.create()
+        ident = entry['id']
+        def state(value, batch, job, dispatched):
+            with self.service.ledger.db(write=True) as db:
+                db.execute("UPDATE maintenance_entries SET state=?,batch=?,job_id=?,dispatch_at=? WHERE id=?",
+                           (value, batch, job, dispatched, ident))
+        self.assertEqual('first_review', self.service.queue_view('review')['items'][0]['display']['state'])
+        state('pending_register', 'batch', None, self.now.isoformat())
+        self.assertEqual(0, self.service.group_view()['sent']['total'])
+        state('pending_register', 'batch', 'job', self.now.isoformat())
+        self.assertEqual('dispatched', self.service.queue_view('delivery')['items'][0]['display']['state'])
+        self.assertEqual(dict(issued=0, dispatched=1, total=1), self.service.group_view()['sent'])
+        from maintenance_reconcile import Reconciliation
+        reconciliation = Reconciliation(self.store)
+        reconciliation.clock = lambda: self.now
+        original = self.service.ledger.entry(ident)
+        with patch('maintenance_reconcile.read_job', return_value={'state': 'pending_register'}) as lookup:
+            receipt = reconciliation.job_receipt(ident)
+        lookup.assert_called_once_with('job', original['email'].lower(), 'batch')
+        self.assertEqual(self.now.isoformat(), receipt['checked_at'])
+        self.assertEqual('pending_register', receipt['state'])
+        self.assertEqual(original, self.service.ledger.entry(ident))
+        state('issued', 'batch', 'job', self.now.isoformat())
+        self.assertEqual(dict(issued=1, dispatched=0, total=1), self.service.group_view()['sent'])
+
     def test_projection_email_conflict_requires_orders_on_site_266(self):
         path = self.path.with_name('customers.sqlite3')
         publication = dict(contract=PUBLICATION_CONTRACT, cadence='daily', cutoff=self.source.current.isoformat(),
