@@ -15,6 +15,7 @@
 
 | 数据与操作 | 原口径及限制 |
 | --- | --- |
+| `scm.comparisons/candidates/shipments` | 按当前用户目录查询 MMOEXP FC27 Coins。比价按创建日、发货按批次日，人工接手与实际成本回 Order 核对。参数、连接键与两层游标见[采购与履约查询手册](../../../knowledge/scm-procurement.md)。 |
 | `business.*`、`users.*`、`orders.*` | Admin销售、订单、客户遵循原网站/项目/付款状态和日期范围；USD销售/订单数是客单价，客户平均消费ARPU另算。先核真实coverage，不将范围内最早订单当终生首购。 |
 | `business.summary/profit_history/native_range` | 主看板Order发货人民币毛利=同一发货统计响应销售减采购；全局率按同口径总毛利/总销售，分游戏读原行。交易/交货日期轴不同于Admin付款日人群，可能含退款、申诉、欺诈，非净利润。actual与shipping按原来源分别解释。 |
 | `management.*` | 已发布全站目标与日报事实，非任意月范围明细。已有USD利润若为Admin销售乘Order同期参考率，应标预估，非逐单实结，不能与发货人民币毛利混写。 |
