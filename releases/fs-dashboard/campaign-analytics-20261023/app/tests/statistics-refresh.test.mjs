@@ -10,6 +10,11 @@ function values(){return {
 };}
 function folder(t){const dir=fs.mkdtempSync(path.join(os.tmpdir(),'stats-refresh-'));t.after(()=>{assert.equal(path.dirname(path.resolve(dir)),path.resolve(os.tmpdir()));assert(path.basename(dir).startsWith('stats-refresh-'));fs.rmSync(dir,{recursive:true,force:true});});return dir;}
 const read=(dir,slot)=>JSON.parse(fs.readFileSync(path.join(dir,slot+'.json'),'utf8'));
+test('seasonal campaign closes on the UTC day of the published end',()=>{
+ const release={...published,halloween:{...published.halloween,ends_at:'2026-11-02T23:59:59-05:00'}};
+ const plan=refreshPlan(release,{},Date.parse('2026-11-30T00:00:00Z'));
+ assert.deepEqual(plan.windows.map(w=>[w.kind,w.to]),[['today','2026-11-30'],['campaign','2026-11-03'],['yesterday','2026-11-29']]);
+});
 function readers(data=values(),calls={}){return Object.fromEntries(Object.keys(data).map(k=>[k,async()=>{calls[k]=(calls[k]||0)+1;return structuredClone(data[k]);}]));}
 test('Beijing slots have exact UTC date windows;08 closes UTC yesterday and later slots catch up once',()=>{
  const p=refreshPlan(published,{},at);assert.equal(p.slot,'2026-10-30T08:00:00+08:00');assert.equal(p.metricTimezone,'UTC');assert.deepEqual(p.windows.map(w=>[w.kind,w.from,w.to]),[['today','2026-10-30','2026-10-30'],['campaign','2026-10-26','2026-10-30'],['yesterday','2026-10-29','2026-10-29']]);
@@ -118,3 +123,15 @@ test('FC snapshot retains confirmed completion data and tolerates old reads',()=
 test('FC rejects seasonal/duplicated/wrong-native/incomplete sales evidence without making zero totals',()=>{for(const mutate of [v=>delete v.activity_id,v=>v.codes.push(v.codes[0]),v=>v.codes[0].native_id='6051',v=>v.coverage.complete=false]){const v=fcValues().revenue;mutate(v.body);assert.throws(()=>compactSource('revenue',v,'fc27-season2'),/INVALID_AGGREGATE/);}});
 test('missing FC campaign start never blocks today/yesterday; registry is an explicit fallback only',async t=>{const p=structuredClone(fcPublished);for(const page of p.pages)delete page.starts_at;const dir=folder(t),seen=[];const r=readers(fcValues());for(const name of Object.keys(r)){const fn=r[name];r[name]=w=>{seen.push(w.kind);return fn(w);};}const result=await runStatisticsRefresh({directory:dir,published:p,activity:'fc27-season2',readers:r,now:()=>at});assert.equal(result.status,'partial');assert.equal(seen.length,6);assert(!seen.includes('campaign'));const campaign=readStatisticsSnapshot({directory:dir,published:p,activity:'fc27-season2',kind:'campaign',at});assert.equal(campaign.sources.revenue.lastAttempt.reason,'CAMPAIGN_START_UNKNOWN');assert.equal(campaign.sources.revenue.lastSuccess,null);assert.equal(readStatisticsSnapshot({directory:dir,published:p,activity:'fc27-season2',kind:'today',at}).sources.revenue.lastSuccess.summary.paidOrders,2);p.registry=[{id:'fc27-weekly',startAt:'2026-10-29T00:00:00Z'}];assert.equal(refreshPlan(p,{},at,'fc27-season2').campaignStartsAt,'2026-10-29T00:00:00.000Z');});
 test('FC snapshot retains bounded real product rows without order identifiers',async t=>{const dir=folder(t),data=fcValues();data.behavior.body.report.products=Array.from({length:100},(_,i)=>({id:'x'.repeat(157)+String(i).padStart(3,'0'),exposures:1,selections:1}));data.revenue.body.product_sales={status:'available',rows:Array.from({length:51},(_,i)=>({product_id:String(i+1),attribute_id:'21946',title:'球'.repeat(500),platform:'pc',unit:'item',paid_orders:1,quantity:'1',refunded_orders:0,refunded_quantity:'0',order_no:'private-must-not-persist'})),coverage:{complete:true,eligible_paid_orders:51,covered_paid_orders:51}};await runStatisticsRefresh({directory:dir,published:fcPublished,activity:'fc27-season2',readers:readers(data),now:()=>at});const f=path.join(dir,'fc27-season2','today.json'),raw=fs.readFileSync(f,'utf8'),p=JSON.parse(raw).sources.revenue.lastSuccess.summary.product_sales;assert.equal(p.rows.length,50);assert.equal(p.total_products,51);assert.equal(p.rows_truncated,true);assert(!raw.includes('private-must-not-persist'));assert(Buffer.byteLength(raw)>131072);assert(Buffer.byteLength(raw)<=262144);});
+
+test('FC campaign adds disjoint paid periods while retaining a single behavior cohort',async t=>{
+ const r=readers(fcValues()),periods=[],original=r.revenue;
+ r.revenue=async w=>{if(w.kind==='campaign')periods.push([w.from,w.to]);return original(w);};
+ const dir=folder(t);
+ await runStatisticsRefresh({directory:dir,published:fcPublished,activity:'fc27-season2',readers:r,now:()=>Date.parse('2026-11-30T00:00:00Z')});
+ const sources=read(path.join(dir,'fc27-season2'),'campaign').sources;
+ assert.deepEqual(periods,[['2026-10-28','2026-11-27'],['2026-11-28','2026-11-30']]);
+ assert.equal(sources.behavior.lastSuccess.summary.sessionVisitors,3);
+ const revenue=sources.revenue.lastSuccess.summary;assert.equal(revenue.paidOrders,4);assert.equal(revenue.paidUsdMinor,600);
+ assert.deepEqual(revenue.paidCurrencies,[{currency:'USD',amount:'6'}]);
+});

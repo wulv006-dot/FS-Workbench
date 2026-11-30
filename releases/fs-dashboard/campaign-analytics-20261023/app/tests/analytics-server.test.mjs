@@ -39,3 +39,21 @@ test('marked seasonal query preserves offer fields, separates test from producti
   assert.equal((await report(new URLSearchParams({activity:'mmoexp-seasonal',mode:'production',testRunId:run,from:'2026-10-29',to:'2026-10-29'}),opts)).status,400);assert.equal((await report(new URLSearchParams({activity:'mmoexp-seasonal',mode:'test',testRunId:"' OR 1=1",from:'2026-10-29',to:'2026-10-29'}),opts)).status,400);assert.equal(calls,1);
  }finally{globalThis.fetch=original;}
 });
+
+test('scheduled FC campaign deduplicates the same visitor across UTC partitions',async()=>{
+ const params=new URLSearchParams({activity:'fc27-season2',mode:'live',from:'2026-10-01',to:'2026-11-03'});
+ const options={token:'fixture',project:'1',revision:'segmented-fc',registry:[{id:'fc27-weekly',name:'Weekly',path:'/events/weekly.html'}]};
+ assert.equal((await report(params,options)).status,400);
+ const original=globalThis.fetch,queries=[];
+ globalThis.fetch=async(url,opts)=>{
+  queries.push(JSON.parse(opts.body).query.query);
+  const date=queries.length===1?'2026-10-31':'2026-11-01';
+  return {ok:true,json:async()=>({results:[['activity_view',date+' 01:00:00','same-visitor','fc27-weekly','visit-'+date]]})};
+ };
+ try{
+  const {body}=await report(params,{...options,scheduledCampaign:true,deadline:Date.now()+60000});
+  assert.equal(queries.length,2);assert.match(queries[0],/timestamp < toDateTime\('2026-11-01/);
+  assert.match(queries[1],/timestamp >= toDateTime\('2026-11-01/);
+  assert.equal(body.report.visits,2);assert.equal(body.report.visitors,1);
+ }finally{globalThis.fetch=original;}
+});
