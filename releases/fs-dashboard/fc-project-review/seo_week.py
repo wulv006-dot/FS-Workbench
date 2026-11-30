@@ -1,4 +1,4 @@
-"""End-of-week evidence from two immutable FC27 SEO API snapshots, never from Reino."""
+"""End-of-week evidence from one immutable FC27 SEO API snapshot, never from Reino."""
 from datetime import date, timedelta
 import http.client
 import json
@@ -34,10 +34,10 @@ def published_reader(cookie):
     return get
 
 
-def rows(get, meta, kind):
+def rows(get, meta, kind, **filters):
     result, cursor = [], 0
     while True:
-        page = get(meta['snapshot_id'], kind, dict(game='FC27', cursor=cursor, limit=100))
+        page = get(meta['snapshot_id'], kind, dict(game='FC27', cursor=cursor, limit=100, **filters))
         if (page['snapshot_id'] != meta['snapshot_id'] or page['facts_hash'] != meta['facts_hash'] or
                 page['game'] != 'FC27' or not isinstance(page['rows'], list)):
             raise SnapshotError('page_mismatch')
@@ -50,124 +50,100 @@ def rows(get, meta, kind):
         cursor = after
 
 
-READ_ERRORS = (OSError, http.client.HTTPException, ValueError, KeyError, TypeError, UnicodeError)
-
-
-def read_day(day, get):
-    ident = 'seo-' + day
-    proof = dict(date=day, snapshot_id=ident, facts_hash=None, snapshot_status=None, reino_status=None,
-                 stale=None, failure_rate=None, issues={})
-    data = {}
+def weekly_ranks(end, get):
+    prior = (date.fromisoformat(end) - timedelta(days=7)).isoformat()
+    ident = 'seo-' + end
+    current = dict(date=end, snapshot_id=ident, facts_hash=None, stale=None, failure_rate=None)
+    result = dict(status='unavailable', source='FS SEO · Reino', owner='SEO 负责人',
+                  coverage=dict(current=current, previous=dict(date=prior)), visibility=None,
+                  top10_changes=None, uncompared_keywords=None, competitors={}, keyword_medians=[],
+                  competitor_samples={}, matrix=[])
     try:
         meta = get(ident, 'manifest', {})
-        if meta['snapshot_id'] != ident or meta['publication_date'] != day or 'FC27' not in meta['games']:
-            raise SnapshotError('manifest_mismatch')
-        proof.update(snapshot_status=meta['data_status'], facts_hash=meta['facts_hash'])
-        health, = rows(get, meta, 'reino-health')
-        if health['source_date'] != day:
-            raise SnapshotError('health_date_mismatch')
-        last, rate = health.get('latest_observation'), health.get('valid_rate')
-        # As in the publisher's R5, a measured absence is stale. A failed projection
-        # omits latest_observation altogether; freshness then remains unknown.
-        stale = (last != day or rate is None) if 'latest_observation' in health else None
-        proof.update(reino_status=health['status'], latest_observation=last, stale=stale,
-                     failure_rate=round(1-rate, 8) if stale is False and rate is not None else None)
-        if stale is not False or health['status'] not in ('available', 'partial', 'provisional'):
-            return data, proof
-    except READ_ERRORS as exc:
-        proof['issues']['snapshot'] = str(exc) if isinstance(exc, SnapshotError) else type(exc).__name__
-        return data, proof
-    for kind in ('rank-overview', 'rank-keywords', 'competitors'):
-        try:
-            records = rows(get, meta, kind)
-            if any(r['source_date'] != day for r in records):
-                raise SnapshotError('observation_date_mismatch')
-            data[kind] = records
-        except READ_ERRORS as exc:
-            proof['issues'][kind] = str(exc) if isinstance(exc, SnapshotError) else type(exc).__name__
-    return data, proof
+    except (SnapshotError, OSError) as exc:
+        current['error'] = str(exc) if isinstance(exc, SnapshotError) else type(exc).__name__
+        return result
+    if meta['snapshot_id'] != ident or meta['publication_date'] != end or 'FC27' not in meta['games']:
+        raise SnapshotError('manifest_mismatch')
+    current.update(facts_hash=meta['facts_hash'], snapshot_status=meta['data_status'])
+    health_rows = rows(get, meta, 'reino-health')
+    if not health_rows:
+        current['error'] = 'missing_reino_health'
+        return result
+    health, = health_rows
+    if health['source_date'] != end:
+        raise SnapshotError('health_date_mismatch')
+    last, rate = health.get('latest_observation'), health.get('valid_rate')
+    stale = (last != end or rate is None) if 'latest_observation' in health else None
+    current.update(reino_status=health['status'], latest_observation=last, stale=stale,
+                   failure_rate=round(1-rate, 8) if stale is False else None)
+    if stale is not False or health['status'] not in ('available', 'partial', 'provisional'):
+        result['status'] = 'partial' if stale else 'unavailable'
+        return result
 
+    def today(kind):
+        records = rows(get, meta, kind)
+        if any(r['source_date'] != end for r in records):
+            raise SnapshotError('observation_date_mismatch')
+        return records
 
-def index(rows, fields):
-    return {tuple(r[k] for k in fields): r for r in rows}
+    def endpoints(**dimensions):
+        history = {r['source_date']:r for r in rows(get, meta, 'rank-trends', window=90, **dimensions)}
+        return history.get(prior, {}), history.get(end, {})
 
+    visibility = []
+    for row in today('rank-overview'):
+        dims = dict(country=row['country'], device=row['device'])
+        old, _ = endpoints(**dims)
+        visibility.append(dict(**dims, previous=old.get('visibility'), current=row['visibility'],
+                               change=row['week_change']['visibility'], previous_valid=old.get('valid'),
+                               current_valid=row['valid'], comparable=row['week_comparable_top10']))
+    result['visibility'] = visibility or None
+    matrix = today('rank-matrix')
+    result['matrix'] = [dict(country=r['country'], group=r['group'], device=r['device'],
+                             week_change=r['week_change']) for r in matrix]
 
-def change(now, then):
-    return round(now-then, 5) if now is not None and then is not None else None
-
-
-def in_top_ten(row):
-    if not row or row['state'] != 'valid':
-        return None
-    if row['rank'] is not None:
-        return row['rank'] <= 10
-    return False if row['effective_depth'] >= 10 else None
-
-
-def top_ten(now, then):
-    if not now or not then:
-        return None, None
-    a, b = (index(rows, ('country', 'device', 'keyword_id')) for rows in (now, then))
     moves, compared = [], 0
-    for key in sorted(a.keys() & b.keys()):
-        cur, prev = a[key], b[key]
-        inside, before = in_top_ten(cur), in_top_ten(prev)
-        if inside is None or before is None:
+    changed_samples = set()
+    keywords = today('rank-keywords')
+    for row in keywords:
+        rank = row['rank']
+        if rank is not None and (type(rank) is not int or rank < 1):
+            raise SnapshotError('invalid_keyword_rank')
+        dims = {key:row[key] for key in ('country', 'group', 'device', 'keyword')}
+        result['keyword_medians'].append(dict(**dims, previous_median=row['previous_median'],
+                                              median_7d=row['median_7d']))
+        if row['state'] != 'valid' or (rank is None and row['effective_depth'] < 10):
+            continue
+        old, new = endpoints(country=row['country'], device=row['device'], keyword=row['keyword'])
+        if new.get('valid') and not old.get('valid'):
+            changed_samples.add((row['country'], row['device']))
+        # The publisher pairs IDs. A keyword filter alone can aggregate duplicate IDs.
+        if (old.get('monitored') != 1 or new.get('monitored') != 1 or
+                new.get('week_comparable_top10') != 1):
+            continue
+        delta = new['week_change']['top10']
+        if delta is None:
             continue
         compared += 1
-        if inside != before:
-            hit = cur if inside else prev
-            moves.append(dict(country=key[0], device=key[1], keyword=cur['keyword'], group=cur['group'],
-                              current=cur['rank'], previous=prev['rank'], current_depth=cur['effective_depth'],
-                              previous_depth=prev['effective_depth'], movement='entered' if inside else 'left',
-                              page=hit.get('url') if key[1]=='desktop' and hit.get('url_kind')=='exact' else None))
-    return moves if compared else None, len(a.keys() | b.keys())-compared
+        if delta:
+            moves.append(dict(**dims, movement='entered' if delta > 0 else 'left',
+                              current=rank, previous=old['best_rank'], previous_depth=None,
+                              current_depth=row['effective_depth'], page=row.get('url') if
+                              delta > 0 and row['device']=='desktop' and row.get('url_kind')=='exact' else None))
+    for row in visibility:
+        row['different_words'] = (row['country'], row['device']) in changed_samples
+    result.update(top10_changes=moves if compared else None, uncompared_keywords=len(keywords)-compared)
 
-
-def complete(proof):
-    return (proof['snapshot_status'] == proof['reino_status'] == 'available' and
-            proof['stale'] is False and not proof['issues'])
-
-
-def brand_shares(data, proof, device):
-    # The unfiltered API yields all-country shares, already normalized by brand.
-    shares = {r['brand']:r['share'] for r in data.get('competitors', [])
-              if r['device'] == device and not r['country']}
-    coverage = [r for r in data.get('rank-overview', []) if r['device'] == device]
-    measured = (complete(proof) and coverage and all(r['valid'] == r['monitored'] for r in coverage)
-                and any(v is not None for v in shares.values()))
-    return shares, 0 if measured else None
-
-
-def top_brands(now, then, current, previous, device):
-    a, missing_a = brand_shares(now, current, device)
-    b, missing_b = brand_shares(then, previous, device)
-    if not a or not b:
-        return None
-    changes = []
-    for brand in (a.keys() | b.keys()) - {'MMOEXP'}:
-        cur, prev = a.get(brand, missing_a), b.get(brand, missing_b)
-        delta = change(cur, prev)
-        if delta is not None:
-            changes.append(dict(brand=brand, current=cur, previous=prev, change_pp=delta))
-    return sorted(changes, key=lambda r:(-abs(r['change_pp']), r['brand']))[:3] if changes else None
-
-
-def weekly_ranks(end, get):
-    prior = (date.fromisoformat(end)-timedelta(days=7)).isoformat()
-    now, current = read_day(end, get)
-    then, previous = read_day(prior, get)
-    visibility = []
-    a, b = (index(d.get('rank-overview', []), ('country', 'device')) for d in (now, then))
-    for key in sorted(a.keys() | b.keys()):
-        cur, prev = a.get(key, {}).get('visibility'), b.get(key, {}).get('visibility')
-        visibility.append(dict(country=key[0], device=key[1], current=cur, previous=prev, change=change(cur, prev)))
-    moves, skipped = top_ten(now.get('rank-keywords'), then.get('rank-keywords'))
-    brands = {device:top_brands(now, then, current, previous, device) for device in ('mobile', 'desktop')}
-    comparable = (visibility and all(r['change'] is not None for r in visibility) and moves is not None
-                  and not skipped and all(v is not None for v in brands.values()))
-    status = ('complete' if comparable and complete(current) and complete(previous) else
-              'partial' if current['facts_hash'] or previous['facts_hash'] else 'unavailable')
-    return dict(status=status, source='FS SEO · Reino', coverage=dict(current=current, previous=previous),
-                visibility=visibility or None, top10_changes=moves, uncompared_keywords=skipped,
-                competitors=brands, owner='SEO 负责人')
+    shares = today('competitors')
+    for device in ('mobile', 'desktop'):
+        old, new = endpoints(device=device)
+        result['competitor_samples'][device] = dict(previous_valid=old.get('valid'), current_valid=new.get('valid'),
+                                                     comparable=new.get('week_comparable_top10'),
+                                                     different_words=any(d == device for _, d in changed_samples))
+        result['competitors'][device] = [
+            dict(brand=r['brand'], current=r['share'], previous=None, change_pp=None)
+            for r in shares if r['device']==device and not r['country'] and r['brand']!='MMOEXP']
+    # The published competitors view contains only the latest observation.
+    result['status'] = 'partial'
+    return result

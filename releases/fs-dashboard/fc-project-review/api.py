@@ -145,8 +145,14 @@ def capture(game, start, end, actor, get_range, order_facts, authorizer, seo_coo
             LOG.warning("FC traffic: %s",type(exc).__name__)
             result["coverage"].append("流量或归因源本次未完整返回")
         if length <= 7:
-            ranks = weekly_ranks(end, published_reader(seo_cookie))
-            result.setdefault('traffic', {'periods': {'current': {'start': start, 'end': end}, 'previous': previous}})['ranks'] = ranks
+            try:
+                ranks = weekly_ranks(end, published_reader(seo_cookie))
+                # Archive revisions require finite JSON numbers.
+                json.dumps(ranks, allow_nan=False)
+                result['seo_ranks'] = ranks
+            except Exception as exc:
+                LOG.warning('FC SEO ranks: %s', type(exc).__name__)
+                result['seo_ranks'] = dict(status='unavailable', error=type(exc).__name__)
         try:
             sampled=read_program(sys.executable,"fulfillment_completion_bridge.py","--start",start,"--end",end)
             if (sampled["start"],sampled["end"])!=(start,end):

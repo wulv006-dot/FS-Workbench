@@ -1088,32 +1088,43 @@ document.addEventListener('DOMContentLoaded', () => {
       host.append(empty('这份复盘没有排名摘要。'));
       return;
     }
+    if (ranks.status === 'unavailable') {
+      host.append(empty('排名数据不可用。'));
+      return;
+    }
     const {previous, current} = ranks.coverage;
+    const sampleNote = row => {
+      if (!present(row?.previous_valid) || !present(row?.current_valid)) return '样本覆盖未知';
+      if (row.different_words || row.previous_valid !== row.current_valid) return '基于各自当天有效样本，非同一词集';
+      return row.comparable === row.current_valid ? '相同有效词集' : '基于各自当天有效样本，词集是否相同不可判定';
+    };
     const device = key => ({mobile:'手机', desktop:'电脑'}[key]);
     const region = row => countryName(row.country.toUpperCase());
     const points = value => present(value) ? (value > 0 ? '+' : '') + count(value) : '—';
-    const position = (rank, depth) => present(rank) ? `第 ${rank} 名` : `未进前 ${depth} 名`;
+    const position = (rank, depth) => present(rank) ? `第 ${rank} 名` : present(depth) ? `未进前 ${depth} 名` : '未进前十';
     const moves = ranks.top10_changes;
-    const movement = moves ? `可比词里，${moves.filter(r => r.movement === 'entered').length} 项新进前十，${moves.filter(r => r.movement === 'left').length} 项掉出（手机、电脑分开数）。` : '两期没有足够的可比样本，无法判断进出前十。';
+    const movement = moves ? `可比词里，${moves.filter(r => r.movement === 'entered').length} 项新进前十，${moves.filter(r => r.movement === 'left').length} 项掉出（手机、电脑分开数）。` : '进出前十不可判定。';
     host.append(element('p',`${previous.date} → ${current.date} · ${statuses[ranks.status]}。${movement}`));
     const health = proof => {
       const freshness = !proof.snapshot_status ? '未取得快照' : proof.stale === true ? `数据陈旧（最近记录：${proof.latest_observation || '没有'}）` : proof.stale === false ? '有当日样本' : '新鲜度未知';
       return `${proof.date}：${freshness}，失败率 ${fractionalPct(proof.failure_rate)}${proof.snapshot_status === 'partial' ? '，快照只覆盖了一部分' : ''}${proof.reino_status === 'partial' ? '，Reino 只返回了部分样本' : ''}`;
     };
-    host.append(element('p',[health(previous),health(current)].join('；'),'card-sub'));
+    host.append(element('p',[previous.snapshot_id && health(previous),health(current)].filter(Boolean).join('；'),'card-sub'));
     const table = (title, cols, rows, missing) => host.append(details(title,dataTable(title,cols,rows,missing)));
-    table('各国能见度（按排名估算的点击机会）',['国家','设备','上周','本周','变化（点）'],
-      list(ranks.visibility).map(r => [region(r),device(r.device),count(r.previous),count(r.current),points(r.change)]),'没有可用的国家排名样本。');
+    table('各国能见度（按排名估算的点击机会）',['国家','设备','上周','本周','变化（点）','上周有效样本','本周有效样本','样本范围'],
+      list(ranks.visibility).map(r => [region(r),device(r.device),count(r.previous),count(r.current),points(r.change),count(r.previous_valid),count(r.current_valid),sampleNote(r)]),'没有可用的国家排名样本。');
     table('进出前十的词',['词','国家','设备','变化','上周','本周','命中页'],list(moves).map(r => [r.keyword,region(r),device(r.device),r.movement === 'entered' ? '新进' : '掉出',position(r.previous,r.previous_depth),position(r.current,r.current_depth),r.page || '待核实']),movement);
     for (const key of ['mobile','desktop']) {
-      table(`${device(key)}竞品份额变化最大的三家`,['品牌','上周','本周','变化（百分点）'],
-        list(ranks.competitors[key]).map(r => [r.brand,pct(r.previous),pct(r.current),points(r.change_pp)]),'没有可比的竞品份额。');
+      const samples = ranks.competitor_samples?.[key];
+      const title = samples ? `${device(key)}竞品份额（上周份额不可得）` : `${device(key)}竞品份额变化最大的三家`;
+      table(title,['品牌','上周','本周','变化（百分点）','上周有效样本','本周有效样本','样本范围'],
+        list(ranks.competitors[key]).map(r => [r.brand,pct(r.previous),pct(r.current),points(r.change_pp),
+          count(samples?.previous_valid),count(samples?.current_valid),sampleNote(samples)]),'没有可用的竞品份额。');
     }
-    host.append(element('p',`仅比较两天都能判断的词。${present(ranks.uncompared_keywords) ? `另有 ${ranks.uncompared_keywords} 项无法比较。` : ''}请 ${ranks.owner} 按国家、词和页面核查，下周对照点击和购买复查。`,'card-sub'));
+    host.append(element('p',`仅比较两天都能判断的词。${present(ranks.uncompared_keywords) ? `截止日另有 ${ranks.uncompared_keywords} 项不可判定。` : ''}请 ${ranks.owner} 按国家、词和页面核查，下周对照点击和购买复查。`,'card-sub'));
   }
 
   function renderTraffic(traffic) {
-    renderRanks(traffic?.ranks);
     const paid = traffic?.paid, organic = traffic?.organic, search = traffic?.search;
     byId('ads-scope').textContent = scopeText(paid);
     byId('organic-scope').textContent = 'MMOEXP 主站 · 独立流量来源';
@@ -1315,6 +1326,7 @@ document.addEventListener('DOMContentLoaded', () => {
     renderCustomers(orderData, dates);
     document.querySelectorAll('.traffic-status').forEach(node => node.remove());
     renderTraffic(traffic);
+    renderRanks(packet?.seo_ranks ?? packet?.traffic?.ranks);
     renderDelivery(orderData, dates);
     sources(packet);
   }

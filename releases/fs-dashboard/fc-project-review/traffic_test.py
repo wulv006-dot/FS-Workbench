@@ -9,7 +9,7 @@ from traffic import archived_day, channel_packet, channel_windows, search_packet
 
 
 class RankFixture:
-    """Two published daily API responses; tiny pages deliberately exercise the cursor."""
+    """One published snapshot with two historical dates and paginated views."""
     days = ('2026-11-22', '2026-11-29')
 
     def __init__(self):
@@ -27,6 +27,26 @@ class RankFixture:
             views['competitors'] = [dict(source_date=day, device='mobile', country=None, brand=b, share=v[i])
                 for b,v in [('MMOEXP',(10,20)), ('A',(40,20)), ('B',(20,33)), ('C',(20,18)), ('D',(10,9))]]
 
+        current = self.views[self.days[1]]
+        previous = self.views[self.days[0]]
+        current['rank-trends'] = []
+        current['rank-matrix'] = []
+        for cur, old in zip(current['rank-overview'], previous['rank-overview']):
+            old['valid'] = 1
+            cur.update(week_change={'visibility': cur['visibility'] - old['visibility']}, week_comparable_top10=1)
+            current['rank-trends'].extend([old, cur])
+            current['rank-matrix'].append(dict(cur, group='coins-buy'))
+        for row in list(current['rank-trends']):
+            current['rank-trends'].append(dict(row, country=None))
+        for cur, old in zip(current['rank-keywords'], previous['rank-keywords']):
+            cur.update(previous_median=11, median_7d=9)
+            for row in (old, cur):
+                hit = int(0 < (row['rank'] or 0) <= 10)
+                current['rank-trends'].append(dict(row, group=None, monitored=1, valid=1, best_rank=row['rank'],
+                    top10=hit, week_comparable_top10=1, week_change={'top10': 1 if cur['device']=='mobile' else -1}))
+
+        del self.views[self.days[0]]
+
     def get(self, ident, kind, query):
         day = ident.removeprefix('seo-')
         if day not in self.views:
@@ -35,57 +55,51 @@ class RankFixture:
         if kind == 'manifest':
             return view
         assert query['game'] == 'FC27'
+        if kind == 'rank-trends':
+            view = [r for r in view if all(r.get(k) == query.get(k) for k in ('country','group','keyword','device'))]
         offset = query['cursor']
         return dict(snapshot_id=ident, facts_hash=self.views[day]['manifest']['facts_hash'], game='FC27',
                     rows=view[offset:offset+1], next_cursor=offset+1 if offset+1 < len(view) else None)
 
 
 class TrafficTest(unittest.TestCase):
-    def test_week_end_rank_evidence_reads_both_published_days_and_devices(self):
-        from seo_week import weekly_ranks
-        ranks = weekly_ranks('2026-11-29', RankFixture().get)
-        self.assertEqual(ranks['coverage']['previous']['snapshot_id'], 'seo-2026-11-22')
-        self.assertEqual({(r['country'],r['device']):r['change'] for r in ranks['visibility']},
-                         {('gb','mobile'):2, ('gb','desktop'):-1})
-        self.assertEqual(ranks['coverage']['current']['failure_rate'], 0)
-        self.assertFalse(ranks['coverage']['current']['stale'])
-
-    def test_top_ten_needs_two_valid_decidable_samples(self):
+    def test_rotated_previous_snapshot_uses_only_frozen_history(self):
         from seo_week import weekly_ranks
         fixture = RankFixture()
-        prior, now = (fixture.views[d]['rank-keywords'] for d in fixture.days)
-        for key, state, depth in [('failed','failed',20), ('stale','stale',20), ('shallow','valid',6)]:
-            prior.append(dict(prior[1], keyword_id=key))
-            now.append(dict(now[1], keyword_id=key, state=state, effective_depth=depth))
-        now.append(dict(now[0], keyword_id='newly monitored'))
-        ranks = weekly_ranks(fixture.days[1], fixture.get)
+        end = fixture.days[1]
+        def get(ident, kind, query):
+            self.assertEqual(ident, 'seo-' + end, 'older snapshot rotated (410)')
+            return fixture.get(ident, kind, query)
+        ranks = weekly_ranks(end, get)
+        vis = {r['device']: r for r in ranks['visibility']}
+        self.assertEqual((vis['mobile']['previous'], vis['mobile']['current'], vis['mobile']['change']), (3, 5, 2))
+        self.assertEqual((vis['mobile']['previous_valid'], vis['mobile']['current_valid']), (1, 2))
         self.assertEqual([(r['keyword'],r['movement']) for r in ranks['top10_changes']],
-                         [('coins ps5','left'), ('buy coins','entered')])
-        self.assertEqual(ranks['uncompared_keywords'], 4)
-        self.assertEqual(ranks['owner'], 'SEO 负责人')
+                         [('buy coins','entered'), ('coins ps5','left')])
+        self.assertEqual(ranks['keyword_medians'][0]['previous_median'], 11)
+        self.assertIsNone(ranks['competitors']['mobile'][0]['change_pp'])
+        self.assertEqual(ranks['competitor_samples']['mobile'], dict(previous_valid=1, current_valid=2, comparable=1, different_words=False))
 
-    def test_competitors_use_global_shares_by_device_ranked_by_absolute_points(self):
+    def test_no_paired_keyword_history_keeps_medians_separate_from_crossings(self):
         from seo_week import weekly_ranks
         fixture = RankFixture()
-        fixture.views[fixture.days[0]]['competitors'].append(dict(source_date=fixture.days[0],
-            country=None, device='desktop', brand='MMOEXP', share=100))
-        fixture.views[fixture.days[1]]['competitors'].append(dict(source_date=fixture.days[1],
-            country=None, device='desktop', brand='X', share=90))
+        for row in fixture.views[fixture.days[1]]['rank-trends']:
+            row['week_comparable_top10'] = 0
         ranks = weekly_ranks(fixture.days[1], fixture.get)
-        self.assertEqual([(r['brand'],r['change_pp']) for r in ranks['competitors']['mobile']],
-                         [('A',-20), ('B',13), ('C',-2)])
-        self.assertEqual(ranks['competitors']['desktop'][0]['change_pp'],90)
-        fixture.views[fixture.days[0]]['manifest']['data_status'] = 'partial'
-        partial = weekly_ranks(fixture.days[1], fixture.get)
-        self.assertIsNone(partial['competitors']['desktop'])
-        self.assertEqual(partial['status'], 'partial')
-        self.assertEqual(partial['coverage']['previous']['snapshot_status'], 'partial')
+        self.assertIsNone(ranks['top10_changes'])
+        self.assertEqual(ranks['uncompared_keywords'], 2)
+
+    def test_non_numeric_rank_is_rejected_before_it_reaches_the_archive(self):
+        from seo_week import weekly_ranks
+        fixture = RankFixture()
+        fixture.views[fixture.days[1]]['rank-keywords'][0]['rank'] = '8'
+        with self.assertRaisesRegex(ValueError, 'rank'):
+            weekly_ranks(fixture.days[1], fixture.get)
 
     def test_missing_or_stale_endpoints_do_not_become_zero_or_movements(self):
         from seo_week import weekly_ranks
         fixture = RankFixture()
         fixture.views[fixture.days[1]]['reino-health'][0].update(latest_observation='2026-11-26', status='partial')
-        del fixture.views[fixture.days[0]]
         ranks = weekly_ranks(fixture.days[1], fixture.get)
         self.assertTrue(ranks['coverage']['current']['stale'])
         self.assertIsNone(ranks['coverage']['current']['failure_rate'])
@@ -103,7 +117,7 @@ class TrafficTest(unittest.TestCase):
         self.assertIs(proof['stale'], True)
         self.assertIsNone(proof['failure_rate'])
 
-    def test_broken_keyword_continuation_keeps_other_views_without_comparing_a_truncated_list(self):
+    def test_broken_keyword_continuation_rejects_the_rank_section(self):
         from seo_week import weekly_ranks
         fixture = RankFixture()
         def get(ident, kind, params):
@@ -111,11 +125,8 @@ class TrafficTest(unittest.TestCase):
             if kind == 'rank-keywords' and params['cursor'] and ident.endswith(fixture.days[1]):
                 page['facts_hash'] = 'different-fixture'
             return page
-        result = weekly_ranks(fixture.days[1], get)
-        self.assertIsNone(result['top10_changes'])
-        self.assertEqual(result['status'], 'partial')
-        self.assertEqual(result['coverage']['current']['issues'], {'rank-keywords':'page_mismatch'})
-        self.assertEqual(len(result['visibility']), 2)
+        with self.assertRaisesRegex(ValueError, 'page_mismatch'):
+            weekly_ranks(fixture.days[1], get)
 
     def test_ads_uses_first_comparable_archive(self):
         day = "2026-11-09"
