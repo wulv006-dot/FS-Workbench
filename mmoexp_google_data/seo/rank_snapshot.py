@@ -149,7 +149,9 @@ def _freeze(db,today):
                         last_seen[k]=day
         summaries={k:v for k,v in summaries.items() if k[0]>shift(day,-7)}
     valid=sum(v['valid'] for v in totals.values()); failed=len(failures); measured=valid+failed
-    if latest!=today:
+    fresh=any(json.loads(raw).get(d,{}).get('state') in ('valid','failed') for raw, in
+              db.execute("SELECT payload FROM facts WHERE source='reino' AND game='FC27' AND source_date=?",(today,)) for d in ('desktop','mobile'))
+    if latest!=today or not fresh:
         alerts.append(rank_alert('R5',{},[today],latest,None))
     elif measured and failed/measured>.15:
         alerts.append(rank_alert('R4',{},[today],.15,round(failed/measured,5)))

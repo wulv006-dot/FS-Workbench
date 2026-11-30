@@ -131,6 +131,38 @@ class Collection(unittest.TestCase):
             yesterday=db.execute("SELECT payload FROM facts WHERE source='reino' AND source_date='2026-11-29'").fetchone()[0]
         self.assertEqual(json.loads(yesterday)['desktop']['state'],'valid')  # UTC date is 11-28.
 
+    def test_stale_replay_never_overwrites_a_fresh_saved_fact(self):
+        from mmoexp_google_data.seo.reino import ReinoSource
+        class Fresh(Fixture):
+            replay=False
+            def rows(self,table,**filters):
+                for row in super().rows(table,**filters):
+                    if table=='rank_observations' and row['report_date']==DAY:
+                        items=[dict(rankGroup=3,rank=3,domain='mmoexp.com',url='https://mmoexp.com/fc')]
+                        row=dict(row,serp_items=items,mobile_state='valid',mobile_serp_items=items)
+                        if self.replay: row['sampled_at']='2026-11-29T03:10:00+08:00'
+                    yield row
+        provider=Fresh(); job=ReinoSource(CONFIG,{},clock=lambda:NIGHT,client=provider)
+        job.collect(self.store,DAY,lambda:True); provider.replay=True
+        job.collect(self.store,DAY,lambda:True)
+        with self.store.db() as db:
+            saved=json.loads(db.execute("SELECT payload FROM facts WHERE source='reino' AND source_date=?",(DAY,)).fetchone()[0])
+        self.assertEqual((saved['desktop']['state'],saved['desktop']['rank'],saved['mobile']['state']),('valid',3,'valid'))
+
+    def test_today_with_only_stale_samples_raises_r5(self):
+        from mmoexp_google_data.seo.reino import ReinoSource
+        from test_daily_snapshot import Source
+        class OnlyStale(Fixture):
+            def rows(self,table,**filters):
+                for row in super().rows(table,**filters):
+                    if table=='rank_observations' and row['report_date']==DAY:
+                        row=dict(row,sampled_at='2026-11-29T03:10:00+08:00',mobile_state='valid',mobile_serp_items=[])
+                    yield row
+        job=ReinoSource(CONFIG,{},clock=lambda:NIGHT,client=OnlyStale())
+        receipt=daily.run_daily(self.store,[Source(),job],clock=lambda:NIGHT)
+        rules=[r['rule'] for r in snapshot.read(self.store.root,receipt['snapshot_id'],'alerts','FC27')['rows']]
+        self.assertIn('R5',rules)
+
     def test_reino_failures_do_not_prevent_publication_or_disclose_diagnostics(self):
         from mmoexp_google_data.seo.reino import ReinoSource
         from test_daily_snapshot import Source
