@@ -41,6 +41,11 @@ def make_daily_context(now, tz=BUSINESS_TZ):
                         local.hour < 7, local.time().replace(tzinfo=None) < dt.time(6, 30))
 
 
+def collection_deadline(publication_date, finish_margin_seconds=0):
+    close=dt.datetime.combine(dt.date.fromisoformat(publication_date),dt.time(6,30),BUSINESS_TZ)
+    return close-dt.timedelta(seconds=finish_margin_seconds)
+
+
 def source_day_ended(source_date, source_timezone, now):
     day = dt.date.fromisoformat(source_date)
     return day < now.astimezone(ZoneInfo(source_timezone)).date()

@@ -24,6 +24,7 @@ class Notify(unittest.TestCase):
         from mmoexp_google_data.seo.prepare import units
         values=units('/fixture')
         for name,text in values.items():
-            self.assertEqual('reino.env' in text,name=='fs-seo-daily.service')
+            self.assertEqual('EnvironmentFile=-/etc/fs-seo/brightdata.env' in text,name=='fs-seo-daily.service')
+            self.assertEqual('EnvironmentFile=-/etc/fs-seo/reino.env' in text,name=='fs-seo-daily.service')
             self.assertEqual('notify.json' in text,name=='fs-seo-notify.service')
         self.assertIn('09:30:00',values['fs-seo-notify.timer']);self.assertIn('Persistent=false',values['fs-seo-notify.timer'])

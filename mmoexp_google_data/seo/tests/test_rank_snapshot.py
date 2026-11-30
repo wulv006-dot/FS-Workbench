@@ -53,6 +53,14 @@ class RankSnapshot(unittest.TestCase):
                          [('R1','fallen','desktop'),('R1','fallen','mobile'),('R2','shift','desktop'),('R2','shift','mobile'),('R3','shift','desktop')])
         self.assertEqual(self.read('rank-keywords',keyword='shift',device='mobile')[0]['median_change'],4)
 
+    def test_two_different_deviating_paths_still_trigger_r3(self):
+        for n,path in enumerate(['/base']*7+['/promo','/landing']):
+            day=(dt.date(2026,11,22)+dt.timedelta(days=n)).isoformat()
+            self.seed(day,'both',1,path=path); self.seed(day,'once',1,path='/base' if n==7 else path)
+        self.freeze(); rules=[a for a in self.read('alerts') if a['rule']=='R3']
+        self.assertEqual([(a['keyword'],a['before'],a['after'],a['evidence_dates'][-2:]) for a in rules],
+                         [('both','/base',['/promo','/landing'],['2026-11-29','2026-11-30'])])
+
     def test_new_endpoints_use_same_permission_filters_paging_and_safe_csv(self):
         from mmoexp_google_data.seo.web import Application, PREFIX
         from fs_mcp_connector.catalog import Catalog
@@ -75,6 +83,18 @@ class RankSnapshot(unittest.TestCase):
         self.fact('gsc','2026-11-26','total',dict(metrics=dict(clicks='3',impressions='5',position='1')))
         self.freeze(); self.assertEqual(self.read('reino-health')[0]['status'],'failed')
         rows=self.read('history');self.assertEqual(next(r for r in rows if r['source_date']=='2026-11-26')['metrics']['gsc']['clicks'],'3')
+
+    def test_projection_integrity_error_rolls_back_rank_rows_not_base_sources(self):
+        day='2026-11-26'
+        for key in ('de','DE'):
+            self.fact('gsc_country',day,key,dict(country='de',metrics=dict(clicks='1',impressions='2')))
+        base={'gsc':dict(clicks='1',impressions='2',position='2'),'ga4':dict(sessions='2',engagedSessions='1',ecommercePurchases='1'),
+              'orders':dict(order_ref='o',line_ref='1',paid=True,attribution='A',revenue_usd='2'),'admin':dict(admin_customer_price_usd='2')}
+        for src,metrics in base.items(): self.fact(src,day,'total',dict(metrics=metrics))
+        self.freeze(); self.assertEqual(self.read('reino-health')[0]['status'],'failed')
+        row=next(r for r in self.read('history') if r['source_date']==day)
+        self.assertTrue(all(row['metrics'][src] is not None for src in base))
+        self.assertTrue(all(r['clicks'] is None for r in self.read('rank-trends',country='de')))
 
     def test_no_today_is_stale_not_a_drop(self):
         self.seed('2026-11-29','a',2);self.freeze()

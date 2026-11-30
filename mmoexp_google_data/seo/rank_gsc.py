@@ -63,7 +63,7 @@ class DimensionSource:
             else: raise RuntimeError('GSC_BUDGET')
         return list(result.values())
 
-    def collect(self, store, today, admit):
+    def collect(self, store, today, admit, *, deadline=None):
         context=make_daily_context(self.clock()); monitored=set()
         if self.name=='gsc_query':
             with store.db() as db:

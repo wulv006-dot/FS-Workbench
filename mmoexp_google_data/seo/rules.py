@@ -44,8 +44,8 @@ def rank_changes(row, history, previous, current):
     if row['device']=='desktop' and len(valid)>=3 and all(r['url_kind']=='exact' for r in valid[-2:]):
         cutoff=dt.date.fromisoformat(valid[-2]['source_date'])-dt.timedelta(days=7)
         paths=Counter(urlsplit(r['url']).path for r in valid[:-2] if r['url_kind']=='exact' and r['source_date']>=cutoff.isoformat())
-        top=paths.most_common(2); path=urlsplit(row['url']).path
-        if (top and (len(top)==1 or top[0][1]>top[1][1]) and path!=top[0][0] and urlsplit(valid[-2]['url']).path==path):
+        top=paths.most_common(2); recent_paths=[urlsplit(r['url']).path for r in valid[-2:]]
+        if top and (len(top)==1 or top[0][1]>top[1][1]) and top[0][0] not in recent_paths:
             dates=[r['source_date'] for r in valid[:-2] if r['source_date']>=cutoff.isoformat() and r['url_kind']=='exact' and urlsplit(r['url']).path==top[0][0]]
-            alerts.append(rank_alert('R3',row,dates+[r['source_date'] for r in valid[-2:]],top[0][0],path))
+            alerts.append(rank_alert('R3',row,dates+[r['source_date'] for r in valid[-2:]],top[0][0],recent_paths))
     return alerts

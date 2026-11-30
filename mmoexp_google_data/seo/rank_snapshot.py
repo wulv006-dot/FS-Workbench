@@ -46,7 +46,9 @@ def freeze(db,today,enabled):
     db.execute('SAVEPOINT rank_projection')
     try:
         _freeze(db,today)
-    except (KeyError,TypeError,ValueError,AttributeError,OverflowError):
+    except Exception:
+        # Isolate the optional projection, including SQLite constraint errors. If the
+        # database itself is unusable, rollback/fallback still raises rather than publishing it.
         db.execute('ROLLBACK TO rank_projection')
         error='REINO_INVALID_FROZEN_SCHEMA'
         db.execute('INSERT OR REPLACE INTO coverage VALUES (?,?,?,?,?,?,?,?)',('reino','FC27',today,'Asia/Shanghai','failed',None,'{}',error))
@@ -82,7 +84,9 @@ def _freeze(db,today):
         buckets=defaultdict(list)
         records=[(key,json.loads(raw)) for _,key,raw in items]
         if day==today:
-            records.extend((r['key'],r) for r in quality.get('missing',[]))
+            present={key for key,_ in records}
+            missing={r['key']:r for r in quality.get('missing',[]) if r['key'] not in present}
+            quality['missing']=list(missing.values()); records.extend(missing.items())
         for key,r in records:
             country,grp,word=r['country'],r['group'],normalize(r['keyword'])
             weight=sum(v for d,v in weights.get((country,word),()) if shift(day,-27)<=d<=day) or 1

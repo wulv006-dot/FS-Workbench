@@ -6,11 +6,13 @@ import json
 import os
 import re
 import time
+from queue import Empty, Queue
+from threading import Thread
 from functools import lru_cache
 from itertools import groupby
 from urllib.parse import urlencode, urlsplit, urlunsplit
 
-from .contracts import BUSINESS_TZ
+from .contracts import BUSINESS_TZ, collection_deadline
 from .store import encode
 
 
@@ -86,8 +88,8 @@ FIELDS = dict(profiles='sync_last_run_at,crawl_depth', projects='id,name', proje
 
 
 class Client:
-    def __init__(self, limits, admit):
-        self.limits, self.admit, self.calls = limits, admit, 0
+    def __init__(self, limits, admit, remaining):
+        self.limits, self.admit, self.remaining, self.calls = limits, admit, remaining, 0
         self.origin = os.environ.get('REINO_SUPABASE_URL','')
         self.key = os.environ.get('REINO_PUBLISHABLE_KEY','')
         self.token = None
@@ -104,20 +106,46 @@ class Client:
             raise ValueError('REINO_ORIGIN')
         headers = {'apikey':self.key, 'Content-Type':'application/json'}
         if self.token: headers['Authorization'] = 'Bearer '+self.token
-        conn = http.client.HTTPSConnection(url.hostname, url.port, timeout=min(15,self.limits['connect_seconds']))
+        self.remaining()
+        result=Queue(1)
+        def exchange():
+            try: value=self._exchange(url,path,headers,body)
+            except Exception as exc: result.put((False,exc))
+            else: result.put((True,value))
+        # A socket timeout bounds idle time, not DNS or a slowly streamed header.
+        # The worker owns only this request; it cannot ingest rows or advance a cursor.
+        self.calls+=1
+        Thread(target=exchange,daemon=True).start()
+        try: ok,value=result.get(timeout=self.remaining())
+        except Empty: raise TimeoutError('REINO_DEADLINE') from None
+        self.remaining()
+        if not ok: raise value
+        return value
+
+    def _exchange(self,url,path,headers,body):
+        connect=min(15,self.limits['connect_seconds'],self.remaining())
+        idle=min(connect,self.limits.get('idle_seconds',connect))
+        conn=http.client.HTTPSConnection(url.hostname,url.port,timeout=connect)
         try:
-            self.calls += 1
+            conn.connect(); sock=conn.sock
+            def io_timeout():
+                timeout=min(idle,self.remaining())
+                if sock.fileno()!=-1: sock.settimeout(timeout)
+            io_timeout()
             conn.request('POST' if body else 'GET',path,body=json.dumps(body).encode() if body else None,headers=headers)
-            response=conn.getresponse()
-            if response.status != 200:
-                raise PermissionError('REINO_AUTH') if response.status in (401,403) else ValueError('REINO_HTTP')
-            data=bytearray()
-            while True:
-                chunk=response.read1(65536)
-                if not chunk: break
-                data.extend(chunk)
-                if len(data)>self.limits['response_emergency_bytes'] or not self.admit(): raise ValueError('REINO_BUDGET')
-            return json.loads(data)
+            io_timeout(); response=conn.getresponse()
+            try:
+                if response.status != 200:
+                    raise PermissionError('REINO_AUTH') if response.status in (401,403) else ValueError('REINO_HTTP')
+                data=bytearray()
+                while True:
+                    io_timeout(); chunk=response.read1(65536)
+                    self.remaining()
+                    if not chunk: break
+                    data.extend(chunk)
+                    if len(data)>self.limits['response_emergency_bytes'] or not self.admit(): raise ValueError('REINO_BUDGET')
+                return json.loads(data)
+            finally: response.close()
         finally:
             conn.close()
 
@@ -148,16 +176,46 @@ def timestamp(value):
     return parsed
 
 
+def save_day(store,day,facts,expected,quality,collected_at,*,error=None):
+    """Facts, coverage and recovery checkpoint commit together; a short read is not a deletion."""
+    key=('reino','FC27',day)
+    with store.db() as db:
+        prior=db.execute('SELECT quality FROM coverage WHERE source=? AND game=? AND source_date=?',key).fetchone()
+        previously_missing={r['key']:r for r in json.loads(prior[0]).get('missing',[])} if prior else {}
+        planned={**previously_missing,**expected}
+        stored={r[0] for r in db.execute('SELECT row_key FROM facts WHERE source=? AND game=? AND source_date=?',key)}
+        missing=(stored | planned.keys())-facts.keys()
+        quality=dict(quality,missing=[dict(planned[k],key=k) for k in sorted((missing-stored) & planned.keys())],
+                     retained_keywords=sorted(missing & stored))
+        partial=bool(error or missing or quality.get('stale_keywords'))
+        db.executemany('INSERT OR REPLACE INTO facts VALUES (?,?,?,?,?)',((*key,k,encode(v)) for k,v in facts.items()))
+        db.execute('INSERT OR REPLACE INTO coverage VALUES (?,?,?,?,?,?,?,?)',
+                   (*key,'Asia/Shanghai','partial' if partial else 'available',collected_at,encode(quality),error))
+        if partial:
+            db.execute('INSERT OR REPLACE INTO cursors VALUES (?,?,?,0)',key)
+            return
+        db.execute('DELETE FROM cursors WHERE source=? AND game=? AND source_date=?',key)
+        if not db.execute('SELECT 1 FROM cursors WHERE source=? AND game=? AND source_date<? LIMIT 1',key).fetchone():
+            db.execute("INSERT OR IGNORE INTO settings VALUES ('reino_complete_through',?)",(day,))
+            db.execute("UPDATE settings SET value=? WHERE key='reino_complete_through' AND value<?",(day,day))
+
+
 class ReinoSource:
     name='reino'
     def __init__(self, config, limits, *, clock, sleep=time.sleep, client=None):
         self.config,self.limits,self.clock,self.sleep,self.client=config,limits,clock,sleep,client
         self.calls=0
 
-    def collect(self, store, today, admit):
-        client=self.client or Client(self.limits, admit)
+    def collect(self, store, today, admit, *, deadline=None):
+        cutoff=deadline or collection_deadline(today)
+        def remaining():
+            seconds=(cutoff-self.clock()).total_seconds()
+            if seconds<=0: raise TimeoutError('REINO_DEADLINE')
+            return seconds
+        client=self.client or Client(self.limits, admit, remaining)
         def checked():
             if not admit(): raise RuntimeError('REINO_BUDGET')
+            return remaining()
         try:
             checked(); client.login()
             self._collect(store,today,client,checked)
@@ -180,7 +238,7 @@ class ReinoSource:
             checked(); profile,=client.rows('profiles'); sync=timestamp(profile['sync_last_run_at'])
             ready=bool(sync and start<=sync<=self.clock()); remaining=(deadline-self.clock()).total_seconds()
             if ready or remaining<=0: break
-            self.sleep(min(120,remaining))
+            self.sleep(min(120,remaining,checked()))
         ids=[]
         for name in cfg['projects']:
             project,=client.rows('projects',name='eq.'+name)
@@ -198,9 +256,12 @@ class ReinoSource:
         active={k for k,v in labels.items() if v['enabled'] and not v['keyword_archived']}
         with store.db() as db:
             db.execute('INSERT OR REPLACE INTO settings VALUES (?,?)',('reino_keywords',encode(labels)))
-            last=db.execute("SELECT MAX(source_date) FROM facts WHERE source='reino' AND game='FC27'").fetchone()[0]
+            last=db.execute("SELECT value FROM settings WHERE key='reino_complete_through'").fetchone()
+            retry=db.execute("SELECT MIN(source_date) FROM cursors WHERE source='reino' AND game='FC27'").fetchone()[0]
         first=cfg['history_start']
-        if last: first=max(first,(dt.date.fromisoformat(last)-dt.timedelta(days=cfg['revisit_days'])).isoformat())
+        if last:
+            revisit=(dt.date.fromisoformat(last[0])-dt.timedelta(days=cfg['revisit_days'])).isoformat()
+            first=max(first,min(revisit,retry or revisit))
         end=today if ready else (start.date()-dt.timedelta(days=1)).isoformat()
         quality=dict(sync_last_run_at=sync.isoformat() if sync else None,configured_depth=int(profile['crawl_depth']))
         rows=client.rows('rank_observations',project_id=project_filter,report_date='gte.'+first,
@@ -212,13 +273,15 @@ class ReinoSource:
             facts={}
             for r in group:
                 key=r['keyword_id']; sampled=timestamp(r['sampled_at'])
-                facts[key]=dict(key=key,**labels[key],sampled_at=sampled.isoformat() if sampled else None,
-                                **{dev:observation(r,dev,cfg['brands']) for dev in ('desktop','mobile')})
-            missing=sorted(active-facts.keys()) if day==today else []
-            store.ingest_page('reino','FC27',day,dict(rows=list(facts.values()),next_cursor=None,source_timezone='Asia/Shanghai',
-                status='partial' if missing else 'available', quality=dict(quality,missing=[dict(key=k,**labels[k]) for k in missing])),self.clock().isoformat())
+                devices={dev:observation(r,dev,cfg['brands']) for dev in ('desktop','mobile')}
+                for obs in devices.values():
+                    if (sampled and sampled.astimezone(BUSINESS_TZ).date().isoformat()!=day) or (not sampled and obs['state']=='valid'):
+                        obs.update(source_state=obs['state'],state='stale')
+                facts[key]=dict(key=key,**labels[key],sampled_at=sampled.isoformat() if sampled else None,**devices)
+            expected={k:labels[k] for k in active} if day==today else {}
+            stale=sorted(k for k,r in facts.items() if any(r[d]['state']=='stale' for d in ('desktop','mobile')))
+            save_day(store,day,facts,expected,dict(quality,stale_keywords=stale),self.clock().isoformat())
             seen_today |= day==today
         if not seen_today:
-            with store.db() as db:
-                db.execute('INSERT OR REPLACE INTO coverage VALUES (?,?,?,?,?,?,?,?)',('reino','FC27',today,'Asia/Shanghai','partial',
-                    self.clock().isoformat(),encode(dict(quality,missing=[dict(key=k,**labels[k]) for k in sorted(active)])),'REINO_NOT_READY' if not ready else 'REINO_NO_OBSERVATIONS'))
+            save_day(store,today,{}, {k:labels[k] for k in active},quality,self.clock().isoformat(),
+                     error='REINO_NOT_READY' if not ready else 'REINO_NO_OBSERVATIONS')
