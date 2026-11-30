@@ -1,7 +1,7 @@
 # SEO 排名监控：Reino 排名看板 × FS 方案（待吴律确认）
 
 - 定级：S 级。Claude 主控，Gemini（Antigravity Neon）出第二方案，两稿独立起草后由 Claude 核实合稿。
-- 两份原稿：[drafts/claude.md](drafts/claude.md)、[drafts/gemini.md](drafts/gemini.md)；共同事实：[FACTS.md](FACTS.md)。
+- 两份原稿：[drafts/draft-1-opus.md](drafts/draft-1-opus.md)、[drafts/draft-2-neon.md](drafts/draft-2-neon.md)；共同事实：[FACTS.md](FACTS.md)。
 - 状态：**已定稿（2026-11-30 吴律确认）**。P0 已完成；P1～P3 按 [IMPLEMENTATION.md](IMPLEMENTATION.md) 由 Codex 实现，另开 Codex 独立审查。给技术侧的清单见 [TECH-CHECKLIST.md](TECH-CHECKLIST.md)。
 
 ## 吴律拍板结果（2026-11-30）
