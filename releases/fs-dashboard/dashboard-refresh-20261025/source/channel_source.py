@@ -351,6 +351,7 @@ def shared_view(period, gid=None, *, read=None):
         flags = fact.get('pinned_customer_flag')
         source = safe_detail(effective['order_source'])
         orders.append(dict(orderNo=fact['order_no'], gid=fact['gid'], game=fact['game'] or '游戏未提供',
+            platform=fact.get('platform', 'unknown'),
             paidAt=fact['paid_at'], day=fact['paid_at'][:10], salesUsd=number(money(fact['admin_paid_usd'])),
             adminSaleCny=number(money(fact['admin_paid_cny'])), status=fact['status'], payStatus=fact['pay_status'],
             refunded=observed['refunded'], country=observed.get('country') or '国家未提供', payment=observed.get('payment') or '支付方式未提供',

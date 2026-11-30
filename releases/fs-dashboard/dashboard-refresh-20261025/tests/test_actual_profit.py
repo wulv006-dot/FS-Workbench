@@ -34,6 +34,16 @@ class Pool:
             fn,args,kwargs=self.jobs.pop(0);fn(*args,**kwargs)
 
 class ActualProfit(unittest.TestCase):
+    def test_platform_totals_include_orders_without_a_projection(self):
+        facts = data([raw('A'), raw('B')], [delivery('A')])
+        facts['orders'][0]['platform'] = 'PC'
+        report = profit_view(facts, {})
+        groups = {row['key']: row for row in report['breakdowns']['platform']}
+        self.assertEqual(set(groups), {'PS', 'XBOX', 'PC', 'unknown'})
+        self.assertEqual(groups['PC']['coveredOrders'], 1)
+        self.assertEqual(groups['unknown']['missingCostOrders'], 1)
+        self.assertEqual(sum(row['orders'] for row in groups.values()), report['denominator']['orders'])
+
     def test_native_cost_reader_passes_distinct_order_game_and_exact_website(self):
         from channel_cost_source import collect
         cells=['','1','订单发货','www.rsorders.com','A','2026-10-20 12:00:00 改2026-10-20 12:01:00',

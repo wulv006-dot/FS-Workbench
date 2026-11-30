@@ -299,14 +299,18 @@ def profit_view(data, query):
         return value
     lo, hi = (date.fromisoformat(data['period'][k][:10]) for k in ('start', 'end'))
     grouped_days = defaultdict(list)
+    platforms = {key: [] for key in ('PS', 'XBOX', 'PC', 'unknown')}
     for row in rows:
         if not lo.isoformat() <= row['day'] <= hi.isoformat(): raise ValueError('profit_day_scope')
         grouped_days[row['day']].append(row)
+        platform = row.get('platform')
+        platforms[platform if platform in platforms else 'unknown'].append(row)
     trend = [dict(key=(lo + timedelta(days=i)).isoformat(), **aggregate(grouped_days[(lo + timedelta(days=i)).isoformat()]))
              for i in range((hi - lo).days + 1)]
     return dict(version=VERSION, actualContract='same-order-actual-profit-v1', revenueBasis='admin_order_cny', currency='CNY',
                 period=data['period'], generatedAt=data['generatedAt'], sources=data['sources'],
                 denominator=aggregate(rows), trend=trend, completeDayOnly=True,
+                breakdowns={'platform': [dict(key=key, **aggregate(items)) for key, items in platforms.items()]},
                 definition='Admin同订单人民币收入减Order实际采购成本；付款时间；已核完成订单；非净利润')
 
 

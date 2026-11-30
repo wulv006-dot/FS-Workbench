@@ -371,6 +371,9 @@ def collect_shared_many(scopes, *, db=DB, publication_id=None, costs=COSTS, read
             native = {(str(r['site_id']),str(r['order_no'])):r for r in rows}
             for order in value['orders']:
                 raw = native[(order['site_id'],order['order_no'])]
+                projection = raw.get('fc27_coins') or {}
+                platform = projection.get('platform') if projection.get('single_line_unit_purchase') is True else None
+                order['platform'] = platform if platform in ('PS', 'XBOX', 'PC') else 'unknown'
                 order['effective_attribution'] = effective_attribution(order,raw,raw.get('tracking'),mapping)
             value['source_coverage']['effective_attribution'] = dict(rule=ATTRIBUTION_RULE,
                 mapping_revision=mapping_revision,discount_mapping_revision=coverage.get('discount_mapping_revision'),

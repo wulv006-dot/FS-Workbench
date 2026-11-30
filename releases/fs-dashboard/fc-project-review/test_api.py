@@ -218,6 +218,15 @@ class ApiTests(unittest.TestCase):
             fast.assert_called_once_with("FC27","2026-11-16","2026-11-16")
             submit.assert_not_called()
 
+    def test_same_order_view_reports_missing_main_site_cost(self):
+        facts = dict(totals=dict(coveredOrders=0), breakdown=[dict(siteId="266", completedOrders=3)],
+                     coverage=dict(costWindows=[["2026-11-16 00:00:00", "2026-11-16 23:59:59"]]))
+        with patch.object(api, "same_order_review", return_value=facts):
+            code, body = self.get(view=["same-order"])
+            self.assertEqual((code, body["error"]), (503, "same_order_cost_coverage_unavailable"))
+            facts["breakdown"][0]["siteId"] = "999"
+            self.assertEqual(self.get(view=["same-order"])[0], 200)
+
     def test_same_order_uses_same_website_and_deduplicated_complete_delivery_window(self):
         source = HERE.parent / "dashboard-refresh-20261025/source"
         sys.path.insert(0, str(source))
