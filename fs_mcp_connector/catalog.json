@@ -5921,7 +5921,7 @@
       {
         "id": "monthly_data",
         "path": "knowledge/reporting/fc27-monthly/DATA.md",
-        "sha256": "d3c545fdd00b39b06a9c2387455f20f8c59d22328c114780bb4d42beab2c542c",
+        "sha256": "f48285ba02e3020f4e50b55fa989de3f41455545c1391cb8fdcb3ae91cc08727",
         "kind": "repository_method_reference_not_live_data"
       },
       {
