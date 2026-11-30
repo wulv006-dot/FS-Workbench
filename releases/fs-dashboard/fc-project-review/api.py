@@ -44,6 +44,15 @@ def read_program(python, script, *args):
     return json.loads(result.stdout.decode("utf-8"))
 
 
+def missing_product_days(orders, end):
+    rows = orders.get("categoryDaily", [])
+    classified = {r["date"] for r in rows if r["category"] in ("Players", "SBC") and r["orders"]}
+    gaps = sorted((r["orders"], r["date"]) for r in rows
+                  if r["category"] == "unknown" and r["orders"] and r["date"] not in classified)
+    # Keep each capture within its native membership lookup deadline.
+    return [day for _, day in reversed(gaps[-2:])] or ([] if orders.get("products") else [end])
+
+
 def read_order_attribution(order_facts, actor, periods):
     from .traffic import channel_packet, channel_windows
 
@@ -103,10 +112,11 @@ def capture(game, start, end, actor, get_range, order_facts, authorizer):
     try:
         orders=read_program(sys.executable,"orders.py",start,end,"--game",game)
         result["ordersData"]=orders
-        if game=="FC27" and length<=7 and hi<started.date() and not orders.get("products"):
-            # Native product membership is expensive. Prioritize the most recent closed date missing product proof.
+        native_days = missing_product_days(orders, end) if game=="FC27" and length<=7 and hi<started.date() else []
+        if native_days:
             try:
-                orders=read_program(sys.executable,"orders.py",start,end,"--game",game,"--native-day",end)
+                arguments = [arg for day in native_days for arg in ("--native-day", day)]
+                orders=read_program(sys.executable,"orders.py",start,end,"--game",game,*arguments)
                 result["ordersData"]=orders
             except (OSError,RuntimeError,ValueError,subprocess.TimeoutExpired) as exc:
                 LOG.warning("FC native products: %s",type(exc).__name__)

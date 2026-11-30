@@ -1,5 +1,7 @@
 # 知识读取入口
 
+查 FC27 金币落选报价、候选资格及分批发货，见 [SCM 采购与履约查询](scm-procurement.md)。采购基准条目为 `fs.procurement.inputs`。
+
 FC26 / FC27 负责人专项日、周、月及自定义复盘从 [FC 项目经营复盘入口](../docs/planning/fc-project-review-20261119/README.md) 进入。人工核对遵循 [FC 项目经理的复盘分工](reporting/fc-project-owner.md)。查看全站总盘，再按商品、客户、国家、支付、投放、自然搜索、价格和交付追查变化。
 
 用户复购、阶段、分组名单与既有候选筛选先读[用户生命周期与 FC27 客户维护](customer-tracking/BUYER-ID-CANDIDATES.md)（`fs.customer.lifecycle`）。同范围对数以当前发布截止、`fs-users-v4` 和冻结快照为准。

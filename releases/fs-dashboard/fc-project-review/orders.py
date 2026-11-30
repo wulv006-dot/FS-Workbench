@@ -450,7 +450,7 @@ def review_category(category, items, paths):
     return "Other"
 
 
-def native_details(days):
+def native_details(days, *, stop_requests_at=None):
     """Reuse the original complete product membership and its fixed Admin read endpoints."""
     from fc_dashboard import native_membership
     from fc_detail_model import normalize
@@ -459,8 +459,12 @@ def native_details(days):
     config = json.loads((Path(RUNTIME[0]) / "fc_detail_config.json").read_text(encoding="utf-8"))
     result = {}
     for day in days:
+        if stop_requests_at is not None and time.monotonic() >= stop_requests_at:
+            break
         period = dict(start=day+" 00:00",end=(date.fromisoformat(day)+timedelta(days=1)).isoformat()+" 00:00")
         budget, deadline, catalog = 300, time.monotonic()+300, {}
+        if stop_requests_at is not None:
+            deadline = min(deadline, stop_requests_at)
         def read(path):
             nonlocal budget
             if budget <= 0 or time.monotonic() >= deadline:
@@ -510,8 +514,13 @@ def native_details(days):
                     raise ValueError("review_native_total")
             raise ValueError("review_native_pages")
         base = [("gid",1327,"="),("pay_status",1,"="),("paytime",day+" 00:00:00,"+day+" 23:59:59","RANGE")]
-        paid = pages(base,"paid")
-        paths, proof = native_membership(read,pages,paid,period,config)
+        try:
+            paid = pages(base,"paid")
+            paths, proof = native_membership(read,pages,paid,period,config)
+        except TimeoutError:
+            if stop_requests_at is None or time.monotonic() < stop_requests_at:
+                raise
+            break
         print(json.dumps({"day":day,"paid":len(paid),"native":proof},ensure_ascii=False),file=sys.stderr)
         sites = {int(row["site_id"]) for row in paid}
         if not sites:
@@ -529,7 +538,7 @@ def native_details(days):
     return result
 
 
-def read_orders(start, end, native_days=(), *, game=None, publication_id=None):
+def read_orders(start, end, native_days=(), *, game=None, publication_id=None, stop_requests_at=None):
     lo, hi = date.fromisoformat(start), date.fromisoformat(end)
     if lo > hi or (hi-lo).days >= 366 or any(not start <= day <= end for day in native_days):
         raise ValueError("review_order_period")
@@ -553,7 +562,8 @@ def read_orders(start, end, native_days=(), *, game=None, publication_id=None):
                 projections = {identity(row,"order_no"):row["fc27_coins"] for row in main["rows"] if "fc27_coins" in row}
     if "1327" in datasets:
         daily = load_cache(days)
-    return aggregate(start,end,datasets,projections,daily,native_details(sorted(set(native_days))))
+    return aggregate(start,end,datasets,projections,daily,native_details(list(dict.fromkeys(native_days)),
+                                                                       stop_requests_at=stop_requests_at))
 
 
 if __name__ == "__main__":
@@ -564,5 +574,8 @@ if __name__ == "__main__":
     parser.add_argument("--publication-id",help="Published shared ES snapshot ID")
     parser.add_argument("--native-day",action="append",default=[],help="Read existing native Admin product facts for this closed date")
     args = parser.parse_args()
-    print(json.dumps(read_orders(args.start,args.end,args.native_day,game=args.game,publication_id=args.publication_id),
+    # The caller allows 270s. Reserve 85s for an in-flight Admin read and 20s for aggregation.
+    stop_requests_at = time.monotonic() + 165 if len(args.native_day) > 1 else None
+    print(json.dumps(read_orders(args.start,args.end,args.native_day,game=args.game,publication_id=args.publication_id,
+                                 stop_requests_at=stop_requests_at),
                      ensure_ascii=False,allow_nan=False))

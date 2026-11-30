@@ -5919,6 +5919,12 @@
     ],
     "sources": [
       {
+        "id": "scm_procurement",
+        "path": "knowledge/scm-procurement.md",
+        "sha256": "231bd5638493ba864e9ba9ad64717f32cdbd3e36a8439d9bc0b2bdde78d1563b",
+        "kind": "repository_method_reference_not_live_data"
+      },
+      {
         "id": "monthly_data",
         "path": "knowledge/reporting/fc27-monthly/DATA.md",
         "sha256": "f48285ba02e3020f4e50b55fa989de3f41455545c1391cb8fdcb3ae91cc08727",

@@ -9,57 +9,97 @@ import math
 import re
 from statistics import median
 from time import monotonic
-from urllib.parse import urlencode, urlsplit
+from urllib.parse import urlencode
+import sys
 
-ORIGIN = "https://order.p2pah.cn"
+sys.path.insert(0, "/opt/fs-order-session")
+
 LIST = "/order/admin_order/index.html"
 DETAIL = re.compile(r"^/order/admin_order/look/id/[0-9]{1,12}[.]html$")
 CN = timezone(timedelta(hours=8))
 HEADERS = ["", "ID", "来源/ 商户订单号", "游戏/ 服务器", "产品", "角色名", "金额", "总量/已交量",
            "状态历时", "提单时间", "管理员/绑定下家/分组", "状态"]
-LIST_DOM = r"""() => {
-  const table = [...document.querySelectorAll('table')].find(t => t.querySelectorAll('thead th')[1]?.textContent.trim() === 'ID');
-  const filters = Object.fromEntries([...document.querySelectorAll('form select')]
-    .filter(e => ['status','gid[]','source[]','had_issue','cid'].includes(e.name))
-    .map(e => [e.name,[...e.selectedOptions].map(o => o.value).join(',')]));
-  const fields = Object.fromEntries([...document.querySelectorAll('form input[name=start],form input[name=end]')].map(e => [e.name,e.value]));
-  const rows = [...(table?.querySelectorAll('tbody tr') || [])].map(tr => [...tr.cells]).filter(c => c.length === 13).map(c => ({
-    id:c[1].textContent.trim(),
-    main:/(?:^|\s)www[.]mmoexp[.]com(?:\s|$)/.test(c[2].textContent),
-    platform:c[3].textContent.trim().match(/^FC\s*27\s*▶\s*(PS|XBOX|PC)$/i)?.[1]?.toUpperCase(),
-    merchant:c[2].textContent,
-    quantity:c[7].textContent.match(/^\s*([\d,.]+)\s*\/\s*([\d,.]+)\s*$/)?.slice(1),
-    status:c[11].textContent.trim(),
-    detail:[...c[12].querySelectorAll('a')].map(a => (a.getAttribute('href') || a.getAttribute('onclick') || '')
-      .match(/\/order\/admin_order\/look\/id\/\d+[.]html/)?.[0]).find(Boolean)
-  }));
-  const page = Number(new URL(location.href).searchParams.get('page') || 1);
-  const shownPages = [...document.querySelectorAll('.pagination a')].map(a => Number(a.textContent.trim())).filter(n => n > 0);
-  return {origin:location.origin,path:location.pathname,login:!!document.querySelector('input[type=password]'),
-          filters,fields,page,headers:[...(table?.querySelectorAll('thead th') || [])].map(t => t.textContent.trim()),rows,
-          hasNext:shownPages.some(n => n > page), lastPageSeen:Math.max(page, ...shownPages)};
-}"""
-DETAIL_DOM = r"""() => {
-  const table = [...document.querySelectorAll('table')].find(t =>
-    [...t.querySelectorAll('th')].map(x => x.textContent.trim()).join('|') === '日志ID|生成时间|操作人|订单状态|内容');
-  const logs = [...(table?.querySelectorAll('tr.log-item') || [])];
-  const parsed = [...document.scripts].map(s => s.textContent.match(/^\s*var\s+orderDeliveryData\s*=\s*(\{[^\n]*\});\s*$/m)?.[1]).find(Boolean);
-  const goods = [...document.querySelectorAll('table.look-goods-table tbody tr[data-pid]')].map(r => ({
-    pid:r.dataset.pid, gid:r.dataset.gid, cid:r.dataset.cid, unit:r.dataset.unit, qty:r.dataset.qty, used:r.dataset.used,
-    base:[...r.cells].flatMap(c => [c.textContent, ...[...c.querySelectorAll('[title]')].map(t => t.getAttribute('title'))])
-      .map(text => text.trim().match(/^([\d,]+)\s*K\s*(?:coins?\b|金币)/i)?.[1]).find(Boolean)
-  }));
-  const deliveries = parsed ? Object.values(JSON.parse(parsed)).map(d => ({
-    id:d.id,pid:d.pid,qty:d.qty,gift:d.give,timestamp:d.timestamp,status:d.status
-  })) : [];
-  return {
-    origin:location.origin,path:location.pathname,login:!!document.querySelector('input[type=password]'),
-    found:!!table,eventCount:logs.length,deliveryCount:deliveries.length,
-    events:logs.slice(0,100).map(r => ({id:r.cells[0]?.textContent.trim(),time:r.cells[1]?.textContent.trim(),
-      status:r.cells[3]?.className.match(/(?:^|\s)order-status-(\d+)(?:\s|$)/)?.[1]})),
-    goods,deliveries:deliveries.slice(0,100)
-  };
-}"""
+def list_page(reader, filters, fields, n, deadline):
+    from order_http import field_value, table_rows
+
+    path = LIST + "?" + urlencode(dict(filters, **fields, page=n))
+    root = reader._read_order_page(path, "order_list_session_unavailable", min(8, deadline - monotonic()))
+    selected = {}
+    echoed = {}
+    for form in root.find("form"):
+        for control in form.find("select"):
+            key = control.attrs.get("name")
+            if key in filters:
+                value = field_value(control)
+                selected[key] = ",".join(value) if isinstance(value, list) else value
+        for control in form.find("input"):
+            key = control.attrs.get("name")
+            if key in fields:
+                echoed[key] = field_value(control)
+    if selected != filters or echoed != fields:
+        raise ValueError("order_list_scope_unverified")
+    table = next((table for table in root.find("table")
+                  if [h.text().strip() for h in table.find("th")][1:2] == ["ID"]), None)
+    if table is None or next(table.find("tbody"), None) is None:
+        raise ValueError("order_list_table_missing")
+    headers, records, explicit_empty = table_rows(table)
+    if not records and not explicit_empty and next(next(table.find("tbody")).find("tr"), None) is not None:
+        raise ValueError("order_list_empty_unverified")
+    if list(headers[:-1]) != HEADERS or headers[-1] not in ("操作", "Actions"):
+        raise ValueError("order_list_scope_unverified")
+    rows = []
+    for cells in records:
+        source = cells[2].text(" ")
+        platform = re.fullmatch(r"FC\s*27\s*▶\s*(PS|XBOX|PC)", cells[3].text().strip(), re.I)
+        quantity = re.fullmatch(r"\s*([\d,.]+)\s*/\s*([\d,.]+)\s*", cells[7].text())
+        order_id = cells[1].text().strip()
+        target = next((match[0] for link in cells[12].find("a")
+                       if (match := re.search(r"/order/admin_order/look/id/\d+[.]html",
+                                              link.attrs.get("href") or link.attrs.get("onclick") or ""))), None)
+        rows.append({"id": order_id, "merchant": source, "main": "www.mmoexp.com" in source.split(),
+                     "platform": platform[1].upper() if platform else None, "quantity": quantity.groups() if quantity else None,
+                     "status": cells[11].text().strip(), "detail": target})
+    pages = [int(label) for pager in root.find(css="pagination") for link in pager.find("a")
+             if (label := link.text().strip()).isascii() and label.isdigit()]
+    last = max([n, *pages])
+    return {"rows": rows, "lastPageSeen": last, "hasNext": last > n}
+
+
+def detail_page(reader, row, deadline):
+    root = reader._read_order_page(row["detail"], "order_detail_unavailable", min(8, deadline - monotonic()))
+    logs = next((t for t in root.find("table") if [h.text().strip() for h in t.find("th")]
+                 == ["日志ID", "生成时间", "操作人", "订单状态", "内容"]), None)
+    if logs is None or not logs.closed:
+        raise ValueError("order_detail_log_missing")
+    events = []
+    for log in logs.find("tr", "log-item"):
+        cells = log.direct("td")
+        if len(cells) != 5:
+            raise ValueError("invalid_log_event")
+        status = re.search(r"(?:^|\s)order-status-(\d+)(?:\s|$)", cells[3].attrs.get("class", ""))
+        events.append({"id": cells[0].text().strip(), "time": cells[1].text().strip(), "status": status[1] if status else None})
+    goods = []
+    for table in root.find("table", "look-goods-table"):
+        if not table.closed:
+            raise ValueError("order_detail_goods_truncated")
+        for item in table.find("tr"):
+            if "data-pid" not in item.attrs:
+                continue
+            labels = [cell.text().strip() for cell in item.direct("td")]
+            labels.extend(node.attrs["title"].strip() for node in item.find() if node.attrs.get("title"))
+            base = next((m[1] for label in labels if (m := re.match(r"^([\d,]+)\s*K\s*(?:coins?\b|金币)", label, re.I))), None)
+            goods.append(dict({key: item.attrs.get("data-" + key) for key in ("pid", "gid", "cid", "unit", "qty", "used")}, base=base))
+    data = next((match[1] for script in root.find("script")
+                 if (match := re.search(r"^\s*var\s+orderDeliveryData\s*=\s*(\{[^\n]*\});\s*$", script.text(), re.M))), None)
+    records = json.loads(data) if data else {}
+    if isinstance(records, list):
+        records = dict(enumerate(records))
+    if not isinstance(records, dict) or any(not isinstance(d, dict) for d in records.values()):
+        raise ValueError("invalid_delivery_records")
+    shipments = [dict({k: d.get(k) for k in ("id", "pid", "qty", "timestamp", "status")}, gift=d.get("give"))
+                 for d in list(records.values())[:100]]
+    return {"goods": goods, "events": events[:100], "eventCount": len(events),
+            "deliveries": shipments, "deliveryCount": len(records)}
 
 
 def number(value):
@@ -133,6 +173,8 @@ def evidence(detail, row, start, end):
     if min(timestamps) < opened or final_shipment > ordered[-1][0] + timedelta(minutes=1):
         return "delivery_timeline_conflict", sample
     sample["minutes"] = (final_shipment - opened).total_seconds() / 60
+    sample["first_shipment_minutes"] = (min(timestamps) - opened).total_seconds() / 60
+    sample["completed_status_minutes"] = (ordered[-1][0] - opened).total_seconds() / 60
     if first_issue is not None and first_issue <= final_shipment:
         sample["problem_minutes"] = (final_shipment - first_issue).total_seconds() / 60
     return "timed", sample
@@ -154,14 +196,7 @@ def candidate_rows(page, day, issue, deadline):
         if monotonic() >= deadline:
             proof["status"] = "read_budget"
             break
-        response = page.goto(ORIGIN + LIST + "?" + urlencode(dict(clean_filters, **fields, page=n)),
-                             wait_until="domcontentloaded", timeout=8000)
-        raw = page.evaluate(LIST_DOM)
-        if (not response or response.status != 200 or raw["origin"] != ORIGIN or raw["path"] != LIST or raw["login"]):
-            raise ValueError("order_list_session_unavailable")
-        if (raw["headers"][:-1] != HEADERS or raw["headers"][-1] not in ("操作", "Actions")
-                or raw["filters"] != clean_filters or raw["fields"] != fields or raw["page"] != n):
-            raise ValueError("order_list_scope_unverified")
+        raw = list_page(page, clean_filters, fields, n, deadline)
         proof.update(pagesRead=proof["pagesRead"] + 1, lastPageSeen=raw["lastPageSeen"], hasMore=raw["hasNext"])
         for row in raw["rows"]:
             if (not row["main"] or row["status"] != "已完成" or not row.get("platform")
@@ -207,6 +242,8 @@ def duration_summary(rows):
     timed = totals.pop("orders")
     problems = time_summary([row["problem_minutes"] for row in rows if row.get("problem_minutes") is not None])
     return {"orders": len(rows), "timedOrders": timed, **totals,
+            "firstShipmentMinutes": time_summary([r["first_shipment_minutes"] for r in rows if "first_shipment_minutes" in r]),
+            "completedStatusMinutes": time_summary([r["completed_status_minutes"] for r in rows if "completed_status_minutes" in r]),
             "problemToCompleteMinutes": problems if problems["orders"] else None}
 
 
@@ -233,62 +270,41 @@ def daily_totals(samples):
     return [{"date": day, **duration_summary(rows)} for day, rows in sorted(groups.items())]
 
 
-def readonly(route):
-    req = route.request
-    parsed = urlsplit(req.url)
-    if (req.method in ("GET", "HEAD") and parsed.scheme == "https" and parsed.netloc == "order.p2pah.cn"
-            and (parsed.path == LIST or DETAIL.fullmatch(parsed.path))):
-        route.continue_()
-    else:
-        route.abort()
-
-
-def collect(start, end, *, deadline=None):
-    from playwright.sync_api import Error, sync_playwright
+def collect(start, end, *, reader=None, deadline=None):
+    from order_http import OrderHTTP
+    page = reader if reader is not None else OrderHTTP()
     deadline = deadline if deadline is not None else monotonic() + 105
     candidates = {}
     proofs = []
     samples = []
     outcomes = Counter()
     selected = []
-    with sync_playwright() as playwright:
-        browser = playwright.chromium.connect_over_cdp("http://127.0.0.1:9226", timeout=8000, no_defaults=True)
-        page = browser.contexts[0].new_page()
-
-        page.route("**/*", readonly)
+    for day in sample_days(start, end):
+        for issue in (False, True):
+            try:
+                listed, proof = candidate_rows(page, day, issue, deadline)
+            except (ValueError, OSError, RuntimeError) as exc:
+                reason = str(exc) if isinstance(exc, ValueError) else "order_shared_read_failed"
+                proofs.append({"date": day.isoformat(), "hadIssue": issue, "status": reason})
+                if reason == "order_list_session_unavailable":
+                    break
+                continue
+            candidates.update(listed)
+            proofs.append(proof)
+    selected = select_sample(candidates, start)
+    for row in selected:
+        if monotonic() >= deadline:
+            outcomes["read_budget"] += 1
+            continue
         try:
-            for day in sample_days(start, end):
-                for issue in (False, True):
-                    try:
-                        listed, proof = candidate_rows(page, day, issue, deadline)
-                    except (ValueError, Error) as exc:
-                        reason = str(exc) if isinstance(exc, ValueError) else "browser_read_failed"
-                        proofs.append({"date": day.isoformat(), "hadIssue": issue, "status": reason})
-                        if reason == "order_list_session_unavailable":
-                            break
-                        continue
-                    candidates.update(listed)
-                    proofs.append(proof)
-            selected = select_sample(candidates, start)
-            for row in selected:
-                if monotonic() >= deadline:
-                    outcomes["read_budget"] += 1
-                    continue
-                try:
-                    response = page.goto(ORIGIN + row["detail"], wait_until="domcontentloaded", timeout=8000)
-                    detail = page.evaluate(DETAIL_DOM)
-                    if (not response or response.status != 200 or detail["origin"] != ORIGIN
-                            or detail["path"] != row["detail"] or detail["login"] or not detail["found"]):
-                        outcomes["order_detail_unavailable"] += 1
-                        continue
-                    outcome, sample = evidence(detail, row, start, end)
-                    outcomes[outcome] += 1
-                    if sample is not None:
-                        samples.append(sample)
-                except (ValueError, TypeError, KeyError, Error):
-                    outcomes["order_detail_read_failed"] += 1
-        finally:
-            page.close()
+            detail = detail_page(page, row, deadline)
+            outcome, sample = evidence(detail, row, start, end)
+            outcomes[outcome] += 1
+            if sample is not None:
+                samples.append(sample)
+        except (ValueError, TypeError, KeyError, OSError, RuntimeError):
+            outcomes["order_detail_read_failed"] += 1
+
     return {
         "start": start.isoformat(), "end": end.isoformat(), "status": "partial" if samples else "unavailable",
         "asOf": datetime.now(CN).isoformat(),
@@ -317,14 +333,7 @@ def queue_partition(page, fields, order_status, issue, deadline):
             status = "read_budget"
             break
         n += 1
-        response = page.goto(ORIGIN + LIST + "?" + urlencode(dict(filters, **fields, page=n)),
-                             wait_until="domcontentloaded", timeout=8000)
-        raw = page.evaluate(LIST_DOM)
-        if (not response or response.status != 200 or raw["origin"] != ORIGIN or raw["path"] != LIST or raw["login"]):
-            raise ValueError("order_queue_session_unavailable")
-        if (raw["headers"][:-1] != HEADERS or raw["headers"][-1] not in ("操作", "Actions")
-                or raw["filters"] != filters or raw["fields"] != fields or raw["page"] != n):
-            raise ValueError("order_queue_list_scope_unverified")
+        raw = list_page(page, filters, fields, n, deadline)
         if any(not row["main"] or row["status"] not in QUEUE_FILTERS[order_status] or not row.get("platform")
                or not re.fullmatch(r"\d{1,12}", row["id"]) for row in raw["rows"]):
             raise ValueError("order_queue_row_scope_unverified")
@@ -379,27 +388,22 @@ def queue_summary(rows, purchases, complete):
         "quantityLinked": orders_of_known_size, "duplicateNativeRows": conflicts}}
 
 
-def collect_queue(start, end, purchases, publication, *, deadline=None):
-    from playwright.sync_api import Error, sync_playwright
+def collect_queue(start, end, purchases, publication, *, reader=None, deadline=None):
+    from order_http import OrderHTTP
+    page = reader if reader is not None else OrderHTTP()
     fields = {"start": start.isoformat() + " 00:00", "end": end.isoformat() + " 23:59:59"}
     proofs, rows = [], []
     deadline = deadline if deadline is not None else monotonic() + 100
-    with sync_playwright() as playwright:
-        browser = playwright.chromium.connect_over_cdp("http://127.0.0.1:9226", timeout=8000, no_defaults=True)
-        page = browser.contexts[0].new_page()
-        page.route("**/*", readonly)
-        try:
-            for state in QUEUE_FILTERS:
-                for issue in (False, True):
-                    try:
-                        part, proof = queue_partition(page, fields, state, issue, deadline)
-                        rows.extend(part)
-                        proofs.append(proof)
-                    except (Error, ValueError) as exc:
-                        proofs.append({"stateFilter": state, "hadIssueFilter": issue,
-                                       "status": str(exc) if isinstance(exc, ValueError) else "browser_read_failed"})
-        finally:
-            page.close()
+    for state in QUEUE_FILTERS:
+        for issue in (False, True):
+            try:
+                part, proof = queue_partition(page, fields, state, issue, deadline)
+                rows.extend(part)
+                proofs.append(proof)
+            except (ValueError, OSError, RuntimeError) as exc:
+                proofs.append({"stateFilter": state, "hadIssueFilter": issue,
+                               "status": str(exc) if isinstance(exc, ValueError) else "order_shared_read_failed"})
+
     complete = len(proofs) == 6 and all(p["status"] == "complete" for p in proofs)
     result = queue_summary(rows, purchases, complete)
     result["coverage"].update(partitions=proofs, purchasedQuantityPublication=publication, timeZone="Asia/Shanghai")

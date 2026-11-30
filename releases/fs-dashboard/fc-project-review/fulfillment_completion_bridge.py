@@ -2,11 +2,10 @@
 import argparse
 from datetime import date
 import json
-from pathlib import Path
-import subprocess
+from time import monotonic
 import sys
 
-LOCK = Path("/var/www/dashboard/fs-home/transactions/collector.lock")
+from fulfillment import collect, collect_queue
 
 
 def purchase_projection(scope):
@@ -29,22 +28,6 @@ def purchase_projection(scope):
     return known, publication
 
 
-def browser_program(source, start, end, known, publication):
-    return f"""
-from datetime import date
-import json
-from time import monotonic
-
-namespace = {{'__name__': 'fulfillment'}}
-exec({source!r}, namespace)
-start, end = date.fromisoformat({start!r}), date.fromisoformat({end!r})
-deadline = monotonic() + 110
-result = namespace['collect'](start, end, deadline=monotonic() + 50)
-result['completion'] = namespace['collect_queue'](start, end, {known!r}, {publication!r}, deadline=deadline)
-print(json.dumps(result, ensure_ascii=False, allow_nan=False))
-"""
-
-
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     for field in ("start", "end"):
@@ -55,17 +38,11 @@ def main():
     start, end = args.start.isoformat(), args.end.isoformat()
     scope = {"start": start, "end": end, "site_id": "266", "gid": "1327"}
     known, publication = purchase_projection(scope)
-    if not LOCK.is_file():
-        raise ValueError("existing_order_lock_missing")
-    source = globals().get("BROWSER_SOURCE")
-    if source is None:
-        source = Path(__file__).with_name("fulfillment.py").read_text(encoding="utf-8")
-    code = browser_program(source, start, end, known, publication)
-    proc = subprocess.run(["flock", "-n", str(LOCK), "timeout", "125", "docker", "exec", "-i",
-                           "fc27-cloud-browser", "python3", "-B", "-"], input=code.encode("utf-8"), capture_output=True)
-    if proc.returncode:
-        raise SystemExit("order fulfillment read failed: " + str(proc.returncode))
-    data = json.loads(proc.stdout)
+    from order_http import OrderHTTP
+    reader = OrderHTTP()
+    deadline = monotonic() + 110
+    data = collect(args.start, args.end, reader=reader, deadline=deadline - 60)
+    data["completion"] = collect_queue(args.start, args.end, known, publication, reader=reader, deadline=deadline)
     if (data["start"], data["end"]) != (start, end):
         raise ValueError("invalid_order_fulfillment_period")
     print(json.dumps(data, ensure_ascii=False, allow_nan=False))
