@@ -73,7 +73,13 @@ class Cache(unittest.TestCase):
         version,p,_=self.snapshot();self.collect();cold=self.root/'.recycle'/(version+'.data.json.gz')
         write(self.refs/'new.json',{'version':version})
         self.assertEqual(self.collect(NOW+timedelta(days=8))['purged_files'],0);self.assertTrue(cold.exists())
-        (self.refs/'new.json').unlink();self.assertEqual(self.collect(NOW+timedelta(days=9))['purged_files'],1)
+        (self.refs/'new.json').unlink()
+        size=cold.stat().st_size
+        result=self.collect(NOW+timedelta(days=9))
+        self.assertEqual((result['purged_files'],result['purged_bytes']),(1,size))
+        plan=json.loads((self.root/'.retention-plan.json').read_text())
+        self.assertEqual((plan['purge_files'],plan['purge_bytes']),(1,size))
+        self.assertFalse(cold.exists())
         self.assertFalse(cold.exists())
 
     def test_corruption_or_receipt_failure_never_loses_original(self):
@@ -190,7 +196,7 @@ class Excel(unittest.TestCase):
                 self.assertFalse((root/(old_id+'.xlsx')).exists());self.assertTrue((root/(new_id+'.xlsx')).exists())
                 with e.archive_access(root):restored=e.excel_path(root,old_id)
                 self.assertEqual(restored.read_bytes(),old);self.assertEqual((root/'.cold'/(old_id+'.xlsx')).read_bytes(),old)
-                self.assertEqual(e.maintain_archive(root,now=datetime.now(timezone.utc))['archived_files'],0)
+                self.assertEqual(e.maintain_archive(root,now=NOW)['archived_files'],0)
                 # The original writer must tolerate both the cold directory and its lock.
                 e.archive_files([recent],dict(profile='ALL',start='2026-10-24',end='2026-10-24'),root)
 

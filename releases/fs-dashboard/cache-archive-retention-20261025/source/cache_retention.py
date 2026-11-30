@@ -17,6 +17,9 @@ import time
 TZ=timezone(timedelta(hours=8))
 HASH=re.compile(r'(?<![a-f0-9])[a-f0-9]{64}(?![a-f0-9])')
 MAX_FILE=64*1024*1024
+REFERENCE_BYTES=2*1024**3
+REFERENCE_SECONDS=100
+REFERENCE_FILES=40000
 GUARD=threading.RLock()
 OWNED=threading.local()
 
@@ -160,7 +163,7 @@ def reference_versions(root,paths=None,databases=None):
         paths.extend(Path('/var/lib/fc27-cloud')/p for p in
                      ('jobs','quotes','executions','previews','runs','evidence','all-coin-sync','player-sync','monitor'))
     if databases is None:databases=[fs/'tasks.sqlite3',fs/'conversations/conversations.db']
-    refs=set();scanned=0;read_bytes=0;deadline=time.monotonic()+30
+    refs=set();scanned=0;read_bytes=0;deadline=time.monotonic()+REFERENCE_SECONDS
     for base in paths:
         if not base.exists():raise ValueError('retention_reference_root_missing')
         if any(p.is_symlink() for p in (base,*base.parents)):raise ValueError('retention_reference_symlink')
@@ -172,7 +175,7 @@ def reference_versions(root,paths=None,databases=None):
             s=reference_file(p)
             if s.st_size>MAX_FILE:raise ValueError('retention_reference_size')
             read_bytes+=s.st_size
-            if read_bytes>1024*1024*1024 or time.monotonic()>deadline:raise ValueError('retention_reference_budget')
+            if read_bytes>REFERENCE_BYTES or time.monotonic()>deadline:raise ValueError('retention_reference_budget')
             # Existing unprivileged workers own some receipts; these reads only pin data.
             with p.open('rb') as f:
                 tail=b''
@@ -181,7 +184,7 @@ def reference_versions(root,paths=None,databases=None):
                     if not chunk:break
                     data=tail+chunk;refs.update(HASH.findall(data.decode('utf-8','ignore')));tail=data[-128:]
             scanned+=1
-            if scanned>20000:raise ValueError('retention_reference_capacity')
+            if scanned>REFERENCE_FILES:raise ValueError('retention_reference_capacity')
     # Preparation receipts in this directory are durable references, not cache data.
     for p in root.glob('*.json'):
         if p.name.endswith('.data.json') or re.fullmatch(r'[a-f0-9]{64}\.json',p.name):continue
@@ -202,7 +205,7 @@ def reference_versions(root,paths=None,databases=None):
                     for value in row:
                         if isinstance(value,str):
                             read_bytes+=len(value)
-                            if read_bytes>1024*1024*1024 or time.monotonic()>deadline:raise ValueError('retention_reference_budget')
+                            if read_bytes>REFERENCE_BYTES or time.monotonic()>deadline:raise ValueError('retention_reference_budget')
                             refs.update(HASH.findall(value))
     return refs,scanned
 
@@ -276,10 +279,21 @@ def collect(root,now=None,paths=None,databases=None,apply=False):
         if ledger_path.exists():private(ledger_path)
         ledger=json.loads(ledger_path.read_text()) if ledger_path.exists() else {}
         if not isinstance(ledger,dict):raise ValueError('retention_ledger')
+        purge={}
+        moving={item['version'] for item in result['candidates']}
         for version,item in ledger.items():
             if re.fullmatch('[a-f0-9]{64}',version) is None or not isinstance(item,dict):raise ValueError('retention_ledger')
             at=datetime.fromisoformat(item['moved_at'])
             if at.tzinfo is None:raise ValueError('retention_ledger_time')
+            if version not in refs and version not in moving and now-at>=timedelta(days=7):
+                target=recycle/(version+'.data.json.gz')
+                purge[version]=private(target).st_size if target.exists() else None
+        sizes=[size for size in purge.values() if size is not None]
+        planned=dict(at=now.isoformat(),recycle_files=len(moving),
+                     recycle_bytes=sum(item['bytes'] for item in result['candidates']),
+                     purge_files=len(sizes),purge_bytes=sum(sizes))
+        atomic(root/'.retention-plan.json',planned)
+        result.update(planned=planned,purged_bytes=0)
         for item in result['candidates']:
             version=item['version'];p,raw,_,_=_data(root,version);target=recycle/(version+'.data.json.gz')
             fd,temp=tempfile.mkstemp(prefix='.compress-',dir=str(recycle))
@@ -298,10 +312,13 @@ def collect(root,now=None,paths=None,databases=None,apply=False):
             if hashlib.sha256(p.read_bytes()).hexdigest()!=version:raise ValueError('retention_source_changed')
             p.unlink();sync_directory(root);result['recycled_bytes']+=len(raw);result['compressed_bytes']+=target.stat().st_size
         # Only disposable cache copies expire; Excel archives have no purge path.
-        for version,item in list(ledger.items()):
-            if version in refs or (now-datetime.fromisoformat(item['moved_at'])).total_seconds()<7*86400:continue
+        for version,size in purge.items():
             target=recycle/(version+'.data.json.gz')
-            if target.exists():private(target);target.unlink();result['purged_files']+=1
+            if size is not None:
+                if private(target).st_size!=size:raise ValueError('retention_recycle_changed')
+                target.unlink()
+                result['purged_files']+=1
+                result['purged_bytes']+=size
             ledger.pop(version)
         atomic(ledger_path,ledger)
         atomic(root/'.retention-status.json',result)
