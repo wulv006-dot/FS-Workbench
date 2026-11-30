@@ -335,9 +335,10 @@ class LearningCatalog(unittest.TestCase):
                 self.assertEqual(row['revision'], 'users-v4-maintenance-20261125-v1')
                 self.assertIn('fs.customer.lifecycle@buyer-candidates-20261110-v1', row['supersedes'])
             elif row['id'] == 'fs.procurement.inputs':
-                self.assertEqual(row['effective_at'],'2026-11-17')
-                self.assertEqual(row['revision'],'fc_v61_insurance_15_40_20261117')
-                self.assertEqual(row['knowledge_updated_at'],'2026-11-17')
+                self.assertEqual(row['effective_at'],'2026-11-30')
+                self.assertEqual(row['revision'],'fc27-scm-reads-20261130')
+                self.assertEqual(row['knowledge_updated_at'],'2026-11-30')
+                self.assertIn('fs.procurement.inputs@fc_v61_insurance_15_40_20261117', row['supersedes'])
             elif row['id'] == 'fs.pricing.parameter-identity':
                 self.assertEqual(row['effective_at'],'2026-11-28')
                 self.assertEqual(row['revision'],'fc_v61_bf_fixes_20261128')
