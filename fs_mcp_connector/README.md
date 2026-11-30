@@ -16,6 +16,12 @@ python -m venv .venv
 
 Linux 将 Python 路径替换为 `.venv/bin/python`。测试使用临时数据库、模拟上游和本机 HTTP，不读取生产业务数据。
 
+## SCM 采购与发货
+
+在目录查 `scm-procurement`。用 `scm.comparisons` 按创建日期遍历报价，传入 `start`、`end`（含首尾，最多 31 天）、`page`。上游按租户分页，过滤后的空页仍以 `next_page` 决定是否续页。用比价 ID 查 `scm.candidates`，用采购单号查 `scm.shipments`。发货按 `ship_time` 归期，区分业务类型、币种和终批状态。跨周发货需要追踪之前创建的采购单。订单限 MMOEXP 全单均为 FC 27 Coins 的记录。
+
+沿用连接器私有卷，在 OAuth 数据库同目录提供 `scm-private.json`，仅服务账户可读（0600），包括 `app_key`、`app_secret`、可读 FS 用户名数组 `subjects`。配置缺省时 SCM 操作不注册。目录与查询同时校验用户清单和原 FC 云端监控权限。只签名采购商比价和订单的列表及详情 GET。
+
 ## 用户分析和客户维护
 
 用户分析按 `users.catalog` 的范围和截止发起 v4 查询，FC 系列用 `game=series:FC`。按同一 `snapshot_id` 查汇总、分节或获准名单。管理员查 FC27 维护分组用 `customer_tracking.stage_groups`，同传 `tier`、`stage`、`customer_type`，按 `next_offset` 继续。版本和详细口径见[数据方法](../docs/planning/fs-data-connector-20261109/DATA-METHODS.md)。

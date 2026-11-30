@@ -14,6 +14,7 @@ from .portal import Portal, PortalError
 from .server import create_app
 from .knowledge import KnowledgeService
 from .players import PlayersService
+from .scm import configured_scm
 
 
 def app_from_environment():
@@ -30,7 +31,8 @@ def app_from_environment():
         return hmac.compare_digest(current.subject, principal.subject)
 
     store = AuthStore(Path(os.environ['FS_CONNECTOR_DATABASE']), resource, portal)
-    catalog = Catalog(authorize)
+    scm, scm_subjects = configured_scm(Path(os.environ['FS_CONNECTOR_DATABASE']).with_name('scm-private.json'))
+    catalog = Catalog(authorize, scm_subjects=scm_subjects)
     knowledge = None
     if os.environ.get('FS_CONNECTOR_KNOWLEDGE_ROOT'):
         source = Path(__file__).resolve().parents[1] / 'releases/fs-dashboard/knowledge-layering-20261023/source/knowledge_catalog.py'
@@ -40,7 +42,7 @@ def app_from_environment():
         from .redaction import redact
         knowledge = KnowledgeService(Path(os.environ['FS_CONNECTOR_KNOWLEDGE_ROOT']), selector, authorize, redact=redact)
     backend = Backend(catalog, os.environ['FS_CONNECTOR_ORIGIN'], knowledge=knowledge,
-                      players=PlayersService(os.environ['FS_CONNECTOR_ORIGIN'], authorize))
+                      players=PlayersService(os.environ['FS_CONNECTOR_ORIGIN'], authorize), scm=scm)
     return create_app(store=store, portal=portal, catalog=catalog, backend=backend,
                       issuer=issuer, resource_url=resource)
 

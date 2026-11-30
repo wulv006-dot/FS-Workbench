@@ -27,7 +27,7 @@ def _secret_fields(value):
 
 
 class Backend:
-    def __init__(self, catalog, base_url, authorize=None, transport=None, knowledge=None, players=None):
+    def __init__(self, catalog, base_url, authorize=None, transport=None, knowledge=None, players=None, scm=None):
         parsed = urlsplit(base_url)
         if parsed.scheme != 'https' or not parsed.hostname or parsed.username or parsed.password or parsed.path not in ('', '/') or parsed.query or parsed.fragment:
             raise ValueError('fixed_https_origin_required')
@@ -36,9 +36,14 @@ class Backend:
         self.transport = transport or self._request
         self.knowledge = knowledge
         self.players = players
+        self.scm = scm
 
     def _request(self, method, target, headers, body, limits):
-        origin = urlsplit(self.base_url)
+        return self.request_origin(self.base_url, method, target, headers, body, limits)
+
+    @staticmethod
+    def request_origin(base_url, method, target, headers, body, limits):
+        origin = urlsplit(base_url)
         deadline = monotonic() + limits['timeout_seconds']
         connection = http.client.HTTPSConnection(origin.hostname, origin.port or 443, timeout=limits['timeout_seconds'])
         try:
@@ -77,6 +82,16 @@ class Backend:
         row = self.catalog.operation(operation)
         from .catalog import validate
         validate(arguments, row['input_schema'])
+        if row.get('adapter') == 'scm':
+            self.catalog.permit_scm(principal)
+            if self.scm is None:
+                raise BackendError('scm_not_configured')
+            try:
+                data = self.scm.query(operation, arguments)
+            except (KeyError, TypeError, AttributeError):
+                raise BackendError('scm_invalid_response', 502) from None
+            self.catalog.permit_scm(principal)
+            return {'operation': operation, 'status_code': 200, 'data': data, 'provenance': row['provenance']}
         if row['method'] == 'GET' and any(isinstance(value, str) and
                 re.search(r'[^\s@]+@[^\s@]+\.[^\s@]+', value) for value in arguments.values()):
             raise ValidationError('email_requires_private_post')
