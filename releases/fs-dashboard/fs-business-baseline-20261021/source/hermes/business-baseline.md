@@ -34,7 +34,7 @@ FC27 Coins 按计划协议读取规则。启用 `fc27_curve_v6` 的计划使用[
 
 FC 三日快查、授权工具和经营报告按北京付款日统计，先剔除并单列已确认测试单和验证未通过订单。同站原单人民币收入减实际采购成本，发货行去重，披露已核、待完成和缺成本。已核零保留，缺失留空。经营首页沿用发货统计。
 
-FC26／FC27 最多三个已结束的北京自然日用 FC 项目看板「同单采购毛利」或 `fs_query_data` 的 `business.fc_project_review`，传 `profile,start,end,view=same-order`，两端日期均包含。今天的付款汇总用原 `business.summary` 并注明截止；三日快查不含今天。完整复盘沿原异步回执。
+FC26／FC27 最多七个已结束的北京自然日用 FC 项目看板「同单采购毛利」或 `fs_query_data` 的 `business.fc_project_review`，传 `profile,start,end,view=same-order`，两端日期均包含。今天的付款汇总用原 `business.summary` 并注明截止；当前同单快查不含今天。完整复盘沿原异步回执。
 
 共享归档固定付款及发货版本、交易覆盖。晚发和更正回原单和原价格时段，旧报告留原版本。FC 当轮成本复核本平台当轮成交、商品、数量、赠送、单位及履约。跨零点先归档昨日，再补三日优惠缺日。沿原回执续跑，改价前用现价与当轮证据。见[共享归档方案](../fs-query-perf-20261119/ORDER-ARCHIVE.md)。
 

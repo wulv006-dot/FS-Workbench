@@ -42,13 +42,14 @@ class SameOrderArchiveTests(unittest.TestCase):
             read_main_paid_status=lambda scope: (dict(orders), dict(receipts)),
         )
         now = datetime(2026, 11, 19, tzinfo=api.TZ)
-        def read_same_order(game, start, end):
-            return same_order.same_order_review(game, start, end, cost_root=self.root,
+        def read_same_order(game, start, end, *, current=False):
+            return same_order.same_order_review(game, start, end, cost_root=self.root, current=current,
                 overrides=lambda config: dict(config, costOverrides={}, testOrders={}))
 
         with patch.object(api, "datetime", wraps=datetime) as api_clock, \
                 patch.object(same_order, "datetime", wraps=datetime) as source_clock, \
                 patch.object(api, "same_order_review", side_effect=read_same_order), \
+                patch("channel_source.load_costs", return_value=([], {})), \
                 patch.dict(sys.modules, shared_es_facts=published), patch.object(api.POOL, "submit") as submit:
             api_clock.now.return_value = source_clock.now.return_value = now
             packet = api.packet(core())

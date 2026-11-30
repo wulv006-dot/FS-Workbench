@@ -215,7 +215,7 @@ class ApiTests(unittest.TestCase):
             self.assertEqual(self.get(view=["same-order"],refresh=["true"])[0],422)
             self.assertEqual(self.get(view=["same-order"],end=["2026-11-19"])[0],422)
             self.assertEqual(self.get(view=["same-order"]), (200,{"status":"partial"}))
-            fast.assert_called_once_with("FC27","2026-11-16","2026-11-16")
+            fast.assert_called_once_with("FC27","2026-11-16","2026-11-16",current=True)
             submit.assert_not_called()
 
     def test_same_order_view_reports_missing_main_site_cost(self):
@@ -281,6 +281,13 @@ class ApiTests(unittest.TestCase):
             return same_order.same_order_review("FC27",day,day,read=read,status_reader=status_reader,cost_root=self.root,
                 overrides=lambda doc:dict(doc,costOverrides={},testOrders={}))
         result = lookup()
+        with patch.object(same_order, "current_channel_costs", return_value=({"A": 400}, {"status": "partial"})):
+            current = same_order.same_order_review("FC27",day,day,read=read,current=True,
+                status_reader=lambda _: self.fail("current cost used historical observation"),
+                overrides=lambda doc:dict(doc,costOverrides={},testOrders={}))
+        self.assertNotEqual(current["contract"], result["contract"])
+        self.assertEqual((current["totals"]["coveredOrders"],current["totals"]["actualCostCny"]), (1,400))
+        self.assertEqual([r["coveredOrders"] for r in current["breakdown"] if r["siteId"]=="5"], [0])
         values = result["totals"]
         self.assertEqual(result["status"],"partial")
         self.assertEqual((values["salesUsd"],values["orders"]),(182,4))

@@ -207,7 +207,20 @@ def delivery_evidence(dates, now, root, order_keys=None):
     return by_order, windows, revisions, missing
 
 
-def same_order_review(game, start, end, *, read=None, status_reader=None, cost_root=COST_ROOT, overrides=None):
+def current_channel_costs(keys, root):
+    from channel_cache import apply_delivery_cache
+    from channel_effects import delivery_index
+    from channel_source import load_costs
+
+    deliveries, source = load_costs()
+    initial = delivery_index(deliveries)
+    rows = [dict(orderNo=sn, costCny=initial.get(sn, {}).get("costCny")) for _, sn in sorted(keys)]
+    data = apply_delivery_cache(dict(orders=rows, sources=dict(cost=source)), root)
+    return {row["orderNo"]: row["costCny"] for row in data["orders"]}, data["sources"]["cost"]
+
+
+def same_order_review(game, start, end, *, read=None, status_reader=None, cost_root=COST_ROOT, overrides=None,
+                      current=False):
     from channel_effects import accounting_row, completed, fraud, money, number
     from channel_source import apply_cost_overrides
 
@@ -221,7 +234,7 @@ def same_order_review(game, start, end, *, read=None, status_reader=None, cost_r
     shared = read(scope,native_only=True)
     source = shared["coverage"]
     missing = source.get("missing_days", dates)
-    completed_status, receipts = status_reader(scope)
+    completed_status, receipts = ({}, {}) if current else status_reader(scope)
     now = datetime.now(TZ)
     observations = {}
     for day, receipt in receipts.items():
@@ -234,6 +247,7 @@ def same_order_review(game, start, end, *, read=None, status_reader=None, cost_r
             and row.get("order_no")}
     costs, windows, cost_revisions, invalid_files = (
         delivery_evidence(dates, now, cost_root, keys) if observations else ({}, [], [], []))
+    current_costs, channel_source = current_channel_costs(keys, cost_root) if current else ({}, None)
     config = (overrides or apply_cost_overrides)(dict(sources={}))
     rows, identities, sites = [], set(), defaultdict(set)
     for raw in shared["rows"]:
@@ -263,7 +277,7 @@ def same_order_review(game, start, end, *, read=None, status_reader=None, cost_r
         witnessed = (status == "已完成" and witness.get("id") == str(raw.get("id"))
                      and witness.get("paidAt") == paid_at and paid is not None
                      and money(witness.get("amountUsd")) == paid)
-        total = None
+        total = current_costs.get(str(order_no)) if current and main else None
         if (observed and witnessed and any(lo <= paid_at <= observed <= hi for lo, hi in windows)
                 and not any(trade < paid_at for trade, _ in records)):
             amounts = [money(value) for trade, value in records if paid_at <= trade <= observed]
@@ -313,8 +327,12 @@ def same_order_review(game, start, end, *, read=None, status_reader=None, cost_r
         completedStatus=receipts,
         completedStatusRevision=sha256(json.dumps(sorted(completed_status.items()),sort_keys=True).encode()).hexdigest(),
         order=cost_revisions, accounting=config["sources"].get("accounting",{}).get("sourceVersion"))
-    revision = sha256(json.dumps([CONTRACT,scope,revisions,invalid_files],sort_keys=True).encode()).hexdigest()
-    return dict(schema=1, contract=CONTRACT, profile=game, scope="all", period=dict(start=start,end=end),
+    contract = "fc-same-order-channel-current-v1" if current else CONTRACT
+    if current:
+        revisions.update(channelCost=channel_source, matchedCostRevision=sha256(
+            json.dumps(current_costs, sort_keys=True).encode()).hexdigest())
+    revision = sha256(json.dumps([contract,scope,revisions,invalid_files],sort_keys=True).encode()).hexdigest()
+    return dict(schema=1, contract=contract, profile=game, scope="all", period=dict(start=start,end=end),
         timezone="Asia/Shanghai", status="complete" if complete and not any(totals[k] for k in
             ("missingSalesOrders","missingCostOrders","pendingOrders")) else "partial" if selected or complete else "unavailable",
         revision=revision, revisions=revisions, totals=totals,
@@ -322,7 +340,7 @@ def same_order_review(game, start, end, *, read=None, status_reader=None, cost_r
         breakdown=[dict(siteId=site,website=title,platform=platform,**summary(group,complete))
                    for (site,title,platform),group in sorted(groups.items(),key=lambda pair:(pair[0][0],pair[0][1] or "",pair[0][2]))],
         coverage=dict(adminComplete=complete, missingDays=missing,
-            missingCompletedStatusDays=sorted(set(dates)-set(observations)), costWindows=windows,
+            missingCompletedStatusDays=[] if current else sorted(set(dates)-set(observations)), costWindows=windows,
             invalidCostFiles=invalid_files, costScope=MAIN),
-        definition=("Admin 已付订单按付款日统计美元销售，排除已确认测试单、验证未通过及已退款订单。采购毛利为已核完成同单的 Admin 人民币收入减可关联的 Order 普通订单发货采购成本。"
+        definition=("当前采购毛利沿用渠道利润的成本归档和核算规则，以已完成且有成本的主站同单人民币收入为分母。" if current else "") + ("Admin 已付订单按付款日统计美元销售，排除已确认测试单、验证未通过及已退款订单。采购毛利为已核完成同单的 Admin 人民币收入减可关联的 Order 普通订单发货采购成本。"
                     "按同网站和原订单号关联，不能关联的销售补发及最终结算不纳入。缺成本或未完成订单不参与毛利，覆盖仅针对已公布的订单版本。"))

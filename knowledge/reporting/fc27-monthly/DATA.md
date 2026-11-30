@@ -66,7 +66,7 @@ ES共用一份归档和事实库，日补昨日、周复核当月，任务只筛
 
 ## 定价效果取数与计算
 
-FC26／FC27 最多三个已结束的北京自然日，先用 `fs_query_data` 调 `business.fc_project_review` 并传 `view=same-order`，读取付款群体的同单人民币收入、成本及覆盖。今天的付款汇总用 `business.summary`，注明截止。以下为按实际价格窗口复盘的取数。
+FC26／FC27 最多七个已结束的北京自然日，先用 `fs_query_data` 调 `business.fc_project_review` 并传 `view=same-order`，读取付款群体的同单人民币收入、成本及覆盖。今天的付款汇总用 `business.summary`，注明截止。以下为按实际价格窗口复盘的取数。
 
 | 数据 | 现役来源与关键字段 | 使用方式 |
 |---|---|---|

@@ -281,14 +281,14 @@ def get(params, actor, get_range, order_facts, authorizer, root=ROOT):
     except (TypeError,ValueError):
         return 422,{"error":"invalid_review_interval"}
     if "view" in params:
-        if len(dates)>3 or date.fromisoformat(end)>=datetime.now(TZ).date():
-            return 422,{"error":"same_order_requires_up_to_three_closed_days"}
-        data=same_order_review(game,start,end)
+        if len(dates)>7 or date.fromisoformat(end)>=datetime.now(TZ).date():
+            return 422,{"error":"same_order_requires_up_to_seven_closed_days"}
+        data=same_order_review(game,start,end,current=True)
         if not authorizer(actor):
             return 403,{"error":"admin_required"}
         if data.get("totals", {}).get("coveredOrders") == 0 and any(
                 row["siteId"] == "266" and row["completedOrders"] for row in data["breakdown"]
-        ) and any(lo[:10] <= end and hi[:10] >= start for lo,hi in data["coverage"]["costWindows"]):
+        ):
             return 503,dict(data, error="same_order_cost_coverage_unavailable")
         return 200,data
     base=start+"_"+end
