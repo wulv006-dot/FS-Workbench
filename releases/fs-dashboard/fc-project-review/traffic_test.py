@@ -89,6 +89,28 @@ class TrafficTest(unittest.TestCase):
         self.assertIsNone(ranks['top10_changes'])
         self.assertEqual(ranks['uncompared_keywords'], 2)
 
+    def test_same_keyword_across_groups_uses_the_paired_group_history(self):
+        from seo_week import weekly_ranks
+        fixture = RankFixture()
+        data = fixture.views[fixture.days[1]]
+        for row in list(data['rank-trends']):
+            if row.get('keyword') == 'buy coins':
+                data['rank-trends'].append(dict(row, group='coins-buy'))
+                data['rank-trends'].append(dict(row, group='other', week_change={'top10':0}))
+                row.update(monitored=2, valid=2)
+        data['rank-keywords'].append(dict(data['rank-keywords'][0], group='other', keyword_id='other-id'))
+        ranks = weekly_ranks(fixture.days[1], fixture.get)
+        self.assertIn(('buy coins','coins-buy','entered'),
+                      [(r['keyword'],r['group'],r['movement']) for r in ranks['top10_changes']])
+        self.assertEqual(ranks['uncompared_keywords'], 0)
+
+    def test_null_country_is_rejected_before_rendering(self):
+        from seo_week import weekly_ranks
+        fixture = RankFixture()
+        fixture.views[fixture.days[1]]['rank-overview'][0]['country'] = None
+        with self.assertRaisesRegex(ValueError, 'country'):
+            weekly_ranks(fixture.days[1], fixture.get)
+
     def test_non_numeric_rank_is_rejected_before_it_reaches_the_archive(self):
         from seo_week import weekly_ranks
         fixture = RankFixture()

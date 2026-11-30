@@ -85,6 +85,11 @@ def weekly_ranks(end, get):
         records = rows(get, meta, kind)
         if any(r['source_date'] != end for r in records):
             raise SnapshotError('observation_date_mismatch')
+        for row in records:
+            if kind != 'competitors' and (not isinstance(row['country'], str) or not row['country']):
+                raise SnapshotError('invalid_country')
+            if row['device'] not in ('mobile', 'desktop'):
+                raise SnapshotError('invalid_device')
         return records
 
     def endpoints(**dimensions):
@@ -118,6 +123,8 @@ def weekly_ranks(end, get):
         old, new = endpoints(country=row['country'], device=row['device'], keyword=row['keyword'])
         if new.get('valid') and not old.get('valid'):
             changed_samples.add((row['country'], row['device']))
+        if old.get('monitored', 0) > 1 or new.get('monitored', 0) > 1:
+            old, new = endpoints(**dims)
         # The publisher pairs IDs. A keyword filter alone can aggregate duplicate IDs.
         if (old.get('monitored') != 1 or new.get('monitored') != 1 or
                 new.get('week_comparable_top10') != 1):

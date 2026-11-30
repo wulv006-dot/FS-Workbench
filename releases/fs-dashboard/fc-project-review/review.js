@@ -1326,7 +1326,12 @@ document.addEventListener('DOMContentLoaded', () => {
     renderCustomers(orderData, dates);
     document.querySelectorAll('.traffic-status').forEach(node => node.remove());
     renderTraffic(traffic);
-    renderRanks(packet?.seo_ranks ?? packet?.traffic?.ranks);
+    try {
+      renderRanks(packet?.seo_ranks ?? packet?.traffic?.ranks);
+    } catch (error) {
+      console.warn('FC SEO ranks', error.name);
+      renderRanks({status:'unavailable'});
+    }
     renderDelivery(orderData, dates);
     sources(packet);
   }
