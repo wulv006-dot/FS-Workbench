@@ -289,7 +289,7 @@ document.addEventListener('DOMContentLoaded', () => {
     const url = initial.packetUrl && new URL(initial.packetUrl, location.href);
     host.hidden = location.protocol === 'file:' || url?.origin !== location.origin ||
       url.searchParams.get('mode') !== 'fc-project-review' || query.scope !== 'all' ||
-      query.end >= today || daysBetween(query.start, query.end) > 2;
+      url.searchParams.has('revision') || query.end >= today || daysBetween(query.start, query.end) > 6;
     metrics.replaceChildren();
     coverage('same-order-coverage', []);
     if (host.hidden) return;
@@ -299,10 +299,14 @@ document.addEventListener('DOMContentLoaded', () => {
     }
     try {
       const response = await fetch(url, {signal, credentials:'same-origin', cache:'no-store', redirect:'error'});
-      if (!response.ok) throw Error([401,403].includes(response.status) ? '当前登录无权读取此数据。' : '暂未取得付款及成本归档。');
+      if (!response.ok) {
+        const failure = response.status === 503 ? await response.json().catch(() => ({})) : {};
+        if (failure.error === 'same_order_cost_coverage_unavailable') throw Error('主站已有完成订单，但当前渠道来源未核到同单成本。');
+        throw Error([401,403].includes(response.status) ? '当前登录无权读取此数据。' : '暂未取得付款及成本归档。');
+      }
       const data = await response.json();
       if (signal.aborted) return;
-      if (data.contract !== 'fc-same-order-procurement-v1' || data.profile !== query.game || data.scope !== query.scope ||
+      if (data.contract !== 'fc-same-order-channel-current-v1' || data.profile !== query.game || data.scope !== query.scope ||
           data.period?.start !== query.start || data.period?.end !== query.end) throw Error('返回区间未核对通过。');
       const values = data.totals;
       for (const [value, label, format] of [
