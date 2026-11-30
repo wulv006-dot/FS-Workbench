@@ -73,15 +73,25 @@ def validate(arguments, schema):
 
 
 class Catalog:
-    def __init__(self, authorize, catalog_path=None):
+    def __init__(self, authorize, catalog_path=None, *, scm_subjects=()):
         self.authorize = authorize
         self.document = json.loads(Path(catalog_path or Path(__file__).with_name('catalog.json')).read_text('utf-8'))
+        self.scm_subjects = frozenset(scm_subjects)
+        if self.scm_subjects:
+            from .scm import operations
+            self.document['operations'].extend(operations())
         self.operations = {row['name']: row for row in self.document['operations']}
         if len(self.operations) != len(self.document['operations']):
             raise ValueError('duplicate_operation')
         for row in self.document.get('data_methods', {}).get('guides', []):
             if not row['operations'] or set(row['operations']) - self.operations.keys():
                 raise ValueError('unknown_method_operation')
+
+    def permit_scm(self, principal):
+        from .scm import PERMISSION
+        if getattr(principal, 'subject', None) not in self.scm_subjects:
+            raise CatalogPermissionError()
+        permit(self.authorize, principal, PERMISSION, 'GET')
 
     def operation(self, name):
         if not isinstance(name, str) or name not in self.operations:
@@ -108,6 +118,8 @@ class Catalog:
                     checked[key] = True
             return checked[key]
         for operation in self.operations.values():
+            if operation.get('adapter') == 'scm' and getattr(principal, 'subject', None) not in self.scm_subjects:
+                continue
             if module is not None and operation['module'] != module:
                 continue
             if not allowed(operation['permission_path'], operation['method']):
