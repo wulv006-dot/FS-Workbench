@@ -1,6 +1,6 @@
 const fs=require('node:fs'),path=require('node:path'),crypto=require('node:crypto'),assert=require('node:assert/strict');
 const FORMAL='/etc/nginx/fs-navigation-formal-analytics-20261006.locations.conf';
-const names=['index.html','seo.css','app.mjs','model.mjs','ai.mjs','fs-tokens.css','fs-theme.js'];
+const names=['index.html','seo.css','app.mjs','model.mjs','ai.mjs','rank-ui.mjs','fs-tokens.css','fs-theme.js'];
 const sha=raw=>crypto.createHash('sha256').update(raw).digest('hex');
 const readJSON=p=>JSON.parse(fs.readFileSync(p,'utf8').replace(/^\uFEFF/,''));
 function prepare(repo,baselinePath,formalPath,output){
@@ -9,7 +9,7 @@ function prepare(repo,baselinePath,formalPath,output){
  const original=formal.toString(),start='# >>> FS SEO daily >>>',end='# <<< FS SEO daily <<<';assert(Buffer.from(original).equals(formal),'UTF-8 formal required');
  assert.equal(original.split(start).length,2);assert.equal(original.split(end).length,2);const a=original.indexOf(start),b=original.indexOf(end)+end.length;assert(b>a);
  const block=original.slice(a,b),aliases=[...block.matchAll(/alias (\/var\/lib\/fs-navigation-formal-static\/seo-(?:daily|ui)-[a-f0-9]{16}\/([^;]+));/g)];
- assert.deepEqual(aliases.map(m=>m[2]).sort(),[...names].sort(),'exact seven SEO aliases required');
+ assert.deepEqual(aliases.map(m=>m[2]).sort(),[...names].sort(),'full SEO package with ranking UI must be installed first');
  const assets=new Map(names.map(name=>[name,fs.readFileSync(path.join(repo,name==='fs-tokens.css'?'ui-system/tokens/'+name:name==='fs-theme.js'?'ui-system/adapters/'+name:'ui-system/modules/seo/'+name))]));
  for(const name of ['ai.mjs','fs-tokens.css','fs-theme.js'])assert.equal(sha(assets.get(name)),baseline.target_hashes[aliases.find(m=>m[2]===name)[1]],'unchanged shared asset drift');
  const hash=crypto.createHash('sha256');for(const [name,raw] of assets)hash.update(name+'\0').update(raw);const version='seo-ui-'+hash.digest('hex').slice(0,16),targets={},files=[];

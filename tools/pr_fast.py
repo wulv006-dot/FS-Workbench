@@ -1211,10 +1211,13 @@ def main():
             units('fs_mcp_connector/tests', ['test_auth', 'test_portal', 'test_backend', 'test_server', 'test_catalog_extended', 'test_knowledge', 'test_documents', 'test_g2g', 'test_players', 'test_gallery', 'test_accounts', 'test_consent', 'test_sales', 'test_evolutions', 'test_tracking', 'test_redaction', 'test_data_methods', 'test_response_view'], python=python)
             continue
         if group=='seo-daily':
-            units('mmoexp_google_data/seo/tests', ['test_contracts','test_sources','test_pages','test_store','test_daily_snapshot','test_ai_policy','test_resources','test_api','test_rules','test_runtime','test_order_source','test_order_reader','test_estimate','test_web','test_prepare','test_reino','test_rank_gsc','test_rank_snapshot','test_rank_notify'])
+            units('mmoexp_google_data/seo/tests', ['test_contracts','test_sources','test_pages','test_store','test_daily_snapshot','test_ai_policy','test_resources','test_api','test_rules','test_runtime','test_order_source','test_order_reader','test_estimate','test_web','test_prepare','test_reino','test_rank_gsc','test_rank_snapshot','test_rank_notify','test_rank_actions'])
             for script in (ROOT/'ui-system/modules/seo').glob('*.mjs'):
                 subprocess.run(['node','--check',str(script)],check=True,timeout=30)
             node('ui-system/modules/seo/test_model.cjs')
+            node('ui-system/modules/seo/test_ui.cjs',timeout=60)
+            subprocess.run(['node',str(ROOT/'ui-system/modules/seo/test_rank_ui.cjs')],check=True,timeout=60,
+                           env=dict(os.environ, SEO_FIXTURE_PYTHON=sys.executable))
             continue
         if group=="management-november":
             folder=ROOT/"releases/fs-dashboard/management-november-20261103"
