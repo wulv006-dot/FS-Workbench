@@ -317,7 +317,7 @@ def same_order_review(game, start, end, *, read=None, status_reader=None, cost_r
             missingCostRevenueMissingCnyOrders=len(uncovered)-len(missing_cost_sales_cny),
             coveredSalesCny=number(revenue) if known_total else None,
             actualCostCny=number(cost) if known_total else None, grossCny=number(revenue-cost) if known_total else None,
-            grossMarginPct=round(float((revenue-cost)/revenue*100),4) if revenue else None)
+            grossMarginPct=round(float((revenue-cost)/revenue*100), 8 if current else 4) if revenue else None)
 
     selected = [row for day in dates for row in by_day[day]]
     complete = source.get("admin_complete") is True and not missing
@@ -342,5 +342,5 @@ def same_order_review(game, start, end, *, read=None, status_reader=None, cost_r
         coverage=dict(adminComplete=complete, missingDays=missing,
             missingCompletedStatusDays=[] if current else sorted(set(dates)-set(observations)), costWindows=windows,
             invalidCostFiles=invalid_files, costScope=MAIN),
-        definition=("当前采购毛利沿用渠道利润的成本归档和核算规则，以已完成且有成本的主站同单人民币收入为分母。" if current else "") + ("Admin 已付订单按付款日统计美元销售，排除已确认测试单、验证未通过及已退款订单。采购毛利为已核完成同单的 Admin 人民币收入减可关联的 Order 普通订单发货采购成本。"
+        definition=("2026-11-30 起，当前采购毛利沿用渠道利润的成本归档和核算规则，以已完成且有成本的主站同单人民币收入为分母。" if current else "") + ("Admin 已付订单按付款日统计美元销售，排除已确认测试单、验证未通过及已退款订单。采购毛利为已核完成同单的 Admin 人民币收入减可关联的 Order 普通订单发货采购成本。"
                     "按同网站和原订单号关联，不能关联的销售补发及最终结算不纳入。缺成本或未完成订单不参与毛利，覆盖仅针对已公布的订单版本。"))
