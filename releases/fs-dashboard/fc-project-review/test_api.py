@@ -19,6 +19,13 @@ same_order=import_module(HERE.name+".same_order")
 
 
 class ApiTests(unittest.TestCase):
+    def test_native_lookup_includes_unclassified_days_when_other_days_have_products(self):
+        rows = [dict(date=day,category=category,orders=count) for day,category,count in (
+            ("2026-11-17","unknown",33),("2026-11-21","unknown",37),
+            ("2026-11-22","unknown",1),("2026-11-22","Players",12))]
+        self.assertEqual(api.missing_product_days(dict(categoryDaily=rows,products=[{}]),"2026-11-22"),
+                         ["2026-11-21","2026-11-17"])
+
     def setUp(self):
         self.params={"mode":["fc-project-review"],"profile":["FC27"],"start":["2026-11-16"],"end":["2026-11-16"]}
         folder=TemporaryDirectory()
