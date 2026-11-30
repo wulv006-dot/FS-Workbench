@@ -5,14 +5,13 @@ import json
 import shutil
 from pathlib import Path
 
-from .release import ORDER_FACTS_MODULES, order_facts_enabled
+from .release import ORDER_FACTS_MODULES, UNITS, order_facts_enabled
 from .retention import ResourcePolicy
 
 FORMAL = '/etc/nginx/fs-navigation-formal-analytics-20261006.locations.conf'
 NAV = '/var/www/dashboard/fs-home/navigation.json'
 SCOPE = 'fs-seo-daily-four-games-v1'
 PIN = '5548d9c8411eb5bb888672b0e58246bfd9043a5e519decb1f8407d2da9e71357'
-UNITS = ('fs-seo-web.service','fs-seo-daily.service','fs-seo-daily.timer')
 
 
 def units(runtime):
@@ -20,7 +19,9 @@ def units(runtime):
     python = '/opt/mmoexp-marketing/venv-ssl/bin/python -B -m mmoexp_google_data.seo.'
     return {
         'fs-seo-web.service':'[Unit]\nDescription=FS SEO frozen snapshot API'+common+'Type=simple\nMemoryLimit=2G\nExecStart='+python+'web --config /etc/fs-seo/config.json\nRestart=on-failure\nRestartSec=5\n\n[Install]\nWantedBy=multi-user.target\n',
-        'fs-seo-daily.service':'[Unit]\nDescription=FS SEO single nightly base batch'+common+'Type=oneshot\nEnvironmentFile=-/etc/fs-seo/brightdata.env\nMemoryLimit=4G\nTimeoutStartSec=0\nExecStart='+python+'runtime --config /etc/fs-seo/config.json\n',
+        'fs-seo-daily.service':'[Unit]\nDescription=FS SEO single nightly base batch'+common+'Type=oneshot\nEnvironmentFile=-/etc/fs-seo/reino.env\nMemoryLimit=4G\nTimeoutStartSec=0\nExecStart='+python+'runtime --config /etc/fs-seo/config.json\n',
+        'fs-seo-notify.service':'[Unit]\nDescription=FS SEO published alert digest'+common+'Type=oneshot\nMemoryLimit=256M\nExecStart='+python+'notify --config /etc/fs-seo/config.json --notify-config /etc/fs-seo/notify.json\n',
+        'fs-seo-notify.timer':'[Unit]\nDescription=FS SEO morning digest (no collection)\n\n[Timer]\nOnCalendar=*-*-* 09:30:00\nAccuracySec=1s\nPersistent=false\nUnit=fs-seo-notify.service\n\n[Install]\nWantedBy=timers.target\n',
         'fs-seo-daily.timer':'[Unit]\nDescription=FS SEO four games one daily batch\n\n[Timer]\nOnCalendar=*-*-* 03:20:00\nAccuracySec=1s\nPersistent=false\nUnit=fs-seo-daily.service\n\n[Install]\nWantedBy=timers.target\n'
     }
 
@@ -53,8 +54,9 @@ def build(repo, baseline, formal, navigation, config, output):
         payloads['mmoexp_google_data/seo/'+path.name] = path.read_bytes()
     if orders_enabled and not ORDER_FACTS_MODULES <= payloads.keys():
         raise ValueError('SEO_ORDER_FACTS_MODULES_REQUIRED')
-    plan='mmoexp_google_data/seo/calendar.fc27.user-provided.json'
-    payloads[plan]=(repo/plan).read_bytes()
+    for filename in ('calendar.fc27.user-provided.json','public_suffix_rules.json'):
+        path='mmoexp_google_data/seo/'+filename
+        payloads[path]=(repo/path).read_bytes()
     for name in ('collect_details.py','game_dimensions.py','game_mapping_20261019.json'):
         path = 'mmoexp_google_data/details/'+name
         payloads[path] = (repo/path).read_bytes()

@@ -26,6 +26,8 @@ def run_daily(store, sources, clock=lambda: dt.datetime.now(dt.timezone.utc), ad
             return dict(manifest, status='published')
         tasks = []
         for index, source in enumerate(sources):
+            if hasattr(source, 'collect'):
+                continue  # Optional rank sources run after every base source.
             for scope in GAMES:
                 if getattr(source,'is_observation',False):
                     import json
@@ -88,6 +90,15 @@ def run_daily(store, sources, clock=lambda: dt.datetime.now(dt.timezone.utc), ad
                     for other in GAMES:
                         if other != scope:
                             store.mark(source.name, other, day, source.timezone, 'failed', clock().isoformat(), code)
+        for source in sources:
+            if hasattr(source, 'collect'):
+                try:
+                    source.collect(store, context.publication_date, may_continue)
+                except (OSError,ValueError,TypeError,KeyError,RuntimeError):
+                    # Optional fine-grained sources must not veto a usable base snapshot.
+                    source_day=context.publication_date if source.name=='reino' else context.report_date
+                    store.mark(source.name,'FC27',source_day,getattr(source,'timezone','Asia/Shanghai'),
+                               'failed',clock().isoformat(),'OPTIONAL_SOURCE_UNAVAILABLE')
         with store.db() as db:
             usable = db.execute('SELECT 1 FROM facts WHERE source_date BETWEEN ? AND ? LIMIT 1',
                                 (context.history_start, context.report_date)).fetchone()

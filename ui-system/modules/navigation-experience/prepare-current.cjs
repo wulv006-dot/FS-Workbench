@@ -37,7 +37,12 @@ function prepare(baseline,manifestPath,registryPath,output){
    const compiled=fs.readFileSync(path.join(source,'candidate',row.candidate),'utf8'),pattern=/const registry=(.*);\r?\n/;
    const old=text.match(pattern),next=compiled.match(pattern);assert(old&&next);
    assert.deepEqual(JSON.parse(next[1]),registry);
-   after=text.replace('const registry='+old[1]+';','const registry='+next[1]+';');
+   after=text.replace('const registry='+old[1]+';',()=>'const registry='+next[1]+';');
+   if(row.candidate==='hubnav.js'){
+    const builtin=/^const BUILTIN=.*;(?=\r?$)/m, replacement=compiled.match(builtin);
+    assert(replacement&&builtin.test(after),'missing compiled cold-start registry');
+    after=after.replace(builtin,()=>replacement[0]);
+   }
    assert.equal(normalized(after),normalized(compiled),'unexpected navigation code change');
   }else{
    let count=0;after=text.replace(/((?:hubnav|nav)\.js\?v=)[A-Za-z0-9_-]+/g,(_,prefix)=>{count++;return prefix+version;});

@@ -92,6 +92,8 @@ def daily_metrics(db, scope, day):
 def facts_digest(db):
     result=hashlib.sha256()
     ordering=dict(facts='source,game,source_date,row_key',coverage='source,game,source_date',daily_metrics='game,source_date',reminders='game,row_key')
+    if db.execute("SELECT 1 FROM sqlite_master WHERE name='rank_views'").fetchone():
+        ordering['rank_views']='kind,day,country,grp,device,keyword,row_key'
     for table,order in ordering.items():
         for row in db.execute('SELECT * FROM '+table+' ORDER BY '+order):
             if table=='coverage':
@@ -116,7 +118,10 @@ def build(store, context, source_names=()):
                     sql = db.execute('SELECT sql FROM sqlite_master WHERE type=? AND name=?',('table',table)).fetchone()[0]
                     connection.execute(sql)
                     fields = 5 if table == 'facts' else 8
-                    for row in db.execute('SELECT * FROM '+table+' WHERE source_date BETWEEN ? AND ?',(context.history_start,context.report_date)):
+                    day=dt.date.fromisoformat(context.publication_date)
+                    bounds="(source='reino' AND source_date BETWEEN ? AND ?) OR (source IN ('gsc_query','gsc_country','gsc_device') AND source_date BETWEEN ? AND ?) OR (source NOT IN ('reino','gsc_query','gsc_country','gsc_device') AND source_date BETWEEN ? AND ?)"
+                    for row in db.execute('SELECT * FROM '+table+' WHERE '+bounds,((day-dt.timedelta(days=399)).isoformat(),context.publication_date,
+                            (day-dt.timedelta(days=34)).isoformat(),context.report_date,context.history_start,context.report_date)):
                         connection.execute('INSERT INTO '+table+' VALUES ('+','.join('?' for _ in range(fields))+')',tuple(row))
             connection.execute('CREATE TABLE daily_metrics(game TEXT,source_date TEXT,payload TEXT,PRIMARY KEY(game,source_date))')
             connection.execute('CREATE TABLE reminders(game TEXT,row_key INTEGER,payload TEXT,PRIMARY KEY(game,row_key))')
@@ -133,6 +138,8 @@ def build(store, context, source_names=()):
                     connection.execute('INSERT INTO reminders VALUES (?,?,?)',(scope,index,encode(reminder)))
             if connection.execute('PRAGMA integrity_check').fetchone()[0] != 'ok':
                 raise ValueError('INVALID_SNAPSHOT_DB')
+            from .rank_snapshot import freeze
+            freeze(connection,context.publication_date,'reino' in source_names)
             unknown = connection.execute('SELECT DISTINCT game FROM facts').fetchall()
             if any(row[0] not in GAMES for row in unknown):
                 raise ValueError('INVALID_SNAPSHOT_SCOPE')
@@ -153,7 +160,7 @@ def build(store, context, source_names=()):
                     business_timezone='Asia/Shanghai', games=list(GAMES), facts_hash=facts,
                     metric_contract='seo-metrics-v2-native-admin-estimate', rule_contract='seo-rules-v1',rank_contract=RANK_CONTRACT,
                     data_status=status, frozen=True, daytime_collection_enabled=False, sha256=digest_file(candidate),
-                    sources={name:('configured' if name in source_names else 'not_configured') for name in ('gsc','ga4','admin','orders','serp','pages','calendar')})
+                    sources={name:('configured' if name in source_names else 'not_configured') for name in ('gsc','ga4','admin','orders','serp','pages','calendar','reino','gsc_country','gsc_device','gsc_query')})
     return candidate, manifest
 
 
@@ -225,13 +232,17 @@ def open_snapshot(root, ident):
     return db, meta
 
 
-def read(root, ident, kind, scope, cursor=0, limit=100):
+def read(root, ident, kind, scope, cursor=0, limit=100, **filters):
+    from . import rank_snapshot
     game(scope)
-    if kind not in ('summary', 'history', 'sources', 'rankings', 'markets', 'calendar', 'pages', 'orders', 'rules') or not 0 <= cursor or not 1 <= limit <= 100:
+    if ((kind not in rank_snapshot.KINDS and (filters or kind not in ('summary', 'history', 'sources', 'rankings', 'markets', 'calendar', 'pages', 'orders', 'rules')))
+            or not 0 <= cursor or not 1 <= limit <= 100):
         raise ValueError('INVALID_SNAPSHOT_QUERY')
     db, meta = open_snapshot(root, ident)
     try:
-        if kind == 'sources':
+        if kind in rank_snapshot.KINDS:
+            rows=rank_snapshot.read(db,meta,kind,scope,cursor,limit,filters)
+        elif kind == 'sources':
             rows = [dict(r, quality=json.loads(r['quality'])) for r in db.execute(
                 'SELECT * FROM coverage WHERE game=? ORDER BY source,source_date LIMIT ? OFFSET ?', (scope, limit + 1, cursor))]
         elif kind in ('summary', 'history'):

@@ -10,6 +10,11 @@ SNAPSHOT_ID = r'seo-\d{4}-\d{2}-\d{2}(?:-manual-[a-f0-9]{12})?'
 RANK_CONTRACT = 'google-organic-returned-depth-v1'
 
 
+def normalize_keyword(text):
+    import unicodedata
+    return ' '.join(unicodedata.normalize('NFKC',text).casefold().split())
+
+
 def game(value):
     if value not in GAMES:
         raise ValueError('INVALID_SEO_GAME')

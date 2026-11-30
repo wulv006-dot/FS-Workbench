@@ -13,7 +13,19 @@
       "resource": "541418940",
       "timezone": "Asia/Shanghai"
     },
-    "admin": true
+    "admin": true,
+    "serp": {"enabled": false},
+    "reino": {
+      "enabled": true, "game": "FC27", "projects": ["FC27"], "history_start": "2026-10-30",
+      "revisit_days": 3, "ready_deadline": "03:45",
+      "brands": {
+        "MMOEXP": ["mmoexp.com"], "U7BUY": ["u7buy.com", "u7buyut.com"], "LootBar": ["lootbar.gg", "lootbar.com"],
+        "G2G": ["g2g.com"], "Eldorado": ["eldorado.gg"], "IGGM": ["iggm.com"], "U4GM": ["u4gm.com"],
+        "Overgear": ["overgear.com"], "PlayerAuctions": ["playerauctions.com"], "G2A": ["g2a.com"], "Kinguin": ["kinguin.net"],
+        "MMOGA": ["mmoga.de", "mmoga.fr", "mmoga.com", "mmoga.co.uk"], "BuyFifaCoins": ["buyfifacoins.com"],
+        "FUTCoin": ["futcoin.net"], "CoinLooting": ["coinlooting.com"], "SuperCoinsy": ["supercoinsy.com"]
+      }
+    }
   },
   "resource_policy": {
     "warning_bytes": 4294967296,

@@ -89,12 +89,14 @@ class Application:
             internal = '/api/seo/v1/' + parsed.path[len(PREFIX):]
             export = re.fullmatch(r'/api/seo/v1/snapshots/('+SNAPSHOT_ID+r')/export\.csv',internal)
             if method == 'GET' and export:
-                if set(dict(query))!={'game'}:
+                options=dict(query); view=options.pop('view',None)
+                if set(options)!={'game'} or view not in (None,'rank-keywords'):
                     raise ValueError('INVALID_EXPORT_QUERY')
-                scope=game(dict(query)['game'])
+                scope=game(options['game'])
                 if scope not in actor.games:
                     return 403,dict(error='SEO_EXPORT_DENIED')
-                return 200,Csv(export[1]+'-'+scope+'.csv',''.join(self.service.export(export[1],scope,actor)))
+                render=self.service.export_ranks if view else self.service.export
+                return 200,Csv(export[1]+'-'+scope+('-ranks' if view else '')+'.csv',''.join(render(export[1],scope,actor)))
             if len(body) > 16384:
                 raise ValueError('POLICY_BODY_TOO_LARGE')
             data = json.loads(body) if method == 'PATCH' else None

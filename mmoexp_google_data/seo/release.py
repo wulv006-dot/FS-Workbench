@@ -11,7 +11,7 @@ SCOPE = 'fs-seo-daily-four-games-v1'
 PIN = '5548d9c8411eb5bb888672b0e58246bfd9043a5e519decb1f8407d2da9e71357'
 FORMAL = '/etc/nginx/fs-navigation-formal-analytics-20261006.locations.conf'
 NAV = '/var/www/dashboard/fs-home/navigation.json'
-UNITS = ('fs-seo-web.service','fs-seo-daily.service','fs-seo-daily.timer')
+UNITS = ('fs-seo-web.service','fs-seo-daily.service','fs-seo-daily.timer','fs-seo-notify.service','fs-seo-notify.timer')
 ORDER_FACTS_MODULES = frozenset('mmoexp_google_data/seo/'+name for name in ('order_reader.py','order_source.py'))
 
 
@@ -33,7 +33,7 @@ def targets(manifest):
               **{'ui/'+n:'/var/lib/fs-navigation-formal-static/'+package+'/'+n for n in ('index.html','seo.css','app.mjs','model.mjs','ai.mjs','fs-tokens.css','fs-theme.js')}}
     for row in manifest.get('files',[]):
         rel=row.get('candidate','')
-        if re.fullmatch(r'runtime/mmoexp_google_data/(?:seo/(?:[a-z_]+\.py|calendar\.fc27\.user-provided\.json)|details/(?:collect_details\.py|game_dimensions\.py|game_mapping_20261019\.json))',rel):
+        if re.fullmatch(r'runtime/mmoexp_google_data/(?:seo/(?:[a-z_]+\.py|calendar\.fc27\.user-provided\.json|public_suffix_rules\.json)|details/(?:collect_details\.py|game_dimensions\.py|game_mapping_20261019\.json))',rel):
             result[rel]='/opt/fs-seo/releases/'+package+'/'+rel[len('runtime/'):]
     return result
 
@@ -70,9 +70,10 @@ def publisher(stage, manifest):
                 if item.exists() and (item.stat().st_uid!=0 or item.stat().st_gid!=0 or item.stat().st_mode&0o022):
                     raise ValueError('UNSAFE_SEO_RELEASE_BOUNDARY')
                 if item==root:break
-        state=subprocess.run(['systemctl','is-active','fs-seo-daily.service'],stdout=subprocess.PIPE,universal_newlines=True).stdout.strip()
-        if state in ('active','activating','deactivating','reloading'):
-            raise ValueError('SEO_BATCH_BUSY_DEFER_RELEASE')
+        for unit in ('fs-seo-daily.service','fs-seo-notify.service'):
+            state=subprocess.run(['systemctl','is-active',unit],stdout=subprocess.PIPE,universal_newlines=True).stdout.strip()
+            if state in ('active','activating','deactivating','reloading'):
+                raise ValueError('SEO_BATCH_BUSY_DEFER_RELEASE')
         if Path('/etc/localtime').read_bytes()!=Path('/usr/share/zoneinfo/Asia/Shanghai').read_bytes():
             raise ValueError('FS_TIMER_TIMEZONE_MUST_BE_SHANGHAI')
     def atomic(path,data,mode=0o644):
@@ -81,14 +82,26 @@ def publisher(stage, manifest):
         if m.get('scope')!=SCOPE:
             raise ValueError('UNEXPECTED_SEO_ACTIVATION')
         subprocess.run(['nginx','-t'],check=True)
+        notify='fs-seo-notify.timer'
+        has_notify=Path('/etc/systemd/system',notify).exists()
+        if not has_notify:
+            # Upgrade rollback can retain the old web/daily units but remove this timer.
+            state=subprocess.run(['systemctl','is-active',notify],stdout=subprocess.PIPE,universal_newlines=True).stdout.strip()
+            if state in ('active','activating','deactivating','reloading'):
+                subprocess.run(['systemctl','stop',notify],check=True)
+            link=Path('/etc/systemd/system/timers.target.wants',notify)
+            if link.is_symlink():
+                if str(link.readlink())!='/etc/systemd/system/'+notify: raise ValueError('SEO_ENABLE_LINK_DRIFT')
+                link.unlink()
         if Path('/etc/systemd/system/fs-seo-web.service').exists():
             for name in ('fs-seo','fs-seo-control','fs-seo-ai'):
                 Path('/var/lib',name).mkdir(mode=0o700,exist_ok=True)
             subprocess.run(['systemctl','daemon-reload'],check=True)
             subprocess.run(['systemctl','enable','fs-seo-web.service'],check=True)
             subprocess.run(['systemctl','restart','fs-seo-web.service'],check=True)
-            subprocess.run(['systemctl','enable','--now','fs-seo-daily.timer'],check=True)
-            subprocess.run(['systemctl','is-active','--quiet','fs-seo-web.service','fs-seo-daily.timer'],check=True)
+            timers=['fs-seo-daily.timer']+([notify] if has_notify else [])
+            subprocess.run(['systemctl','enable','--now',*timers],check=True)
+            subprocess.run(['systemctl','is-active','--quiet','fs-seo-web.service',*timers],check=True)
         else:
             for unit in ('fs-seo-daily.timer','fs-seo-web.service'):
                 state=subprocess.run(['systemctl','is-active',unit],stdout=subprocess.PIPE,universal_newlines=True).stdout.strip()

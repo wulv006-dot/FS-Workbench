@@ -48,15 +48,17 @@ class Service:
                 db, value = snapshot.open_snapshot(self.root, manifest[1])
                 db.close()
                 return 200, dict(value, games=[g for g in value['games'] if g in actor.games])
-            match = re.fullmatch(r'/api/seo/v1/snapshots/('+SNAPSHOT_ID+r')/(summary|history|sources|rankings|markets|calendar|pages|orders|rules)', path)
+            match = re.fullmatch(r'/api/seo/v1/snapshots/('+SNAPSHOT_ID+r')/(summary|history|sources|rankings|markets|calendar|pages|orders|rules|rank-overview|rank-matrix|rank-keywords|competitors|rank-trends|alerts|reino-health)', path)
             if not match:
                 return 404, dict(error='NOT_FOUND')
-            if not isinstance(query, dict) or set(query)-{'game', 'cursor', 'limit'}:
+            if not isinstance(query, dict):
                 raise ValueError('INVALID_SNAPSHOT_QUERY')
-            scope = game(query.get('game'))
+            filters=dict(query)
+            scope = game(filters.pop('game',None))
+            cursor,limit=int(filters.pop('cursor',0)),int(filters.pop('limit',100))
             if scope not in actor.games:
                 return 403, dict(error='SEO_GAME_DENIED')
-            return 200, snapshot.read(self.root, match[1], match[2], scope, int(query.get('cursor', 0)), int(query.get('limit', 100)))
+            return 200, snapshot.read(self.root, match[1], match[2], scope, cursor, limit, **filters)
         except PermissionError:
             return 403, dict(error='SEO_PERMISSION_DENIED')
         except (ValueError, TypeError) as error:
@@ -65,6 +67,21 @@ class Service:
             return 422, dict(error='INVALID_SEO_REQUEST')
         except FileNotFoundError:
             return 410, dict(error='SNAPSHOT_EXPIRED')
+
+    def export_ranks(self,ident,scope,actor):
+        if actor is None or scope not in actor.games:
+            raise PermissionError('SEO_EXPORT_DENIED')
+        fields=('source_date','country','group','keyword','device','state','effective_depth','rank','rank_abs','url_kind','url','median_7d','median_change')
+        yield ','.join(('snapshot_id','facts_hash','game')+fields)+'\r\n'
+        cursor=0
+        while cursor is not None:
+            result=snapshot.read(self.root,ident,'rank-keywords',scope,cursor)
+            for row in result['rows']:
+                text=io.StringIO(newline=''); values=[row.get(f) for f in fields]
+                safe=["'"+v if isinstance(v,str) and (v.lstrip().startswith(('=','+','-','@')) or v.startswith(('\t','\r','\n'))) else v for v in values]
+                csv.writer(text).writerow([ident,result['facts_hash'],scope]+safe)
+                yield text.getvalue()
+            cursor=result['next_cursor']
 
     def export(self, ident, scope, actor):
         if actor is None or scope not in actor.games:
