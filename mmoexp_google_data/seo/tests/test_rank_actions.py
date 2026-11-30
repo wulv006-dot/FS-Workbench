@@ -105,6 +105,19 @@ class ActionConsole(unittest.TestCase):
         self.assertEqual((status,data['revision'],data['rows']),(200,1,[receipt['row']]))
         self.assertEqual(app.handle('PATCH',PREFIX+'actions',self.headers,json.dumps(dict(action=self.action,expected_revision=1)).encode())[0],200)
 
+    def test_malformed_ledger_row_does_not_fail_the_nightly_backup(self):
+        import sqlite3
+        from contextlib import closing
+        from mmoexp_google_data.seo.retention import backup_verified
+        from mmoexp_google_data.seo.store import Store
+        self.register()
+        with closing(sqlite3.connect(self.control/'rank-actions.db')) as db, db:
+            db.execute('INSERT INTO actions VALUES (?,?,?,?)',(2,'{bad json','editor','older fixture'))
+        backup=backup_verified(Store(self.root/'data'),control_root=self.control)
+        self.assertTrue(backup['verified'])
+        with closing(sqlite3.connect(str(Path(backup['path'])/'rank-actions.db'))) as db:
+            self.assertEqual(db.execute('SELECT MAX(id) FROM actions').fetchone()[0],2)
+
     def test_first_stale_submission_leaves_readable_empty_ledger(self):
         self.assertEqual(self.register(revision=3)[0],409)
         status,data=self.open_app().handle('GET',PREFIX+'actions',self.headers,b'')

@@ -150,9 +150,11 @@ def restore_backup(directory, target):
             if read(target,active['snapshot_id'],'history',scope)['facts_hash'] != active['facts_hash']:
                 raise ValueError('RESTORE_SNAPSHOT_MISMATCH')
     if 'rank-actions.db' in meta['files']:
-        from .rank_actions import ActionStore
-        rows=ActionStore(target/'control').rows()
-        if (rows[0]['revision'] if rows else 0)!=meta['action_revision']:
+        # Verify the copied ledger structurally; one malformed payload must not fail the whole nightly backup.
+        ledger=target/'control'/'rank-actions.db'
+        with closing(sqlite3.connect(ledger.resolve().as_uri()+'?mode=ro',uri=True)) as db:
+            revision=db.execute('SELECT COALESCE(MAX(id),0) FROM actions').fetchone()[0]
+        if revision!=meta['action_revision']:
             raise ValueError('RESTORE_ACTION_REVISION_MISMATCH')
     return restored
 
