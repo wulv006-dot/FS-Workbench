@@ -15,6 +15,23 @@ class Service:
         if actor is None or not actor.id:
             return 401, dict(error='LOGIN_REQUIRED')
         try:
+            if path == '/api/seo/v1/actions':
+                from .rank_actions import ActionStore
+                if 'FC27' not in actor.games:
+                    return 403, dict(error='SEO_GAME_DENIED')
+                if query:
+                    raise ValueError('INVALID_ACTION_QUERY')
+                store = ActionStore(self.policy.root)
+                if method == 'GET':
+                    rows = store.rows()
+                    return 200, dict(rows=rows,revision=rows[0]['revision'] if rows else 0,can_manage=actor.manage)
+                if method != 'PATCH':
+                    return 405, dict(error='METHOD_NOT_ALLOWED')
+                if not mutation_authorized:
+                    return 403, dict(error='CSRF_REQUIRED')
+                if not isinstance(body,dict) or set(body)!={'expected_revision','action'}:
+                    raise ValueError('INVALID_ACTION_BODY')
+                return 200, store.append(body['action'],body['expected_revision'],actor)
             if path == '/api/seo/v1/ai-policy':
                 if query:
                     raise ValueError('INVALID_POLICY_QUERY')
@@ -48,7 +65,7 @@ class Service:
                 db, value = snapshot.open_snapshot(self.root, manifest[1])
                 db.close()
                 return 200, dict(value, games=[g for g in value['games'] if g in actor.games])
-            match = re.fullmatch(r'/api/seo/v1/snapshots/('+SNAPSHOT_ID+r')/(summary|history|sources|rankings|markets|calendar|pages|orders|rules|rank-overview|rank-matrix|rank-keywords|competitors|rank-trends|alerts|reino-health)', path)
+            match = re.fullmatch(r'/api/seo/v1/snapshots/('+SNAPSHOT_ID+r')/(summary|history|sources|rankings|markets|calendar|pages|orders|rules|rank-overview|rank-matrix|rank-keywords|competitors|rank-trends|alerts|reino-health|action-effects)', path)
             if not match:
                 return 404, dict(error='NOT_FOUND')
             if not isinstance(query, dict):
@@ -62,8 +79,8 @@ class Service:
         except PermissionError:
             return 403, dict(error='SEO_PERMISSION_DENIED')
         except (ValueError, TypeError) as error:
-            if str(error) == 'POLICY_REVISION_CONFLICT':
-                return 409, dict(error='POLICY_REVISION_CONFLICT')
+            if str(error) in ('POLICY_REVISION_CONFLICT', 'ACTION_REVISION_CONFLICT'):
+                return 409, dict(error=str(error))
             return 422, dict(error='INVALID_SEO_REQUEST')
         except FileNotFoundError:
             return 410, dict(error='SNAPSHOT_EXPIRED')

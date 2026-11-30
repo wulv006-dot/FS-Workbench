@@ -6,6 +6,7 @@ import shutil
 import sqlite3
 import uuid
 import tempfile
+from contextlib import closing
 import re
 from dataclasses import dataclass
 from pathlib import Path
@@ -77,11 +78,13 @@ def memory_admission(policy, *, rss_bytes=None, available_bytes=None):
     return dict(allowed=state != 'emergency', state=state, rss_bytes=rss_bytes, host_available_bytes=available_bytes)
 
 
-def temporary_reserve(store, minimum):
+def temporary_reserve(store, minimum, control_root=None):
     # New snapshot, backup and isolated restore coexist with both trusted backups.
     core = (store.root/'core.db').stat().st_size
     snapshots = sum(p.stat().st_size for p in (store.root/'snapshots').glob('seo-*.sqlite'))
-    return max(minimum, 3*(core+snapshots)+minimum)
+    ledger=checked_child(control_root,'rank-actions.db') if control_root else None
+    action_bytes=ledger.stat().st_size if ledger and ledger.exists() else 0
+    return max(minimum, 3*(core+snapshots+action_bytes)+minimum)
 
 
 def cleanup_ai(root, today):
@@ -132,6 +135,9 @@ def restore_backup(directory, target):
         if name.startswith('seo-'):
             (target/'snapshots').mkdir(exist_ok=True)
             destination = target/'snapshots'/name
+        if name=='rank-actions.db':
+            (target/'control').mkdir(mode=0o700)
+            destination=target/'control'/name
         shutil.copyfile(source, destination)
         if digest_file(destination) != meta['files'][name]:
             raise ValueError('RESTORE_COPY_HASH_MISMATCH')
@@ -143,10 +149,17 @@ def restore_backup(directory, target):
         for scope in active['games']:
             if read(target,active['snapshot_id'],'history',scope)['facts_hash'] != active['facts_hash']:
                 raise ValueError('RESTORE_SNAPSHOT_MISMATCH')
+    if 'rank-actions.db' in meta['files']:
+        # Verify the copied ledger structurally; one malformed payload must not fail the whole nightly backup.
+        ledger=target/'control'/'rank-actions.db'
+        with closing(sqlite3.connect(ledger.resolve().as_uri()+'?mode=ro',uri=True)) as db:
+            revision=db.execute('SELECT COALESCE(MAX(id),0) FROM actions').fetchone()[0]
+        if revision!=meta['action_revision']:
+            raise ValueError('RESTORE_ACTION_REVISION_MISMATCH')
     return restored
 
 
-def backup_verified(store):
+def backup_verified(store, control_root=None):
     with batch_lock(store.root):
         backups = checked_child(store.root, 'backups')
         backups.mkdir(exist_ok=True)
@@ -160,6 +173,12 @@ def backup_verified(store):
                     source.backup(target)
             finally:
                 target.close()
+            revision=None
+            ledger=checked_child(control_root,'rank-actions.db') if control_root else None
+            if ledger and ledger.exists():
+                with closing(sqlite3.connect(ledger.resolve().as_uri()+'?mode=ro',uri=True)) as src, closing(sqlite3.connect(str(candidate/ledger.name))) as dst:
+                    src.backup(dst)
+                    revision=dst.execute('SELECT COALESCE(MAX(id),0) FROM actions').fetchone()[0]
             active = current(store.root)
             if active:
                 snapshots = checked_child(store.root, 'snapshots')
@@ -170,6 +189,7 @@ def backup_verified(store):
                 shutil.copyfile(store.root/'current.json', candidate/'current.json')
             manifest = dict(created_at=dt.datetime.now(dt.timezone.utc).isoformat(),
                             files={p.name:digest_file(p) for p in candidate.iterdir()})
+            if revision is not None: manifest['action_revision']=revision
             atomic_json(candidate/'manifest.json', manifest)
             verify_backup(candidate)
             with tempfile.TemporaryDirectory(prefix='restore-check-',dir=backups) as check:

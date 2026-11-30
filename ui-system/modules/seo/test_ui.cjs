@@ -42,6 +42,7 @@ const server=http.createServer((req,res)=>{
  try{
   const page=await browser.newPage({viewport:{width:1600,height:1100}});await page.goto(`http://127.0.0.1:${server.address().port}/`);
   await page.getByRole('heading',{name:'上游 · 需求走势',exact:true}).waitFor();
+  assert.deepEqual(await page.getByRole('tab').allTextContents(),['经营全景','竞品格局','趋势与归因','行动与来源']);
   assert.equal(await page.locator('.journey-card').count(),3);assert.equal(await page.getByRole('img').count(),2);
   assert(await page.locator('.journey-card').evaluateAll(cards=>cards.every(c=>c.getBoundingClientRect().height<=380)));
   assert.equal(await page.getByText('等待采样',{exact:true}).count(),8);
@@ -79,17 +80,17 @@ const server=http.createServer((req,res)=>{
   assert(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
   await page.setViewportSize({width:1600,height:1100});
   recorded=false;meta.sources.orders='not_configured';
-  await page.getByRole('tab',{name:'游戏日程',exact:true}).click();await page.getByRole('heading',{name:'游戏日程来源尚未接入',exact:true}).waitFor();
-  await page.getByRole('tab',{name:'数据来源',exact:true}).click();await page.getByRole('heading',{name:'Google Search Console',exact:true}).waitFor();
+  await page.goto(new URL('/?tab=timeline',page.url()).href);await page.getByRole('heading',{name:'游戏日程来源尚未接入',exact:true}).waitFor();
+  await page.goto(new URL('/?tab=sources',page.url()).href);await page.getByRole('heading',{name:'Google Search Console',exact:true}).waitFor();
   await page.getByText('查看快照校验与逐日来源明细').click();await page.getByText('fixture-only',{exact:true}).waitFor();
   await page.getByRole('button',{name:'AI增强设置',exact:true}).click();await page.getByText('AI 设置暂不可用',{exact:true}).waitFor();
   await page.getByRole('tab',{name:'经营全景',exact:true}).click();await page.getByRole('heading',{name:'上游 · 需求走势',exact:true}).waitFor();
   await page.getByText('展开每日数据，核对趋势与预估数值').click();await page.getByRole('table').waitFor();
   assert((await page.getByRole('table').innerText()).includes('2026-11-02'));
   await page.evaluate(()=>window.FSTheme.set('dark'));assert.equal(await page.evaluate(()=>document.documentElement.dataset.fsTheme),'dark');
-  await page.screenshot({path:process.env.SEO_SCREENSHOT||path.join(root,'../../../../../seo-ui-demo-desktop.png'),fullPage:true});
+  if(process.env.SEO_SCREENSHOT)await page.screenshot({path:process.env.SEO_SCREENSHOT,fullPage:true});
   await page.setViewportSize({width:390,height:844});assert(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
-  await page.screenshot({path:process.env.SEO_MOBILE_SCREENSHOT||path.join(root,'../../../../../seo-ui-demo-mobile.png'),fullPage:true});
+  if(process.env.SEO_MOBILE_SCREENSHOT)await page.screenshot({path:process.env.SEO_MOBILE_SCREENSHOT,fullPage:true});
   assert.equal(await page.getByRole('button',{name:/实时|立即采集|强刷|自动刷新/}).count(),0);assert(apiCalls.every(p=>!p.includes('refresh')));
   historyError=true;await page.reload();await page.getByRole('button',{name:'重试读取此快照'}).waitFor();historyError=false;await page.getByRole('button',{name:'重试读取此快照'}).click();await page.getByRole('heading',{name:'上游 · 需求走势',exact:true}).waitFor();
   empty=true;await page.goto(new URL('/',page.url()).href);await page.getByRole('heading',{name:'暂无可读取的已发布数据',exact:true}).waitFor();
@@ -99,7 +100,7 @@ const server=http.createServer((req,res)=>{
   assert.equal(new URL(page.url()).searchParams.get('tab'),'ai');await page.getByRole('heading',{name:'行动与AI分析',exact:true}).waitFor();
   extras=true;meta.sources.serp='configured';meta.sources.calendar='configured';await page.goto(new URL('/',page.url()).href);
   await page.getByRole('cell',{name:'#2',exact:true}).waitFor({timeout:2500});assert((await page.getByRole('table').innerText()).includes('未在前8名'));assert.equal(await page.getByText('等待采样',{exact:true}).count(),0);assert((await page.getByRole('table').innerText()).includes('链接待解析'));
-  await page.getByRole('tab',{name:'游戏日程',exact:true}).click();await page.getByRole('heading',{name:'已发布日期事件',exact:true}).waitFor();await page.getByText('事件日期待核',{exact:true}).waitFor();assert.equal(await page.getByRole('link',{name:'查看来源公告',exact:true}).count(),2);
+  await page.goto(new URL('/?tab=timeline',page.url()).href);await page.getByRole('heading',{name:'已发布日期事件',exact:true}).waitFor();await page.getByText('事件日期待核',{exact:true}).waitFor();assert.equal(await page.getByRole('link',{name:'查看来源公告',exact:true}).count(),2);
   assert((await page.locator('#panel').innerText()).includes('原来源读取'));assert((await page.locator('#panel').innerText()).includes('来源已过期'));
   await page.setViewportSize({width:390,height:844});assert(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
   assert(apiCalls.filter(p=>p.includes('/markets')||p.includes('/calendar')).every(p=>p.includes('/seo-2026-11-05/')));

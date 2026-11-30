@@ -12,9 +12,14 @@ export class SnapshotClient {
     this.id = this.meta.snapshot_id;
     return this.meta;
   }
-  async load(kind, game, cursor = 0) {
+  async all(kind, game, filters = {}) {
+    let cursor=0; const rows=[];
+    do { const page=await this.load(kind,game,cursor,filters);rows.push(...page.rows);cursor=page.next_cursor; } while(cursor!=null);
+    return rows;
+  }
+  async load(kind, game, cursor = 0, filters = {}) {
     if (!this.id || !this.meta.games.includes(game)) throw Error('游戏范围不可用');
-    const result = await this.get(`snapshots/${this.id}/${kind}?` + new URLSearchParams({game, cursor}));
+    const result = await this.get(`snapshots/${this.id}/${kind}?` + new URLSearchParams({...filters, game, cursor}));
     if (result.snapshot_id !== this.id || result.facts_hash !== this.meta.facts_hash) throw Error('数据版本不一致，请重新打开当前视图');
     return result;
   }
@@ -25,6 +30,16 @@ export class SnapshotClient {
 }
 export const value = (input, percentage = false) => input == null ? '—' : percentage ? `${(Number(input) * 100).toFixed(1)}%` : Number(input).toLocaleString('zh-CN', {maximumFractionDigits: 2});
 
+export const brandBoard=(rows,metric)=>rows.filter(r=>r[metric]!=null).sort((a,b)=>b[metric]-a[metric]||a.brand.localeCompare(b.brand));
+export function rankLabel(r) {
+  if(r?.state==='failed')return '采集失败';
+  if(r?.state!=='valid')return '缺样本';
+  return r.rank!=null?'#'+r.rank:r.effective_depth?'未在前'+r.effective_depth+'名':'无自然结果';
+}
+export function landingCheck(r) {
+  if(r?.url_kind!=='exact'||!r.url||r.state==='failed'||!r.group?.startsWith('coins-'))return '无法判断';
+  try {const path=new URL(r.url).pathname;return /^\/(?:[a-z]{2}\/)?fc-27\/coins(?:\.html)?\/?$/i.test(path)?'主金币页':'偏离主金币页';}catch{return '无法判断';}
+}
 export const latestRow = (rows, source) => [...rows].reverse().find(row => row.metrics[source] != null);
 export function chartSegments(rows, extract) {
   const segments = []; let current;

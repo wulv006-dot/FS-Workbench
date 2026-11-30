@@ -1,8 +1,10 @@
 import {SnapshotClient, value, latestRow, chartSegments} from './model.mjs';
+import {rankView} from './rank-ui.mjs';
 const client = new SnapshotClient(), select = document.querySelector('#scope'), panel = document.querySelector('#panel'), status = document.querySelector('#status');
 const names = {FC27:'FC27', D4:'Diablo 4', AION2:'Aion2', WOW_FOREVER:'WowForever'};
 const views = {overview:['经营全景','history'], timeline:['游戏日程',null], sources:['数据来源','sources'], rankings:['关键词/竞品','rankings'], pages:['页面健康','pages'], orders:['自然搜索成交','history'], ai:['行动与AI分析',null], history:['每日明细','history']};
-const primary = ['overview','timeline','sources'];
+Object.assign(views,{competition:['竞品格局'],trends:['趋势与归因'],actions:['行动与来源']});
+const primary = ['overview','competition','trends','actions'];
 const labels = {partial:'部分完成',unresolved:'链接待解析',insufficient_depth:'深度不足',available:'可用', provisional:'初步值', pending:'等待来源', no_rows:'暂无记录', failed:'采集失败', stale:'上次有效值', missing:'缺少来源', found:'已找到', not_found:'未找到'};
 const columns = {rankings:[['source_date','来源日期'],['country','国家'],['language','语言'],['device','设备'],['brand','网站'],['keyword','关键词'],['effective_depth','有效深度'],['rank','自然名次'],['status','状态'],['observed_at','观察时间']], pages:[['source_date','来源日期'],['url','页面'],['status_code','HTTP状态'],['title','标题'],['observed_at','观察时间']], sources:[['source_date','源日期'],['source','来源'],['status','状态'],['source_timezone','源时区'],['collected_at','最近读取'],['error','原因']]};
 let active = 'overview', epoch = 0;
@@ -30,17 +32,20 @@ function keyValues(items, className='metric-pair') {
   const dl=text('dl',null,className);items.forEach(([label,val])=>{const group=text('div');group.append(text('dt',label),text('dd',val));dl.append(group);});return dl;
 }
 function empty(title, message, view) {const e=text('div',null,'empty');e.append(text('h3',title),text('p',message,'muted'));if(view)e.append(viewButton(view));return e;}
-function chart(rows, extract, title, tone='demand') {
-  const segments=chartSegments(rows,extract), figure=text('figure',null,'trend-chart '+tone);
-  if(!segments.length){figure.append(text('p','暂无可绘制的真实历史。','chart-empty'));return figure;}
+function chart(rows, extract, title, tone='demand', events=[], secondary=null) {
+  const series=[chartSegments(rows,extract)];if(secondary)series.push(chartSegments(rows,secondary));
+  const figure=text('figure',null,'trend-chart '+tone);
+  if(!series.some(s=>s.length)){figure.append(text('p','暂无可绘制的真实历史。','chart-empty'));return figure;}
   const svg=document.createElementNS('http://www.w3.org/2000/svg','svg');svg.setAttribute('viewBox','0 0 480 142');svg.setAttribute('preserveAspectRatio','none');svg.setAttribute('role','img');svg.setAttribute('aria-label',title+'，缺失日期留空。完整数值见每日明细。');
   const titleNode=document.createElementNS(svg.namespaceURI,'title');titleNode.textContent=title;svg.append(titleNode);
-  const max=Math.max(...segments.flat().map(p=>p.value),1),x=i=>12+i*456/Math.max(1,rows.length-1),y=v=>126-v*110/max;
+  const max=Math.max(...series.flat(2).map(p=>p.value),1),x=i=>12+i*456/Math.max(1,rows.length-1),y=v=>126-v*110/max;
   for(const height of [16,71,126]){const line=document.createElementNS(svg.namespaceURI,'line');for(const [k,v] of Object.entries({x1:12,x2:468,y1:height,y2:height}))line.setAttribute(k,v);line.setAttribute('class','chart-grid');svg.append(line);}
-  segments.forEach(points=>{
-    const path=document.createElementNS(svg.namespaceURI,'path');path.setAttribute('d',points.map((p,i)=>(i?'L':'M')+x(p.index).toFixed(2)+' '+y(p.value).toFixed(2)).join(' '));path.setAttribute('class','chart-line');svg.append(path);
-    points.forEach(p=>{const dot=document.createElementNS(svg.namespaceURI,'circle');dot.setAttribute('cx',x(p.index));dot.setAttribute('cy',y(p.value));dot.setAttribute('r','3');dot.setAttribute('class','chart-point');const hint=document.createElementNS(svg.namespaceURI,'title');hint.textContent=rows[p.index].source_date+'：'+value(p.value);dot.append(hint);svg.append(dot);});
-  });
+  for(const event of events){const i=rows.findIndex(r=>r.source_date>=event.event_date);if(i<0)continue;const mark=document.createElementNS(svg.namespaceURI,'line');for(const [k,v] of Object.entries({x1:x(i),x2:x(i),y1:10,y2:126,class:'event-line'}))mark.setAttribute(k,v);const hint=document.createElementNS(svg.namespaceURI,'title');hint.textContent=event.event_date+' '+event.title;mark.append(hint);svg.append(mark);}
+  series.forEach((segments,j)=>segments.forEach(points=>{
+    const path=document.createElementNS(svg.namespaceURI,'path');path.setAttribute('d',points.map((p,i)=>(i?'L':'M')+x(p.index).toFixed(2)+' '+y(p.value).toFixed(2)).join(' '));path.setAttribute('class','chart-line');if(j)path.setAttribute('stroke-dasharray','6 4');svg.append(path);
+    points.forEach(p=>{const dot=document.createElementNS(svg.namespaceURI,'circle');dot.setAttribute('cx',x(p.index));dot.setAttribute('cy',y(p.value));dot.setAttribute('r',j?'2':'3');dot.setAttribute('class','chart-point');const hint=document.createElementNS(svg.namespaceURI,'title');hint.textContent=rows[p.index].source_date+' '+(secondary?(j?'曝光':'点击'):title)+'：'+value(p.value);dot.append(hint);svg.append(dot);});
+  }));
+  if(secondary)figure.append(text('p','实线：点击　虚线：曝光　｜　同一刻度 0 – '+value(max)+' 次','muted'));
   figure.append(svg);const axis=text('figcaption',null,'chart-axis');[0,Math.floor((rows.length-1)/2),rows.length-1].forEach(i=>axis.append(text('span',rows[i].source_date.slice(5))));figure.append(axis);return figure;
 }
 function card(title, source, tone) {
@@ -173,6 +178,9 @@ async function render() {
       const box=text('div',null,'ai-settings');panel.append(box);import('./ai.mjs').then(m=>{if(request===epoch)m.mount(box,client);}).catch(()=>{if(request===epoch)box.append(text('p','AI组件暂不可用，基础数据可继续查看。','error'));});return;
     }
     if(!client.id){panel.replaceChildren(empty('等待首个夜间批次发布','没有可展示的已发布事实。'));return;}
+    if(primary.includes(active)&&(active!=='overview'||scope==='FC27'&&(client.meta.rank_contract||client.meta.sources?.reino==='configured'))){
+      panel.replaceChildren();rankView(active,{client,panel,scope,text,button,table,details,chart,keyValues,viewButton,render,coverageStrip});return;
+    }
     if(active==='timeline'){panel.replaceChildren();timeline(scope,request);return;}
     if(active==='sources'){await sources(scope,request);return;}
     const kind=views[active][1],data=await client.load(kind,scope);if(request!==epoch)return;panel.replaceChildren();

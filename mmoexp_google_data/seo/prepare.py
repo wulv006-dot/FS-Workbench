@@ -60,7 +60,7 @@ def build(repo, baseline, formal, navigation, config, output):
     for name in ('collect_details.py','game_dimensions.py','game_mapping_20261019.json'):
         path = 'mmoexp_google_data/details/'+name
         payloads[path] = (repo/path).read_bytes()
-    assets = {name:(repo/'ui-system/modules/seo'/name).read_bytes() for name in ('index.html','seo.css','app.mjs','model.mjs','ai.mjs')}
+    assets = {name:(repo/'ui-system/modules/seo'/name).read_bytes() for name in ('index.html','seo.css','app.mjs','model.mjs','ai.mjs','rank-ui.mjs')}
     assets.update({'fs-tokens.css':(repo/'ui-system/tokens/fs-tokens.css').read_bytes(),'fs-theme.js':(repo/'ui-system/adapters/fs-theme.js').read_bytes()})
     version = hashlib.sha256()
     for name,raw in sorted({**payloads,**assets,'config.json':json.dumps(config,sort_keys=True).encode()}.items()):

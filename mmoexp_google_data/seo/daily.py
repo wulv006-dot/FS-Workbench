@@ -8,7 +8,7 @@ from .order_source import OrderSource
 from . import snapshot
 
 
-def run_daily(store, sources, clock=lambda: dt.datetime.now(dt.timezone.utc), admit=lambda: True, finish_margin_seconds=0):
+def run_daily(store, sources, clock=lambda: dt.datetime.now(dt.timezone.utc), admit=lambda: True, finish_margin_seconds=0, control_root=None):
     context = make_daily_context(clock())
     if not context.collection_allowed:
         return dict(status='outside_night_window')
@@ -109,7 +109,7 @@ def run_daily(store, sources, clock=lambda: dt.datetime.now(dt.timezone.utc), ad
             return dict(status='no_usable_data')
         if not make_daily_context(clock()).publication_allowed:
             return dict(status='publication_deadline', retained_work=True)
-        candidate, meta = snapshot.build(store, context, source_names=[s.name for s in sources])
+        candidate, meta = snapshot.build(store, context, source_names=[s.name for s in sources], control_root=control_root)
         if not make_daily_context(clock()).publication_allowed:
             candidate.unlink(missing_ok=True)
             return dict(status='publication_deadline', retained_work=True)

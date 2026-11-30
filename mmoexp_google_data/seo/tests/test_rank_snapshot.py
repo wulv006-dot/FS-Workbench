@@ -37,9 +37,22 @@ class RankSnapshot(unittest.TestCase):
         self.assertEqual([row[k] for k in ('monitored','valid','failed','top3','top10','top20','visibility')],[3,2,1,1,1,1,21])
         shares={r['brand']:r['share'] for r in self.read('competitors',device='desktop',country='de')}
         self.assertAlmostEqual(shares['MMOEXP'],100*21/36,places=3)
+        brand=next(r for r in self.read('competitors',country='de',device='desktop') if r['brand']=='MMOEXP')
+        self.assertAlmostEqual(brand['share_top3'],100*21/36,places=3); self.assertEqual(brand['share_top10'],brand['share_top3'])
         self.assertEqual([r['rule'] for r in self.read('alerts')],['R4'])
         trend=self.read('rank-trends',country='de',device='desktop',window=30)
         self.assertEqual(len(trend),30); self.assertIsNone(trend[-2]['visibility']);self.assertEqual(trend[-1]['visibility'],21)
+
+    def test_weekly_top10_compares_only_matched_measurable_words(self):
+        old,now='2026-11-23','2026-11-30'
+        self.seed(old,'stable',6);self.seed(now,'stable',5)
+        self.seed(old,'failed-now',2);self.seed(now,'failed-now',None,state='failed')
+        self.seed(old,'archived',1);self.seed(now,'new',12)
+        self.seed(old,'shallow',3,group='small');self.seed(now,'shallow',None,group='small',depth=5)
+        self.freeze();rows={r['group']:r for r in self.read('rank-matrix',device='mobile')}
+        self.assertEqual(rows['coins-core']['week_change']['top10'],0)
+        self.assertEqual(rows['coins-core']['week_comparable_top10'],1)
+        self.assertIsNone(rows['small']['week_change']['top10'])
 
     def test_rules_require_valid_comparable_evidence(self):
         for i in range(14):
