@@ -11,10 +11,13 @@
 
 ## 复跑
 
-使用现有 187 封装，将 `releases/fs-dashboard/fc-project-review/fulfillment.py` 作为 `InputFile`。在原认证的 Order 浏览器和原采集锁内仅读已核路径。锁繁忙时本次读取不走其它身份。示例为本期，替换日期读取同期。
+当前复盘还分别返回入队到首笔已核发货、入队到末态已完成的样本数、中位数和 P90。首次问题到末次发货使用同单日志。原生取消状态无法证明实际退款时间。付款队列的在途和取消订单计入完成率分母，已完成样本的耗时分位数只描述该样本。
+
+在 187 的复盘服务目录运行共享只读入口。列表、详情与付款队列共用一个 `order_http.OrderHTTP` 实例，由 `fs-order-session` 提供会话。只读结果只输出汇总和覆盖情况。
 
 ```text
-flock -n /var/www/dashboard/fs-home/transactions/collector.lock timeout 115 docker exec -i fc27-cloud-browser python3 -B - --start 2026-11-16 --end 2026-11-18
+cd /opt/fs-exact-range-20261001/fc_project_review
+python3 -B fulfillment_completion_bridge.py --start 2026-11-16 --end 2026-11-18
 ```
 
 输出为期间对齐的 JSON。 `coverage.payments` 保留已读页、可见尾页、候选和续页情况。 `coverage.outcomes` 保留明细排除原因与成功数量。 `rows` 按平台、购买量段和历史问题状态放入项目复盘的 `ordersData.delivery`。运行 `python -B releases/fs-dashboard/fc-project-review/fulfillment_test.py` 可校验拆分发货、数量冲突和跨期排除。
@@ -43,7 +46,7 @@ flock -n /var/www/dashboard/fs-home/transactions/collector.lock timeout 115 dock
 - 已知购买量且曾为问题单的 <1000K 完成率为 130/144（90.28%）→ 94/123（76.42%），本期 28 单在途。≥1000K 为 74/78（94.87%）→ 44/48（91.67%）。两个期间距付款结束的时间不同，这些数字展示截至读取时的进度。
 - 48 个分层样本提供已完成订单的发货时长。分层配额独立于上述完成率分母。样本按真实提单日志日期输出日均值、中位数、P90 和样本数，首次问题到末次发货沿同一订单的首条状态 6 与实际发货时间计算。
 
-合并读取入口使用同目录的正文脚本，调用方传经过核实的闭日范围。运行最长 125 秒并沿用共享锁。输出的 `completion.asOf` 是付款队列读取时点。分区未读完整时仍保留覆盖和已观察记录，完成率留空。
+合并读取入口使用同目录的正文脚本，调用方传经过核实的闭日范围。样本读取预算为 50 秒，样本与付款队列共享 110 秒读取预算。输出的 `completion.asOf` 是付款队列读取时点。分区未读完整时仍保留覆盖和已观察记录，完成率留空。
 
 ```text
 python3 -B fulfillment_completion_bridge.py --start 2026-11-16 --end 2026-11-18
