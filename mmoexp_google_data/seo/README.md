@@ -24,7 +24,11 @@ config.example.json故意没有资源基线；不凭默认数值启动生产采�
 
 构建只追加SEO路由与导航项，不替换旧壳或整个导航；沿用仓库原FS发布器SHA256 5548d9c8411eb5bb888672b0e58246bfd9043a5e519decb1f8407d2da9e71357 的锁、CAS、私有备份、原ID对账和回滚。新资产/代码独立不可变目录；SEO web、daily service/timer、notify service/timer 各自独立。唯一采集 timer 仍是北京时间 03:20；09:30 的通知 timer 只读快照，两者 Persistent=false，不补跑。新安装AI默认全关，已保存选择留在独立控制库，不随发布覆盖。
 
-前端按参考demo分为经营全景、游戏日程、数据来源；概览呈现需求/搜索/成交预估、国家矩阵和行动中心。原明细与AI设置保留下钻和旧tab地址，无快照时也可独立打开AI设置。展示只读已发布事实，不回源、补采、模拟排名或更改日期；未配置的国家/日程/AI显示实际边界。说明见`docs/planning/seo-daily-four-games-20261104/UI-DEMO-ALIGNMENT-20261105.md`。
+SEO 主导航为经营全景、竞品格局、趋势与归因、行动与来源。FC27 默认移动端，可切桌面或双端；其他游戏和旧快照保留经营数据。旧 `tab=timeline/sources/rankings/pages/orders/ai/history` 地址仍可用。所有分析卡、CSV、日程绑定同一已发布快照；无快照也可独立打开 AI 设置。看板不回源、补采、模拟名次或改写源日。
+
+**行动台合同**：`GET/PATCH .../api/v1/actions` 只读写 FS 独立控制目录中的 `rank-actions.db`，不写 Reino 或快照。仅 FC27；编辑权限、Cookie、同站 Origin、JSON 校验沿用开关路径。PATCH 提交 `expected_revision` 与单个 `action`（日期、国家、词组/关键词二选一、页面、动作类型、负责人、备注）。写入后按同 revision 的回执/记录核对；409 或结果未知先读回，不能盲重放。动作编号、验证的编辑者与登记时间持久化。备份/回滚应保留独立控制库。
+
+**效果**：`snapshots/{id}/action-effects?game=FC27`。夜间取动作前 7 天和满 14／28 天前的最后 7 个完整源日，分设备配对同国同词，先算每词两个窗口的自然名次中位数之差，再取各组词变化的中位数。处理组为动作词或组；对照排除同国本次评估时已登记的所有动作词和组。失败不计，未上榜只知实际深度下界；中位数不能确定时不用于比较。两组都有可比词才判定：差 ≤ −2 有效、≥ +2 变差，其余无明显变化。同步附同国 GSC 点击总量之差，任一窗口缺日留空；成熟结论和已取得的点击证据沿快照保留，晚到的点击可在新快照补齐。行动控制库不可读只令本次评估 unavailable，不影响其余来源。
 
 只读授权不自动包含生产安装；已获本轮安装范围授权后，从本机既有入口暂存，核本批manifest和实际CAS，并顺序执行 `python release.py inspect`、`python release.py apply MANIFEST_SHA nav-YYYYMMDDTHHMMSSZ`。apply会启动SEO web及未来自然timer，不手动触发日报；执行前重新确认CAS、端口、资源、主业务服务和时区。部署异常沿原批journal/manifest核对后回滚，禁止换ID盲重放。回滚格式 `python release.py rollback BACKUP_DIR MANIFEST_SHA`，只还原本批代码/路由/SEO单元，不还原业务数据库或用户开关。
 
@@ -47,4 +51,4 @@ Reino 排名事实保留 400 天；其他基础事实默认35天；当前和上�
 
 ## 当前边界
 
-四游戏Admin/GA4各30日、GSC各28日已真实发布；187旧SQLite、FS入口、部署、首夜自然批次、白天固定读取抽验和基础备份实际恢复有证据，完整白天持续/下一自然周期仍待观察。可选SERP/页面URL清单未配置，显示真实缺口。AI仅适配/隔离测试通过，未接现役Provider/费用账本/研究/主动问答，不会真实调用；不能据此宣布AI上线。人工行动状态尚未接入现有任务台。最新回执以同目录规划文档的ACCEPTANCE、NAVIGATION和UI-DEMO-ALIGNMENT记录为准。
+四游戏Admin/GA4各30日、GSC各28日已真实发布；187旧SQLite、FS入口、部署、首夜自然批次、白天固定读取抽验和基础备份实际恢复有证据，完整白天持续/下一自然周期仍待观察。可选SERP/页面URL清单未配置，显示真实缺口。AI仅适配/隔离测试通过，未接现役Provider/费用账本/研究/主动问答，不会真实调用；不能据此宣布AI上线。SEO 独立行动登记与快照效果评估属候选功能，尚未生产验收，也不写入其他任务台。最新回执以同目录规划文档的ACCEPTANCE、NAVIGATION和UI-DEMO-ALIGNMENT记录为准。

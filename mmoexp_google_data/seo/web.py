@@ -82,7 +82,7 @@ class Application:
             if status != 200 or not subject:
                 return status if status != 200 else 503, dict(error='FS_SESSION_REQUIRED')
             manage = method == 'PATCH'
-            if method == 'GET' and parsed.path == PREFIX+'ai-policy':
+            if method == 'GET' and parsed.path in (PREFIX+'ai-policy', PREFIX+'actions'):
                 status, editor = self.authenticate(headers.get('cookie'), 'PATCH', parsed.path)
                 manage = status == 200 and editor == subject
             actor = Actor(subject, GAMES, manage, False)

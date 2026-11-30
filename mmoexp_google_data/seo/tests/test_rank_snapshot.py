@@ -37,6 +37,8 @@ class RankSnapshot(unittest.TestCase):
         self.assertEqual([row[k] for k in ('monitored','valid','failed','top3','top10','top20','visibility')],[3,2,1,1,1,1,21])
         shares={r['brand']:r['share'] for r in self.read('competitors',device='desktop',country='de')}
         self.assertAlmostEqual(shares['MMOEXP'],100*21/36,places=3)
+        brand=next(r for r in self.read('competitors',country='de',device='desktop') if r['brand']=='MMOEXP')
+        self.assertAlmostEqual(brand['share_top3'],100*21/36,places=3); self.assertEqual(brand['share_top10'],brand['share_top3'])
         self.assertEqual([r['rule'] for r in self.read('alerts')],['R4'])
         trend=self.read('rank-trends',country='de',device='desktop',window=30)
         self.assertEqual(len(trend),30); self.assertIsNone(trend[-2]['visibility']);self.assertEqual(trend[-1]['visibility'],21)

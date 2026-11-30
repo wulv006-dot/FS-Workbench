@@ -83,7 +83,7 @@ def run(config, clock=lambda: dt.datetime.now(dt.timezone.utc), *, order_reader=
         decisions[decision['state']] = decisions.get(decision['state'], 0) + 1
         return decision['allowed'] and memory['allowed']
     try:
-        result = run_daily(core, sources, clock=clock, admit=admit, finish_margin_seconds=margin)
+        result = run_daily(core, sources, clock=clock, admit=admit, finish_margin_seconds=margin, control_root=config.get('control_root'))
     finally:
         transport.close()
     result.update(missing_sources=missing, upstream_requests=transport.calls+(reino.calls if reino else 0)+(summary_reader.calls if summary_reader else 0)+(serp_transport.calls+serp_transport.resolution_calls if serp_transport else 0)+(calendar_source.calls if calendar_source else 0)+getattr(order_reader,'calls',0), resource_states=decisions)

@@ -104,7 +104,7 @@ def facts_digest(db):
     return result.hexdigest()
 
 
-def build(store, context, source_names=()):
+def build(store, context, source_names=(), *, control_root=None):
     directory = store.root / 'snapshots'
     directory.mkdir(exist_ok=True)
     ident = 'seo-' + context.publication_date
@@ -140,6 +140,8 @@ def build(store, context, source_names=()):
                 raise ValueError('INVALID_SNAPSHOT_DB')
             from .rank_snapshot import freeze
             freeze(connection,context.publication_date,'reino' in source_names)
+            from . import action_effects
+            effects_status=action_effects.freeze(connection,store.root,control_root,context.publication_date)
             unknown = connection.execute('SELECT DISTINCT game FROM facts').fetchall()
             if any(row[0] not in GAMES for row in unknown):
                 raise ValueError('INVALID_SNAPSHOT_SCOPE')
@@ -159,7 +161,7 @@ def build(store, context, source_names=()):
                     report_date=context.report_date, history_start=context.history_start, history_end=context.report_date,
                     business_timezone='Asia/Shanghai', games=list(GAMES), facts_hash=facts,
                     metric_contract='seo-metrics-v2-native-admin-estimate', rule_contract='seo-rules-v1',rank_contract=RANK_CONTRACT,
-                    data_status=status, frozen=True, daytime_collection_enabled=False, sha256=digest_file(candidate),
+                    data_status=status, action_effects_status=effects_status, frozen=True, daytime_collection_enabled=False, sha256=digest_file(candidate),
                     sources={name:('configured' if name in source_names else 'not_configured') for name in ('gsc','ga4','admin','orders','serp','pages','calendar','reino','gsc_country','gsc_device','gsc_query')})
     return candidate, manifest
 

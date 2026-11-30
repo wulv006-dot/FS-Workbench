@@ -10,7 +10,7 @@ from .contracts import normalize_keyword as normalize
 from .rules import rank_alert, rank_changes
 from .store import encode
 
-KINDS=('rank-overview','rank-matrix','rank-keywords','competitors','rank-trends','alerts','reino-health')
+KINDS=('rank-overview','rank-matrix','rank-keywords','competitors','rank-trends','alerts','reino-health','action-effects')
 CURVE=(0,.28,.15,.11,.08,.06,.05,.04,.03,.025,.02)
 
 
@@ -38,6 +38,16 @@ def aggregate(rows):
                 best_rank=min((r['rank'] for r in valid if r['rank']),default=None),
                 visibility=round(100*points['MMOEXP']/weight,5) if weight else None,
                 **{'top'+str(n):sum(0<(r['rank'] or 0)<=n for r in valid) for n in (3,10,20)}),points
+
+
+def cutoff_shares(batch, cutoff):
+    scores=defaultdict(float)
+    for r in batch:
+        if r['state']!='valid': continue
+        for brand,rank in [('MMOEXP',r['rank'])]+[(c['brand'],c['rank']) for c in r['competitors']]:
+            if rank and rank<=cutoff: scores[brand]+=ctr(rank)*r['weight']
+    total=sum(scores.values())
+    return {k:round(100*v/total,5) for k,v in scores.items()} if total else {}
 
 
 def freeze(db,today,enabled):
@@ -125,12 +135,16 @@ def _freeze(db,today):
                     if not country and not grp: totals[device]=stats
                 if not grp:
                     total=sum(points.values())
+                    if day==latest:
+                        top3,top10=(cutoff_shares(batch,n) for n in (3,10))
                     known={c['brand']:c.get('known',True) for r in batch if r['state']=='valid' for c in r['competitors']}
                     for brand,score in sorted(points.items()):
                         k=country,device,brand
                         if day==latest:
                             put('competitors',dict(source_date=day,country=country or None,device=device,brand=brand,
                                 share=round(100*score/total,5) if total else None,
+                                share_top3=top3.get(brand,0) if top3 else None,
+                                share_top10=top10.get(brand,0) if top10 else None,
                                 emerging=brand!='MMOEXP' and not known.get(brand,True) and last_seen.get(k,'')<shift(day,-7)),brand,country,'',device)
                         last_seen[k]=day
         summaries={k:v for k,v in summaries.items() if k[0]>shift(day,-7)}
