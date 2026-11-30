@@ -360,10 +360,10 @@ class TrackingController:
             time.sleep(interval)
 
     def phase_get(self, view, fields):
-        if MAINTENANCE_ROLLBACK and view != 'phase_manual':
-            raise ValueError('maintenance_rollback_only')
         if view == 'phase_job_receipt' and set(fields) == {'id'}:
             return self.reconciliation().job_receipt(fields['id'])
+        if MAINTENANCE_ROLLBACK and view != 'phase_manual':
+            raise ValueError('maintenance_rollback_only')
         if view in ('phase_groups', 'phase_review', 'phase_ready', 'phase_delivery', 'phase_manual'):
             group_fields = {'tier', 'stage', 'customer_type'}
             filters = set(fields) - {'offset'}
