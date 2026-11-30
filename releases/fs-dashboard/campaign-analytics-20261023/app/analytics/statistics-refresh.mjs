@@ -25,7 +25,10 @@ export function refreshPlan(published,status={},at=Date.now(),activity='mmoexp-s
  const bjt=new Date(at+8*3600000),hour=Math.floor(bjt.getUTCHours()/8)*8,today=day(at),yesterday=day(Date.parse(today)-DAY);
  const slot=day(at+8*3600000)+'T'+String(hour).padStart(2,'0')+':00:00+08:00';
  const end=carnival?Date.parse(carnivalContext.endsAt):Infinity;
- const windows=[windowFor(today,today,'today',at),carnival?windowFor(day(start),knownStart?day(Math.min(at,end-1)):day(start),'campaign',at):knownStart?windowFor(day(start),today,'campaign',at):{kind:'campaign',timezone:'UTC',from:null,to:today,reason:'CAMPAIGN_START_UNKNOWN'}];
+ const seasonalEnd=activity==='mmoexp-seasonal'?Date.parse(published?.halloween?.ends_at):NaN;
+ if(Number.isFinite(seasonalEnd)&&seasonalEnd<start)throw Error('CAMPAIGN_CONTEXT_REQUIRED');
+ const lastDay=Number.isFinite(seasonalEnd)?day(Math.min(at,seasonalEnd)):today;
+ const windows=[windowFor(today,today,'today',at),carnival?windowFor(day(start),knownStart?day(Math.min(at,end-1)):day(start),'campaign',at):knownStart?windowFor(day(start),lastDay,'campaign',at):{kind:'campaign',timezone:'UTC',from:null,to:today,reason:'CAMPAIGN_START_UNKNOWN'}];
  // 08:00 is the daily close. A later slot can catch up a missed/incomplete close, never a history sweep.
  if(hour===8||status.lastCompleteDailyDate!==yesterday)windows.push(windowFor(yesterday,yesterday,'yesterday',at));
  if(carnival)for(const w of windows){

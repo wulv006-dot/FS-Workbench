@@ -10,6 +10,11 @@ function values(){return {
 };}
 function folder(t){const dir=fs.mkdtempSync(path.join(os.tmpdir(),'stats-refresh-'));t.after(()=>{assert.equal(path.dirname(path.resolve(dir)),path.resolve(os.tmpdir()));assert(path.basename(dir).startsWith('stats-refresh-'));fs.rmSync(dir,{recursive:true,force:true});});return dir;}
 const read=(dir,slot)=>JSON.parse(fs.readFileSync(path.join(dir,slot+'.json'),'utf8'));
+test('seasonal campaign closes on the UTC day of the published end',()=>{
+ const release={...published,halloween:{...published.halloween,ends_at:'2026-11-02T23:59:59-05:00'}};
+ const plan=refreshPlan(release,{},Date.parse('2026-11-30T00:00:00Z'));
+ assert.deepEqual(plan.windows.map(w=>[w.kind,w.to]),[['today','2026-11-30'],['campaign','2026-11-03'],['yesterday','2026-11-29']]);
+});
 function readers(data=values(),calls={}){return Object.fromEntries(Object.keys(data).map(k=>[k,async()=>{calls[k]=(calls[k]||0)+1;return structuredClone(data[k]);}]));}
 test('Beijing slots have exact UTC date windows;08 closes UTC yesterday and later slots catch up once',()=>{
  const p=refreshPlan(published,{},at);assert.equal(p.slot,'2026-10-30T08:00:00+08:00');assert.equal(p.metricTimezone,'UTC');assert.deepEqual(p.windows.map(w=>[w.kind,w.from,w.to]),[['today','2026-10-30','2026-10-30'],['campaign','2026-10-26','2026-10-30'],['yesterday','2026-10-29','2026-10-29']]);
