@@ -16,9 +16,10 @@ RUNTIME = Path('/opt/fs-hermes-fc')
 BASELINE = RUNTIME / 'business-baseline.md'
 BASE_PUBLISHER = 'releases/fs-dashboard/channel-effects-20261021/deploy/release_navigation_base.py'
 NATIVE_SOURCE = 'releases/fs-dashboard/hermes-server-unify-20261022/fs_readonly/knowledge.py'
+HOST_SOURCE = 'releases/fs-dashboard/hermes-conversation-20261018/source/conversation_knowledge.py'
 KNOWLEDGE_PUBLISHER = 'releases/fs-dashboard/knowledge-layering-20261023/deploy/release.py'
 HISTORY_INPUTS = ('tools/prepare_owner_history_knowledge.py', 'tools/prepare_order_email_knowledge.py',
-                 'tools/capture_mmoexp_navigation_snapshot.py', 'knowledge/index.json', NATIVE_SOURCE,
+                 'tools/capture_mmoexp_navigation_snapshot.py', 'knowledge/index.json', NATIVE_SOURCE, HOST_SOURCE,
                  KNOWLEDGE_PUBLISHER, 'releases/fs-dashboard/fs-business-baseline-20261021/deploy/release.py',
                  BASE_PUBLISHER, 'releases/fc-coins/fc-pricing-v3-20261026/deploy/release_readiness.py')
 PUBLIC_INPUTS = (
@@ -64,7 +65,7 @@ def snapshot(guard_paths, *, owner_history=False):
     data = {'policy.json': policy_raw, 'business-baseline.md': catalog.read_bound(RUNTIME, BASELINE.name)}
     protected = {str(BASELINE): sha256(data['business-baseline.md']).hexdigest()}
     if owner_history:
-        guard_paths = guard_paths | {RUNTIME / 'fs_native_knowledge.py'}
+        guard_paths = guard_paths | {RUNTIME / 'fs_native_knowledge.py', RUNTIME / 'conversation_knowledge.py'}
     routes = [*policy.get('requests', {}).values(), *policy['task_routes']['routes'],
               *policy.get('native', {}).get('routes', [])]
     for route in routes:

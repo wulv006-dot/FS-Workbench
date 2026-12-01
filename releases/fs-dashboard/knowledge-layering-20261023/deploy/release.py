@@ -6,7 +6,7 @@ import os
 import re
 import sqlite3
 import stat
-from contextlib import contextmanager
+from contextlib import closing, contextmanager
 from functools import partial
 from pathlib import Path
 
@@ -22,12 +22,17 @@ CUSTOMER_LIFECYCLE = 'users-v4-maintenance-20261125-v1'
 NAVIGATION_RELEASE = 'mmoexp-knowledge-navigation'
 OWNER_HISTORY_RELEASE = 'fs-owner-history-20261202'
 NATIVE_FILE = 'runtime/fs_native_knowledge.py'
+HOST_FILE = 'runtime/conversation_knowledge.py'
 POLICY_FILE = 'runtime/knowledge-load-policy.json'
 FS_ROOT = '/var/lib/fs-hermes-fc/fs/'
 HISTORY_TARGETS = {NATIVE_FILE: '/opt/fs-hermes-fc/fs_native_knowledge.py',
+                   HOST_FILE: '/opt/fs-hermes-fc/conversation_knowledge.py',
                    POLICY_FILE: FS_ROOT + 'knowledge-load-policy.json'}
+PRIVATE_HISTORY_FIELD = 'private_business_history_entry_ids'
+HISTORY_HOST_BEFORE = '51c43f9eeb9c27f686bdd576fe00755a29b6e5921826e4677fd9d81d01c776d5'
+HISTORY_HOST_AFTER = '02954771ad2ae10a25fbf8738aed63dbbb245ca4ad01e15b37a9f4a72320afdb'
 HISTORY_READER_BEFORE = '72291f0b1e9b62999347973f564b7fbfaebd2f2b14391b36da4b8f8b24e0bff7'
-HISTORY_READER_AFTER = '011ac8f366a89579de8ff085bb132ae61b915937fe12bacb91bcc5caa58bfd8a'
+HISTORY_READER_AFTER = 'e34e387990f7ac936c73a6c6522931fafb307431eb7333ad301f81908a22e146'
 # Digest of the eight approved id/revision/layer/status/canonical path/LF SHA/selector tuples.
 HISTORY_FACTS_SHA = 'e0c0d22211f3677aecc6bb13068ce829ed1ac2fe982598b931b2230b5dafe2dc'
 NAVIGATION_ID = 'mmoexp.knowledge.navigation'
@@ -193,14 +198,13 @@ def check_owner_history(manifest, stage):
     policy = json.loads(original)
     manager = manager_route(policy)
     updated = json.loads((stage / 'candidate' / POLICY_FILE).read_bytes())
-    before = manager.get('history_entry_ids', [])
-    after = manager_route(updated)['history_entry_ids']
-    added = after[len(before):]
-    if (not isinstance(before, list) or not isinstance(after, list) or after[:len(before)] != before
-            or len(added) != 8 or added != sorted(set(added)) or set(added).intersection(before)
-            or set(added).intersection(manager['entry_ids'])):
+    added = manager_route(updated).get(PRIVATE_HISTORY_FIELD)
+    if (manager.get(PRIVATE_HISTORY_FIELD, []) != [] or not isinstance(added, list)
+            or len(added) != 8 or not all(isinstance(item, str) for item in added)
+            or added != sorted(set(added)) or set(added).intersection(manager['entry_ids'])
+            or set(added).intersection(manager.get('history_entry_ids', ()))):
         raise ValueError('owner_history_grant_scope')
-    manager['history_entry_ids'] = before + added
+    manager[PRIVATE_HISTORY_FIELD] = added
     if policy != updated:
         raise ValueError('owner_history_unrelated_policy_change')
     files = {r['candidate']: r for r in manifest['files']}
@@ -229,6 +233,23 @@ def check_owner_history(manifest, stage):
             raise ValueError('owner_history_route_catalog_cas')
 
 
+def owner_history_idle(base, existing_idle, root):
+    # The frozen admission fence calls this under the lock shared by both
+    # conversation lanes, before both apply and rollback can replace a file.
+    existing_idle(root)
+    for name, query in (
+        ('pricing-reviews/conversations.db', "SELECT 1 FROM turns WHERE state IS NULL OR state NOT IN "
+                                             "('completed','failed','cancelled','interrupted') LIMIT 1"),
+        ('tasks.sqlite3', "SELECT 1 FROM tasks WHERE state IN "
+                          "('QUEUED','DISPATCH_UNKNOWN','RUNNING','VALIDATING','NEEDS_RECONCILE') LIMIT 1"),
+    ):
+        database = base.rooted(root, FS_ROOT + name)
+        base.no_target_link(database)
+        with closing(sqlite3.connect(database.as_uri() + '?mode=ro', uri=True, timeout=2)) as db:
+            if db.execute(query).fetchone():
+                raise ValueError('active_or_unknown_material_task')
+
+
 def targets(manifest):
     if manifest.get('knowledgeRelease', '').startswith(OWNER_HISTORY_RELEASE + '-'):
         files = {r['candidate']: r for r in manifest['files']}
@@ -237,7 +258,8 @@ def targets(manifest):
                 or manifest.get('scope') != SCOPE or manifest.get('knowledgeOnly') is not True
                 or manifest.get('businessWrites') is not False or manifest.get('timersChanged') is not False
                 or 'navigationReaderPatch' in manifest or 'baselinePatch' in manifest
-                or len(manifest['files']) != 2 or {k: v['target'] for k, v in files.items()} != HISTORY_TARGETS
+                or len(manifest['files']) != len(HISTORY_TARGETS) or {k: v['target'] for k, v in files.items()} != HISTORY_TARGETS
+                or (files[HOST_FILE]['beforeSha256'], files[HOST_FILE]['sha256']) != (HISTORY_HOST_BEFORE, HISTORY_HOST_AFTER)
                 or (files[NATIVE_FILE]['beforeSha256'], files[NATIVE_FILE]['sha256']) != (HISTORY_READER_BEFORE, HISTORY_READER_AFTER)):
             raise ValueError('owner_history_exact_scope')
         return dict(HISTORY_TARGETS)
@@ -319,6 +341,8 @@ def load_base():
     adapter.NEW = frozenset(r['candidate'] for r in manifest['files'] if r['candidate'].startswith('artifact/')
                             or r['candidate'] == 'runtime/knowledge_catalog.py' and r['beforeSha256'] is None)
     base = adapter.load_base()
+    if owner_history:
+        base.hermes_quiescent = partial(owner_history_idle, base, base.hermes_quiescent)
     original_group = base.approved_daily_group
 
     def existing_shared_parent(value, root, item, info):
@@ -340,7 +364,7 @@ def load_base():
         restart = partial(readiness['restart_with_hermes_readiness'], base, restart)
 
     def restart_changed_code(value, admission_fence=None):
-        if not any((r['candidate'] in RUNTIME or r['candidate'] in (READER_FILE, NATIVE_FILE)) and r['sha256'] != r['beforeSha256'] for r in value['files']):
+        if not any((r['candidate'] in RUNTIME or r['candidate'] in (READER_FILE, NATIVE_FILE, HOST_FILE)) and r['sha256'] != r['beforeSha256'] for r in value['files']):
             return
         if admission_fence is None:
             raise ValueError('knowledge_existing_admission_fence_required')

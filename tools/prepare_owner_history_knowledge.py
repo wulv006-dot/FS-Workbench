@@ -1,4 +1,4 @@
-"""Stage only the existing FS owner's history grants and NativeKnowledge reader. No live writes."""
+"""Stage only the existing FS owner's history grants, host purpose check and native reader. No live writes."""
 import argparse
 import json
 from pathlib import Path
@@ -56,16 +56,18 @@ def prepare(root, snapshot, output, commit, *, manifest_sha=None):
         if (not path.startswith('knowledge-releases/') or overlay.FS_RUNTIME_ROOT + path not in protected
                 or not set(manager['modules']).intersection(row['modules'])):
             raise ValueError('owner_history_source_out_of_scope')
-    before = manager.get('history_entry_ids', [])
-    if not isinstance(before, list) or set(HISTORY_IDS).intersection(before):
+    before = manager.get(publisher.PRIVATE_HISTORY_FIELD, [])
+    if not isinstance(before, list) or before:
         raise ValueError('owner_history_already_granted_reconcile_original')
-    if set(HISTORY_IDS).intersection(manager['entry_ids']):
+    if set(HISTORY_IDS).intersection(manager['entry_ids']) or set(HISTORY_IDS).intersection(manager.get('history_entry_ids', ())):
         raise ValueError('owner_history_current_grant')
-    manager['history_entry_ids'] = [*before, *sorted(HISTORY_IDS)]
-    native = read(root, commit, capture.NATIVE_SOURCE)
-    payloads = {publisher.NATIVE_FILE: native, publisher.POLICY_FILE: overlay.encoded(policy)}
-    before_hashes = {publisher.NATIVE_FILE: protected.pop(publisher.HISTORY_TARGETS[publisher.NATIVE_FILE]),
-                     publisher.POLICY_FILE: overlay.sha(original)}
+    manager[publisher.PRIVATE_HISTORY_FIELD] = sorted(HISTORY_IDS)
+    payloads = {publisher.NATIVE_FILE: read(root, commit, capture.NATIVE_SOURCE),
+                publisher.HOST_FILE: read(root, commit, capture.HOST_SOURCE),
+                publisher.POLICY_FILE: overlay.encoded(policy)}
+    before_hashes = {name: protected.pop(publisher.HISTORY_TARGETS[name])
+                     for name in (publisher.NATIVE_FILE, publisher.HOST_FILE)}
+    before_hashes[publisher.POLICY_FILE] = overlay.sha(original)
     manifest = dict(schemaVersion=1, scope=publisher.SCOPE, knowledgeOnly=True, knowledgeRelease=release,
                     sourceCommit=commit, releaseReady=False, businessWrites=False, timersChanged=False,
                     imageId=overlay.PUBLISHER_IMAGE, runtimeRequired=preflight['runtime'],
@@ -74,7 +76,7 @@ def prepare(root, snapshot, output, commit, *, manifest_sha=None):
                                 beforeSha256=before_hashes[name], owner='0:0', mode='0o644')
                            for name, data in payloads.items()])
     publisher.targets(manifest)
-    # All adapters are original scoped publisher dependencies, separate from the two write targets.
+    # All adapters are original scoped publisher dependencies, separate from the write targets.
     sources = {'release.py': capture.KNOWLEDGE_PUBLISHER, 'release_readiness.py': publisher.READINESS_SOURCE,
                'release_adapter_base.py': 'releases/fs-dashboard/fs-business-baseline-20261021/deploy/release.py',
                'release_navigation_base.py': capture.BASE_PUBLISHER}

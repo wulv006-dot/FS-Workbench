@@ -8,12 +8,14 @@ from pathlib import Path
 import sys
 import tempfile
 import unittest
-from unittest.mock import patch
+from types import SimpleNamespace
+from unittest.mock import Mock, patch
 import zipfile
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(ROOT / 'tools'), str(ROOT / 'releases/fs-dashboard/knowledge-layering-20261023/source'),
-                str(ROOT / 'releases/fs-dashboard/hermes-fc-pilot-20261013')]
+                str(ROOT / 'releases/fs-dashboard/hermes-fc-pilot-20261013'),
+                str(ROOT / 'releases/fs-dashboard/hermes-conversation-20261018/source')]
 import prepare_owner_history_knowledge as history
 from prepare_owner_history_knowledge import capture, overlay
 import knowledge_catalog as catalog
@@ -71,6 +73,7 @@ class OwnerHistory(unittest.TestCase):
         overlay.write_payloads(self.fs, {**payloads, 'knowledge-load-policy.json': overlay.encoded(self.policy)})
         self.protected = {overlay.FS_RUNTIME_ROOT + n: overlay.sha(b) for n, b in payloads.items()}
         self.protected.update({overlay.BASELINE_TARGET: overlay.sha(baseline),
+                               '/opt/fs-hermes-fc/conversation_knowledge.py': '51c43f9eeb9c27f686bdd576fe00755a29b6e5921826e4677fd9d81d01c776d5',
                                '/opt/fs-hermes-fc/fs_native_knowledge.py': '72291f0b1e9b62999347973f564b7fbfaebd2f2b14391b36da4b8f8b24e0bff7'})
         overlay.write_payloads(self.snapshot, {'business-baseline.md': baseline,
                                self.catalog_name: payloads[self.catalog_name], 'policy.json': overlay.encoded(self.policy)})
@@ -85,29 +88,32 @@ class OwnerHistory(unittest.TestCase):
     @staticmethod
     def source(root, commit, name):
         raw = (root/name).read_bytes()
+        if name == capture.HOST_SOURCE:
+            return raw.replace(b'\r\n', b'\n')
         return raw.replace(b'\r\n', b'\n').replace(b'\n', b'\r\n') if name == capture.NATIVE_SOURCE else raw
 
     def prepare(self):
         with patch.object(overlay, 'git_bytes', side_effect=self.source):
             return history.prepare(ROOT, self.snapshot, self.stage, self.commit)
 
-    def pin(self, owner, turn):
+    def pin(self, owner, turn, *, private_business_chat=True):
         info = dict(owner=owner, platform='api_server', session_id='session-' + owner, profile_name='profile-' + owner)
-        pin = self.adapter.pin_fs_task(info, turn, authorize=lambda current, task: current == info and task == turn)
+        pin = self.adapter.pin_fs_task(info, turn, authorize=lambda current, task: current == info and task == turn,
+                                       private_business_chat=private_business_chat)
         return self.adapter.activate_task(info, turn, turn, pin_sha256=pin['receipt_sha256'])
 
     def call(self, owner, turn, tool, **args):
         return self.adapter.call(tool, args, session_id='session-' + owner, task_id=turn)
 
-    def test_two_targets_and_pinned_full_page_history_default_and_member_boundaries(self):
+    def test_three_targets_and_pinned_full_page_history_default_and_member_boundaries(self):
         prior = self.pin('wulv', 'old')
         result = self.prepare()
         policy_raw = (self.stage/'candidate/runtime/knowledge-load-policy.json').read_bytes()
         expected = copy.deepcopy(self.policy)
-        expected['task_routes']['routes'][0]['history_entry_ids'] = sorted(self.historical)
+        expected['task_routes']['routes'][0]['private_business_history_entry_ids'] = sorted(self.historical)
         self.assertEqual(json.loads(policy_raw), expected)
         self.assertEqual({r['candidate'] for r in result['manifest']['files']},
-                         {'runtime/knowledge-load-policy.json', 'runtime/fs_native_knowledge.py'})
+                         {'runtime/knowledge-load-policy.json', 'runtime/fs_native_knowledge.py', 'runtime/conversation_knowledge.py'})
         self.assertFalse(result['manifest']['releaseReady'])
         (self.fs/'knowledge-load-policy.json').write_bytes(policy_raw)
         report = catalog.report_selection(self.fs, dict(kind='hermes_report'), owner='wulv')
@@ -118,6 +124,9 @@ class OwnerHistory(unittest.TestCase):
         with prior:
             old = self.call('wulv', 'old', 'fs_get_knowledge_index', history=True)
             self.assertEqual(len(old['entries']), 22)
+            for identity in self.historical:
+                with self.assertRaisesRegex(ValueError, 'entry_scope'):
+                    self.call('wulv', 'old', 'fs_read_knowledge', modules=['FS', 'FC27'], entry_ids=[identity], history=True)
         with self.pin('wulv', 'new') as pin:
             self.assertTrue(all(i not in self.adapter.pin_prompt(pin) for i in self.historical))
             current = self.call('wulv', 'new', 'fs_get_knowledge_index')
@@ -145,6 +154,89 @@ class OwnerHistory(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, 'entry_scope'):
                     self.call('member', 'member-turn', 'fs_read_knowledge', modules=['FS', 'FC27'], entry_ids=[identity], history=True)
 
+    def test_host_pins_eight_only_for_the_persisted_private_business_turn(self):
+        import conversation_knowledge as host
+        import conversation_native
+
+        self.manager['private_business_history_entry_ids'] = sorted(self.historical)
+        (self.fs/'knowledge-load-policy.json').write_bytes(overlay.encoded(self.policy))
+        store = SimpleNamespace(path=self.root/'store.db', db=contextlib.nullcontext,
+                                _owned=lambda db, owner, cid: {'session_id': 'sid'})
+        service = SimpleNamespace(store=store, hermes=SimpleNamespace(root=self.fs, authorizer=lambda owner: True),
+                                  workspace=SimpleNamespace(root=self.root), authorized=lambda binding: True)
+        environment = {'profile': self.root/'profiles'/conversation_native.sha(b'wulv')}
+        reports = Mock()
+        controller = SimpleNamespace(atomic=lambda path, data, *, mode: path.write_bytes(overlay.encoded(data)))
+        modules = {'native_reports': reports, 'controller': controller, 'fs_native_knowledge': native}
+        with patch.dict(sys.modules, modules):
+            for kind, private, pricing, count in [('conversation', 1, None, 30), ('report', 0, None, 22),
+                                                 ('data', 0, None, 22), ('pricing', 0, {'mode': 'daily_review'}, 22),
+                                                 ('quick', 0, None, 22), ('inconsistent-pricing', 1, {'mode': 'daily_review'}, 22)]:
+                with self.subTest(kind=kind):
+                    binding = dict(owner='wulv', session_id='sid', conversation_id='cid', turn_id=kind)
+                    # All three selections use the same production policy row. Pricing has a conversation selection.
+                    reports.find.return_value = {'id': kind} if kind in ('report', 'data') else None
+                    if reports.find.return_value:
+                        reports.saved_selection.return_value = catalog.task_selection(
+                            self.fs, owner='wulv', project='FS', channel='fs', task_type=kind)
+                    service.row = Mock(return_value=dict(binding=binding, private_business_sol=private,
+                                                          pricing_context=pricing, stopped=0))
+                    reference = host.lock_knowledge(service, binding, environment)
+                    def read(name, **args):
+                        return host.host_call(service, binding, dict(binding=binding, reference=reference,
+                                              operation='read', name=name, arguments=args))
+                    current = read('fs_get_knowledge_index')
+                    explicit = read('fs_get_knowledge_index', history=True)
+                    self.assertEqual((len(current['entries']), len(explicit['entries'])), (21, count))
+                    self.assertFalse(self.candidates.intersection(row['id'] for row in explicit['entries']))
+                    for identity, original in self.historical.items():
+                        args = dict(history=True, entry_ids=[identity], revision=original['revision'], modules=['FS', 'FC27'])
+                        if kind == 'conversation':
+                            self.assertEqual(read('fs_read_knowledge', **args)['entries'][0]['content_sha256'],
+                                             original['source']['sha256'])
+                        else:
+                            with self.assertRaisesRegex(ValueError, 'entry_scope'):
+                                read('fs_read_knowledge', **args)
+                    with self.assertRaisesRegex(ValueError, 'tool_fields'):
+                        read('fs_get_knowledge_index', history=True, private_business_chat=True)
+
+            # Stop between checking the purpose and signing the pin must still reject the original turn.
+            binding = dict(owner='wulv', session_id='sid', conversation_id='cid', turn_id='stopped')
+            row = dict(binding=binding, private_business_sol=1, pricing_context=None, stopped=0)
+            service.row = Mock(side_effect=[row, dict(row, stopped=1)])
+            reports.find.return_value = None
+            with self.assertRaisesRegex(PermissionError, 'fs_unauthorized'):
+                host.lock_knowledge(service, binding, environment)
+
+    def test_data_connector_for_same_owner_keeps_its_original_history_and_cannot_read_private_pages(self):
+        from fs_mcp_connector.knowledge import KnowledgeService
+        from fs_mcp_connector.portal import Principal
+        self.manager['history_entry_ids'] = ['fc.pricing.constraints']
+        self.manager['private_business_history_entry_ids'] = sorted(self.historical)
+        (self.fs/'knowledge-load-policy.json').write_bytes(overlay.encoded(self.policy))
+        connector = KnowledgeService(self.fs, catalog, lambda *args: True, redact=lambda body: body)
+        principal = Principal('wulv', 'MMOEXP_AUTH=fixture')
+        visible = connector.index(principal, history=True)['entries']
+        self.assertEqual(len(visible), 22)
+        self.assertFalse(self.historical.keys() & {row['id'] for row in visible})
+        legacy = connector.read(principal, 'fc.pricing.constraints', revision='legacy-market-replay-20261128', history=True)
+        self.assertEqual(legacy['entry']['layer'], 'archive')
+        for identity, row in self.historical.items():
+            with self.subTest(identity=identity), self.assertRaisesRegex(PermissionError, 'history_scope_denied'):
+                connector.read(principal, identity, revision=row['revision'], history=True)
+
+    def test_mismatched_live_routes_and_unregistered_private_ids_refuse_new_pins(self):
+        self.manager['private_business_history_entry_ids'] = sorted(self.historical)
+        unchanged = copy.deepcopy(self.policy)
+        for field, value in [('sha256', '0'*64), ('modules', ['FS']), ('entry_ids', self.default_ids[:1]),
+                             ('profile_name', 'different'), ('owner', 'different'), ('task_types', ['data']),
+                             ('private_business_history_entry_ids', [*self.historical, 'fs.candidate.layering'])]:
+            changed = copy.deepcopy(unchanged)
+            changed['task_routes']['routes'][0][field] = value
+            with self.subTest(field=field), patch.object(catalog, 'load_policy', side_effect=[unchanged, changed]):
+                with self.assertRaisesRegex(ValueError, 'private_route_changed|private_history_scope'):
+                    self.pin('wulv', 'inconsistent-' + field)
+
     def test_revision_or_same_revision_file_conflict_rejects_grant(self):
         self.index['entries'][0]['source']['sha256'] = 'c'*64
         raw = overlay.encoded(self.index)
@@ -156,7 +248,7 @@ class OwnerHistory(unittest.TestCase):
         self.assertFalse(self.stage.exists())
 
     def test_native_pin_checks_owner_and_whole_page_hash_on_a_new_catalog(self):
-        self.manager['history_entry_ids'] = list(self.historical)
+        self.manager['private_business_history_entry_ids'] = list(self.historical)
         self.member['history_entry_ids'] = list(self.historical)
         (self.fs/'knowledge-load-policy.json').write_bytes(overlay.encoded(self.policy))
         with self.assertRaisesRegex(ValueError, 'history_entry_scope'):
@@ -193,7 +285,7 @@ class OwnerHistory(unittest.TestCase):
         trusted = json.loads(receipt.getvalue())['manifest_sha256']
         with patch.object(overlay, 'git_bytes', side_effect=AssertionError('server unexpectedly needed Git')):
             result = history.prepare(unpacked, self.snapshot, self.stage, self.commit, manifest_sha=trusted)
-        self.assertEqual(len(result['manifest']['files']), 2)
+        self.assertEqual(len(result['manifest']['files']), 3)
         with self.assertRaisesRegex(ValueError, 'source_scope'):
             capture.verified_public_reader(unpacked, self.commit, trusted)
 

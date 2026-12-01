@@ -197,7 +197,7 @@ class NativeKnowledge:
             return None
         return self._pin_task(info, task_key, native_task_id, lambda: self.task_selection(info))
 
-    def pin_fs_task(self, info, turn_id, *, authorize=None, selection=None):
+    def pin_fs_task(self, info, turn_id, *, authorize=None, selection=None, private_business_chat=False):
         """Host-only FS admission; the Python callback authenticates this exact scope."""
         fields = {'owner', 'session_id', 'platform', 'profile_name'}
         if (type(info) is not dict or not fields.issubset(info)
@@ -216,9 +216,34 @@ class NativeKnowledge:
             return self._pin_task(info,turn_id,turn_id,lambda:selection)
         return self._pin_task(info, turn_id, turn_id, lambda: catalog.task_selection(
             self.root, owner=info['owner'], project='FS', channel='fs', task_type='conversation',
-            profile_name=info['profile_name']))
+            profile_name=info['profile_name']), private_business_chat=private_business_chat)
 
-    def _pin_task(self, info, task_key, native_task_id, select):
+    def _owner_private_history(self, selected):
+        # The shared selector deliberately omits private-chat grants from reports, data and connectors.
+        identity = selected['route_identity']
+        if (identity['owner'], identity['project'], identity['channel'], identity['task_type']) != (
+                'wulv', 'FS', 'fs', 'conversation'):
+            return set()
+        routes = (catalog.load_policy(self.root) or {}).get('task_routes', {})
+        matches = [row for row in routes.get('routes', [])
+                   if all(row.get(k) == identity[k] for k in ('owner', 'project', 'channel'))
+                   and identity['task_type'] in row.get('task_types', [])
+                   and all(k not in row or row[k] == identity.get(k) for k in ('profile_name', 'chat_id', 'thread_id'))]
+        if routes.get('enabled') is not True or len(matches) != 1:
+            raise ValueError('native_knowledge_private_route_changed')
+        route = matches[0]
+        if (route['catalog'] != selected['catalog'] or route['sha256'] != selected['catalog_sha256']
+                or sorted(set(route['modules'])) != selected['modules']
+                or route.get('entry_ids') != selected.get('entry_ids')
+                or route.get('history_entry_ids') != selected.get('history_entry_ids')):
+            raise ValueError('native_knowledge_private_route_changed')
+        ids = route.get('private_business_history_entry_ids', [])
+        if (not isinstance(ids, list) or any(not isinstance(i, str) or i not in OWNER_HISTORY for i in ids)
+                or len(ids) != len(set(ids))):
+            raise ValueError('native_knowledge_private_history_scope')
+        return set(ids)
+
+    def _pin_task(self, info, task_key, native_task_id, select, *, private_business_chat=False):
         session = identity(info.get('session_id'))
         identity(task_key); identity(native_task_id)
         key = dict(session_id=session, task_key=task_key)
@@ -242,16 +267,16 @@ class NativeKnowledge:
             index = catalog.validate(json.loads(raw))
             allowed_ids = selected.get('entry_ids')
             history_ids = set(selected.get('history_entry_ids', []))
-            route = selected.get('route_identity', {})
-            owner_history = history_ids.intersection(OWNER_HISTORY) if (
-                info.get('owner') == route.get('owner') == 'wulv' and info['platform'] == 'api_server'
-                and route.get('channel') == 'fs' and route.get('project') == 'FS') else set()
-            if owner_history and (allowed_ids is None or owner_history.intersection(allowed_ids)):
-                raise ValueError('native_knowledge_history_current_overlap')
             archive_ids = {row['id'] for row in index['entries'] if row['layer'] == 'archive'
                            and set(row['modules']) & set(selected['modules'])}
-            if history_ids - archive_ids - owner_history:
+            if history_ids - archive_ids:
                 raise ValueError('native_knowledge_history_entry_scope')
+            owner_history = self._owner_private_history(selected) if (
+                private_business_chat is True and info['owner'] == 'wulv' and info['platform'] == 'api_server') else set()
+            if owner_history and (allowed_ids is None or owner_history.intersection(allowed_ids)):
+                raise ValueError('native_knowledge_history_current_overlap')
+            if owner_history.intersection(history_ids):
+                raise ValueError('native_knowledge_private_history_scope')
             fields = ('id', 'revision', 'layer', 'status', 'modules', 'effective_at', 'source', 'supersedes')
             history_entries = [{k: row[k] for k in fields} for row in index['entries'] if row['id'] in owner_history]
             if len(history_entries) != len(owner_history) or any(
@@ -264,7 +289,7 @@ class NativeKnowledge:
                        for row in index['entries'] if row['layer'] != 'candidate'
                        and set(row['modules']) & set(selected['modules'])
                        and (allowed_ids is None or row['id'] in allowed_ids
-                            or row['layer'] == 'archive' and row['id'] in history_ids - owner_history)]
+                            or row['layer'] == 'archive' and row['id'] in history_ids)]
             skills = dict(status='not_configured', items=[], documents=[])
             reviewed = selected.get('reviewed_skills')
             if reviewed is not None:

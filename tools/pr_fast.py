@@ -775,7 +775,8 @@ def select(paths):
         if name.startswith('releases/ops/pricing-recovery-20261023/'):
             groups.add('pricing-recovery');continue
         if name in ('tools/test_fc_dashboard_rules.py', 'docs/planning/fc-dashboard-category-20261106/CONTRACT.md',
-                    'tools/prepare_owner_history_knowledge.py', 'tests/test_owner_history_knowledge.py'):
+                    'tools/prepare_owner_history_knowledge.py', 'tests/test_owner_history_knowledge.py',
+                    'tests/test_owner_history_fence.py'):
             groups.add('knowledge-layering');continue
         if name.startswith(('releases/fs-dashboard/knowledge-layering-20261023/', 'knowledge/')) or name in ('tools/prepare_order_email_knowledge.py','tests/test_prepare_order_email_knowledge.py','tools/capture_mmoexp_navigation_snapshot.py','tools/knowledge_closeout.py','tools/prepare_knowledge_release.py','tools/prepare_native_knowledge_release.py','tools/export_fs_space.py'):
             groups.add('knowledge-layering')
@@ -1387,7 +1388,7 @@ def main():
             units('releases/ops/pricing-recovery-20261023/order',['test_service'])
             continue
         if group=='knowledge-layering':
-            units('tests',['test_prepare_order_email_knowledge', 'test_owner_history_knowledge'])
+            units('tests',['test_prepare_order_email_knowledge', 'test_owner_history_knowledge', 'test_owner_history_fence'])
             subprocess.run([sys.executable, '-I', '-B', str(ROOT/'tools/test_fc_dashboard_rules.py')], check=True, timeout=30, cwd=ROOT)
             units('releases/fs-dashboard/knowledge-layering-20261023/tests',['test_knowledge','test_closeout','test_knowledge_release','test_knowledge_reader_fence','test_native_plan','test_native_release','test_native_prepare','test_native_registration_guard','test_task_selection','test_learning_catalog','test_space_export'])
             continue
