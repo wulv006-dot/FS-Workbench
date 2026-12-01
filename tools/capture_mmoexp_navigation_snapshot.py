@@ -18,6 +18,8 @@ BASE_PUBLISHER = 'releases/fs-dashboard/channel-effects-20261021/deploy/release_
 PUBLIC_INPUTS = (
     'tools/prepare_order_email_knowledge.py', 'tools/capture_mmoexp_navigation_snapshot.py',
     'knowledge/navigation.md', 'knowledge/index.json',
+    'docs/planning/fs-fc-admin-es-20261112/HERMES-V61-CONTRACT.md',
+    'docs/planning/fs-business-baseline-20261021/BUSINESS-BASELINE.md',
     'releases/fs-dashboard/knowledge-layering-20261023/source/knowledge_catalog.py',
     'releases/fs-dashboard/knowledge-layering-20261023/deploy/release.py',
     'releases/fs-dashboard/fs-business-baseline-20261021/deploy/release.py', BASE_PUBLISHER,

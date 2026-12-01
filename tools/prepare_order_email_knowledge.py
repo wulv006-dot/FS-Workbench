@@ -16,7 +16,7 @@ The 100K revision also updates the existing parameter and learning rule entries.
 section against their previous Git bodies, retaining the current V6 pricing entries.
 --email-only refreshes existing email entries and retains route selections and baseline.
 --customer-lifecycle refreshes the existing customer lifecycle entry and its baseline binding.
---mmoexp-navigation publishes only the Git navigation page to the existing wulv FS task route.
+--mmoexp-navigation stages the Git navigation page and its pinned pricing references for wulv's existing FS task route.
 This scope requires preflight protection of each policy catalog and the original manager source tree.
 """
 import argparse
@@ -315,7 +315,6 @@ def prepare(root, snapshot, output, commit, *, shared_admin_es=False, fc_v61=Fal
     canonical = json.loads(read(root, commit, 'knowledge/index.json'))
     if fc_overlay and (canonical.get('release') != FC_V61 or canonical.get('release_state') != 'candidate'):
         raise ValueError('exact_fc_v61_candidate_required')
-    current = {}
     overlay_ids = FC_V61_OVERLAYS if fc_v61 else SHARED_OVERLAYS if shared_admin_es else OVERLAYS
     if mmoexp_navigation:
         overlay_ids = (publisher.NAVIGATION_ID,)
@@ -351,18 +350,31 @@ def prepare(root, snapshot, output, commit, *, shared_admin_es=False, fc_v61=Fal
             if sha(data) != source['sha256']:
                 raise ValueError('margin_band_prior_source_changed:' + identity)
             prior_bodies[identity] = catalog.extract(data.decode('utf-8-sig'), source.get('selector'))
-    for identity in overlay_ids:
+    def current_entry(identity):
         found = [r for r in canonical['entries'] if r['id'] == identity
-                 and r['layer'] == 'current' and r['status'] == 'effective']
-        if len(found) != 1:
+                 and r['layer'] == 'current' and (mmoexp_navigation or r['status'] == 'effective')]
+        if len(found) != 1 or found[0]['status'] != 'effective':
             raise ValueError('canonical_current_required:' + identity)
-        current[identity] = found[0]
+        return found[0]
+
+    current = {identity: current_entry(identity) for identity in overlay_ids}
+    references = {}
     if mmoexp_navigation:
         entry = current[publisher.NAVIGATION_ID]
         if (entry['modules'] != ['FS'] or entry.get('context_mode') != 'on_demand' or entry.get('authority') != 'git'
                 or not re.fullmatch('[a-z0-9][a-z0-9_.-]{0,99}', entry['revision'])
                 or entry['source']['path'] != publisher.NAVIGATION_SOURCE or entry['source'].get('selector')):
             raise ValueError('navigation_git_source_scope')
+        references = publisher.navigation_references(entry)
+        for identity, revision in references.items():
+            template = current_entry(identity)
+            source = template['source']
+            if (template['revision'] != revision or template.get('authority') != 'git'
+                    or source.get('path') != publisher.NAVIGATION_REFERENCE_SOURCES[identity]
+                    or source.get('hash_basis') != 'utf8_lf'
+                    or source.get('selector') != publisher.NAVIGATION_REFERENCE_SECTIONS[identity]):
+                raise ValueError('navigation_reference_git_source:' + identity)
+            current[identity] = template
     if customer_lifecycle and current[CUSTOMER_LIFECYCLE]['revision'] != CUSTOMER_LIFECYCLE_REVISION:
         raise ValueError('customer_lifecycle_revision_required')
     if margin_band_scope:
@@ -487,6 +499,13 @@ def prepare(root, snapshot, output, commit, *, shared_admin_es=False, fc_v61=Fal
         if preserve_routes and (index['release_state'] != 'published'
                 or preflight['protected'].get(FS_RUNTIME_ROOT + old_name) != sha(raw)):
             raise ValueError('shared_admin_es_catalog_cas_invalid:' + old_name)
+        if references:
+            if not references.keys() <= set(route['entry_ids']):
+                raise ValueError('navigation_reference_grant_required')
+            selected = catalog.select(snapshot, old_name, route['sha256'], route['modules'], list(references))
+            if selected['status'] != 'available' or any(r['layer'] != 'current' for r in selected['entries']):
+                raise ValueError('navigation_reference_current_selection_required')
+            live_references = {r['id']: r for r in selected['entries']}
         source_root = index.get('source_root', '')
         relative(source_root)
         if not source_root.startswith('knowledge-releases/'):
@@ -519,13 +538,14 @@ def prepare(root, snapshot, output, commit, *, shared_admin_es=False, fc_v61=Fal
                 raise ValueError('snapshot_source_changed:' + row['id'])
             catalog.extract(source_data.decode('utf-8-sig'), source.get('selector'))
         payloads['artifact/originals/' + (slot or 'root/') + 'index.json'] = raw
+        superseded_sources = set()
         for identity, template in current.items():
             existing = [r for r in index['entries'] if r['id'] == identity and r['layer'] == 'current']
             if len(existing) > 1 or any(r['status'] != 'effective' for r in existing):
                 raise ValueError('snapshot_current_conflict:' + identity)
             if (fc_overlay or email_only or customer_lifecycle) and not existing:
                 continue
-            if mmoexp_navigation and existing and (existing[0]['revision'] == template['revision']
+            if mmoexp_navigation and identity == publisher.NAVIGATION_ID and existing and (existing[0]['revision'] == template['revision']
                     or identity + '@' + existing[0]['revision'] not in template['supersedes']):
                 raise ValueError('navigation_prior_revision_required')
             if customer_lifecycle and identity + '@' + existing[0]['revision'] not in template['supersedes']:
@@ -568,6 +588,27 @@ def prepare(root, snapshot, output, commit, *, shared_admin_es=False, fc_v61=Fal
                 overlay_root = 'overlay/'
                 if email_only or customer_lifecycle or mmoexp_navigation:
                     overlay_root += row['revision'] + '/'
+                if identity in references:
+                    live = live_references[identity]
+                    if live['revision'] == template['revision']:
+                        if live['content'] != content:
+                            raise ValueError('navigation_reference_new_revision_required:' + identity)
+                        continue
+                    if identity + '@' + live['revision'] not in template['supersedes']:
+                        raise ValueError('navigation_reference_predecessor_changed:' + identity)
+                    # Keep the live row's grants, context and local metadata. Git owns the new revision and source.
+                    row = dict(existing[0], source=source)
+                    for field in ('revision', 'effective_at', 'knowledge_updated_at', 'effective_at_basis', 'time_precision',
+                                  'pricing_scope', 'supersedes', 'provenance'):
+                        if field in template:
+                            row[field] = template[field]
+                        else:
+                            row.pop(field, None)
+                    superseded_sources.add(live['source']['path'])
+                    # Sharing identical Git bytes is safe; a retained file may occupy the default path.
+                    old_data = payloads.get('artifact/' + sources + overlay_root + canonical_path)
+                    if old_data is not None and old_data != data:
+                        overlay_root += identity + '/'
                 if fc_v61 and (margin_band_scope or row['revision'] in (
                         FC_V61_TWO_BAND_REVISION, FC_V61_100K_MARKET_REVISION, FC_V61_ADMIN_ONLY_REVISION,
                         FC_V61_MARKET_ANCHOR_REVISION, FC_V61_WEEKLY_REVISION, FC_V61_INSURANCE_REVISION)):
@@ -603,6 +644,10 @@ def prepare(root, snapshot, output, commit, *, shared_admin_es=False, fc_v61=Fal
                 index['entries'][index['entries'].index(existing[0])] = row
             else:
                 index['entries'].append(row)
+        if superseded_sources:
+            retained_sources = {r['source']['path'] for r in index['entries']}
+            for name in superseded_sources - retained_sources:
+                del payloads['artifact/' + sources + name]
         index.update(release=release, release_state='published', source_commit=commit,
                      source_root=release_root + '/' + sources.rstrip('/'))
         catalog.validate(index)

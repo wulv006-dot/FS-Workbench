@@ -275,7 +275,8 @@ class LearningCatalog(unittest.TestCase):
         self.assertFalse(any(row['id']=='fc.pricing.reference-weighting' for row in entries))
         self.assertEqual(len([r for r in entries if r['id']=='fc.pricing.v3' and r['layer']=='current' and r['status']=='effective']), 1)
         margin = next(r for r in entries if r['id']=='fc.pricing.constraints')
-        self.assertEqual(margin['revision'], 'fc_v61_single_goods_unit_20261128')
+        self.assertEqual(margin['revision'], 'fc_v61_finance_sources_20261202')
+        self.assertIn('fc.pricing.constraints@fc_v61_single_goods_unit_20261128', margin['supersedes'])
         self.assertIn('fc.pricing.constraints@fc_v61_insurance_15_40_20261117', margin['supersedes'])
         self.assertEqual(margin['source']['path'],'docs/planning/fs-fc-admin-es-20261112/HERMES-V61-CONTRACT.md')
         self.assertIn('fc.pricing.constraints@fc27_dual20_d9_d2_platform_100k_v4',margin['supersedes'])
@@ -341,7 +342,8 @@ class LearningCatalog(unittest.TestCase):
                 self.assertIn('fs.procurement.inputs@fc_v61_insurance_15_40_20261117', row['supersedes'])
             elif row['id'] == 'fs.pricing.parameter-identity':
                 self.assertEqual(row['effective_at'],'2026-11-28')
-                self.assertEqual(row['revision'],'fc_v61_bf_fixes_20261128')
+                self.assertEqual(row['revision'],'fc_v61_cost_roles_20261202')
+                self.assertIn('fs.pricing.parameter-identity@fc_v61_bf_fixes_20261128',row['supersedes'])
                 self.assertIn('2026-11-28 用户确认', row['effective_at_basis'])
             elif row['id'] == 'fs.learning.methods':
                 self.assertEqual(row['effective_at'],'2026-11-18')
@@ -460,6 +462,9 @@ class LearningCatalog(unittest.TestCase):
             self.assertLess(len(knowledge['text'].encode()), bc.MAX_TOTAL)
             navigation = next(row for row in selection['entries'] if row['id'] == 'mmoexp.knowledge.navigation')
             self.assertEqual(navigation['context_mode'], 'on_demand')
+            pinned = {row['id']: row['revision'] for row in selection['entries']}
+            for entry_id, revision in navigation['source_references'].items():
+                self.assertEqual(pinned[entry_id], revision, entry_id)
             marker = 'Read fc.read_skill(topic="methods") ' + navigation['id']
             self.assertLessEqual(len(('\n' + marker).encode()), 66)
             self.assertIn(marker, knowledge['text'])

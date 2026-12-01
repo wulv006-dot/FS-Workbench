@@ -22,6 +22,18 @@ CUSTOMER_LIFECYCLE = 'users-v4-maintenance-20261125-v1'
 NAVIGATION_RELEASE = 'mmoexp-knowledge-navigation'
 NAVIGATION_ID = 'mmoexp.knowledge.navigation'
 NAVIGATION_SOURCE = 'knowledge/navigation.md'
+PRICING_REFERENCE_SOURCE = 'docs/planning/fs-fc-admin-es-20261112/HERMES-V61-CONTRACT.md'
+NAVIGATION_REFERENCE_SOURCES = {
+    'fc.pricing.constraints': PRICING_REFERENCE_SOURCE,
+    'fc.pricing.v3': PRICING_REFERENCE_SOURCE,
+    'fs.pricing.parameter-identity': 'docs/planning/fs-business-baseline-20261021/BUSINESS-BASELINE.md',
+}
+WEEKLY_PRICING_SECTION = '### 每周定位溢价修复（2026-11-17）'
+NAVIGATION_REFERENCE_SECTIONS = {
+    'fc.pricing.constraints': {'start': '## 财务、竞品和地区', 'end': WEEKLY_PRICING_SECTION},
+    'fc.pricing.v3': {'start': WEEKLY_PRICING_SECTION},
+    'fs.pricing.parameter-identity': {'start': '## 6. 金币价格管理：四个同名陷阱', 'end': '## 7. 折扣码、订单来源与流量归因'},
+}
 READINESS_SOURCE = 'releases/fc-coins/fc-pricing-v3-20261026/deploy/release_readiness.py'
 # The original publisher orders candidates lexically; install the reader before switching the policy.
 READER_FILE = 'runtime/context/knowledge_catalog.py'
@@ -64,6 +76,45 @@ def manager_route(policy):
     return route
 
 
+def navigation_references(entry):
+    references = entry.get('source_references', {})
+    if (not isinstance(references, dict) or set(references) - NAVIGATION_REFERENCE_SECTIONS.keys()
+            or any(not isinstance(rev, str) or not re.fullmatch('[a-z0-9][a-z0-9_.-]{0,99}', rev)
+                   for rev in references.values())):
+        raise ValueError('navigation_reference_scope')
+    return references
+
+
+def check_navigation_references(candidate, commit, original_route, prior_rows, rows, references):
+    for identity, revision in references.items():
+        previous = [r for r in prior_rows if r['id'] == identity and r['layer'] == 'current']
+        current = [r for r in rows if r['id'] == identity and r['layer'] == 'current']
+        if (identity not in original_route['entry_ids'] or len(previous) != 1 or len(current) != 1
+                or previous[0]['status'] != 'effective' or current[0]['status'] != 'effective'
+                or current[0]['revision'] != revision or current[0]['modules'] != previous[0]['modules']
+                or ('context_mode' in current[0]) != ('context_mode' in previous[0])
+                or current[0].get('context_mode') != previous[0].get('context_mode')
+                or not set(current[0]['modules']).intersection(original_route['modules'])
+                or current[0]['authority'] != 'git'):
+            raise ValueError('navigation_reference_grant_or_revision')
+        before, after = previous[0], current[0]
+        if before == after:
+            continue
+        if (before['revision'] == revision or identity + '@' + before['revision'] not in after['supersedes']
+                or after.get('source_commit') != commit):
+            raise ValueError('navigation_reference_predecessor_changed')
+        source = after['source']
+        prefix = 'overlay/' + revision + '/'
+        canonical_path = NAVIGATION_REFERENCE_SOURCES[identity]
+        paths = (prefix + canonical_path, prefix + identity + '/' + canonical_path)
+        if (source.get('canonical_path') != canonical_path or source.get('path') not in paths
+                or source.get('hash_basis') != 'utf8_lf' or source.get('selector') != NAVIGATION_REFERENCE_SECTIONS[identity]):
+            raise ValueError('navigation_reference_git_source')
+        raw = (candidate / 'artifact/sources' / source['path']).read_bytes().replace(b'\r\n', b'\n')
+        if hashlib.sha256(raw).hexdigest() != source['sha256']:
+            raise ValueError('navigation_reference_source_changed')
+
+
 def check_navigation(manifest, candidate):
     before_raw = (candidate / 'artifact/originals/policy.json').read_bytes()
     original = json.loads(before_raw)
@@ -78,16 +129,18 @@ def check_navigation(manifest, candidate):
     index = json.loads(index_raw)
     prefix = 'knowledge-releases/' + manifest['knowledgeRelease']
     if (index.get('source_root') != prefix + '/sources' or index.get('source_commit') != manifest['sourceCommit']
-            or index.get('release') != manifest['knowledgeRelease'] or index.get('release_state') != 'published'
-            or [r for r in index['entries'] if r['id'] != NAVIGATION_ID] !=
-               [r for r in prior['entries'] if r['id'] != NAVIGATION_ID]
-            or [r for r in index['entries'] if r['id'] == NAVIGATION_ID and r['layer'] != 'current'] !=
-               [r for r in prior['entries'] if r['id'] == NAVIGATION_ID and r['layer'] != 'current']):
+            or index.get('release') != manifest['knowledgeRelease'] or index.get('release_state') != 'published'):
         raise ValueError('navigation_catalog_scope')
     entries = [r for r in index['entries'] if r['id'] == NAVIGATION_ID and r['layer'] == 'current']
     if len(entries) != 1:
         raise ValueError('navigation_current_entry_required')
     entry = entries[0]
+    references = navigation_references(entry)
+    editable = {NAVIGATION_ID, *references}
+    if ([r for r in index['entries'] if r['layer'] != 'current' or r['id'] not in editable] !=
+            [r for r in prior['entries'] if r['layer'] != 'current' or r['id'] not in editable]):
+        raise ValueError('navigation_catalog_scope')
+    check_navigation_references(candidate, manifest['sourceCommit'], previous, prior['entries'], index['entries'], references)
     if (entry.get('context_mode') != 'on_demand' or entry.get('status') != 'effective' or entry.get('modules') != ['FS'] or entry.get('authority') != 'git'
             or entry.get('source_commit') != manifest['sourceCommit']
             or not re.fullmatch('[a-z0-9][a-z0-9_.-]{0,99}', entry['revision'])
