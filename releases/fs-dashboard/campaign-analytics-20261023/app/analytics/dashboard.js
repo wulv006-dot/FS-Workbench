@@ -13,7 +13,7 @@
    generation++;revenueGeneration++;trafficGeneration++;trafficState=null;currentDiagnostics=null;fcRevenue=null;scheduleStatus.hidden=true;show(null,$('mode').value);
    $('feedback').textContent='筛选条件已更改，尚未查询；请点击“更新分析”。';
    if(carnival()||fcActivity()){couponGeneration++;couponUsage={status:'unavailable',message:'筛选条件已更改，请更新分析。'};renderCouponPanel();}
-   if(!carnival()&&$('discount-revenue'))$('discount-revenue').innerHTML='<h2>活动码付款收入</h2><p>— · 尚未查询，请点击“更新分析”。</p>';
+   if($('discount-revenue'))$('discount-revenue').innerHTML='<h2>活动码付款收入</h2><p>— · 尚未查询，请点击“更新分析”。</p>';
   }
  });
  $('statistics-scope').addEventListener('change',()=>{if($('statistics-scope').value!=='custom'){for(const id of ['game','device','source','platform','match'])$(id).value='all';$('mode').value='live';$('template').value='commerce';$('windowHours').value='24';}refresh();});
@@ -46,7 +46,7 @@
   const generation=++revenueGeneration;
   let section=$('discount-revenue');if(!section){section=document.createElement('section');section.id='discount-revenue';section.className='panel';$('metrics').after(section);}
   const fc=core.canonicalActivity(filter.activity)==='fc27-season2';if(fc){fcRevenue={status:filter.mode==='live'?'loading':'unavailable'};renderFcRevenueCard();}
-  section.hidden=!seasonal()&&!fc;if(section.hidden)return;
+  section.hidden=!seasonal()&&!fc&&!carnival();if(section.hidden)return;
   if(filter.mode!=='live'){section.innerHTML='<h2>活动码付款收入</h2><p>测试模式不查询或混入正式订单。请切换正式访客数据查看活动码收入。</p>';return;}
   section.innerHTML='<h2>活动码付款收入</h2><p role="status">正在读取已付款订单，行为统计可继续查看…</p>';
   const params=new URLSearchParams(Object.fromEntries(['activity','mode','from','to','game'].map(k=>[k,filter[k]||'all'])));
@@ -241,7 +241,7 @@
   document.body.classList.add('operator-seasonal');
   $('activity-summary').hidden=false;
   $('activity-summary').innerHTML='<h2>活动时间 · 北京时间</h2><p>'+esc(bjt(start))+' 至 '+esc(bjt(end))+'</p>';
-  for(const id of ['game-filter','game-report','discount-revenue'])if($(id))$(id).hidden=true;
+  for(const id of ['game-filter','game-report'])if($(id))$(id).hidden=true;
   seasonalTable();showBasicTraffic(false);
   $('metrics').replaceChildren();
   $('window-label').textContent='按访问批次去重';
@@ -309,6 +309,7 @@
     showCarnival(behavior?.report);
     $('mode-notice').textContent='行为仅覆盖已同意统计的访问。计划汇总于北京时间 00:00、08:00、16:00 更新。';
     scheduleStatus.textContent=v.status==='not_started'?'活动尚未开始，统计将在开始后更新。':behavior?'行为汇总截至 '+bjt(source('behavior')?.at)+'（北京时间）':'当前区间尚无完整行为汇总 · 下次计划 '+bjt(v.nextScheduledAt)+'（北京时间）';
+    if(v.status!=='not_started')void loadRevenue({activity:v.activityId,mode:'live',from:v.window.from,to:v.window.to,game:'all'});
     void loadCouponUsage({activity:v.activityId,mode:'live',from:v.window.from,to:v.window.to},false);
     return;
    }

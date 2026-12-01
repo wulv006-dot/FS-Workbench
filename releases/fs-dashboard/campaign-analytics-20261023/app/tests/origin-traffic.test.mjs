@@ -113,3 +113,10 @@ test('sealed UTC days survive rotation and combine with a live day',async t=>{
  assert.equal(result.pageRequests,3);
  assert.deepEqual(result.daily.map(r=>r.requests),[1,2]);
 });
+
+test('archive includes distinct midnight requests on both sides of a rotation',async t=>{
+ const {dir,logPath}=fixture(t,line('29/Oct/2026:00:00:00 +0000','/events/seasonal/')+line());
+ fs.writeFileSync(logPath+'.1',line('28/Oct/2026:23:59:59 +0000','/health')+line('29/Oct/2026:00:00:00 +0000'));
+ const query=makeOriginTraffic({logPath,snapshotDir:path.join(dir,'days'),now:()=>clock});
+ assert.equal((await query(params('2026-10-29'))).pageRequests,2);
+});

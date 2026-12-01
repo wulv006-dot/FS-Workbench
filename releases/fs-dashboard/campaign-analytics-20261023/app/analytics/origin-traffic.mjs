@@ -106,7 +106,7 @@ export function makeOriginTraffic({logPath='/var/log/nginx/access.log',ttlMs=600
     previousFirst=r.first;previousRecords=r.firstRecords;first=Math.min(first,r.first);last=Math.max(last,r.last);malformed+=r.malformed;
     if(r.truncatedLine)reason='INCOMPLETE_LOG_LINE';
     for(const [day,row] of r.days){const d=days.get(day)||{successful:0,excluded:0,requests:0};for(const k of Object.keys(d))d[k]+=row[k];days.set(day,d);}
-    if(first<=range.from)break;
+    if(first<range.from)break;
    }
    // Recheck physical identities after the whole scan, including rename/copytruncate races.
    for(const row of initial.filter(r=>identities.has(stamp(r.stat)))){const s=await fsp.lstat(row.file);if(stamp(s)!==stamp(row.stat)||s.size<row.stat.size)throw Error('LOG_ROTATED_DURING_READ');}
