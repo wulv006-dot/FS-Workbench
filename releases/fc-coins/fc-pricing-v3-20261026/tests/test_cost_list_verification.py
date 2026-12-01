@@ -91,6 +91,8 @@ class CostListVerification(unittest.TestCase):
             frozen.now.side_effect = lambda tz: AS_OF.astimezone(tz)
             report = self.collector.collect(curve_v6=True, confirmed_costs=dict.fromkeys(PLATFORMS, '.4'),
                                             supplier_policy=policy)
+        own_orders = {r['order'] for r in self.rows if r.get('list_qq') == 'own'}
+        self.assertFalse(own_orders & set(self.detail_reads))
         for source in report['costs']:
             samples = source['v6_delivery_samples']
             excluded = samples['excluded_supplier_records']
@@ -144,10 +146,11 @@ class CostListVerification(unittest.TestCase):
                     self.assertEqual(len(row['v6_delivery_samples']['excluded_supplier_records']), 6)
 
     def test_unverified_supplier_rows_leave_a_cost_gap(self):
+        # Identity comes from the list column only; detail QQ values are never consulted.
         for row in self.rows[::3]:
-            row['detail_qq'] = None if int(row['id']) % 2 else 'different'
-        self.rows[0].update(list_qq='', detail_qq='')
-        self.rows[3].update(list_qq='OWN', detail_qq='own')
+            row.update(list_qq='', detail_qq='own')
+        for row in self.rows[1::3]:
+            row['detail_qq'] = 'own'
         with patch.object(self.collector, 'OrderHTTP', side_effect=lambda **kw: OrderHTTP(fetch=self.fetch, **kw)):
             report = self.collector.collect(curve_v6=True, confirmed_costs=dict.fromkeys(PLATFORMS, '.4'),
                                             supplier_policy={'own_supply_qq': ['own']})
@@ -156,6 +159,28 @@ class CostListVerification(unittest.TestCase):
         self.assertEqual(ps['v6_delivery_samples']['records'], [])
         self.assertEqual(len(ps['v6_delivery_samples']['excluded_supplier_records']), 6)
         self.assertEqual((xbox['status'], pc['status']), ('valid', 'valid'))
+        self.assertEqual(xbox['v6_delivery_samples']['excluded_supplier_records'], [])
+
+    def test_supplier_filter_adds_no_detail_reads(self):
+        own = [dict(r, id=str(int(r['id']) + 500), order=str(int(r['order']) + 500), list_qq='own')
+               for r in self.rows]
+        self.rows.extend(own)
+        with patch.object(self.collector, 'OrderHTTP', side_effect=lambda **kw: OrderHTTP(fetch=self.fetch, **kw)):
+            report = self.collector.collect(curve_v6=True, confirmed_costs=dict.fromkeys(PLATFORMS, '.4'),
+                                            supplier_policy={'own_supply_qq': ['own']})
+        self.assertTrue(all(cost['status'] == 'valid' for cost in report['costs']))
+        own_orders = {r['order'] for r in own}
+        self.assertFalse(own_orders & set(self.detail_reads))
+        self.detail_reads.clear()
+        self.rows = [r for r in self.rows if r['order'] not in own_orders]
+        with patch.object(self.collector, 'OrderHTTP', side_effect=lambda **kw: OrderHTTP(fetch=self.fetch, **kw)):
+            self.collector.collect(curve_v6=True, confirmed_costs=dict.fromkeys(PLATFORMS, '.4'))
+        baseline = list(self.detail_reads)
+        self.detail_reads.clear()
+        with patch.object(self.collector, 'OrderHTTP', side_effect=lambda **kw: OrderHTTP(fetch=self.fetch, **kw)):
+            self.collector.collect(curve_v6=True, confirmed_costs=dict.fromkeys(PLATFORMS, '.4'),
+                                   supplier_policy={'own_supply_qq': ['own']})
+        self.assertEqual(sorted(self.detail_reads), sorted(baseline))
 
     def test_empty_supplier_list_preserves_original_collection(self):
         clock = self.collector.datetime
