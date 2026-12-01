@@ -218,6 +218,31 @@ class OverlayTest(unittest.TestCase):
         self.assertEqual(policy, expected)
         self.assertFalse(result['manifest']['businessWrites'])
 
+    def test_reporting_navigation_publishes_the_complete_data_method_including_final_newline(self):
+        identity = 'fc.reporting.data'
+        source = 'knowledge/reporting/fc27-monthly/DATA.md'
+        data = b'First report section.\n\nLast report section.\n'
+        template = row(identity, 'new-report', source, data)
+        template['supersedes'] = [identity + '@old-report']
+        manager = self.policy['task_routes']['routes'][0]
+        manager['entry_ids'].append(identity)
+        prior = json.loads((self.snapshot / manager['catalog']).read_bytes())
+        previous = b'Earlier report method.\n'
+        prior['entries'].append(row(identity, 'old-report', 'report.md', previous))
+        write(self.snapshot / prior['source_root'] / 'report.md', previous)
+        raw = builder.encoded(prior)
+        write(self.snapshot / manager['catalog'], raw)
+        manager['sha256'] = builder.sha(raw)
+        nav = self.navigation_snapshot([template], {source: data})
+        nav['source_references'] = {identity: template['revision']}
+        self.prepare_navigation()
+        artifact = self.output / 'candidate/artifact'
+        published = json.loads((artifact / 'index.json').read_bytes())
+        method = next(r for r in published['entries'] if r['id'] == identity)
+        self.assertEqual(method['revision'], 'new-report')
+        self.assertNotIn('selector', method['source'])
+        self.assertEqual((artifact / 'sources' / method['source']['path']).read_bytes(), data)
+
     def test_navigation_retains_a_current_reference_exactly_and_preserves_a_colliding_historical_source(self):
         content = (WEEKLY_HEADING + '\nWeekly fixture.').encode()
         _, _, prior = self.pricing_navigation_snapshot(current_v3=content, reserve_path=True)
@@ -252,7 +277,7 @@ class OverlayTest(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, error):
                     self.prepare_navigation()
         templates[0] = original
-        nav['source_references']['fs.data.sources'] = 'test-revision'
+        nav['source_references']['fs.project.execution'] = 'test-revision'
         with self.assertRaisesRegex(ValueError, 'navigation_reference_scope'):
             self.prepare_navigation()
 
