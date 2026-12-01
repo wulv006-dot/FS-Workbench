@@ -5,6 +5,7 @@ import json
 import threading
 import types
 from contextlib import contextmanager
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 import sys
 import tempfile
@@ -242,6 +243,94 @@ class NativeDispatchTests(unittest.TestCase):
         service._monitor=lambda *a:None
         cid=service.store.create('alice')['conversation_id']
         return service,cid
+
+    def test_concurrent_private_model_migration_preserves_preexisting_turns(self):
+        from conversation_native import NativeConversation
+        with tempfile.TemporaryDirectory() as root:
+            store = ConversationStore(Path(root)/'store')
+            with store.db() as db:
+                db.execute('CREATE TABLE native_conversation_runs (turn_id TEXT PRIMARY KEY, binding TEXT, body TEXT, '
+                           'idempotency_key TEXT, fingerprint TEXT, schemas TEXT, stopped INTEGER, pricing_context TEXT)')
+                db.execute("INSERT INTO native_conversation_runs(turn_id,body) VALUES ('old-turn','original')")
+            start = threading.Barrier(2)
+            def open_existing_store():
+                hermes = types.SimpleNamespace(root=Path(root), tasks=types.SimpleNamespace())
+                start.wait(timeout=10)
+                NativeConversation(types.SimpleNamespace(store=store, hermes=hermes))
+            with ThreadPoolExecutor(max_workers=2) as pool:
+                futures = [pool.submit(open_existing_store) for _ in range(2)]
+                for future in futures:
+                    future.result(timeout=15)
+            with store.db() as db:
+                row = db.execute('SELECT body, private_business_sol FROM native_conversation_runs WHERE turn_id=?',
+                                 ('old-turn',)).fetchone()
+                self.assertEqual(tuple(row), ('original', 0))
+
+    def test_authenticated_private_turn_model_and_original_request(self):
+        import conversation_native as native
+        helper_source = SOURCE.parents[1] / 'knowledge-layering-20261023/source'
+        with_path = patch.object(sys, 'path', [*sys.path, str(helper_source)])
+        with_path.start()
+        self.addCleanup(with_path.stop)
+        cases = (
+            ('wulv', '核对两段采购成本', True),
+            ('wulv', '/快查 昨日订单', False),
+            ('wulv', '  /快查\n 昨日订单', False),
+            ('wulv', '/快查表', True),
+            ('wulv', '说明 /快查 用法', True),
+            ('wulv', '/快查', True),
+            ('alice', '核对两段采购成本', False),
+        )
+        for owner, message, sol in cases:
+            with self.subTest(owner=owner, message=message), tempfile.TemporaryDirectory() as root, patch.dict(sys.modules,self.modules):
+                service, _ = self.fixture(root)
+                service.hermes.authorizer = lambda user: user == owner
+                cid = service.store.create(owner)['conversation_id']
+                request = 'private_model_request_01'
+                turn = service.submit(owner, cid, message, request)
+                with service.store.db() as db:
+                    session = service.store._owned(db, owner, cid)['session_id']
+                run = 'run_' + 'a' * 32
+                with patch.object(service, '_request', return_value=(202, {'run_id':run})) as post, \
+                        patch.object(service.hermes.grants, 'mint', wraps=service.hermes.grants.mint) as mint, \
+                        patch.object(self.modules['fs_inprocess'], 'native_gateway', wraps=self.modules['fs_inprocess'].native_gateway) as gateway:
+                    service._dispatch(owner, cid, turn['turn_id'], session, message, request)
+                    reused = service.submit(owner, cid, message, request)
+                    self.assertTrue(reused['reused'])
+                    with self.assertRaisesRegex(ValueError, 'idempotency_conflict'):
+                        service.submit(owner, cid, '/快查 '+message, request)
+                    service._dispatch(owner, cid, turn['turn_id'], session, message, request)
+                post.assert_called_once()
+                mint.assert_called_once()
+                self.assertEqual(mint.call_args.kwargs['reasoning_effort'], 'high' if sol else 'none')
+                self.assertEqual(gateway.call_args.kwargs['provider_lane'], 'general')
+                self.assertIs(gateway.call_args.kwargs['sol'], sol)
+                row = service.native.row(owner, cid, turn['turn_id'])
+                self.assertEqual(json.loads(row['body'])['input'], message)
+                self.assertEqual(row['private_business_sol'], int(sol))
+                admission = self.admissions[-1]
+                self.assertEqual(admission['model'], 'gpt-6.2-sol' if sol else 'deepseek-flash')
+                self.assertEqual(admission['native_chat'].get('private_business_sol'), True if sol else None)
+                self.assertNotIn('pricing', admission['native_chat'])
+                self.assertNotIn('report', admission['native_chat'])
+                if sol:
+                    environment = dict(admission['native_chat']['environment'],
+                                       profile=native.NATIVE_ROOT+'/profiles/'+native.sha(owner.encode()),
+                                       workspace=native.execution_workspace(row['binding']))
+                    worker_admission = dict(admission, native_chat=dict(admission['native_chat'], environment=environment))
+                    self.assertEqual(native.validate_native_admission(worker_admission), row['binding'])
+                    measured = dict(binding=row['binding'], model_schemas=[], catalog_sha256='a'*64, registry_generation=1, reasoning_effort='none')
+                    with self.assertRaisesRegex(PermissionError, 'native_private_business_reasoning'):
+                        service.native.register_schemas(row['binding'], measured)
+                    measured['reasoning_effort'] = 'high'
+                    service.native.register_schemas(row['binding'], measured)
+                    self.assertEqual(service.native.reasoning_effort(row['binding']), 'high')
+                    for key, bad in [('model','deepseek-flash'), ('reasoning_effort','low')]:
+                        with self.assertRaisesRegex(PermissionError, 'native_private_business_admission'):
+                            native.validate_native_admission(dict(admission, **{key:bad}))
+                    for invalid in [dict(private_business_sol=1), dict(report='a'*32), dict(binding=dict(row['binding'], owner='alice'))]:
+                        with self.assertRaisesRegex(PermissionError, 'native_private_business_admission'):
+                            native.validate_native_admission(dict(admission, native_chat=dict(admission['native_chat'], **invalid)))
 
     def test_private_compaction_relay_checks_real_binding_admission_and_gateway(self):
         with tempfile.TemporaryDirectory() as root,patch.dict(sys.modules,self.modules):
@@ -553,7 +642,7 @@ class NativeDispatchTests(unittest.TestCase):
                 worker.admission=lambda sid:dict(session_id=binding['session_id'],model='deepseek-flash',token='f'*43,
                     conversation=True,ready=True,run_id=binding['run_id'],prompt='',
                     native_chat={'binding':binding,'environment':{'files':[]},'key':'native-key','fingerprint':'0'*64})
-                adapter._ensure_session_db=lambda:types.SimpleNamespace(native_owner_profile=True)
+                adapter._ensure_session_db=lambda:types.SimpleNamespace(native_owner_profile=True, get_session=lambda session_id:None)
                 @contextmanager
                 def backend_scope(**kwargs):yield
                 backend=types.SimpleNamespace(profile=Path('/native/alice'),environment={'workspace':'/workspace'},

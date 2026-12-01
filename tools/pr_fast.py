@@ -1763,6 +1763,11 @@ def main():
         elif group=="hermes-conversation":
             release="releases/fs-dashboard/hermes-conversation-20261018"
             units(release+"/tests",["test_conversation_native.NativeWorkspaceTests.test_reported_attachment_exports_when_build_files_exceed_workspace_limits"])
+            units(release+"/tests",[
+                "test_conversation_native.NativeDispatchTests.test_authenticated_private_turn_model_and_original_request",
+                "test_conversation_native.NativeDispatchTests.test_concurrent_private_model_migration_preserves_preexisting_turns",
+                "test_conversation_file_loop.WorkerEnvironmentTests.test_private_business_sol_uses_high_and_ordinary_native_tools",
+                "test_conversation_file_loop.WorkerEnvironmentTests.test_admission_file_binds_private_sol_to_the_manager_and_original_session"])
             units(release+"/tests",["test_native_user_data"])
             # Class partitions require the complete two-class module, without a loader hook.
             layout=ast.parse((ROOT/release/"deploy/test_runtime_materials.py").read_text(encoding="utf-8"))

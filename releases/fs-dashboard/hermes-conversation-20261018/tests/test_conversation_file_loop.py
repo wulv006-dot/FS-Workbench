@@ -424,20 +424,70 @@ class WorkerEnvironmentTests(unittest.TestCase):
             self.assertEqual(calls['dotenv_reads'], 0)
 
     def test_native_agent_uses_owner_context_and_actual_schemas_not_fc_fixed_tools(self):
+        self.check_ordinary_native_agent(private_sol=False)
+
+    def test_private_business_sol_uses_high_and_ordinary_native_tools(self):
+        self.check_ordinary_native_agent(private_sol=True)
+
+    def test_admission_file_binds_private_sol_to_the_manager_and_original_session(self):
+        import conversation_native as native
+        with self.runtime(), tempfile.TemporaryDirectory() as folder:
+            worker=load('deployed_worker_admission', PACKAGES.parent / 'fc-coins/fc-review-channel-20261026/source/hermes_worker.py')
+            worker.ADMISSIONS=Path(folder)
+            session='hc_'+'a'*64
+            bound=dict(owner='wulv',conversation_id='b'*32,turn_id='c'*32,request_id='private_sol_test',
+                       session_id=session,lease='d'*32,run_id='run_'+'e'*32)
+            reference=dict(pin_sha256='f'*64, info=dict(owner='wulv', session_id=session,
+                                                        platform='api_server', profile_name='test-profile'))
+            route=dict(binding=bound,environment=dict(files=[],workspace=native.execution_workspace(bound),
+                       profile=native.NATIVE_ROOT+'/profiles/'+native.sha(b'wulv')),knowledge=reference,
+                       key='hn-'+'a'*64,fingerprint='a'*64,private_business_sol=True)
+            item=dict(session_id=session,model='gpt-6.2-sol',token='f'*43,prompt='',conversation=True,
+                      ready=True,run_id=bound['run_id'],reasoning_effort='high',native_chat=route)
+            path=worker.ADMISSIONS/(session+'.json')
+            path.write_text(json.dumps(item),encoding='utf-8')
+            self.assertEqual(worker.admission(session),item)
+            for changes in (dict(reasoning_effort='max'),dict(model='deepseek-flash'),
+                            dict(native_chat={k:v for k,v in route.items() if k!='private_business_sol'}),
+                            dict(native_chat=dict(route,private_business_sol=1)),
+                            dict(native_chat=dict(route,report='a'*32)),dict(native_chat=dict(route,pricing=None)),
+                            dict(native_chat=dict(route,binding=dict(bound,owner=''))),
+                            dict(native_chat=dict(route,binding=dict(bound,owner='other'))),
+                            dict(native_chat=dict(route,knowledge=dict(reference,info=dict(reference['info'],session_id='hc_'+'b'*64))))):
+                with self.subTest(changes=changes):
+                    path.write_text(json.dumps(dict(item,**changes)),encoding='utf-8')
+                    with self.assertRaises(PermissionError):
+                        worker.admission(session)
+
+    def check_ordinary_native_agent(self, *, private_sol):
         import conversation_native
-        bound=dict(owner='alice',conversation_id='b'*32,turn_id='c'*32,request_id='native_req_01',session_id='hc_'+'a'*64,lease='d'*32,run_id='run_'+'e'*32)
+        owner = 'wulv' if private_sol else 'alice'
+        bound=dict(owner=owner,conversation_id='b'*32,turn_id='c'*32,request_id='native_req_01',session_id='hc_'+'a'*64,lease='d'*32,run_id='run_'+'e'*32)
         with self.runtime() as (worker,adapter,calls,modules):
             item={'session_id':bound['session_id'],'model':'deepseek-flash','token':'f'*43,
                   'conversation':True,'ready':True,'run_id':bound['run_id'],'prompt':'',
                   'native_chat':{'binding':bound,'environment':{'files':[]},'key':'native-key','fingerprint':'0'*64}}
-            worker.admission=lambda sid:item
-            adapter._ensure_session_db=lambda:types.SimpleNamespace(native_owner_profile=True)
+            if private_sol:
+                item.update(model='gpt-6.2-sol',reasoning_effort='high')
+                item['native_chat']['private_business_sol'] = True
+            current = [item]
+            worker.admission=lambda sid:current[0]
+            pin = {'version': 'sdk-test', 'tools': [{'type': 'function', 'function': {'name': 'tool_search', 'description': 'old catalog'}}]}
+            session_db = types.SimpleNamespace(
+                get_session=lambda sid: {'tool_names': json.dumps(pin)},
+                update_session_tool_names=lambda sid, value: pin.update(value))
+            adapter._ensure_session_db = lambda: session_db
             @contextmanager
             def native_scope(**scope_kwargs):
+                if not backend.authorize():
+                    raise PermissionError('native_chat_inactive')
                 calls['native_scope']=calls.get('native_scope',0)+1
                 yield
-            backend=types.SimpleNamespace(profile=Path('/native/alice'),environment={'workspace':'/native/alice/workspace'},scope=native_scope,ensure_environment=lambda:None,
+            backend=types.SimpleNamespace(profile=Path('/native')/owner,environment={'workspace':'/workspace'},scope=native_scope,ensure_environment=lambda:None,
                 check=lambda *a:None,observe_pending=lambda *a:None)
+            def build_backend(admitted, authorize):
+                backend.authorize=authorize
+                return backend
             class NativeAgent:
                 def __init__(self,**kwargs):
                     calls['native_kwargs']=kwargs
@@ -452,8 +502,14 @@ class WorkerEnvironmentTests(unittest.TestCase):
             model_tools=types.ModuleType('model_tools');model_tools.get_tool_definitions=lambda **kw:[{'type':'function','function':{'name':'read_file','parameters':{'type':'object'}}}]
             modules['run_agent'].AIAgent=NativeAgent
             registration=[]
-            worker.call_tool=lambda name,args,**kw: registration.append((name,args)) or '{"registered":true}'
-            with patch.dict(sys.modules,{'hermes_cli.tools_config':config,'model_tools':model_tools}),patch.object(conversation_native,'NativeDockerBackend',return_value=backend),patch.object(conversation_native,'install_native_backend_guards'),patch.object(modules['hermes_cli.config'],'load_config',return_value={'memory':{'write_approval':True},'skills':{'write_approval':True},'agent':{'reasoning_effort':'high'}},create=True),patch.dict(sys.modules,{'hermes_constants':types.SimpleNamespace(resolve_reasoning_config=lambda config,model:{'enabled':True,'effort':'high'}),'agent.reasoning_params':types.SimpleNamespace(unset_reasoning_default=lambda agent:{'enabled':True,'effort':'medium'})}):
+            def call_tool(name,args,**kw):
+                if name == 'fs.native.check':
+                    return '{"authorized":true}'
+                registration.append((name,args))
+                return '{"registered":true}'
+            worker.call_tool=call_tool
+            profile_reasoning = {'enabled':False} if private_sol else {'enabled':True,'effort':'high'}
+            with patch.dict(sys.modules,{'hermes_cli.tools_config':config,'model_tools':model_tools}),patch.object(conversation_native,'NativeDockerBackend',side_effect=build_backend),patch.object(conversation_native,'install_native_backend_guards'),patch.object(modules['hermes_cli.config'],'load_config',return_value={'memory':{'write_approval':True},'skills':{'write_approval':True}},create=True),patch.dict(sys.modules,{'hermes_constants':types.SimpleNamespace(resolve_reasoning_config=lambda config,model:profile_reasoning),'agent.reasoning_params':types.SimpleNamespace(unset_reasoning_default=lambda agent:{'enabled':True,'effort':'medium'})}):
                 agent=adapter._create_agent(session_id=bound['session_id'])
                 kwargs=calls['native_kwargs']
                 self.assertIs(kwargs['skip_memory'],False);self.assertIs(kwargs['skip_context_files'],False)
@@ -463,9 +519,26 @@ class WorkerEnvironmentTests(unittest.TestCase):
                 self.assertEqual(registration[0][1]['binding'],bound)
                 self.assertEqual(registration[0][1]['model_schemas'],agent.tools)
                 self.assertEqual(kwargs['reasoning_config'],{'enabled':True,'effort':'high'})
+                self.assertEqual(kwargs['model'],item['model'])
                 self.assertEqual(registration[0][1]['reasoning_effort'],'high')
-                agent.run_conversation('unchanged original')
+                with patch.dict(sys.modules, {'tools.mcp_tool_agent': types.SimpleNamespace(tool_pin_version=lambda: 'sdk-test')}):
+                    agent.run_conversation('unchanged original')
+                self.assertEqual(pin['tools'], registration[0][1]['model_schemas'])
                 self.assertGreaterEqual(calls['native_scope'],2)
+                if private_sol:
+                    for change in ('marker','token','knowledge'):
+                        with self.subTest(change=change):
+                            replacement=json.loads(json.dumps(item))
+                            if change=='marker':
+                                replacement['model']='deepseek-flash'
+                                replacement['native_chat'].pop('private_business_sol')
+                            elif change=='token':
+                                replacement['token']='s'*43
+                            else:
+                                replacement['native_chat']['knowledge']={'pin_sha256':'c'*64}
+                            current[0]=replacement
+                            with self.assertRaises(PermissionError):
+                                agent.run_conversation('stale admission')
 
     def test_unrelated_adapter_initialization_errors_propagate(self):
         for error in (RuntimeError('synthetic initialization failed'), PermissionError('synthetic other access denied')):
