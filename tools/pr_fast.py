@@ -773,7 +773,7 @@ def select(paths):
             groups.add('pricing-recovery');continue
         if name in ('tools/test_fc_dashboard_rules.py', 'docs/planning/fc-dashboard-category-20261106/CONTRACT.md'):
             groups.add('knowledge-layering');continue
-        if name.startswith(('releases/fs-dashboard/knowledge-layering-20261023/', 'knowledge/')) or name in ('tools/prepare_order_email_knowledge.py','tests/test_prepare_order_email_knowledge.py','tools/knowledge_closeout.py','tools/prepare_knowledge_release.py','tools/prepare_native_knowledge_release.py','tools/export_fs_space.py'):
+        if name.startswith(('releases/fs-dashboard/knowledge-layering-20261023/', 'knowledge/')) or name in ('tools/prepare_order_email_knowledge.py','tests/test_prepare_order_email_knowledge.py','tools/capture_mmoexp_navigation_snapshot.py','tools/knowledge_closeout.py','tools/prepare_knowledge_release.py','tools/prepare_native_knowledge_release.py','tools/export_fs_space.py'):
             groups.add('knowledge-layering')
             if name=='releases/fs-dashboard/knowledge-layering-20261023/source/controller.py':groups.add('nightly-reschedule')
             continue
@@ -1130,6 +1130,14 @@ def check_knowledge_source_hashes(root, paths):
     if not index.is_file():
         return
     changed = set(paths)
+    if __package__:
+        from .knowledge_closeout import navigation_review
+    else:
+        from knowledge_closeout import navigation_review
+    review = navigation_review(root, changed)
+    if review and review['invalid_links']:
+        details = ', '.join(f"{link['target']} ({link['reason']})" for link in review['invalid_links'])
+        raise RuntimeError(f"Knowledge navigation source check failed: {details}")
     mismatches = []
     for row in json.loads(index.read_text(encoding="utf-8-sig"))["entries"]:
         if row["layer"] != "current" or row["status"] != "effective":

@@ -1,6 +1,7 @@
 import copy
 import importlib.util
 import json
+import os
 from pathlib import Path
 import tempfile
 import unittest
@@ -144,6 +145,93 @@ class Closeout(unittest.TestCase):
         self.assertFalse(value['semantic_review_required'])
         self.assertEqual(value['affected_ids'], [])
         self.assertEqual(value['steps'], [])
+
+    def test_navigation_changed_source_reports_review_without_expanding_scope(self):
+        source = self.root / 'docs' / 'contract.md'
+        source.parent.mkdir()
+        source.write_text('## Reviewed rule\n<a name="explicit"></a>\n', encoding='utf-8')
+        navigation = self.root / co.NAVIGATION
+        navigation.write_text(
+            '[rule](../docs/contract.md#reviewed-rule) and [also](../docs/contract.md#explicit)\n'
+            + '[same page](#local)\n## Local\n', encoding='utf-8')
+        with patch.object(co.subprocess, 'check_output', return_value='a'*40):
+            value = co.plan(self.root, 'HEAD', ['docs/contract.md'])
+            unrelated = co.plan(self.root, 'HEAD', ['docs/other.md'])
+        self.assertEqual(value['navigation_review'], dict(
+            path=co.NAVIGATION, changed_sources=['docs/contract.md'], invalid_links=[]))
+        self.assertTrue(value['semantic_review_required'])
+        self.assertFalse(value['business_rule_confirmation_required'])
+        self.assertFalse(value['production_confirmation_required'])
+        self.assertEqual(value['steps'], [])
+        self.assertEqual(value['affected_ids'], [])
+        self.assertNotIn('navigation_review', unrelated)
+        self.assertNotIn('navigation_review', self.plan)  # Historical workspace without a navigator.
+
+    def test_navigation_link_readback_reports_missing_files_and_anchors(self):
+        name = 'knowledge/report data.md'
+        source = self.root / name
+        source.write_text('## Sales review\n## Sales review\n<a class="loc" id="explicit"></a>\n`<a id="example-only"></a>`\n<!-- ## Example only -->\n'
+                          + '```md\n## Example only\n```\n', encoding='utf-8')
+        (self.root / co.NAVIGATION).write_text(
+            '[ok](report%20data.md#sales-review-1) and [alias](<report data.md#explicit>)\n'
+            + '[broken](report%20data.md#example-only)\n[missing](gone.md)\n'
+            + '`[not a link](ignored.md)`\n~~~md\n[example](ignored.md)\n~~~\n',
+            encoding='utf-8')
+        with patch.object(co.subprocess, 'check_output', return_value='a'*40):
+            all_links = co.plan(self.root, 'HEAD', [co.NAVIGATION])['navigation_review']
+            changed = co.plan(self.root, 'HEAD', [name])['navigation_review']
+            deleted = co.plan(self.root, 'HEAD', ['knowledge/gone.md'])['navigation_review']
+        bad_anchor = dict(target='report%20data.md#example-only', reason='missing_anchor')
+        missing = dict(target='gone.md', reason='missing_file')
+        self.assertEqual(all_links['invalid_links'], [bad_anchor, missing])
+        self.assertEqual(changed['invalid_links'], [bad_anchor])
+        self.assertEqual(deleted, dict(path=co.NAVIGATION, changed_sources=['knowledge/gone.md'], invalid_links=[missing]))
+
+    def test_navigation_reports_a_changed_verbatim_quote_with_a_still_valid_anchor(self):
+        source = self.root / 'knowledge' / 'rule.md'
+        target = 'rule.md#receipt'
+        quote = 'Use the `original` ID.\nKeep its receipt.'
+        source.write_text('## Receipt\n\n' + quote, encoding='utf-8')
+        (self.root / co.NAVIGATION).write_text(
+            '> Use the `original` ID.\n> Keep its receipt.\n\n[Source](' + target + ')', encoding='utf-8')
+        with patch.object(co.subprocess, 'check_output', return_value='a'*40):
+            valid = co.plan(self.root, 'HEAD', [co.NAVIGATION])['navigation_review']
+            source.write_text('<a name="receipt"></a>\n\n## Current evidence\n'
+                              + quote.replace('receipt.', 'receipt!') + '\n\n## Archive\n' + quote, encoding='utf-8')
+            drift = co.plan(self.root, 'HEAD', ['knowledge/rule.md'])['navigation_review']
+        self.assertEqual(valid['invalid_links'], [])
+        self.assertEqual(drift['changed_sources'], ['knowledge/rule.md'])
+        self.assertEqual(drift['invalid_links'], [dict(target=target, reason='quote_mismatch')])
+
+    def test_navigation_requires_an_external_document_for_each_quote(self):
+        for ending in ('', 'ordinary text', '[self](#title)'):
+            with self.subTest(ending=ending):
+                (self.root / co.NAVIGATION).write_text('# Title\n> Evidence.\n\n' + ending, encoding='utf-8')
+                result = co.navigation_review(self.root, [co.NAVIGATION])
+                self.assertIn(dict(target=co.NAVIGATION, reason='missing_quote_source'), result['invalid_links'])
+
+    def test_navigation_rejects_paths_outside_the_workspace(self):
+        for target in ('../../outside.md', '%2e%2e/%2e%2e/outside.md', '/outside.md',
+                       'file:///outside.md', '//host/share', 'C:/outside.md', '..%20/..%20/outside.md'):
+            with self.subTest(target=target), patch.object(co.subprocess, 'check_output', return_value='a'*40):
+                (self.root / co.NAVIGATION).write_text('[bad](' + target + ')', encoding='utf-8')
+                with self.assertRaisesRegex(ValueError, 'closeout_path_boundary'):
+                    co.plan(self.root, 'HEAD', [co.NAVIGATION])
+
+    def test_navigation_rejects_symlinks_including_a_directory_before_parent_segment(self):
+        linked = self.root / 'alias'
+        try:
+            linked.symlink_to(self.root / 'knowledge', target_is_directory=True)
+        except OSError as error:
+            if os.name != 'nt' or getattr(error, 'winerror', None) != 1314:
+                raise
+            import _winapi
+            _winapi.CreateJunction(str(self.root / 'knowledge'), str(linked))
+        for target in ('../alias/index.json', '../alias/../knowledge/index.json'):
+            with self.subTest(target=target), patch.object(co.subprocess, 'check_output', return_value='a'*40):
+                (self.root / co.NAVIGATION).write_text('[bad](' + target + ')', encoding='utf-8')
+                with self.assertRaisesRegex(ValueError, 'closeout_path_boundary'):
+                    co.plan(self.root, 'HEAD', [co.NAVIGATION])
 
     def test_notion_preserves_manual_links_and_rejects_conflicting_same_marker(self):
         original = '人工段落\n[关键链接](https://example.invalid/reference)'

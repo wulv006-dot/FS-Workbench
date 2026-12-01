@@ -1,5 +1,7 @@
 # 知识读取入口
 
+[MMOEXP 业务知识导航](navigation.md)供 Agent 与 Hermes 按问题选择可核实的来源。首个主题覆盖 FC 金币写入协议、历史版本和周月报中的定价效果。
+
 查 FC27 金币落选报价、候选资格及分批发货，见 [SCM 采购与履约查询](scm-procurement.md)。采购基准条目为 `fs.procurement.inputs`。
 
 FC26 / FC27 负责人专项日、周、月及自定义复盘从 [FC 项目经营复盘入口](../docs/planning/fc-project-review-20261119/README.md) 进入。人工核对遵循 [FC 项目经理的复盘分工](reporting/fc-project-owner.md)。查看全站总盘，再按商品、客户、国家、支付、投放、自然搜索、价格和交付追查变化。

@@ -2353,6 +2353,34 @@
         }
       ],
       "time_precision": "date_only"
+    },
+    {
+      "id": "mmoexp.knowledge.navigation",
+      "revision": "mmoexp-navigation-fc-pricing-v1",
+      "layer": "current",
+      "status": "effective",
+      "modules": [
+        "FS"
+      ],
+      "effective_at": "2026-12-01",
+      "owner": "MMOEXP 业务知识维护者",
+      "authority": "git",
+      "source_commit": null,
+      "source": {
+        "path": "knowledge/navigation.md",
+        "sha256": "87e55ec159dea87b10a0bdddb030f548d0ba36ad57239f0b289663a9c75531dc",
+        "hash_basis": "utf8_lf"
+      },
+      "supersedes": [],
+      "provenance": [
+        {
+          "kind": "project_contract",
+          "path": "docs/agents/fc-pricing.md",
+          "decision": "按实际计划与原操作选择现行或历史合同，复盘沿用已确认的经营口径。"
+        }
+      ],
+      "time_precision": "date_only",
+      "context_mode": "on_demand"
     }
   ],
   "base_commit": "b375b7835b7f3fdd2bbbea8470c228f4c555de79"

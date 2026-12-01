@@ -6,6 +6,8 @@
 
 完成业务知识、方法、经验、知识读取入口或项目摘要相关变更后，Codex自动执行`python tools/knowledge_closeout.py plan`。入口读取Git差异和knowledge/index.json，定位受影响稳定ID、版本和来源，核现有正式条目的范围/哈希/冲突并运行本模块测试。失败先修复候选；无法判断的冲突进入清单，不猜旧版本。
 
+MMOEXP 业务导航引用的来源有改动时，计划在 `navigation_review.changed_sources` 列出需复核的原文。维护者对照生效范围、取数方法和替代关系，更新受影响的摘要或保留仍正确的说明；`invalid_links` 会指出失效锚点与已不匹配的原文引述。新增案例只进入相应主题，实际经营数据和私人回执留在原业务入口。
+
 工具返回change_id、plan_sha256、确切文件SHA、受影响ID、是否涉及正式规则/生产、步骤和Notion目标页。原始运行账本在忽略目录`.agent_runtime/knowledge-closeout/ledger.sqlite3`。Codex补入简明“实际改变/来源/版本/影响/验证/回滚”及Notion更新候选，不能只列PR。只准备、测试或修候选属于已授权整理，不需要用户再提供路径、命令或逐步确认。
 
 记录版本时使用源码提交和条目内容哈希；发布CAS使用原文件字节。候选索引不得被临时标成已部署。仅文档变更没有server_publish/load_readback步骤，不重启业务。无知识影响的变更无需同步Notion。

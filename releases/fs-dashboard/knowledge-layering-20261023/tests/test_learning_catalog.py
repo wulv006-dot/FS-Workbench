@@ -34,7 +34,7 @@ CURRENT_IDS = {'fs.orders.email_export', 'fs.data.sources', 'fs.data.currency', 
                'fs.pricing.parameter-identity', 'fs.product.identity', 'fs.customer.lifecycle',
                'fs.learning.methods', 'fs.project.execution', 'fc.pricing.v3',
                'fs.dashboard.shipping-profit', 'fc.reporting.methods', 'fc.reporting.data',
-               'fc.reporting.report', 'fc.reporting.business', 'fc.reporting.maintenance'}
+               'fc.reporting.report', 'fc.reporting.business', 'fc.reporting.maintenance', 'mmoexp.knowledge.navigation'}
 
 
 def lf(path):
@@ -254,7 +254,7 @@ class LearningCatalog(unittest.TestCase):
 
     def test_current_entries_cover_rules_and_reporting_and_preserve_history(self):
         entries = catalog()['entries']
-        self.assertEqual(len(entries), 31)
+        self.assertEqual(len(entries), 32)
         self.assertEqual({r['id'] for r in entries if r['layer']=='current' and r['status']=='effective'}, CURRENT_IDS)
         self.assertEqual(len({(r['id'], r['revision']) for r in entries}), len(entries))
         experience = next(r for r in entries if r['id'] == 'fc.evolutions.experience.current-state-cutover')
@@ -430,6 +430,25 @@ class LearningCatalog(unittest.TestCase):
         self.assertIn('strategy_decisions.curve_selection',texts['fc.reporting.data'])
         self.assertEqual(kc.select(ROOT,'knowledge/index.json',sha,['FS','FC27'])['status'],'not_published')
 
+    def test_only_explicit_navigation_can_defer_its_prompt_body(self):
+        def selection(entry_id, **metadata):
+            summary = 'legacy full body'
+            row = dict(id=entry_id, revision='fixed', content=summary,
+                       content_sha256=hashlib.sha256(summary.encode()).hexdigest(), **metadata)
+            result = dict(status='available', history=False, entries=[row])
+            result['selection_sha256'] = kc.digest(result)
+            return result
+
+        navigation_id = 'mmoexp.knowledge.navigation'
+        self.assertIn('legacy full body', kc.context(selection(navigation_id)))
+        for entry_id, mode in (('fc.pricing.v3', 'on_demand'), (navigation_id, 'unknown')):
+            with self.subTest(entry=entry_id, mode=mode), self.assertRaisesRegex(ValueError, 'knowledge_context_mode'):
+                kc.context(selection(entry_id, context_mode=mode))
+        changed = selection(navigation_id, context_mode='on_demand')
+        changed['entries'][0]['content'] = 'changed after selection'
+        with self.assertRaisesRegex(ValueError, 'knowledge_selection_changed'):
+            kc.context(changed)
+
     def test_real_baseline_methods_catalog_freeze_effective_input_budget_and_paginated_bodies(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
@@ -439,10 +458,29 @@ class LearningCatalog(unittest.TestCase):
             self.assertIn('data-storytelling/SKILL.md', '\n'.join(r['path'] for r in knowledge['files']))
             self.assertIn('report-html-authoring/SKILL.md', '\n'.join(r['path'] for r in knowledge['files']))
             self.assertLess(len(knowledge['text'].encode()), bc.MAX_TOTAL)
+            navigation = next(row for row in selection['entries'] if row['id'] == 'mmoexp.knowledge.navigation')
+            self.assertEqual(navigation['context_mode'], 'on_demand')
+            marker = 'Read fc.read_skill(topic="methods") ' + navigation['id']
+            self.assertLessEqual(len(('\n' + marker).encode()), 66)
+            self.assertIn(marker, knowledge['text'])
+            self.assertNotIn(navigation['content'], knowledge['text'])
+            for row in selection['entries']:
+                if row['id'] != navigation['id']:
+                    full_entry = f'<knowledge-entry id="{row["id"]}" revision="{row["revision"]}" sha256="{row["content_sha256"]}">\n'
+                    self.assertIn(full_entry + row['content'] + '\n</knowledge-entry>', knowledge['text'])
             loaded = bc.loaded_learning(root, knowledge['version'])
             receipt = bc.effective_learning(loaded, [dict(role='system', content=loaded['text'])])
             self.assertEqual({row['id'] for row in receipt['knowledge_entries']}, CURRENT_IDS)
+            # The selection receipt binds versions. The tool's section responses carry the on-demand body.
+            bound = next(row for row in receipt['knowledge_entries'] if row['id'] == navigation['id'])
+            self.assertEqual(bound, dict(id=navigation['id'], revision=navigation['revision'], sha256=navigation['content_sha256']))
             sections = read_all_sections(root, loaded)
+            navigation_path = 'knowledge/' + navigation['id'] + '@' + navigation['revision']
+            parts = [row for row in sections if row['path'] == navigation_path]
+            self.assertEqual([row['part'] for row in parts], list(range(1, parts[0]['parts'] + 1)))
+            source = lf(ROOT / navigation['source']['path'])
+            self.assertEqual({row['source_sha256'] for row in parts}, {hashlib.sha256(source).hexdigest()})
+            self.assertEqual(''.join(row['text'] for row in parts).encode(), source)
             for row in selection['entries']:
                 path = 'knowledge/'+row['id']+'@'+row['revision']
                 body = ''.join(r['text'] for r in sections if r['path']==path)
