@@ -364,28 +364,28 @@ class SupplierFilter:
         self.supplier_id = config.get('own_supply_supplier_id')
         self.excluded = {}
 
-    def accepts(self, record, detail):
-        matched = [row for row in detail.get('deliveries', ())
-                   if str(row.get('id')) == record['record_id']]
-        qq = matched[0].get('qq') if len(matched) == 1 else None
-        label = record['order_delivery']['supplier'] or ''
+    def accepts(self, record):
+        """Judge identity from the list's 出货商 column only; own supply never needs a detail read."""
+        label = record['order_delivery'].get('supplier') or ''
         match = re.fullmatch(r'.+?\s*\(([^()]+)\)', label.strip())
-        if not match or not isinstance(qq, str) or not qq.strip() or qq != qq.strip() or match[1] != qq:
-            reason = 'cost_supplier_identity_unverified'
-        elif qq in self.accounts:
-            reason = 'own_supply'
+        if not match or not match[1].strip():
+            reason, qq = 'cost_supplier_identity_unverified', None
+        elif match[1] in self.accounts:
+            reason, qq = 'own_supply', match[1]
         else:
             return True
         self.excluded[record['record_id']] = dict(
             record_id=record['record_id'], platform=record['platform'], listed_cny_per_1k=record['cny_per_1k'],
-            qq=qq if reason == 'own_supply' else None, reason=reason)
+            qq=qq, reason=reason)
         return False
 
 
 def verified_v6_deliveries(reader, deliveries, order_cache, timed_out, list_verified, supplier_filter=None):
+    if supplier_filter:
+        deliveries = [item for item in deliveries if supplier_filter.accepts(item[1])]
     order_platforms = {}
     for _, record in deliveries:
-        if not supplier_filter and record['record_id'] in list_verified:
+        if record['record_id'] in list_verified:
             continue
         order_id = delivery_order_id(record)
         if order_id is not None:
@@ -396,7 +396,7 @@ def verified_v6_deliveries(reader, deliveries, order_cache, timed_out, list_veri
     for _, record in deliveries:
         if record['platform'] in timed_out:
             continue
-        if not supplier_filter and record['record_id'] in list_verified:
+        if record['record_id'] in list_verified:
             yield record, list_verified[record['record_id']]
             continue
         order_id = delivery_order_id(record)
@@ -412,9 +412,6 @@ def verified_v6_deliveries(reader, deliveries, order_cache, timed_out, list_veri
                     raise ValueError('cost_order_detail_response_unverified')
                 prefetched.update(zip(pair, details))
             detail = prefetched.pop(order_id)
-            if detail is None and supplier_filter:
-                supplier_filter.accepts(record, {})
-                continue
             if detail is None:
                 raise ValueError('cost_order_detail_unavailable')
             if not isinstance(detail, dict):
@@ -428,12 +425,6 @@ def verified_v6_deliveries(reader, deliveries, order_cache, timed_out, list_veri
         if order_cache.get(order_id, {}).get('timed_out') is True:
             timed_out.update(order_platforms[order_id])
             continue
-        if supplier_filter:
-            if not supplier_filter.accepts(record, order_cache.get(order_id, {})):
-                continue
-            if record['record_id'] in list_verified:
-                yield record, list_verified[record['record_id']]
-                continue
         normal = verified_delivery_cost(reader, record, order_cache, retry_timeout_ms=16000)
         yield record, dict(normal, verification='order_detail') if normal is not None else None
 
@@ -593,10 +584,10 @@ def collect_v6_delivery_samples(reader, observations, order_cache, confirmed_cos
                     reader, recent, order_cache, recent_timeouts, list_verified, supplier_filter):
                 if normal is not None:
                     verified[record['platform']].append(normal)
-            if combined_ready and recent_timeouts - timed_out and not supplier_filter:
+            if combined_ready and recent_timeouts - timed_out:
                 raise ValueError('cost_order_detail_timeout')
         except (ValueError, OSError) as error:
-            if not combined_ready or supplier_filter:
+            if not combined_ready:
                 raise
             for platform in needs_more:
                 result[platform]['segment_history_gap'] = str(error)
@@ -662,7 +653,7 @@ def collect(*, curve_v6=False, confirmed_costs=None, supplier_policy=None):
     supplier_filter = SupplierFilter(supplier_policy) if curve_v6 and supplier_policy is not None else None
     if supplier_filter and not supplier_filter.accounts:
         supplier_filter = None
-    reader = OrderHTTP(include_supplier_qq=True) if supplier_filter else OrderHTTP()
+    reader = OrderHTTP()
     if curve_v6:
         observations = []
         samples = collect_v6_delivery_samples(reader, observations, {}, confirmed_costs, supplier_filter)
