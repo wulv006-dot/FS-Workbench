@@ -1,9 +1,12 @@
 """Deterministic weekly positioning proposals; prices still use the original hourly writer."""
+from collections import Counter
 from copy import deepcopy
-from datetime import date, datetime, timedelta, timezone
+from datetime import date, datetime, time, timedelta, timezone
 from decimal import Decimal
 import hashlib
 import json
+from pathlib import Path
+from time import monotonic
 import sys
 import uuid
 
@@ -166,6 +169,200 @@ def propose_adoption(previous, current, parameters, *, now, history=(), blocked=
     return dict(proposals=proposals, gaps=[], week_start=monday.isoformat())
 
 
+SUPPLIER_POLICY = Path('/etc/fc27-cloud/v6-cost-suppliers.json')
+
+
+def shipping_week(stamp):
+    day = instant(stamp).astimezone(LOCAL).date()
+    return day - timedelta(days=day.weekday())
+
+
+def segment(quantity):
+    return 'small' if quantity < 1000 else 'large'
+
+
+class WeeklySupply:
+    """One assessment shares its source snapshots, detail reads and time limit across both paid weeks."""
+
+    def __init__(self, now):
+        for path in ('/opt/fs-order-session', '/opt/fc27-cloud-browser'):
+            if path not in sys.path:
+                sys.path.append(path)
+        import collect_p2pah_cost as collector
+
+        self.collector = collector
+        try:
+            config = json.loads(SUPPLIER_POLICY.read_text(encoding='utf-8'))
+        except FileNotFoundError:
+            if SUPPLIER_POLICY.is_symlink():
+                raise
+            config = {}
+        self.policy = collector.SupplierFilter(config)
+        self.now = now
+        self.reader = collector.OrderHTTP()
+        self.weeks = {}
+        self.references = {}
+        self.details = {}
+        self.confirmed = None
+        self.deadline = monotonic() + 480
+
+    def time_left(self, timeout):
+        left = self.deadline - monotonic()
+        if left <= 0:
+            raise ValueError('weekly_delivery_read_deadline')
+        return min(timeout, left)
+
+    def delivery_page(self, query, *, timeout):
+        return self.reader.delivery_page(query, timeout=self.time_left(timeout))
+
+    def order_detail(self, order_id, *, timeout):
+        return self.reader.order_detail(order_id, timeout=self.time_left(timeout))
+
+    def deliveries(self, monday):
+        if monday in self.weeks:
+            return self.weeks[monday]
+        start = datetime.combine(monday, time.min, LOCAL)
+        next_week = start + timedelta(days=7)
+        end = min(next_week, self.now.astimezone(LOCAL))
+        window = dict(start=start, end=end, area='0', check_supplier=True)
+        rows = {}
+        for page in range(1, 2001):
+            data = self.collector.read_page(self, page, window=window)
+            if not data['rows']:
+                if not data['empty']:
+                    raise ValueError('weekly_delivery_tail_unverified')
+                self.weeks[monday] = rows
+                return rows
+            for raw in data['rows']:
+                ident = str(raw['record_id'])
+                stamp = instant(raw['trade_at'].split('改')[0].strip())
+                if next_week <= stamp < next_week + timedelta(minutes=1) and end == next_week:
+                    continue
+                if not ident.isdecimal() or ident in rows or not start <= stamp <= end:
+                    raise ValueError('weekly_delivery_scope_conflict')
+                native = dict(order_id=raw['order_id'], quantity=raw['quantity'], gift=raw['gift'],
+                              cost_total=raw['cost_total'], supplier=raw.get('supplier'))
+                record = dict(record_id=ident, platform=raw['platform'], cny_per_1k=raw['cny_per_1k'],
+                              order_delivery=native)
+                external = self.policy.accepts(record)
+                if not external and self.policy.excluded.pop(ident)['reason'] != 'own_supply':
+                    external = None
+                native.pop('supplier')
+                rows[ident] = dict(record, external=external, trade_at=stamp)
+        raise ValueError('weekly_delivery_page_limit')
+
+    def external_totals(self, monday, platform):
+        key = (monday, platform)
+        if key in self.references:
+            return self.references[key]
+        if monday + timedelta(days=7) > self.now.astimezone(LOCAL).date():
+            raise ValueError('weekly_external_shipping_week_open')
+        if self.confirmed is None:
+            from .runtime import _confirmed_cost_references, ledger
+            self.confirmed = _confirmed_cost_references(ledger())
+        ref = self.collector.positive_reference(self.confirmed.get(platform))
+        population = [r for r in self.deliveries(monday).values() if r['platform'] == platform]
+        order_counts = Counter(r['order_delivery']['order_id'] for r in population)
+        repeated = {ident for ident, count in order_counts.items() if count > 1}
+        totals = {b: [Decimal(0), Decimal(0)] for b in ('small', 'large')}
+        unknown = 0
+        for row in population:
+            if row['external'] is None:
+                unknown += 1
+            if not row['external']:
+                continue
+            self.time_left(480)
+            verified = self.collector.list_verified_cost(row, ref, repeated)
+            if verified is None:
+                verified = self.collector.verified_delivery_cost(self, row, self.details)
+            if not verified:
+                unknown += 1
+                continue
+            quantity = Decimal(verified['quantity_evidence']['delivered_k'])
+            total = Decimal(verified['quantity_evidence']['total_cny'])
+            band = totals[segment(quantity)]
+            band[0] += total
+            band[1] += quantity
+        self.references[key] = (totals, unknown)
+        return self.references[key]
+
+    def own_shipped_k(self, row):
+        # The shared verifier caches the original detail and accepts positive-cost shipments.
+        verified = self.collector.verified_delivery_cost(self, row, self.details)
+        if verified:
+            return Decimal(verified['quantity_evidence']['delivered_k'])
+        native = row['order_delivery']
+        number = self.collector.shipment_number
+        gap = 'weekly_own_quantity_unverified'
+        if number(native['cost_total']) != 0 or number(row['cny_per_1k']) != 0:
+            raise ValueError(gap)
+        detail = self.details.get(native['order_id']) or {}
+        matches = [d for d in detail.get('deliveries', ()) if str(d['id']) == row['record_id']]
+        if not detail.get('complete') or len(matches) != 1:
+            raise ValueError(gap)
+        shipment = matches[0]
+        goods = [g for g in detail['goods'] if g['pid'] == shipment['pid']]
+        if (len(goods) != 1 or (goods[0]['gid'], goods[0]['cid'], goods[0]['unit']) != ('1322', '1', 'K')
+                or number(shipment['price']) != 0 or number(shipment['total']) != 0
+                or number(native['quantity']) != number(shipment['qty'])
+                or number(native['gift']) != number(shipment['gift'])):
+            raise ValueError(gap)
+        # A zero charge cannot disambiguate the gift. Reconcile detail quantities against
+        # the completed FC product's fulfilled K and reject million-unit balancing entries.
+        lines = [d for d in detail['deliveries'] if d['pid'] == shipment['pid']]
+        pairs = [(number(d['qty']), number(d['gift'])) for d in lines]
+        if any(None in pair for pair in pairs):
+            raise ValueError(gap)
+        amounts = [q + g for q, g in pairs]
+        used = number(goods[0]['used'])
+        quantity = number(shipment['qty']) + number(shipment['gift'])
+        if (not quantity or not used or used != number(goods[0]['qty']) or used != sum(amounts)
+                or (len(lines) > 1 and any(k * 1000 == used for k in amounts))):
+            raise ValueError(gap)
+        return quantity
+
+    def adjustment(self, order, actual, evidence):
+        if not self.policy.accounts:
+            return Decimal(0)
+        matches = []
+        for cost in actual['cost_records']:
+            monday = shipping_week(cost['trade_at'])
+            row = self.deliveries(monday).get(str(cost['cost_record_id']))
+            if (not row or row['platform'] != order['platform'] or row['trade_at'] != instant(cost['trade_at'])
+                    or self.collector.shipment_number(row['order_delivery']['cost_total']) != Decimal(cost['cost_cny'])):
+                raise ValueError('weekly_same_order_delivery_mismatch')
+            if row['external'] is None:
+                raise ValueError('cost_supplier_identity_unverified')
+            matches.append((monday, row))
+        if len({r['record_id'] for _, r in matches}) != len(matches):
+            raise ValueError('weekly_duplicate_delivery')
+        if all(row['external'] for _, row in matches):
+            return Decimal(0)
+
+        change = Decimal(0)
+        for monday, row in matches:
+            if row['external']:
+                continue
+            quantity = self.own_shipped_k(row)
+            platform = order['platform']
+            band = segment(quantity)
+            totals, unknown = self.external_totals(monday, platform)
+            amount, volume = totals[band]
+            basis = 'segment'
+            if not volume and unknown:
+                raise ValueError('weekly_external_segment_coverage_unverified')
+            if not volume:
+                amount, volume = (sum(column) for column in zip(*totals.values()))
+                basis = 'platform_combined'
+            if not volume:
+                raise ValueError('weekly_platform_external_cost_missing')
+            rates = evidence.setdefault(platform, {}).setdefault(str(monday), {})
+            rates[band] = dict(basis=basis, unverified_reference_rows=unknown, external_cost_cny=str(amount), external_k=str(volume),
+                               cny_per_k=str(amount / volume))
+            change += quantity * amount / volume - Decimal(row['order_delivery']['cost_total'])
+        return change
+
+
 def read_week(start, now, *, publication_id=None, strategy=True, supply=None):
     """Use the existing ES/Admin population and same-order archived procurement facts."""
     from .business_source import shared_curve_attachment
@@ -215,7 +412,6 @@ def read_week(start, now, *, publication_id=None, strategy=True, supply=None):
             strategy_orders.append((row, actual, target))
     # Prove the paid cohort first; an incomplete same-order week needs no supplier scan.
     if strategy:
-        from .weekly_supply import WeeklySupply
         if supply is None:
             supply = WeeklySupply(now)
         for bands in totals.values():
@@ -351,7 +547,6 @@ def run(db, plan_id, now):
     if not all(existing):
         parameters = plan.get('parameters') or {}
         margin_band = parameters.get('margin_band')
-        from .weekly_supply import WeeklySupply
         supply = WeeklySupply(now) if margin_band else None
         options = dict(strategy=bool(margin_band), supply=supply)
         current=read_week(monday-timedelta(days=7),now,**options)

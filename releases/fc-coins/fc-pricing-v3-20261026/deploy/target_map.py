@@ -342,16 +342,14 @@ OBSERVER_CONTROL_FILES = {
     'observer-retirement': (*OBSERVER_CACHE_CONTROL_FILES, 'fc_collection/contracts.py',
                             'fc_collection/package_reader.py', 'fc_collection/public_sources.py'),
 }
-WEEKLY_SUPPLY_NEW = frozenset('source/' + name for name in module_targets(('weekly_supply.py',)))
 WEEKLY_SUPPLY_BASELINES = {
-    **{name: None for name in WEEKLY_SUPPLY_NEW},
     **{'source/' + name: '426bc4535a5fda25773d24c616f9e5e5817fd12d453fec4960eb50d59a6d1f89'
        for name in module_targets(('weekly_ladder.py',))},
     'source/fc-pricing-v3.js': 'a83161115e3edb5f715329e13cd1097bf15a0278acbf9e772cec3896a0d89d83',
 }
 CURVE_RECOVERY_TARGETS = {
     'weekly-supply': {
-        **module_targets(('weekly_ladder.py', 'weekly_supply.py')),
+        **module_targets(('weekly_ladder.py',)),
         'fc-pricing-v3.js': '/var/www/dashboard/fc-pricing-v3.js',
     },
     'observer-cache': {

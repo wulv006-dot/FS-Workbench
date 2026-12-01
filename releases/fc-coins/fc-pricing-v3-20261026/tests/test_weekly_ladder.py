@@ -52,7 +52,7 @@ class WeeklyLadder(unittest.TestCase):
             market_anchor=dict(parameters=market_anchor_parameters()[p],reference_usd_per_100k={'Lootbar':'10','U7Buy':'12'})))
             for p in ('PS','XBOX','PC')]))
         bridge=SimpleNamespace(review=Mock(return_value={'phase':'completed'}))
-        with patch('fc_pricing_v3.weekly_supply.WeeklySupply'), \
+        with patch('fc_pricing_v3.weekly_ladder.WeeklySupply'), \
              patch('fc_pricing_v3.average_discount_v6.yesterday_es_ready',return_value=True), \
              patch.object(ladder,'read_week',side_effect=[b,a]) as source, \
              patch.dict(sys.modules,{'hermes_pricing_bridge':bridge}):
@@ -277,12 +277,17 @@ class WeeklySupplyRead(unittest.TestCase):
             self.assertEqual(window['end'].strftime('%Y-%m-%d %H:%M'), '2026-11-23 00:00')
             return dict(rows=rows if number == 1 else [], empty=number == 2)
 
+        self.own_detail = dict(goods=[dict(pid='9', gid='1322', cid='1', unit='K', qty='1600', used='1600')],
+            deliveries=[dict(id='1', pid='9', qty='600', gift='0', price='.1', total='60'),
+                        dict(id='2', pid='9', qty='1000', gift='0', price='.3', total='300')])
         from contextlib import ExitStack
         stack = ExitStack()
         self.addCleanup(stack.close)
         stack.enter_context(patch.dict(sys.modules, {'shared_es_facts': SimpleNamespace(read=Mock(return_value=shared))}))
         stack.enter_context(patch.object(business_source, 'shared_curve_attachment', return_value=history))
         stack.enter_context(patch.object(runtime, 'ordinary_delivery_archives', return_value={'orders':[actual]}))
+        stack.enter_context(patch.object(collector.OrderHTTP, 'order_detail',
+            return_value=SimpleNamespace(status='found', reason='', complete=True, **self.own_detail)))
         self.pages = stack.enter_context(patch.object(collector, 'read_page', side_effect=page))
         stack.enter_context(patch('pathlib.Path.read_text', return_value='{"own_supply_qq":["own"]}'))
         stack.enter_context(patch.object(runtime, 'ledger'))
@@ -307,7 +312,9 @@ class WeeklySupplyRead(unittest.TestCase):
         self.assertEqual(Decimal(week['platforms']['PS']['large']['strategy_gross_cny']), 220)
         self.assertEqual(week['strategy_cost_evidence']['PS']['2026-11-16']['small']['basis'], 'platform_combined')
 
-    def test_zero_actual_cost_uses_independent_fulfilled_k_to_resolve_itemized_gift(self):
+    def test_zero_actual_cost_uses_delivery_detail_to_resolve_itemized_gift(self):
+        self.history['historical_orders'][0]['delivered_k'] = '1590'  # promised K
+        self.own_detail['deliveries'][0].update(qty='590', gift='10', price='0', total='0')
         self.rows[0].update(quantity='590', gift='10', cny_per_1k='0', cost_total='0')
         self.actual.update(actual_cost_cny='300')
         self.actual['cost_records'][0]['cost_cny'] = '0'
@@ -331,6 +338,23 @@ class WeeklySupplyRead(unittest.TestCase):
         for row in self.rows[2:]:
             row['platform'] = 'XBOX'
         with self.assertRaisesRegex(ValueError, 'weekly_platform_external_cost_missing'):
+            self.read()
+
+    def test_unknown_reference_on_another_platform_does_not_change_ps_strategy(self):
+        self.rows.append(dict(self.rows[0], record_id='5', platform='XBOX', supplier=''))
+        self.assertEqual(Decimal(self.read()['platforms']['PS']['large']['strategy_gross_cny']), 175)
+
+    def test_balancing_shipment_is_not_a_second_physical_shipment(self):
+        self.history['historical_orders'][0]['delivered_k'] = '2060'
+        self.own_detail['goods'][0].update(qty='2060', used='2060')
+        self.actual.update(actual_cost_cny='865.22')
+        samples = [('2.06', '420', '865.20'), ('2057.94', '0.00001', '.02')]
+        for row, detail, record, (qty, price, total) in zip(
+                self.rows, self.own_detail['deliveries'], self.actual['cost_records'], samples):
+            row.update(quantity=qty, cny_per_1k=price, cost_total=total)
+            detail.update(qty=qty, price=price, total=total)
+            record.update(cost_cny=total)
+        with self.assertRaisesRegex(ValueError, 'weekly_own_quantity_unverified'):
             self.read()
 
     def test_unidentified_supplier_cannot_be_classified_as_external(self):
