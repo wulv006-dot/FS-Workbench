@@ -665,6 +665,8 @@ def selfcheck():
 def select(paths):
     groups=set();unmapped=[]
     for name in paths:
+        if name in ('tools/knowledge_directory.py', 'tools/knowledge_directory_topics.py', 'tests/test_knowledge_directory.py'):
+            groups.add('knowledge-directory');continue
         if name == "docs/planning/fs-query-perf-20261119/release_archive_timers.py":
             groups.add("user-analytics");continue
         if name.startswith('releases/fs-dashboard/fc-project-review/'):
@@ -1163,6 +1165,21 @@ def check_knowledge_source_hashes(root, paths):
         )
 
 
+def knowledge_directory_affected(root, paths):
+    readers = {'tools/hermes_review_archive.py', 'tools/knowledge_closeout.py', 'tools/sync_agent_skills.py',
+               'releases/fs-dashboard/knowledge-layering-20261023/source/knowledge_catalog.py'}
+    if readers.intersection(paths) or any(p.startswith(('knowledge/', 'FC知识库/')) for p in paths):
+        return True
+    index = json.loads((root / 'knowledge/index.json').read_bytes())
+    return bool(set(paths) & {row['source']['path'] for row in index['entries']})
+
+
+def check_knowledge_directory():
+    subprocess.run([sys.executable, '-I', '-B', str(ROOT / 'tools/knowledge_directory.py'), '--check'],
+                   cwd=ROOT, check=True, timeout=30)
+    units('tests', ['test_knowledge_directory'])
+
+
 def main():
     if sys.argv[1:]==["--selfcheck"]:
         selfcheck();return
@@ -1184,9 +1201,14 @@ def main():
     check_knowledge_source_hashes(ROOT, paths)
     check_order_single_session(ROOT, sys.argv[2], sys.argv[3], paths)
     groups=select(paths)
+    if 'knowledge-directory' not in groups and knowledge_directory_affected(ROOT, paths):
+        groups.append('knowledge-directory')
     # Workflow/governance-only PR still tests the stable failure gate.
     selfcheck()
     for group in groups:
+        if group == 'knowledge-directory':
+            check_knowledge_directory()
+            continue
         if group == 'fc-project-review':
             units('releases/fs-dashboard/fc-project-review',['test_api','test_same_order_archive','test_review','tests_orders','traffic_test','fulfillment_test','test_dashboard_release'])
             subprocess.run(['node',str(ROOT/'releases/fs-dashboard/fc-project-review/test_daily_rows.cjs')],
