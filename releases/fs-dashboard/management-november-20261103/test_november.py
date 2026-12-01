@@ -41,6 +41,91 @@ class NovemberTests(unittest.TestCase):
   r=facts.aggregate_components([row(120,3,30),row(None,None,None)])
   self.assertIsNone(r['values']['rev']);self.assertIsNone(r['values']['ord'])
 
+class ClosedMonthTests(unittest.TestCase):
+ def test_month_rollover_uses_calendar_end_in_shanghai(self):
+  from datetime import date
+  for today,period,start,end in (
+   (date(2026,12,1),'2026-11','2026-11-01','2026-11-30'),
+   (date(2027,1,1),'2026-12','2026-12-01','2026-12-31'),
+   (date(2024,3,1),'2024-02','2024-02-01','2024-02-29')):
+   self.assertEqual(facts.closed_month_period(today,period),{
+    'start':start,'end':end,'observed':int(end[-2:]),'month_days':int(end[-2:])})
+  with self.assertRaisesRegex(ValueError,'month_not_closed'):
+   facts.closed_month_period(date(2026,11,30),'2026-11')
+  with self.assertRaisesRegex(ValueError,'month_not_closed'):
+   facts.closed_month_period(date(2026,11,30),'2026-12')
+
+ def test_month_uses_frozen_bindings_native_range_and_explicit_gaps(self):
+  from datetime import datetime,timezone
+  from unittest.mock import patch
+  targets=json.loads((ROOT/'source/targets.json').read_text(encoding='utf8'))
+  keys={'FC27','GTA_5_6','ODIN','COD_MW4'}
+  targets['overview']['games']=[g for g in targets['overview']['games'] if g['profile'] in keys]
+  targets['models']['ODIN']['components']=[]
+  calls=[]
+  def read(reader,profile,start,end,deadline,**kwargs):
+   calls.append((profile,start,end))
+   if profile=='COD_MW4':raise ValueError('source_denied')
+   return {'period':{'start':start,'end':end},'values':dict.fromkeys(facts.METRICS,5),
+           'sources':{},'freshness':'fresh','status':'available'}
+  with patch.object(facts,'read_query',side_effect=read):
+   result=facts.collect(datetime(2026,11,30,16,tzinfo=timezone.utc),targets,None,closed_month=True)
+  self.assertCountEqual(calls,[(p,'2026-11-01','2026-11-30') for p in ('FC27','GTA5','GTA6','COD_MW4','MMOEXP')])
+  self.assertEqual(result['contract'],'fs-management-monthly-review-v1')
+  self.assertEqual(result['targetVersion'],facts.fingerprint(targets))
+  self.assertEqual(result['status'],'partial')
+  rows={p['profile']:p['month'] for p in result['projects']}
+  self.assertEqual(rows['FC27']['values']['new'],5)
+  self.assertEqual(rows['GTA_5_6']['values']['rev'],10)
+  self.assertIsNone(rows['GTA_5_6']['values']['new'])
+  self.assertEqual(rows['ODIN']['error'],'source_unbound')
+  self.assertEqual(rows['COD_MW4']['error'],'source_denied')
+  self.assertIsNone(rows['COD_MW4']['values']['rev'])
+
+ def test_partial_secondary_retry_and_denial_drop_old_actuals(self):
+  from datetime import datetime
+  from unittest.mock import patch
+  targets=json.loads((ROOT/'source/targets.json').read_text(encoding='utf8'))
+  targets['overview']['games']=[g for g in targets['overview']['games'] if g['profile']=='FC27']
+  now=datetime(2026,12,1,tzinfo=facts.SH)
+  values=dict.fromkeys((*facts.METRICS,'paying'),10)
+  fresh={'freshness':'fresh','status':'available','period':{'start':'2026-11-01','end':'2026-11-30'},'sources':{}}
+  def read(first,prior=None):
+   def source(reader,profile,*args,**kwargs):
+    if profile=='MMOEXP':return dict(fresh,values=values)
+    if isinstance(first,Exception):raise first
+    return first
+   with patch.object(facts,'read_query',side_effect=source) as query:
+    res=facts.collect(now,targets,None,closed_month=True,prior_review=prior)
+    return res,[c.args[1] for c in query.call_args_list]
+  partial,_=read(dict(fresh,values=dict(values,paying=None)))
+  self.assertEqual(partial['status'],'partial')
+  final,calls=read(dict(fresh,values=values),partial)
+  self.assertEqual(calls,['FC27']);self.assertEqual(final['status'],'available')
+  for denial in (ValueError('source_denied'),PermissionError('denied')):
+   denied,_=read(denial,partial)
+   row=denied['projects'][0]['month']
+   self.assertEqual(row['error'],'source_denied');self.assertIsNone(row['values']['rev'])
+  denied_admin=dict(fresh,values={'rev':None,'mar':12},sources={'Admin':{'reviewExclusion':'source_denied'}})
+  limited,_=read(denied_admin,partial)
+  self.assertIsNone(limited['projects'][0]['month']['values']['rev'])
+  self.assertEqual(limited['projects'][0]['month']['values']['mar'],12)
+  self.assertTrue(facts.review_denied({'components':[denied_admin]}))
+
+ def test_composite_and_zero_denominators_are_structurally_unavailable(self):
+  model={'l1':[{'id':'new'}],'l2':[{'id':k} for k in ('aov','rep','paying','mar')],'components':['GTA5','GTA6']}
+  required=facts.review_required(model)
+  self.assertEqual(required,{'rev','ord','prof','aov'})
+  row={'freshness':'fresh','values':dict(rev=0,ord=0,prof=None,aov=None),'components':[{'notApplicable':['prof']}]}
+  self.assertTrue(facts.review_ready(row,required))
+  row.pop('components')
+  self.assertFalse(facts.review_ready(row,required))
+  model['components']=['FC27'];required=facts.review_required(model)
+  row.update(values=dict(row['values'],new=0,paying=0),notApplicable=['rep','mar','prof'])
+  self.assertTrue(facts.review_ready(row,required))
+  row['values']['paying']=None
+  self.assertFalse(facts.review_ready(row,required))
+
 class OtherGamesTests(unittest.TestCase):
  def test_exact_disjoint_totals_only(self):
   period={'start':'2026-11-01','end':'2026-11-14'}
@@ -100,6 +185,34 @@ class QueryRetryTests(unittest.TestCase):
    with self.subTest(code=code):
     with self.assertRaisesRegex(ValueError,'^source_denied$'):self.call([{'http_status':code}])
     self.assertEqual(self.calls,1);self.assertEqual(self.sleeps,[])
+ def test_closed_capture_checks_sources_independently(self):
+  from copy import deepcopy
+  raw=self.reply()['body'];admin=raw['profile']['supplement'];order=raw['profile']['primary']
+  period={'start':'2026-11-01 00:00','end':'2026-12-01 00:00'}
+  raw['query'].update(end='2026-11-30',period=period)
+  admin.update(period=period,capturedAt='2026-12-01T01:00:00+08:00')
+  admin['filters']['date']=list(period.values())
+  admin['metrics']['payingCustomers']={'status':'available','value':56,'unit':'people'}
+  order.update(period=period,capturedAt='2026-11-30T16:01:00Z',
+               filters={'start_paytime':period['start'],'end_paytime':period['end']})
+  def extract(reply):
+   return facts.project_summary(reply,'WOW_FOREVER','2026-11-01','2026-11-30',closed_month=True)
+  self.assertEqual(extract(raw)['values']['paying'],56)
+  for reason,change in (
+   ('native_period_mismatch',lambda a:a['filters'].update(date=['2026-11-30 00:00',period['end']])),
+   ('capture_before_close_or_unknown',lambda a:a.update(capturedAt='2026-11-30T15:59:59Z')),
+   ('capture_before_close_or_unknown',lambda a:a.update(capturedAt='2026-12-01T08:00:00')),
+   ('source_watermark_before_close_or_unknown',lambda a:a.update(sourceDataAsOf='2026-11-28T14:00:00Z'))):
+   broken=deepcopy(raw);change(broken['profile']['supplement'])
+   row=extract(broken)
+   self.assertIsNone(row['values']['rev']);self.assertIsNone(row['values']['prof'])
+   self.assertEqual(row['values']['mar'],25);self.assertEqual(row['sources']['Admin']['reviewExclusion'],reason)
+  broken=deepcopy(raw);broken['profile']['primary']['filters']['start_paytime']='2026-11-30 00:00'
+  row=extract(broken)
+  self.assertEqual(row['values']['rev'],2831.95);self.assertIsNone(row['values']['mar'])
+  self.assertEqual(row['sources']['Order']['reviewExclusion'],'native_period_mismatch')
+  raw['profile']['primary'].update(sourceContract='order-shipping-rs-v1',filters=dict(period))
+  self.assertIsNone(facts.closed_source_error('Order',raw['profile']['primary'],{},period,'RS'))
  def test_unexpected_value_error_is_immediate(self):
   from unittest.mock import patch
   with patch.object(facts,'project_summary',side_effect=ValueError('invalid_metric')):

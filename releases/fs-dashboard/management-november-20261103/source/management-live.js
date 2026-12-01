@@ -3,7 +3,7 @@
 const CONTRACT='fs-management-daily-v2',N=v=>typeof v==='number'&&Number.isFinite(v),esc=v=>String(v??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const today=(now=new Date())=>new Date(now.getTime()+28800000).toISOString().slice(0,10);
 const integerMoney=typeof document!=='undefined'&&document.body.dataset.view==='overview';
-const fmt=(v,k='rev')=>N(v)?(['rev','prof','aov'].includes(k)?'$':'')+v.toLocaleString('en-US',{maximumFractionDigits:['ord','new'].includes(k)||(integerMoney&&['rev','prof','aov'].includes(k))?0:2})+(['rep','ful','mar'].includes(k)?'%':''):'—';
+const fmt=(v,k='rev')=>N(v)?(['rev','prof','aov'].includes(k)?'$':'')+v.toLocaleString('en-US',{maximumFractionDigits:['ord','new','paying'].includes(k)||(integerMoney&&['rev','prof','aov'].includes(k))?0:2})+(['rep','ful','mar'].includes(k)?'%':''):'—';
 const pct=v=>N(v)?v.toFixed(1)+'%':'未评估',ratio=(a,t)=>N(a)&&N(t)&&t>0?a/t*100:null;
 const sum=xs=>xs.length&&xs.every(N)?xs.reduce((a,b)=>a+b,0):null;
 function monthProgress(period,now=new Date()){
@@ -21,13 +21,90 @@ function validSnapshot(d){return d?.contract===CONTRACT&&d.dataScope==='all-webs
 function health(row,timePercent){const p=ratio(row.month?.values?.rev,row.targets?.rev);return !N(p)||!N(timePercent)?'unknown':p-timePercent>=15?'good':p-timePercent<=-15?'bad':'within';}
 function advicePanelTag(view){return view==='game'?'details':'section';}
 function metricNote(p,id){return p.month?.notes?.[id]||'未提供来源';}
+function monthRange(period){
+ if(!/^\d{4}-(0[1-9]|1[0-2])$/.test(period))return null;
+ const [year,month]=period.split('-').map(Number);
+ const lastDay=new Date(Date.UTC(year,month,0)).getUTCDate();
+ return {start:period+'-01',end:period+'-'+lastDay};
+}
+function periodLink(path,period){
+ const [file,query]=path.split('?'),params=new URLSearchParams(query);
+ if(period)params.set('period',period);else params.delete('period');
+ return file+(params.size?'?'+params:'');
+}
+function reviewMonthRow(row,range){
+ return row&&row.period?.start===range.start&&row.period?.end===range.end&&['available','partial'].includes(row.status)?row:null;
+}
+function comparableTarget(target){
+ return target&&(target.sourceValue==null||target.sourceValue==='')&&N(target.val)?target.val:null;
+}
+function matchesCurrentPeriod(bundle,period){
+ return bundle?.config?.period===period&&bundle.facts?.targetPeriod===period&&bundle.facts?.period?.start===period+'-01';
+}
+async function reviewBundle(bundle,selected,hash){
+ const range=monthRange(selected),config=bundle?.config,facts=bundle?.facts;
+ if(!range||config?.period!==selected||!Array.isArray(config.overview?.games)||!config.models)throw Error('未找到 '+selected+' 的正式目标配置。');
+ const valid=facts?.contract==='fs-management-monthly-review-v1'&&facts.dataScope==='all-websites-v1'&&facts.timezone==='Asia/Shanghai'&&facts.targetPeriod===selected&&facts.period?.start===range.start&&facts.period?.end===range.end&&Array.isArray(facts.projects)&&new Set(facts.projects.map(p=>p.profile)).size===facts.projects.length;
+ if(!valid){
+  const end=facts?.period?.end;
+  const partial=validSnapshot(facts)&&facts.targetPeriod===selected&&facts.period.start===range.start&&end>=range.start&&end<range.end;
+  return {config,facts:null,status:partial?'已读取当月目标，现有快照仅截至 '+end+'，整月实绩待补齐。':'已读取当月目标，整月实绩尚未就绪。'};
+ }
+ if(await hash(config)!==facts.targetVersion)return {config,facts:null,status:'当月目标与实绩的配置版本不一致，完成情况待核。'};
+ return {config,facts,status:'全部网站 · 数据期间 '+range.start+' 至 '+range.end+(facts.generatedAt?' · 生成 '+facts.generatedAt:'')};
+}
+function reviewMetricTable(title,targets,month){
+ if(!targets?.length)return '<h3>'+esc(title)+'</h3><p>该月未设置此级目标。</p>';
+ const cells=targets.map(target=>{
+  const value=month?.values?.[target.id];
+  const raw=target.sourceValue;
+  const original=raw!=null&&raw!==''?String(raw):N(target.val)?fmt(target.val,target.id):'未设置';
+  const goal=comparableTarget(target);
+  let assessment='缺实绩';
+  if(raw!=null&&raw!=='')assessment='口径待核';
+  else if(goal===null)assessment='未设目标';
+  else if(target.dir==='lo'&&N(value))assessment=value<=goal?'已达标':'未达标';
+  else if(goal===0)assessment='目标为零';
+  else if(N(value))assessment=pct(ratio(value,goal));
+  const source=month?.notes?.[target.id];
+  return '<tr><th scope="row">'+esc(target.lab)+'</th><td data-label="当月目标">'+esc(original)+'</td><td data-label="整月实际">'+esc(fmt(value,target.id))+'</td><td data-label="完成情况">'+esc(assessment)+'</td><td class="fs-metric-source">'+esc(source||(!N(value)?'缺少整月实绩':'全站月度事实'))+'</td></tr>';
+ }).join('');
+ return '<h3>'+esc(title)+'</h3><div class="fs-table-scroll"><table><thead><tr><th scope="col">指标</th><th scope="col">当月目标</th><th scope="col">整月实际 / 参考值</th><th scope="col">完成情况</th><th scope="col">来源与口径</th></tr></thead><tbody>'+cells+'</tbody></table></div>';
+}
+function reviewContent(config,facts,period,gameProfile){
+ const range=monthRange(period),games=config.overview.games;
+ const projects=new Map((facts?.projects||[]).map(p=>[p.profile,reviewMonthRow(p.month,range)]));
+ const heading='<h1>'+esc(period)+' 月度复盘</h1>';
+ if(gameProfile){
+  const game=games.find(g=>g.profile===gameProfile),model=game&&config.models[gameProfile];
+  if(!model)return heading+'<p>该月目标清单未列入此游戏。</p>';
+  const month=projects.get(gameProfile);
+  return heading+'<h2>'+esc(game.name)+'</h2><p>'+esc(game.grp)+' · '+esc(game.owner)+' · '+range.start+' 至 '+range.end+' · '+(!month?'整月实绩待补齐':month.freshness==='retained'?'含同期间上次已核值':'全部网站')+'</p>'+reviewMetricTable('一级目标',model.l1,month)+reviewMetricTable('二级目标',model.l2,month);
+ }
+ const other=reviewMonthRow(facts?.otherGames,range)?.values?.rev;
+ const actuals=games.map(g=>projects.get(g.profile)?.values?.rev);
+ const listed=subtotal(actuals),total=subtotal([...actuals,other]),platform=reviewMonthRow(facts?.platform,range);
+ const platformRevenue=platform?.adminGame===''?platform.values?.rev:null;
+ const fullActual=N(platformRevenue)?platformRevenue:total.complete?total.value:null;
+ const goal=g=>comparableTarget(config.models[g.profile]?.l1?.find(t=>t.id==='rev'));
+ const target=sum(games.map(goal));
+ const rows=games.map((g,i)=>{
+  const file=/^(?:[a-z0-9_]+\.html|game\.html\?game=[A-Z][A-Z0-9_]{1,79})$/.test(g.file)?g.file:'game.html?game='+encodeURIComponent(g.profile);
+  const periodHref=esc(periodLink(file,period)),a=actuals[i],t=goal(g);
+  return '<tr><th scope="row"><a href="'+periodHref+'">'+esc(g.name)+'</a></th><td class="fs-game-owner">'+esc(g.grp)+' / '+esc(g.owner)+'</td><td data-label="营收目标">'+fmt(t)+'</td><td data-label="实际营收">'+fmt(a)+'</td><td data-label="完成率">'+pct(ratio(a,t))+'</td></tr>';
+ }).join('');
+ return heading+'<p>'+range.start+' 至 '+range.end+' · 全部网站 · '+listed.count+'/'+games.length+' 款游戏有整月营收</p>'+
+  '<div class="fs-review-totals"><div>全盘营收目标<strong>'+fmt(target)+'</strong></div><div>'+(N(fullActual)?'全盘实际营收':'已知营收小计')+'<strong>'+fmt(fullActual??total.value)+'</strong></div><div>全盘完成率<strong>'+pct(ratio(fullActual,target))+'</strong></div><div>目标游戏完成率<strong>'+pct(listed.complete?ratio(listed.value,target):null)+'</strong></div></div>'+
+  '<h2>各游戏营收与目标</h2><p>选择游戏可查看当月一级、二级目标和各指标实绩。</p><div class="fs-table-scroll"><table><thead><tr><th scope="col">游戏</th><th scope="col">组别 / 负责人</th><th scope="col">营收目标</th><th scope="col">实际营收</th><th scope="col">完成率</th></tr></thead><tbody>'+rows+
+  '<tr><th scope="row">其他游戏</th><td class="fs-game-owner">未单列项目</td><td data-label="营收目标">无单独目标</td><td data-label="实际营收">'+fmt(other)+'</td><td data-label="完成率">—</td></tr></tbody></table></div>';
+}
 async function ensureTargetVersion(current,currentHash,required,loader,hasher){
  if(current&&currentHash===required)return {config:current,hash:currentHash};
  const candidate=await loader(),hash=await hasher(candidate);
  if(hash!==required)throw Error('每日事实与目标配置版本不一致，等待同版数据，暂不混用目标。');
  return {config:candidate,hash};
 }
-if(typeof module!=='undefined'&&module.exports){module.exports={monthProgress,N,esc,today,fmt,pct,ratio,sum,subtotal,adviceValid,validSnapshot,health,ensureTargetVersion,metricNote,advicePanelTag};return;}
+if(typeof module!=='undefined'&&module.exports){module.exports={monthProgress,N,esc,today,fmt,pct,ratio,sum,subtotal,adviceValid,validSnapshot,health,ensureTargetVersion,metricNote,advicePanelTag,monthRange,periodLink,reviewBundle,reviewContent,matchesCurrentPeriod};return;}
 const $=id=>document.getElementById(id),view=document.body.dataset.view,profile=new URLSearchParams(location.search).get('game')||document.body.dataset.profile;
 let sandbox=null,sandboxVersion=null;
 let config=null,configHash=null,data=null,statusInfo=null,identity=null,generation=0,controller=null,metric='rev',group='ALL',timer=null,expiryTimer=null;
@@ -35,14 +112,40 @@ const root=document.querySelector('.wrap')||document.querySelector('main')||docu
 const configLink=document.createElement('a');configLink.href='config';configLink.textContent='目标配置';configLink.style.cssText='display:inline-block;margin:0 0 12px;font-weight:650';root.prepend(configLink);
 const status=document.createElement('div');status.className='fs-data-status';status.setAttribute('role','status');status.innerHTML='<span>正在读取服务器每日结果…</span><button type="button">检查更新</button>';
 const hero=root.querySelector('.hero');if(hero)hero.before(status);else root.prepend(status);
+const requested=new URLSearchParams(location.search).get('period');
+const openedMonth=today().slice(0,7);
+const archive=view!=='sandbox'&&!!requested&&requested!==openedMonth;
+const review=document.createElement('section');
+if(view==='game'||view==='overview'){
+ const now=openedMonth,selected=requested||now;
+ const nav=document.createElement('nav');nav.className='fs-review-nav';nav.setAttribute('aria-label','经营月份');
+ const here=location.pathname+location.search;
+ const monthInput=document.createElement('input');
+ monthInput.type='month';monthInput.id='fs-review-period';monthInput.max=now;monthInput.value=selected;
+ const label=document.createElement('label');label.htmlFor=monthInput.id;label.textContent='经营月份';
+ monthInput.onchange=()=>{if(monthInput.validity.valid&&monthRange(monthInput.value))location.href=periodLink(here,monthInput.value===now?'':monthInput.value);};
+ nav.append(label,monthInput);
+ function addLink(caption,href){const a=document.createElement('a');a.textContent=caption;a.href=href;nav.append(a);}
+ if(archive){
+  root.dataset.fsMonthReview='';
+  configLink.remove();
+  if(view==='game')addLink('月度复盘总览',periodLink('index.html',selected));
+  addLink('返回本月',periodLink(here,''));
+  review.className='fs-month-review panel';status.after(review);document.title=selected+' 月度复盘 · 经营管理台';
+ }else{
+  const previousMonth=new Date(now+'-01T00:00:00Z');previousMonth.setUTCMonth(previousMonth.getUTCMonth()-1);
+  addLink('上月复盘',periodLink(here,previousMonth.toISOString().slice(0,7)));
+ }
+ status.before(nav);
+}
 const ai=document.createElement(advicePanelTag(view));ai.className='fs-ai-panel';ai.id='management-hermes';
 if(view==='game'){const summary=document.createElement('summary');summary.textContent='全局 AI 经营建议（展开查看）';ai.append(summary);}
 const aiBody=document.createElement('div');aiBody.className='fs-ai-content';ai.append(aiBody);
 const before=view==='overview'?$('groupCards'):hero;if(before)before.after(ai);else root.append(ai);
 function note(text,error=false){status.querySelector('span').textContent=text;status.dataset.state=error?'error':'ready';}
-async function read(path,signal){const r=await fetch(path,{credentials:'same-origin',cache:'no-store',redirect:'error',signal});if(r.status===401||r.status===403){identity=null;data=null;clearViews();throw Error('登录失效或没有该模块权限，请重新登录。');}if(!r.ok)throw Error('读取失败（'+r.status+'）');return r;}
+async function read(path,signal){const r=await fetch(path,{credentials:'same-origin',cache:'no-store',redirect:'error',signal});if(r.status===401||r.status===403){identity=null;data=null;review.replaceChildren();clearViews();throw Error('登录失效或没有该模块权限，请重新登录。');}if(!r.ok){const error=Error('读取失败（'+r.status+'）');error.status=r.status;throw error;}return r;}
 async function verify(signal){try{const r=await read('/__auth/verify',signal);const user=r.headers.get('X-Auth-User');if(!user)throw Error('未确认登录身份');if(identity&&identity!==user){data=null;config=null;configHash=null;clearViews();}identity=user;return user;}catch(e){identity=null;data=null;config=null;configHash=null;clearViews();throw e;}}
-function clearViews(){$('monthTimeProgress')?.remove();clearTimeout(expiryTimer);sandbox?.destroy();sandbox=null;sandboxVersion=null;if(view==='game')$('hero')?.replaceChildren();for(const id of ['topKpis','groupCards','rows','footrow','hbGood','hbBad','chartBox','ovGrid','l1Grid','l2Grid','wkBody','dailyChart','lawList','rhythmList','tb','fAct','fFc','fPub','fMine','fOrd','fProf','export','vTotal','vDiff','vOrd','vProf','warnBox'])if($(id))$(id).replaceChildren();aiBody.replaceChildren();}
+function clearViews(){$('monthTimeProgress')?.remove();clearTimeout(expiryTimer);sandbox?.destroy();sandbox=null;sandboxVersion=null;if(view==='game')$('hero')?.replaceChildren();for(const id of ['overviewPeriod','timeLegend','dataNote','foot','ovSub','footSrc','topKpis','groupCards','rows','footrow','hbGood','hbBad','chartBox','ovGrid','l1Grid','l2Grid','wkBody','dailyChart','lawList','rhythmList','tb','fAct','fFc','fPub','fMine','fOrd','fProf','export','vTotal','vDiff','vOrd','vProf','warnBox'])if($(id))$(id).replaceChildren();aiBody.replaceChildren();}
 const monthEligible=()=>data?.period?.active&&data.targetPeriod===today().slice(0,7)&&data.period.observed>0;
 const timeP=()=>monthEligible()?data.period.observed/data.period.month_days*100:null;
 const rows=()=>data.projects.filter(x=>group==='ALL'||x.group===group);
@@ -117,10 +220,57 @@ function renderSandbox(){
 
 function canonical(v){return Array.isArray(v)?v.map(canonical):v&&typeof v==='object'?Object.fromEntries(Object.keys(v).sort().map(k=>[k,canonical(v[k])])):v;}
 async function targetHash(value){const digest=await crypto.subtle.digest('SHA-256',new TextEncoder().encode(JSON.stringify(canonical(value))));return Array.from(new Uint8Array(digest),x=>x.toString(16).padStart(2,'0')).join('');}
-async function refresh(){const token=++generation;controller?.abort();controller=new AbortController();const signal=controller.signal;status.querySelector('button').disabled=true;try{await verify(signal);const requested=new URLSearchParams(location.search).get('period');const r=await read('config/api/view'+(requested?'?period='+encodeURIComponent(requested):''),signal);const bundle=await r.json();const next=bundle.facts;if(token!==generation||signal.aborted)return;if(!validSnapshot(next))throw Error('每日数据版本尚未就绪，等待服务器生成。');const matched=await ensureTargetVersion(config,configHash,next.targetVersion,async()=>bundle.config,targetHash);if(token!==generation||signal.aborted)return;config=matched.config;configHash=matched.hash;data=next;render();note('数据截至 '+data.period.end+' · 生成 '+data.generatedAt+' · '+(data.businessDate===today()?'今日版本':'历史版本，等待今日更新')+' · 全部网站 · '+(data.status==='available'?'数据已就绪':'部分来源待更新，保留同期间上次值'),data.businessDate!==today());}catch(e){if(token!==generation||e.name==='AbortError')return;note(e.message,true);if(data)render();else aiBody.innerHTML='<h2>Hermes · 当日经营分析</h2><p>等待同一批真实数据与分析结果，不显示参考包旧数值。</p>';}finally{if(token===generation)status.querySelector('button').disabled=false;}}
+async function readArchive(period,signal){
+ try{
+  const response=await read('monthly-reviews/'+period+'.json',signal);
+  return await response.json();
+ }catch(error){
+  if(error.status!==404)throw error;
+  const response=await read(periodLink('config/api/targets',period),signal);
+  return {config:await response.json(),facts:null};
+ }
+}
+async function refresh(){
+ if(view!=='sandbox'&&today().slice(0,7)!==openedMonth){location.reload();return;}
+ const token=++generation;controller?.abort();controller=new AbortController();
+ const signal=controller.signal;status.querySelector('button').disabled=true;
+ try{
+  if(archive&&(!monthRange(requested)||requested>=today().slice(0,7)))throw Error('请选择已经结束的经营月份。');
+  await verify(signal);
+  if(archive){
+   const bundle=await readArchive(requested,signal);
+   const result=await reviewBundle(bundle,requested,targetHash);
+   if(token!==generation||signal.aborted)return;
+   review.innerHTML=reviewContent(result.config,result.facts,requested,view==='game'?profile:null);
+   note(result.status,!result.facts);
+   return;
+  }
+  const r=await read(periodLink('config/api/view',view==='sandbox'?requested:openedMonth),signal);
+  const bundle=await r.json();
+  if(token!==generation||signal.aborted)return;
+  const next=bundle.facts;
+  if(!validSnapshot(next))throw Error('每日数据版本尚未就绪，等待服务器生成。');
+  if(view!=='sandbox'&&!matchesCurrentPeriod(bundle,openedMonth)){
+   data=null;config=null;configHash=null;clearViews();
+   throw Error(openedMonth+' 的目标或当月实绩尚未就绪，可进入上月复盘。');
+  }
+  const matched=await ensureTargetVersion(config,configHash,next.targetVersion,async()=>bundle.config,targetHash);
+  if(token!==generation||signal.aborted)return;
+  config=matched.config;configHash=matched.hash;data=next;render();
+  note('数据截至 '+data.period.end+' · 生成 '+data.generatedAt+' · '+(data.businessDate===today()?'今日版本':'历史版本，等待今日更新')+' · 全部网站 · '+(data.status==='available'?'数据已就绪':'部分来源待更新，保留同期间上次值'),data.businessDate!==today());
+ }catch(e){
+  if(token!==generation||e.name==='AbortError')return;
+  if(!archive&&view!=='sandbox'&&e.status===404){data=null;config=null;configHash=null;clearViews();}
+  if(archive)review.replaceChildren();
+  else if(data)render();
+  else aiBody.innerHTML='<h2>Hermes · 当日经营分析</h2><p>等待同一批真实数据与分析结果，不显示参考包旧数值。</p>';
+  note(view!=='sandbox'&&e.status===404?(archive?requested:openedMonth)+' 尚无已发布的月度目标。'+(archive?'':'可进入上月复盘。'):e.message,true);
+ }finally{if(token===generation)status.querySelector('button').disabled=false;}
+}
 status.querySelector('button').onclick=refresh;
 root.addEventListener('click',e=>{const b=e.target.closest('#seg button');if(b){metric=b.dataset.k;root.querySelectorAll('#seg button').forEach(x=>x.classList.toggle('on',x===b));if(data)overview();return;}const g=e.target.closest('#grpTab button,.gc[data-g]');if(g){group=g.dataset.g===group?'ALL':g.dataset.g;if(data)overview();return;}const row=e.target.closest('#rows tr[data-file]');if(row&&/^(?:[a-z0-9_]+\.html|game\.html\?game=[A-Z][A-Z0-9_]{1,79})$/.test(row.dataset.file)){location.href=row.dataset.file;return;}const act=e.target.closest('.actloop-tg');if(act)act.parentElement.classList.toggle('on');});
 root.addEventListener('keydown',e=>{if((e.key==='Enter'||e.key===' ')&&e.target.matches('.gc[data-g],#rows tr[data-file]')){e.preventDefault();e.target.click();}});
 addEventListener('visibilitychange',()=>{if(!document.hidden){if(data)render();refresh();}});
-refresh();timer=setInterval(()=>{if(!document.hidden)refresh();},60000);addEventListener('pagehide',()=>{generation++;controller?.abort();clearInterval(timer);clearTimeout(expiryTimer);});addEventListener('pageshow',e=>{if(e.persisted){refresh();clearInterval(timer);timer=setInterval(()=>{if(!document.hidden)refresh();},60000);}});
+function start(){refresh();clearInterval(timer);if(!archive)timer=setInterval(()=>{if(!document.hidden)refresh();},60000);}
+start();addEventListener('pagehide',()=>{generation++;controller?.abort();clearInterval(timer);clearTimeout(expiryTimer);});addEventListener('pageshow',e=>{if(e.persisted)start();});
 })();
