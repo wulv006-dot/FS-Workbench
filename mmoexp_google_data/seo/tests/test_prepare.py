@@ -30,7 +30,7 @@ class Prepare(unittest.TestCase):
             self.assertEqual(actual['tools'][:-1],nav['tools'])
             self.assertEqual(actual['sections'][0]['ids'][:-1],nav['sections'][0]['ids'])
             self.assertTrue((output/'candidate/routes.conf').read_bytes().startswith(formal))
-            self.assertEqual({p.name for p in (output/'candidate/units').iterdir() if 'OnCalendar=' in p.read_text()}, {'fs-seo-daily.timer','fs-seo-notify.timer'})
+            self.assertEqual({p.name for p in (output/'candidate/units').iterdir() if 'OnCalendar=' in p.read_text()}, {'fs-seo-daily.timer','fs-seo-notify.timer','fs-seo-reino-sync.timer'})
             self.assertNotIn('Hermes',(output/'candidate/units/fs-seo-daily.service').read_text())
             self.assertEqual(manifest['package'],result['package'])
             self.assertTrue((output/'candidate/runtime/mmoexp_google_data/seo/calendar.fc27.user-provided.json').exists())
@@ -91,3 +91,21 @@ class Prepare(unittest.TestCase):
                     config['sources']['orders']=invalid
                     prepare.build(repo,baseline,formal,raw,config,output)
                 self.assertFalse(output.exists())
+
+    def test_manual_rollback_refuses_active_presync_before_reading_file_backups(self):
+        from types import SimpleNamespace
+        from contextlib import nullcontext
+        repo, baseline, formal, raw, config, _ = self.release_inputs()
+        with tempfile.TemporaryDirectory() as tmp:
+            stage = Path(tmp) / 'release'
+            prepare.build(repo, baseline, formal, raw, config, stage)
+            manifest = json.loads((stage / 'manifest.json').read_text())
+            publisher = release.publisher(stage, manifest)
+            (stage / 'journal.json').write_text(json.dumps({'manifest': manifest}))
+            def state(args, **kwargs):
+                return SimpleNamespace(stdout='activating' if args[-1] == 'fs-seo-reino-sync.service' else 'inactive')
+            with patch.object(publisher, 'locks', return_value=nullcontext()), \
+                 patch.object(publisher, 'rollback_credentials'), \
+                 patch.object(release.subprocess, 'run', side_effect=state), \
+                 self.assertRaisesRegex(ValueError, 'SEO_BATCH_BUSY_DEFER_RELEASE'):
+                publisher.rollback(stage, 'test')

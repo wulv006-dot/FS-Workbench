@@ -87,7 +87,15 @@ FIELDS = dict(profiles='sync_last_run_at,crawl_depth', projects='id,name', proje
               rank_observations='keyword_id,report_date,state,serp_items,mobile_state,mobile_serp_items,sampled_at')
 
 
+class ReinoHTTPError(ValueError):
+    def __init__(self, status):
+        super().__init__('REINO_HTTP')
+        self.status = status
+
+
 class Client:
+    request_timeout = float('inf')
+
     def __init__(self, limits, admit, remaining):
         self.limits, self.admit, self.remaining, self.calls = limits, admit, remaining, 0
         self.origin = os.environ.get('REINO_SUPABASE_URL','')
@@ -99,6 +107,9 @@ class Client:
             if path!='/auth/v1/token?grant_type=password' or set(body)!={'email','password'}: raise ValueError('REINO_READ_ONLY')
         elif path.partition('?')[0] not in {'/rest/v1/'+table for table in FIELDS}:
             raise ValueError('REINO_READ_ONLY')
+        return self._send(path, body)
+
+    def _send(self, path, body):
         if not self.admit():
             raise RuntimeError('REINO_BUDGET')
         url = urlsplit(self.origin)
@@ -106,41 +117,48 @@ class Client:
             raise ValueError('REINO_ORIGIN')
         headers = {'apikey':self.key, 'Content-Type':'application/json'}
         if self.token: headers['Authorization'] = 'Bearer '+self.token
-        self.remaining()
+        expires = time.monotonic() + min(self.request_timeout, self.remaining())
+
+        def remaining():
+            seconds = min(expires - time.monotonic(), self.remaining())
+            if seconds <= 0:
+                raise TimeoutError('REINO_DEADLINE')
+            return seconds
+
         result=Queue(1)
         def exchange():
-            try: value=self._exchange(url,path,headers,body)
+            try: value=self._exchange(url,path,headers,body,remaining)
             except Exception as exc: result.put((False,exc))
             else: result.put((True,value))
         # A socket timeout bounds idle time, not DNS or a slowly streamed header.
         # The worker owns only this request; it cannot ingest rows or advance a cursor.
         self.calls+=1
         Thread(target=exchange,daemon=True).start()
-        try: ok,value=result.get(timeout=self.remaining())
+        try: ok,value=result.get(timeout=remaining())
         except Empty: raise TimeoutError('REINO_DEADLINE') from None
         self.remaining()
         if not ok: raise value
         return value
 
-    def _exchange(self,url,path,headers,body):
-        connect=min(15,self.limits['connect_seconds'],self.remaining())
-        idle=min(connect,self.limits.get('idle_seconds',connect))
+    def _exchange(self,url,path,headers,body,remaining):
+        connect=min(15,self.limits['connect_seconds'],remaining())
+        idle=self._idle_timeout(connect)
         conn=http.client.HTTPSConnection(url.hostname,url.port,timeout=connect)
         try:
             conn.connect(); sock=conn.sock
             def io_timeout():
-                timeout=min(idle,self.remaining())
+                timeout=min(idle,remaining())
                 if sock.fileno()!=-1: sock.settimeout(timeout)
             io_timeout()
             conn.request('POST' if body else 'GET',path,body=json.dumps(body).encode() if body else None,headers=headers)
             io_timeout(); response=conn.getresponse()
             try:
                 if response.status != 200:
-                    raise PermissionError('REINO_AUTH') if response.status in (401,403) else ValueError('REINO_HTTP')
+                    raise PermissionError('REINO_AUTH') if response.status in (401,403) else ReinoHTTPError(response.status)
                 data=bytearray()
                 while True:
                     io_timeout(); chunk=response.read1(65536)
-                    self.remaining()
+                    remaining()
                     if not chunk: break
                     data.extend(chunk)
                     if len(data)>self.limits['response_emergency_bytes'] or not self.admit(): raise ValueError('REINO_BUDGET')
@@ -148,6 +166,9 @@ class Client:
             finally: response.close()
         finally:
             conn.close()
+
+    def _idle_timeout(self, connect):
+        return min(connect,self.limits.get('idle_seconds',connect))
 
     def login(self):
         email,password=(os.environ.get('REINO_'+key) for key in ('EMAIL','PASSWORD'))

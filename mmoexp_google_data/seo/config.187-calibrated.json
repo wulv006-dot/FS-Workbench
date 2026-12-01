@@ -17,6 +17,7 @@
     "serp": {"enabled": false},
     "reino": {
       "enabled": true, "game": "FC27", "projects": ["FC27"], "history_start": "2026-10-30",
+      "presync": {"enabled": true, "deadline": "03:15"},
       "revisit_days": 3, "ready_deadline": "03:45",
       "brands": {
         "MMOEXP": ["mmoexp.com"], "U7BUY": ["u7buy.com", "u7buyut.com"], "LootBar": ["lootbar.gg", "lootbar.com"],
