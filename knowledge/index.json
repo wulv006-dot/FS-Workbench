@@ -55,7 +55,7 @@
       "source_commit": null,
       "source": {
         "path": "docs/planning/fs-business-baseline-20261021/BUSINESS-BASELINE.md",
-        "sha256": "be705402a50718d812acea66624a8dcf69ee49dd5603abe5bb78e3434d6c0aa1",
+        "sha256": "14ccf93480c13039a641ce18c9de6de8ef39b5b8c7512e114d6289c2676c5bc5",
         "hash_basis": "utf8_lf",
         "selector": {
           "start": "## 1. 取数原则与来源分工",
@@ -192,7 +192,7 @@
       "source_commit": null,
       "source": {
         "path": "docs/planning/fs-business-baseline-20261021/BUSINESS-BASELINE.md",
-        "sha256": "be705402a50718d812acea66624a8dcf69ee49dd5603abe5bb78e3434d6c0aa1",
+        "sha256": "14ccf93480c13039a641ce18c9de6de8ef39b5b8c7512e114d6289c2676c5bc5",
         "hash_basis": "utf8_lf",
         "selector": {
           "start": "- 订单金额 USD；",
@@ -285,7 +285,7 @@
       "source_commit": null,
       "source": {
         "path": "docs/planning/fs-business-baseline-20261021/BUSINESS-BASELINE.md",
-        "sha256": "be705402a50718d812acea66624a8dcf69ee49dd5603abe5bb78e3434d6c0aa1",
+        "sha256": "14ccf93480c13039a641ce18c9de6de8ef39b5b8c7512e114d6289c2676c5bc5",
         "hash_basis": "utf8_lf",
         "selector": {
           "start": "- UID=0 是正常游客",
@@ -380,7 +380,7 @@
       "source_commit": null,
       "source": {
         "path": "docs/planning/fs-business-baseline-20261021/BUSINESS-BASELINE.md",
-        "sha256": "be705402a50718d812acea66624a8dcf69ee49dd5603abe5bb78e3434d6c0aa1",
+        "sha256": "14ccf93480c13039a641ce18c9de6de8ef39b5b8c7512e114d6289c2676c5bc5",
         "hash_basis": "utf8_lf",
         "selector": {
           "start": "## 采购毛利逐单核算更正",
@@ -462,7 +462,7 @@
     },
     {
       "id": "fc.pricing.constraints",
-      "revision": "fc_v61_single_goods_unit_20261128",
+      "revision": "fc_v61_finance_sources_20261202",
       "layer": "current",
       "status": "effective",
       "modules": [
@@ -506,7 +506,8 @@
         "fc.pricing.constraints@fc_v61_cost_list_verification_20261125",
         "fc.pricing.constraints@fc_v61_two_band_unit_price_20261126",
         "fc.pricing.constraints@fc_v61_segmented_cost_promotion_cap_20261127",
-        "fc.pricing.constraints@fc_v61_bf_fixes_20261128"
+        "fc.pricing.constraints@fc_v61_bf_fixes_20261128",
+        "fc.pricing.constraints@fc_v61_single_goods_unit_20261128"
       ],
       "provenance": [
         {
@@ -659,6 +660,12 @@
           "kind": "direct_user",
           "date": "2026-11-28",
           "scope": "Clarify single product unit price and two derived band rates; retain historical market rules outside the active excerpt."
+        },
+        {
+          "kind": "project_contract",
+          "date": "2026-12-02",
+          "path": "docs/planning/fs-fc-admin-es-20261112/HERMES-V61-CONTRACT.md",
+          "decision": "以已确认合同的财务、竞品和地区选段固定知识修订，区分三日财务优惠、活动经营判断和实际复盘。"
         }
       ],
       "consumers": [
@@ -667,7 +674,7 @@
       ],
       "time_precision": "date_only",
       "pricing_scope": "native_curve_average_discount",
-      "knowledge_updated_at": "2026-11-28",
+      "knowledge_updated_at": "2026-12-02",
       "effective_at_basis": "2026-11-28 用户确认；代码修复随对应版本发布生效。"
     },
     {
@@ -802,7 +809,7 @@
       "source_commit": null,
       "source": {
         "path": "docs/planning/fs-business-baseline-20261021/BUSINESS-BASELINE.md",
-        "sha256": "be705402a50718d812acea66624a8dcf69ee49dd5603abe5bb78e3434d6c0aa1",
+        "sha256": "14ccf93480c13039a641ce18c9de6de8ef39b5b8c7512e114d6289c2676c5bc5",
         "hash_basis": "utf8_lf",
         "selector": {
           "start": "## 7. 折扣码、订单来源与流量归因",
@@ -928,7 +935,7 @@
       "source_commit": null,
       "source": {
         "path": "docs/planning/fs-business-baseline-20261021/BUSINESS-BASELINE.md",
-        "sha256": "be705402a50718d812acea66624a8dcf69ee49dd5603abe5bb78e3434d6c0aa1",
+        "sha256": "14ccf93480c13039a641ce18c9de6de8ef39b5b8c7512e114d6289c2676c5bc5",
         "hash_basis": "utf8_lf",
         "selector": {
           "start": "## 4. 履约采购、供应商与成本",
@@ -1015,7 +1022,7 @@
     },
     {
       "id": "fs.pricing.parameter-identity",
-      "revision": "fc_v61_bf_fixes_20261128",
+      "revision": "fc_v61_cost_roles_20261202",
       "layer": "current",
       "status": "effective",
       "modules": [
@@ -1029,7 +1036,7 @@
       "source_commit": null,
       "source": {
         "path": "docs/planning/fs-business-baseline-20261021/BUSINESS-BASELINE.md",
-        "sha256": "be705402a50718d812acea66624a8dcf69ee49dd5603abe5bb78e3434d6c0aa1",
+        "sha256": "14ccf93480c13039a641ce18c9de6de8ef39b5b8c7512e114d6289c2676c5bc5",
         "hash_basis": "utf8_lf",
         "selector": {
           "start": "## 6. 金币价格管理：四个同名陷阱",
@@ -1046,7 +1053,8 @@
         "fs.pricing.parameter-identity@fc_v61_margin_band_hourly_20261119",
         "fs.pricing.parameter-identity@fc_v61_market_packages_observers_20261124",
         "fs.pricing.parameter-identity@fc_v61_market_observation_receipts_20261124",
-        "fs.pricing.parameter-identity@fc_v61_u4gm_only_observation_20261125"
+        "fs.pricing.parameter-identity@fc_v61_u4gm_only_observation_20261125",
+        "fs.pricing.parameter-identity@fc_v61_bf_fixes_20261128"
       ],
       "provenance": [
         {
@@ -1140,11 +1148,17 @@
           "date": "2026-11-28",
           "decision": "docs/planning/fs-business-baseline-20261021/BUSINESS-BASELINE.md",
           "scope": "分段成本、31% 利润目标、活动让利及 revision 10。"
+        },
+        {
+          "kind": "project_contract",
+          "date": "2026-12-02",
+          "path": "docs/planning/fs-fc-admin-es-20261112/HERMES-V61-CONTRACT.md",
+          "decision": "区分列表与详情的成本量、经营与财务优惠、同单实际毛利与周阶梯策略毛利。"
         }
       ],
       "effective_at_basis": "2026-11-28 用户确认；代码修复随对应版本发布生效。",
       "original_effective_at": null,
-      "knowledge_updated_at": "2026-11-28"
+      "knowledge_updated_at": "2026-12-02"
     },
     {
       "id": "fs.product.identity",
@@ -1162,7 +1176,7 @@
       "source_commit": null,
       "source": {
         "path": "docs/planning/fs-business-baseline-20261021/BUSINESS-BASELINE.md",
-        "sha256": "be705402a50718d812acea66624a8dcf69ee49dd5603abe5bb78e3434d6c0aa1",
+        "sha256": "14ccf93480c13039a641ce18c9de6de8ef39b5b8c7512e114d6289c2676c5bc5",
         "hash_basis": "utf8_lf",
         "selector": {
           "start": "## 8. 产品身份和查询边界",
@@ -1317,7 +1331,7 @@
       "source_commit": null,
       "source": {
         "path": "docs/planning/fs-business-baseline-20261021/BUSINESS-BASELINE.md",
-        "sha256": "be705402a50718d812acea66624a8dcf69ee49dd5603abe5bb78e3434d6c0aa1",
+        "sha256": "14ccf93480c13039a641ce18c9de6de8ef39b5b8c7512e114d6289c2676c5bc5",
         "hash_basis": "utf8_lf",
         "selector": {
           "start": "## 10. Hermes 的学习和决策方法",
@@ -2356,7 +2370,7 @@
     },
     {
       "id": "mmoexp.knowledge.navigation",
-      "revision": "mmoexp-navigation-fc-pricing-v2",
+      "revision": "mmoexp-navigation-fc-pricing-v3",
       "layer": "current",
       "status": "effective",
       "modules": [
@@ -2368,11 +2382,12 @@
       "source_commit": null,
       "source": {
         "path": "knowledge/navigation.md",
-        "sha256": "0413716cd188bfac2627edffbd728bee29c5a8d6187aaaa4f9a178db88dd47f7",
+        "sha256": "b7a753ac9fcd5e743442f13d6bf0b3d07b93bda1c29abfe5b1b65fda65a87415",
         "hash_basis": "utf8_lf"
       },
       "supersedes": [
-        "mmoexp.knowledge.navigation@mmoexp-navigation-fc-pricing-v1"
+        "mmoexp.knowledge.navigation@mmoexp-navigation-fc-pricing-v1",
+        "mmoexp.knowledge.navigation@mmoexp-navigation-fc-pricing-v2"
       ],
       "provenance": [
         {
@@ -2392,7 +2407,12 @@
         }
       ],
       "time_precision": "date_only",
-      "context_mode": "on_demand"
+      "context_mode": "on_demand",
+      "source_references": {
+        "fc.pricing.constraints": "fc_v61_finance_sources_20261202",
+        "fc.pricing.v3": "fc_v61_weekly_daily_cost_20261201",
+        "fs.pricing.parameter-identity": "fc_v61_cost_roles_20261202"
+      }
     }
   ],
   "base_commit": "b375b7835b7f3fdd2bbbea8470c228f4c555de79"

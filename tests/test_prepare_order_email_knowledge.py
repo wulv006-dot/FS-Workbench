@@ -1,17 +1,29 @@
 """Isolated offline overlay tests; no network, publisher execution or Git writes."""
+import contextlib
 import copy
 import importlib.util
+import io
 import json
 from pathlib import Path
+import sys
 from unittest import mock
 import tempfile
 import unittest
+import zipfile
 
 ROOT = Path(__file__).resolve().parents[1]
 SPEC = importlib.util.spec_from_file_location('email_overlay', ROOT / 'tools/prepare_order_email_knowledge.py')
 builder = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(builder)
 COMMIT = 'a' * 40
+PRICING_SOURCE = 'docs/planning/fs-fc-admin-es-20261112/HERMES-V61-CONTRACT.md'
+PARAMETER_SOURCE = 'docs/planning/fs-business-baseline-20261021/BUSINESS-BASELINE.md'
+WEEKLY_HEADING = '### 每周定位溢价修复（2026-11-17）'
+PRICING_SECTIONS = {
+    'fc.pricing.constraints': {'start': '## 财务、竞品和地区', 'end': WEEKLY_HEADING},
+    'fc.pricing.v3': {'start': WEEKLY_HEADING},
+    'fs.pricing.parameter-identity': {'start': '## 6. 金币价格管理：四个同名陷阱', 'end': '## 7. 折扣码、订单来源与流量归因'},
+}
 
 
 def write(path, data):
@@ -75,7 +87,7 @@ class OverlayTest(unittest.TestCase):
     def prepare(self):
         return builder.prepare(ROOT, self.snapshot, self.output, COMMIT)
 
-    def navigation_snapshot(self):
+    def navigation_snapshot(self, reference_rows=(), public_sources=None):
         identity = 'mmoexp.knowledge.navigation'
         path = 'knowledge/navigation.md'
         content = b'Public navigation for approved knowledge methods.\n'
@@ -84,9 +96,11 @@ class OverlayTest(unittest.TestCase):
         original_reader = builder.git_bytes
         def git_source(root, commit, name):
             if name == 'knowledge/index.json':
-                return builder.encoded({'entries': [template]})
+                return builder.encoded({'entries': [template, *reference_rows]})
             if name == path:
                 return content
+            if public_sources and name in public_sources:
+                return public_sources[name]
             return original_reader(root, commit, name)
         patch = mock.patch.object(builder, 'git_bytes', side_effect=git_source)
         patch.start()
@@ -113,6 +127,184 @@ class OverlayTest(unittest.TestCase):
 
     def prepare_navigation(self):
         return builder.prepare(ROOT, self.snapshot, self.output, COMMIT, mmoexp_navigation=True)
+
+    def pricing_navigation_snapshot(self, *, current_v3=None, reserve_path=False, v3_status='effective', missing_heading=False):
+        manager = self.policy['task_routes']['routes'][0]
+        manager['entry_ids'].extend(['fc.pricing.constraints', 'fs.pricing.parameter-identity'])
+        manager['modules'].append('FC27')
+        prior = json.loads((self.snapshot / manager['catalog']).read_bytes())
+        sources = self.snapshot / prior['source_root']
+        revision = 'pricing-fixture-v2'
+        contract = ('Fixture preamble.\n## 财务、竞品和地区\nConstraints fixture.\n\n'
+                    + WEEKLY_HEADING + '\nWeekly fixture.\n').encode()
+        parameters = PRICING_SECTIONS['fs.pricing.parameter-identity']
+        public = {PRICING_SOURCE: contract if not missing_heading else b'Fixture without sections.',
+                  PARAMETER_SOURCE: (parameters['start'] + '\nParameter fixture.\n' + parameters['end'] + '\n').encode()}
+        templates = []
+        for identity, selector in PRICING_SECTIONS.items():
+            parameter = identity == 'fs.pricing.parameter-identity'
+            path = PARAMETER_SOURCE if parameter else PRICING_SOURCE
+            template = row(identity, revision, path, public[path])
+            template['modules'] = ['FS', 'FC27'] if parameter else ['FC27']
+            template['source']['selector'] = selector.copy()
+            template['supersedes'] = [identity + '@prior-fixture']
+            templates.append(template)
+            data = b'Old fixture.'
+            is_current = identity == 'fc.pricing.v3' and current_v3 is not None
+            if is_current:
+                data = current_v3
+            old = row(identity, revision if is_current else 'prior-fixture', identity + '.md', data)
+            if identity == 'fc.pricing.v3':
+                old['status'] = v3_status
+            old.update(modules=['FS', 'FC27'] if parameter else ['FC27', 'local-fixture'],
+                       owner='fixture-owner', local_note='retain')
+            write(sources / old['source']['path'], data)
+            previous = next((r for r in prior['entries'] if r['id'] == identity), None)
+            if previous is None:
+                prior['entries'].append(old)
+            else:
+                prior['entries'][prior['entries'].index(previous)] = old
+        if reserve_path:
+            path = 'overlay/' + revision + '/' + PRICING_SOURCE
+            data = b'Source belonging to an archived fixture.'
+            prior['entries'].append(row('fc.pricing.v3', 'archived-fixture', path, data, 'archive', 'superseded'))
+            write(sources / path, data)
+        raw = builder.encoded(prior)
+        write(self.snapshot / manager['catalog'], raw)
+        manager['sha256'] = builder.sha(raw)
+        nav = self.navigation_snapshot(templates, public)
+        nav['source_references'] = {r['id']: r['revision'] for r in templates}
+        return nav, templates, prior
+
+    def test_navigation_updates_authorized_references_from_shared_and_separate_git_sources(self):
+        nav, templates, prior = self.pricing_navigation_snapshot()
+        # The reader in the snapshot uses the default inline context for the parameter entry.
+        next(r for r in templates if r['id'] == 'fs.pricing.parameter-identity')['context_mode'] = 'on_demand'
+        manager = self.policy['task_routes']['routes'][0]
+        result = self.prepare_navigation()
+        stage = self.output / 'candidate'
+        index = json.loads((stage / 'artifact/index.json').read_bytes())
+        by_id = {r['id']: r for r in index['entries'] if r['layer'] == 'current'}
+        self.assertEqual(by_id[nav['id']]['source_references'], nav['source_references'])
+        self.assertEqual(by_id['fc.pricing.constraints']['source']['path'], by_id['fc.pricing.v3']['source']['path'])
+        self.assertEqual(by_id['fs.pricing.parameter-identity']['source']['canonical_path'], PARAMETER_SOURCE)
+        self.assertNotIn('context_mode', by_id['fs.pricing.parameter-identity'])
+        catalog = builder.pinned_module(ROOT, COMMIT, builder.MODULE + '/source/knowledge_catalog.py')
+        selected_lines = {'fc.pricing.v3': 'Weekly fixture.', 'fc.pricing.constraints': 'Constraints fixture.',
+                          'fs.pricing.parameter-identity': 'Parameter fixture.'}
+        for identity, selector in PRICING_SECTIONS.items():
+            updated = by_id[identity]
+            self.assertEqual(updated['revision'], nav['source_references'][identity])
+            self.assertEqual(updated['source_commit'], COMMIT)
+            self.assertEqual(updated['source']['selector'], selector)
+            previous = next(r for r in prior['entries'] if r['id'] == identity and r['layer'] == 'current')
+            self.assertEqual(updated['modules'], previous['modules'])
+            self.assertEqual(updated['owner'], 'fixture-owner')
+            self.assertEqual(updated['local_note'], 'retain')
+            data = (stage / 'artifact/sources' / updated['source']['path']).read_bytes()
+            self.assertEqual(builder.sha(data), updated['source']['sha256'])
+            expected = selector['start'] + '\n' + selected_lines[identity]
+            self.assertEqual(catalog.extract(data.decode(), selector), expected)
+            self.assertFalse((stage / 'artifact/sources' / (identity + '.md')).exists())
+            self.assertEqual((self.snapshot / prior['source_root'] / (identity + '.md')).read_bytes(), b'Old fixture.')
+        self.assertEqual(json.loads((stage / 'artifact/originals/root/index.json').read_bytes()), prior)
+        self.assertEqual([r for r in index['entries'] if r['id'] not in {*PRICING_SECTIONS, nav['id']}],
+                         [r for r in prior['entries'] if r['id'] not in PRICING_SECTIONS])
+        policy = json.loads((stage / 'runtime/knowledge-load-policy.json').read_bytes())
+        updated_manager = policy['task_routes']['routes'][0]
+        expected = copy.deepcopy(self.policy)
+        expected['task_routes']['routes'][0].update(catalog=updated_manager['catalog'], sha256=updated_manager['sha256'],
+                                                     entry_ids=[*manager['entry_ids'], nav['id']])
+        self.assertEqual(policy, expected)
+        self.assertFalse(result['manifest']['businessWrites'])
+
+    def test_navigation_retains_a_current_reference_exactly_and_preserves_a_colliding_historical_source(self):
+        content = (WEEKLY_HEADING + '\nWeekly fixture.').encode()
+        _, _, prior = self.pricing_navigation_snapshot(current_v3=content, reserve_path=True)
+        self.prepare_navigation()
+        stage = self.output / 'candidate/artifact'
+        index = json.loads((stage / 'index.json').read_bytes())
+        self.assertEqual([r for r in index['entries'] if r['id'] == 'fc.pricing.v3'],
+                         [r for r in prior['entries'] if r['id'] == 'fc.pricing.v3'])
+        for old in (r for r in prior['entries'] if r['id'] == 'fc.pricing.v3'):
+            path = old['source']['path']
+            self.assertEqual((stage / 'sources' / path).read_bytes(), (self.snapshot / prior['source_root'] / path).read_bytes())
+        changed = next(r for r in index['entries'] if r['id'] == 'fc.pricing.constraints')
+        self.assertEqual(changed['source']['path'], 'overlay/' + changed['revision'] + '/' + changed['id'] + '/' + PRICING_SOURCE)
+
+    def test_navigation_rejects_conflicting_git_rows_and_incorrect_reference_pins_sources_or_selectors(self):
+        nav, templates, _ = self.pricing_navigation_snapshot()
+        original = copy.deepcopy(templates[0])
+        identity = original['id']
+        templates.append(dict(original, revision='other-revision'))
+        with self.assertRaisesRegex(ValueError, 'canonical_current_required'):
+            self.prepare_navigation()
+        templates.pop()
+        for change, error in (
+            ({'revision': 'different-pin'}, 'navigation_reference_git_source'),
+            ({'source': dict(original['source'], path='other.md')}, 'navigation_reference_git_source'),
+            ({'source': dict(original['source'], selector=PRICING_SECTIONS['fc.pricing.v3'])}, 'navigation_reference_git_source'),
+            ({'source': dict(original['source'], sha256='c' * 64)}, 'canonical_source_changed'),
+            ({'supersedes': [identity + '@wrong-predecessor']}, 'navigation_reference_predecessor_changed'),
+        ):
+            with self.subTest(change=change):
+                templates[0] = dict(original, **change)
+                with self.assertRaisesRegex(ValueError, error):
+                    self.prepare_navigation()
+        templates[0] = original
+        nav['source_references']['fs.data.sources'] = 'test-revision'
+        with self.assertRaisesRegex(ValueError, 'navigation_reference_scope'):
+            self.prepare_navigation()
+
+    def test_navigation_requires_existing_effective_grant_for_each_reference(self):
+        self.pricing_navigation_snapshot()
+        manager = self.policy['task_routes']['routes'][0]
+        manager['entry_ids'].remove('fc.pricing.constraints')
+        write(self.snapshot / 'policy.json', builder.encoded(self.policy))
+        with self.assertRaisesRegex(ValueError, 'navigation_reference_grant_required'):
+            self.prepare_navigation()
+        manager['entry_ids'].append('fc.pricing.constraints')
+        manager['modules'].remove('FC27')
+        write(self.snapshot / 'policy.json', builder.encoded(self.policy))
+        with self.assertRaisesRegex(ValueError, 'navigation_reference_current_selection_required'):
+            self.prepare_navigation()
+
+    def test_navigation_refuses_different_selected_text_at_the_same_reference_revision(self):
+        self.pricing_navigation_snapshot(current_v3=(WEEKLY_HEADING + '\nDifferent fixture.').encode())
+        with self.assertRaisesRegex(ValueError, 'navigation_reference_new_revision_required:fc.pricing.v3'):
+            self.prepare_navigation()
+
+    def test_navigation_requires_unique_section_even_when_full_git_sha_matches(self):
+        self.pricing_navigation_snapshot(missing_heading=True)
+        with self.assertRaisesRegex(ValueError, 'knowledge_section_conflict'):
+            self.prepare_navigation()
+
+    def test_navigation_rejects_granted_reference_without_an_effective_current_row(self):
+        self.pricing_navigation_snapshot(v3_status='superseded')
+        with self.assertRaisesRegex(ValueError, 'navigation_reference_current_selection_required'):
+            self.prepare_navigation()
+
+    def test_navigation_offline_builder_resolves_references_from_the_verified_public_pack(self):
+        nav, _, _ = self.pricing_navigation_snapshot()
+        with mock.patch.object(sys, 'path', [str(ROOT/'tools'), *sys.path]):
+            import capture_mmoexp_navigation_snapshot as capture
+            package, root = self.base / 'public.zip', self.base / 'public'
+
+            def fixture_blob(argv, *, cwd):
+                commit, name = argv[2].split(':', 1)
+                return builder.git_bytes(cwd, commit, name)
+
+            receipt = io.StringIO()
+            with contextlib.redirect_stdout(receipt), mock.patch.object(capture.subprocess, 'check_output', side_effect=fixture_blob):
+                capture.public_source_pack(ROOT, COMMIT, package)
+            with zipfile.ZipFile(package) as archive:
+                archive.extractall(root)
+            with mock.patch.object(builder, 'git_bytes', side_effect=AssertionError('offline_stage_used_git')):
+                builder.prepare(root, self.snapshot, self.output, COMMIT, mmoexp_navigation=True,
+                                offline_navigation_source_sha=json.loads(receipt.getvalue())['manifest_sha256'])
+        index = json.loads((self.output / 'candidate/artifact/index.json').read_bytes())
+        self.assertEqual({r['id']: r['revision'] for r in index['entries'] if r['id'] in PRICING_SECTIONS},
+                         nav['source_references'])
 
     def test_navigation_copies_only_owner_catalog_and_pins_others_even_if_they_shared_it(self):
         template = self.navigation_snapshot()
@@ -183,7 +375,6 @@ class OverlayTest(unittest.TestCase):
             base.restart_for(manifest)
 
         # Both services can begin listening after the frozen publisher's first 50 probes.
-        import io
         fence = mock.Mock(root=self.base)
         write(self.base / 'run/fs-hermes-fc/api-key', b'fixture-key')
         probes = {}
@@ -208,10 +399,6 @@ class OverlayTest(unittest.TestCase):
             publisher.load_base()
 
     def test_offline_navigation_export_pins_git_blobs_and_rejects_stage_edits(self):
-        import contextlib
-        import io
-        import sys
-        import zipfile
         with mock.patch.object(sys, 'path', [str(ROOT/'tools'), *sys.path]):
             import capture_mmoexp_navigation_snapshot as capture
             package = self.base/'public.zip'
@@ -233,6 +420,8 @@ class OverlayTest(unittest.TestCase):
                 archive.extractall(output)
             read = capture.verified_public_reader(output, COMMIT, proof['manifest_sha256'])
             self.assertEqual(read(output, COMMIT, 'knowledge/navigation.md'), b'public fixture knowledge/navigation.md')
+            self.assertEqual(read(output, COMMIT, PRICING_SOURCE), ('public fixture ' + PRICING_SOURCE).encode())
+            self.assertEqual(read(output, COMMIT, PARAMETER_SOURCE), ('public fixture ' + PARAMETER_SOURCE).encode())
             with self.assertRaisesRegex(ValueError, 'source_scope'):
                 read(output, COMMIT, '../other')
             write(output/'knowledge/navigation.md', b'changed')
