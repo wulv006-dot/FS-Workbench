@@ -20,7 +20,7 @@ from target_map import (THREE_PLATFORM_NAMES, THREE_PLATFORM_SCOPE, THREE_PLATFO
 from target_map import CURVE_V6_EXECUTABLES, CURVE_V6_SCOPE, CURVE_V6_NEW, curve_v6_targets
 from target_map import CURVE_AVERAGE_SCOPE, CURVE_AVERAGE_NEW, curve_average_targets
 from target_map import CURVE_INSURANCE_SCOPE, curve_insurance_targets
-from target_map import WEEKLY_SUPPLY_BASELINES
+from target_map import WEEKLY_DAILY_TARGETS, WEEKLY_LADDER_NAMES, WEEKLY_SUPPLY_BASELINES, weekly_daily_prerequisites
 from target_map import CURVE_WEEKLY_SCOPE, CURVE_WEEKLY_TARGET_COUNT, CURVE_WEEKLY_NEW, curve_weekly_targets
 from target_map import CURVE_MARKET_SCOPE, CURVE_MARKET_TARGET_COUNT, curve_market_targets
 from target_map import CURVE_ARAB_QUOTE_SCOPE, curve_arab_quote_targets
@@ -86,7 +86,7 @@ SCOPED_TARGETS = {
     OPERATING_SCOPE: OPERATING_TARGETS,
     SCOPE: TARGETS,
 }
-SCOPED_NEW = {CURVE_WEEKLY_SCOPE: CURVE_WEEKLY_NEW, CURVE_AVERAGE_SCOPE: CURVE_AVERAGE_NEW, CURVE_V6_SCOPE: CURVE_V6_NEW, THREE_PLATFORM_SCOPE: THREE_PLATFORM_NEW,
+SCOPED_NEW = {CURVE_RECOVERY_SCOPES['weekly-supply']: frozenset(WEEKLY_DAILY_TARGETS), CURVE_WEEKLY_SCOPE: CURVE_WEEKLY_NEW, CURVE_AVERAGE_SCOPE: CURVE_AVERAGE_NEW, CURVE_V6_SCOPE: CURVE_V6_NEW, THREE_PLATFORM_SCOPE: THREE_PLATFORM_NEW,
               OPERATING_SCOPE: OPERATING_NEW, DELTA_SCOPE: DELTA_NEW}
 BUNDLE_SOURCE=Path('/opt/fc27-pack-bundles/pack_bundles_server.py')
 BUNDLE_CONFIG=Path('/opt/fc27-pack-bundles/data/config.json')
@@ -348,6 +348,14 @@ def load_base():
     def exact_validate(manifest, stage):
         if manifest != approved:
             raise ValueError('frozen_manifest_required')
+        if WEEKLY_LADDER_NAMES.intersection(active_targets) and not WEEKLY_DAILY_TARGETS.keys() <= active_targets.keys():
+            source = json.loads((stage / 'source-manifest.json').read_text(encoding='utf-8'))
+            if source.get('sourceCommit') != manifest['sourceCommit']:
+                raise ValueError('weekly_daily_dependency_source_commit_changed')
+            prerequisites = weekly_daily_prerequisites(active_targets, source)
+            protected = {r['path']: r['sha256'] for r in manifest['unchangedRequired']}
+            if not prerequisites.items() <= protected.items():
+                raise ValueError('weekly_daily_dependency_drift')
         return validate(manifest, stage)
 
     base.validate = exact_validate

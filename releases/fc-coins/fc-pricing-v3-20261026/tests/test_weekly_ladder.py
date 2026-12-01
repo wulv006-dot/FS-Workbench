@@ -52,7 +52,7 @@ class WeeklyLadder(unittest.TestCase):
             market_anchor=dict(parameters=market_anchor_parameters()[p],reference_usd_per_100k={'Lootbar':'10','U7Buy':'12'})))
             for p in ('PS','XBOX','PC')]))
         bridge=SimpleNamespace(review=Mock(return_value={'phase':'completed'}))
-        with patch('fc_pricing_v3.weekly_ladder.WeeklySupply'), \
+        with patch('fc_pricing_v3.weekly_daily.DailyCostSource'), \
              patch('fc_pricing_v3.average_discount_v6.yesterday_es_ready',return_value=True), \
              patch.object(ladder,'read_week',side_effect=[b,a]) as source, \
              patch.dict(sys.modules,{'hermes_pricing_bridge':bridge}):
@@ -245,129 +245,167 @@ class WeeklyLadder(unittest.TestCase):
         self.assertEqual(row['delta_p'],'0')
 
 
-class WeeklySupplyRead(unittest.TestCase):
+class DailyDecisionTests(unittest.TestCase):
     def setUp(self):
-        import hashlib
-        sys.path.insert(0, str(Path(__file__).resolve().parents[4] / "order_global_session_20261021"))
-        import collect_p2pah_cost as collector
-        from fc_pricing_v3 import business_source, runtime
-        self.start = start = NOW.date() - timedelta(days=14)
-        shipped = start + timedelta(days=7)
-        trade = shipped.isoformat() + ' 12:00:00'
-        key = hashlib.sha256(b'site266:FC27:Coins:order').hexdigest()
-        shared = dict(rows=[dict(order_no='order', amount_usd_format='100', amount_rmb_format='700')],
-                      coverage=dict(publication_id='pin', source_revision='s', day_revisions={
-                          str(start + timedelta(days=i)): 'r' for i in range(7)}))
-        self.history = history = dict(historical_orders_coverage={'window_complete': True}, historical_orders=[
-            dict(order_key=key, platform='PS', base_k='1600', delivered_k='1600',
-                 paid_at=start.isoformat() + 'T12:00:00+08:00', merchandise_before_discount_usd='100')])
-        self.actual = actual = dict(order_no='order', status='已完成', actual_cost_cny='360', admin_paid_usd='100',
-                      cost_coverage='complete', cost_records=[
-                          dict(cost_record_id='1', trade_at=trade, cost_cny='60'),
-                          dict(cost_record_id='2', trade_at=trade, cost_cny='300')])
-        def row(ident, quantity, price, total, supplier):
-            return dict(record_id=ident, platform='PS', quantity=quantity, gift='0', cost_total=total,
-                        cny_per_1k=price, supplier='seller (' + supplier + ')', order_id='1' + ident,
-                        delivery_type=collector.ORDER_DELIVERY, trade_at=trade)
-        self.rows = rows = [row('1','600','.1','60','own'), row('2','1000','.3','300','other'),
-                row('3','100','.3','30','other'), row('4','300','.4','120','other')]
-        def page(reader, number, observations=None, window=None):
-            self.assertEqual(window['start'].date(), shipped)
-            # Order displays date filters to the minute: query up to next Monday.
-            self.assertEqual(window['end'].strftime('%Y-%m-%d %H:%M'), '2026-11-23 00:00')
-            return dict(rows=rows if number == 1 else [], empty=number == 2)
+        self.previous, self.current = weeks()
+        for week in (self.previous, self.current):
+            del week['platforms']
+            week['daily'] = {}
+            for i, day in enumerate(week['days']):
+                week['daily'][day] = {}
+                for platform in ('PS', 'XBOX', 'PC'):
+                    bands = {}
+                    for band in ('small', 'large'):
+                        paid = 100 if i == 0 and band == 'small' else 0
+                        cost = paid * 2 // 3
+                        bands[band] = dict(orders=paid//10, revenue_cny=paid, merchandise_usd=paid,
+                            actual_cost_cny=cost, known_actual_cost_cny=cost, strategy_cost_low_cny=cost,
+                            strategy_cost_high_cny=cost, gaps=[])
+                    week['daily'][day][platform] = bands
+        self.params = market_anchor_parameters()
+        for bands in self.params.values():
+            for terms in bands.values():
+                terms['p_low'] = '-.10'
+        self.margin = {p:{'target':'.31'} for p in ('PS','XBOX','PC')}
 
-        self.own_detail = dict(goods=[dict(pid='9', gid='1322', cid='1', unit='K', qty='1600', used='1600')],
-            deliveries=[dict(id='1', pid='9', qty='600', gift='0', price='.1', total='60'),
-                        dict(id='2', pid='9', qty='1000', gift='0', price='.3', total='300')])
-        from contextlib import ExitStack
-        stack = ExitStack()
-        self.addCleanup(stack.close)
-        stack.enter_context(patch.dict(sys.modules, {'shared_es_facts': SimpleNamespace(read=Mock(return_value=shared))}))
-        stack.enter_context(patch.object(business_source, 'shared_curve_attachment', return_value=history))
-        stack.enter_context(patch.object(runtime, 'ordinary_delivery_archives', return_value={'orders':[actual]}))
-        stack.enter_context(patch.object(collector.OrderHTTP, 'order_detail',
-            return_value=SimpleNamespace(status='found', reason='', complete=True, **self.own_detail)))
-        self.pages = stack.enter_context(patch.object(collector, 'read_page', side_effect=page))
-        stack.enter_context(patch('pathlib.Path.read_text', return_value='{"own_supply_qq":["own"]}'))
-        stack.enter_context(patch.object(runtime, 'ledger'))
-        stack.enter_context(patch.object(runtime, '_confirmed_cost_references', return_value={'PS':'.34'}))
+    def gap(self, week, platform, low, high, key='critical', **kwargs):
+        row = week['daily'][week['days'][0]][platform]['small']
+        row.update(actual_cost_cny=None, known_actual_cost_cny=low,
+                   strategy_cost_low_cny=low, strategy_cost_high_cny=high,
+                   gaps=[dict(key=key, can_resolve=True, paid_cny='40', reason='partial',
+                              strategy_cost_low_cny=low, strategy_cost_high_cny=high, **kwargs)])
+        return row
 
-    def read(self):
-        return ladder.read_week(self.start, NOW)
+    def assess(self, resolve, history=()):
+        result = ladder.propose_adoption(self.previous, self.current, self.params, now=NOW,
+                                         history=history, margin_band=self.margin, resolve=resolve)
+        self.assertEqual(result['gaps'], [])
+        return {r['platform']:r for r in result['proposals']}
 
-    def test_prices_split_own_delivery_from_its_shipping_week_external_band(self):
-        week = self.read()
-        band = week['platforms']['PS']['large']
-        self.assertEqual(Decimal(band['procurement_gross_cny']), 340)
-        # (30+120)/(100+300)=.375; strategy cost=300+225.
-        self.assertEqual(Decimal(band['strategy_gross_cny']), 175)
-        evidence = week['strategy_cost_evidence']['PS']['2026-11-16']['small']
-        self.assertEqual(evidence['basis'], 'segment')
-        self.assertEqual(Decimal(evidence['external_k']), 400)
+    def test_small_gap_preserves_action_without_order_lookup(self):
+        self.gap(self.current, 'PS', 66, 68)
+        resolve = Mock()
+        row = self.assess(resolve)['PS']
+        self.assertEqual(Decimal(row['delta_t']), Decimal('-.01'))
+        self.assertEqual(row['strategy_gross_bounds_cny'], ['32', '34'])
+        self.assertIsNone(row['procurement_gross_cny'])
+        self.assertEqual(row['gap_orders'], 1)
+        self.assertEqual(row['orders'], 10)
+        resolve.assert_not_called()
 
-    def test_uses_platform_combined_rate_only_if_the_segment_has_no_external_shipments(self):
-        del self.rows[2:]
-        week = self.read()
-        self.assertEqual(Decimal(week['platforms']['PS']['large']['strategy_gross_cny']), 220)
-        self.assertEqual(week['strategy_cost_evidence']['PS']['2026-11-16']['small']['basis'], 'platform_combined')
+    def test_large_decisive_order_is_the_only_lookup(self):
+        self.gap(self.previous, 'PS', 0, None, key='irrelevant-previous-week')
+        self.gap(self.current, 'PS', 60, 80, key='large')
+        def detail(week, key):
+            self.assertEqual((week['start'], key), (self.current['start'], 'large'))
+            updated = deepcopy(week)
+            updated['daily'][week['start']]['PS']['small'].update(
+                strategy_cost_low_cny=78, strategy_cost_high_cny=78, actual_cost_cny=78, gaps=[])
+            return updated
+        resolve = Mock(side_effect=detail)
+        row = self.assess(resolve)['PS']
+        self.assertEqual((row['rule'], Decimal(row['delta_t']), row['detail_requests']),
+                         ('repair_margin', Decimal('.01'), 1))
+        self.assertEqual(resolve.call_count, 1)
 
-    def test_zero_actual_cost_uses_delivery_detail_to_resolve_itemized_gift(self):
-        self.history['historical_orders'][0]['delivered_k'] = '1590'  # promised K
-        self.own_detail['deliveries'][0].update(qty='590', gift='10', price='0', total='0')
-        self.rows[0].update(quantity='590', gift='10', cny_per_1k='0', cost_total='0')
-        self.actual.update(actual_cost_cny='300')
-        self.actual['cost_records'][0]['cost_cny'] = '0'
-        band = self.read()['platforms']['PS']['large']
-        self.assertEqual((Decimal(band['procurement_gross_cny']), Decimal(band['strategy_gross_cny'])), (400, 175))
+    def test_unresolved_order_holds_only_its_platform_and_is_not_retried(self):
+        self.gap(self.current, 'PS', 60, None)
+        resolve = Mock(side_effect=lambda week, key: week)
+        result = self.assess(resolve)
+        self.assertEqual(resolve.call_count, 1)
+        self.assertEqual(result['PS']['rule'], 'hold_cost_uncertain')
+        self.assertEqual(Decimal(result['PS']['delta_t']), 0)
+        self.assertEqual(Decimal(result['XBOX']['delta_t']), Decimal('-.01'))
+        self.assertEqual(result['XBOX']['detail_requests'], 0)
 
-    def test_ambiguous_gifts_and_units_in_multiple_zero_cost_lines_hold_the_week(self):
-        # 2.0 native units could mean [500,1500] K or gifts yielding [1000,1000] K.
-        # Both match the order total, but put different self-supplied K in each band.
-        self.history['historical_orders'][0]['delivered_k'] = '2000'
-        for row, quantity, gift in zip(self.rows[:2], ('.5','1.5'), ('999.5','998.5')):
-            row.update(quantity=quantity, gift=gift, cny_per_1k='0', cost_total='0', supplier='seller (own)')
-        self.actual['actual_cost_cny'] = '0'
-        for record in self.actual['cost_records']:
-            record['cost_cny'] = '0'
-        with self.assertRaisesRegex(ValueError, 'weekly_own_quantity_unverified'):
-            self.read()
+    def test_order_floor_precedes_unbounded_cost_without_lookup(self):
+        row = self.gap(self.current, 'PS', 0, None)
+        row['orders'] = 8
+        resolve = Mock()
+        self.assertEqual(self.assess(resolve)['PS']['rule'], 'protect_orders')
+        resolve.assert_not_called()
 
-    def test_external_xbox_stock_cannot_supply_a_missing_ps_reference(self):
-        self.rows[1]['supplier'] = 'seller (own)'
-        for row in self.rows[2:]:
-            row['platform'] = 'XBOX'
-        with self.assertRaisesRegex(ValueError, 'weekly_platform_external_cost_missing'):
-            self.read()
+    def test_unknown_paid_currency_holds_one_platform_and_retains_all_orders(self):
+        self.current['daily'][self.current['start']]['PS']['small']['revenue_cny'] = None
+        resolve = Mock()
+        rows = self.assess(resolve)
+        self.assertEqual((rows['PS']['orders'], rows['PS']['gap_reason']), (10, 'weekly_paid_revenue_unavailable'))
+        self.assertEqual(Decimal(rows['PC']['delta_t']), Decimal('-.01'))
+        resolve.assert_not_called()
 
-    def test_unknown_reference_on_another_platform_does_not_change_ps_strategy(self):
-        self.rows.append(dict(self.rows[0], record_id='5', platform='XBOX', supplier=''))
-        self.assertEqual(Decimal(self.read()['platforms']['PS']['large']['strategy_gross_cny']), 175)
+    def test_missing_other_platform_baseline_holds_only_affected_platform(self):
+        for platform in ('PC','XBOX'):
+            self.previous['daily'][self.previous['start']][platform]['small']['orders'] = 0
+        resolve = Mock()
+        rows = self.assess(resolve)
+        self.assertEqual((rows['PS']['gap_reason'], rows['PS']['market_ratio']),
+                         ('weekly_market_comparison_unavailable', None))
+        self.assertEqual(Decimal(rows['PC']['delta_t']), Decimal('-.01'))
+        resolve.assert_not_called()
 
-    def test_balancing_shipment_is_not_a_second_physical_shipment(self):
-        self.history['historical_orders'][0]['delivered_k'] = '2060'
-        self.own_detail['goods'][0].update(qty='2060', used='2060')
-        self.actual.update(actual_cost_cny='865.22')
-        samples = [('2.06', '420', '865.20'), ('2057.94', '0.00001', '.02')]
-        for row, detail, record, (qty, price, total) in zip(
-                self.rows, self.own_detail['deliveries'], self.actual['cost_records'], samples):
-            row.update(quantity=qty, cny_per_1k=price, cost_total=total)
-            detail.update(qty=qty, price=price, total=total)
-            record.update(cost_cny=total)
-        with self.assertRaisesRegex(ValueError, 'weekly_own_quantity_unverified'):
-            self.read()
+    def test_uninformative_lookup_is_not_repeated_across_unbounded_orders(self):
+        row = self.gap(self.current, 'PS', 55, None)
+        row['gaps'].append(dict(row['gaps'][0], key='second', paid_cny='5'))
+        resolve = Mock(side_effect=lambda week, key: week)
+        result = self.assess(resolve)
+        self.assertEqual(result['PS']['gap_reason'], 'weekly_cost_direction_unresolved')
+        self.assertEqual(resolve.call_count, 1)
 
-    def test_unidentified_supplier_cannot_be_classified_as_external(self):
-        self.rows[0]['supplier'] = ''
-        with self.assertRaisesRegex(ValueError, 'cost_supplier_identity_unverified'):
-            self.read()
+    def test_weekly_margin_uses_total_revenue_and_cost(self):
+        row = self.current['daily'][self.current['days'][1]]['PS']['large']
+        row.update(orders=1, revenue_cny=10, actual_cost_cny=10, strategy_cost_low_cny=10,
+                   strategy_cost_high_cny=10, known_actual_cost_cny=10)
+        result = self.assess(Mock())['PS']
+        self.assertEqual(Decimal(result['margin_ratio']), Decimal(34)/110)
+        self.assertEqual(Decimal(result['delta_t']), Decimal('-.01'))
 
-    def test_incomplete_same_order_accounting_never_starts_a_weekly_supplier_scan(self):
-        orders = self.history['historical_orders']
-        orders.append(dict(orders[0], order_key='missing-cost'))
-        with self.assertRaisesRegex(ValueError, 'weekly_same_order_procurement_missing'):
-            self.read()
-        self.pages.assert_not_called()
+    def test_mismatched_daily_publications_never_compare(self):
+        self.current['publication_id'] = 'another-snapshot'
+        result = ladder.propose_adoption(self.previous, self.current, self.params, now=NOW,
+                                         margin_band=self.margin, resolve=Mock())
+        self.assertEqual(result['proposals'], [])
+        self.assertIn('weekly_comparison_publication_mismatch', result['gaps'])
 
+    def test_unresolvable_unbounded_cost_does_not_expand_to_immaterial_finite_orders(self):
+        row = self.gap(self.current, 'PS', 1, None)
+        row['gaps'][0].update(can_resolve=False, strategy_cost_low_cny=0)
+        row['gaps'].append(dict(row['gaps'][0], can_resolve=True, key='small', strategy_cost_low_cny=1,
+                                strategy_cost_high_cny=2))
+        resolve = Mock()
+        self.assertEqual(self.assess(resolve)['PS']['rule'], 'hold_cost_uncertain')
+        resolve.assert_not_called()
 
-if __name__=='__main__':unittest.main()
+    def test_failed_finite_order_does_not_hide_second_decisive_order(self):
+        row = self.gap(self.current, 'PS', 66, 75)
+        row['gaps'][0].update(strategy_cost_low_cny=40, strategy_cost_high_cny=45)
+        row['gaps'].append(dict(row['gaps'][0], key='second', strategy_cost_low_cny=26, strategy_cost_high_cny=30))
+        def detail(week, key):
+            if key == 'critical':
+                return week
+            revised = deepcopy(week)
+            cell = revised['daily'][week['start']]['PS']['small']
+            cell.update(strategy_cost_low_cny=70, gaps=cell['gaps'][:1])
+            return revised
+        resolve = Mock(side_effect=detail)
+        self.assertEqual(Decimal(self.assess(resolve)['PS']['delta_t']), Decimal('.01'))
+        self.assertEqual(resolve.call_count, 2)
+
+    def test_same_direction_skips_lookup_when_economic_freeze_remains_conditional(self):
+        # Below 28% repairs margin; above 28% the prior decrease is reversed.
+        # Both raise t. Only the second rule starts the two-week freeze.
+        self.gap(self.current, 'PS', 68, 77)
+        prior = dict(week_start=self.current['start'], platform='PS', delta_t='-.01', status='CONFIRMED')
+        resolve = Mock()
+        row = self.assess(resolve, [prior])['PS']
+        self.assertEqual(Decimal(row['delta_t']), Decimal('.01'))
+        self.assertIsNone(row['freeze_until'])
+        self.assertEqual(row['possible_freeze_until'], '2026-12-07')
+        resolve.assert_not_called()
+
+    def test_unresolved_prior_freeze_holds_when_it_would_change_target(self):
+        prior = dict(week_start=self.current['start'], platform='PS', delta_t='.01', status='CONFIRMED',
+                     possible_freeze_until='2026-11-30')
+        resolve = Mock()
+        row = self.assess(resolve, [prior])['PS']
+        self.assertEqual((Decimal(row['delta_t']), row['gap_reason']), (0, 'weekly_prior_freeze_unresolved'))
+        resolve.assert_not_called()

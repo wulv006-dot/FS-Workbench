@@ -474,7 +474,7 @@
       "source_commit": null,
       "source": {
         "path": "docs/planning/fs-fc-admin-es-20261112/HERMES-V61-CONTRACT.md",
-        "sha256": "7b4a4ef702349ba3b958a2a1402a83644e6a98171321ef83554f4ee734b0e2a4",
+        "sha256": "13ab4ff3083b4ccd0c6f5e9c83461a67691263d6a72227d62a678806aeb9adfb",
         "hash_basis": "utf8_lf",
         "selector": {
           "start": "## 财务、竞品和地区",
@@ -1520,20 +1520,20 @@
     },
     {
       "id": "fc.pricing.v3",
-      "revision": "fc_v61_u4gm_only_observation_20261125",
+      "revision": "fc_v61_weekly_daily_cost_20261201",
       "layer": "current",
       "status": "effective",
       "modules": [
         "FC27"
       ],
-      "effective_at": "2026-11-25",
+      "effective_at": "2026-12-01",
       "time_precision": "date_only",
       "owner": "吴律；FC模块维护者",
       "authority": "git",
       "source_commit": null,
       "source": {
         "path": "docs/planning/fs-fc-admin-es-20261112/HERMES-V61-CONTRACT.md",
-        "sha256": "7b4a4ef702349ba3b958a2a1402a83644e6a98171321ef83554f4ee734b0e2a4",
+        "sha256": "13ab4ff3083b4ccd0c6f5e9c83461a67691263d6a72227d62a678806aeb9adfb",
         "hash_basis": "utf8_lf",
         "selector": {
           "start": "### 每周定位溢价修复（2026-11-17）"
@@ -1567,7 +1567,8 @@
         "fc.pricing.v3@fc_v61_insurance_15_40_20261117",
         "fc.pricing.v3@fc_v61_quarter_past_20261120",
         "fc.pricing.v3@fc_v61_market_packages_observers_20261124",
-        "fc.pricing.v3@fc_v61_market_observation_receipts_20261124"
+        "fc.pricing.v3@fc_v61_market_observation_receipts_20261124",
+        "fc.pricing.v3@fc_v61_u4gm_only_observation_20261125"
       ],
       "provenance": [
         {
@@ -1725,6 +1726,12 @@
           "date": "2026-11-28",
           "prior_source_sha256": "c7d1cbe87eebd21a1565fea114408bccb389beb6fe7acaddf56b6d6a48ea97f5",
           "scope": "selected_section_unchanged"
+        },
+        {
+          "kind": "direct_user",
+          "date": "2026-12-01",
+          "decision": "docs/planning/fc-pricing-market-anchor-20261117/MARGIN-BAND-CONSTRUCTION.md",
+          "scope": "Weekly paid-cohort aggregation and decision-sensitive cost verification."
         }
       ],
       "consumers": [
@@ -1732,7 +1739,7 @@
         "Hermes selected knowledge candidate"
       ],
       "pricing_scope": "native_curve_average_discount",
-      "knowledge_updated_at": "2026-11-24"
+      "knowledge_updated_at": "2026-12-01"
     },
     {
       "id": "fc.reporting.methods",
@@ -2331,7 +2338,7 @@
       "source_commit": null,
       "source": {
         "path": "docs/planning/fs-fc-admin-es-20261112/HERMES-V61-CONTRACT.md",
-        "sha256": "7b4a4ef702349ba3b958a2a1402a83644e6a98171321ef83554f4ee734b0e2a4",
+        "sha256": "13ab4ff3083b4ccd0c6f5e9c83461a67691263d6a72227d62a678806aeb9adfb",
         "hash_basis": "utf8_lf",
         "selector": {
           "start": "### 历史回放：三站与试价",

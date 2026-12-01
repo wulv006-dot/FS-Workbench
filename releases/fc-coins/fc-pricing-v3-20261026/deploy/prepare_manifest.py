@@ -19,6 +19,7 @@ from target_map import (CURVE_V6_BASE, CURVE_V6_SCOPE, CURVE_V6_NEW, CURVE_V6_TA
                         curve_v6_targets, require_curve_scope_for_imports)
 from target_map import CURVE_AVERAGE_SCOPE, CURVE_AVERAGE_NEW, CURVE_AVERAGE_TARGET_COUNT, curve_average_targets
 from target_map import CURVE_INSURANCE_SCOPE, CURVE_INSURANCE_TARGET_COUNT, curve_insurance_targets
+from target_map import WEEKLY_DAILY_TARGETS, weekly_daily_prerequisites
 from target_map import CURVE_WEEKLY_SCOPE, CURVE_WEEKLY_TARGET_COUNT, CURVE_WEEKLY_NEW, curve_weekly_targets
 from target_map import CURVE_MARKET_SCOPE, CURVE_MARKET_TARGET_COUNT, curve_market_targets
 from target_map import CURVE_ARAB_QUOTE_SCOPE, CURVE_ARAB_QUOTE_TARGET_COUNT, curve_arab_quote_targets
@@ -140,6 +141,8 @@ def prepare(delta=False, shadow=False, operating=False, collection=False, bidire
     selected = THREE_PLATFORM_NAMES if three_platform else COUPON_DISPLAY_NAMES if coupon_display else DAILY_SUMMARY_NAMES if daily_summary else DAILY_REPAIR_NAMES if daily_repair else QUOTE_PREVIEW_NAMES if quote_preview else QUOTE_FRAGMENT_NAMES if quote_fragment else REPAIR_NAMES if repair else BIDIRECTIONAL_NAMES if bidirectional else COLLECTION_NAMES if collection else OPERATING_NAMES if operating else SHADOW_NAMES if shadow else DELTA_NAMES if delta else None
     new_targets = (CURVE_WEEKLY_NEW if curve_weekly else CURVE_AVERAGE_NEW if curve_average else CURVE_V6_NEW if curve_v6 else THREE_PLATFORM_NEW
                    if three_platform else OPERATING_NEW if operating else DELTA_NEW if delta else frozenset())
+    if curve_recovery == 'weekly-supply':
+        new_targets = frozenset(WEEKLY_DAILY_TARGETS)
     if lootbar:selected=LOOTBAR_CALLER_NAMES
     if curve_stage:selected=tuple(all_expected)
     expected = {name: all_expected[name] for name in selected} if selected else all_expected
@@ -230,10 +233,15 @@ def prepare(delta=False, shadow=False, operating=False, collection=False, bidire
     if sum(row['beforeSha256'] is None for row in rows) != (len(new_targets) if selected else 54):
         raise ValueError('new_target_count_drift')
     required = []
+    prerequisites = weekly_daily_prerequisites(expected, provenance)
+    protected.update(prerequisites)
     for target in sorted(protected):
         path = Path(target)
         regular(path)
-        required.append(dict(path=target, sha256=sha(path)))
+        digest = sha(path)
+        if target in prerequisites and digest != prerequisites[target]:
+            raise ValueError('weekly_daily_dependency_drift:' + target)
+        required.append(dict(path=target, sha256=digest))
     runtime = {}
     units=('fs-business-range.service', 'fs-hermes-fc.service',
            'fc27-cloud-api.service', 'fc27-cloud-worker.service')
