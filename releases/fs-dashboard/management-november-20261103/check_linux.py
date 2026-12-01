@@ -1,4 +1,4 @@
-import importlib.util,json,sys,tempfile
+import importlib.util,json,os,sys,tempfile
 from threading import Lock
 from types import SimpleNamespace
 from unittest.mock import patch
@@ -83,3 +83,43 @@ with tempfile.TemporaryDirectory(prefix='management-deadline-test-') as temp:
  assert all(d['rev'] is None and d['status']=='unavailable' for d in gta['daily'])
  assert json.loads((root/'facts'/(published['snapshotId']+'.json')).read_text(encoding='utf8'))==published
 print(json.dumps({'history_deadline_preserves_months':'passed','real_collect_and_runner':'passed','published_projects':25,'source_components':len(components),'expired_history_periods':'passed','missing_not_zero':'passed'}))
+
+with tempfile.TemporaryDirectory(prefix='management-review-test-') as temp:
+ root=Path(temp);config=json.loads((ROOT/'source/targets.json').read_text(encoding='utf8'))
+ config['overview']['games']=[g for g in config['overview']['games'] if g['profile'] in ('FC27','ODIN')]
+ now=lambda:datetime(2026,12,1,0,40,tzinfo=facts.SH)
+ path=root/'monthly'/'2026-11.json';pending=True;queried=[]
+ def read_source(reader,profile,start,end,deadline,**kwargs):
+  assert kwargs['closed_month'] and (start,end)==('2026-11-01','2026-11-30')
+  queried.append(profile)
+  if pending and profile=='ODIN':raise ValueError('source_denied')
+  return {'period':{'start':start,'end':end},'values':dict.fromkeys((*facts.METRICS,'paying'),20),
+          'status':'available','freshness':'fresh','sources':{}}
+ with patch.object(runner,'load_active',return_value=config) as load,patch.object(facts,'read_query',side_effect=read_source):
+  kwargs=dict(root=root,clock=now,reader=lambda path:None)
+  with runner.lock(root/'monthly.lock'):
+   assert runner.review_month('2026-11',**kwargs)['status']=='already_running'
+  load.assert_not_called()
+  original_umask=os.umask(0o077)
+  try:assert runner.review_month('2026-11',**kwargs)['status']=='partial'
+  finally:os.umask(original_umask)
+  assert path.parent.stat().st_mode & 0o777==0o755
+  path.parent.chmod(0o750)
+  load.assert_called_once_with(month='2026-11')
+  partial=json.loads(path.read_text());assert partial['config']==config
+  assert len(queried)==3 and not (root/'journal').exists()
+  pending=False;queried.clear()
+  final=runner.review_month('2026-11',**kwargs)
+  assert final['status']=='available' and queried==['ODIN'] and load.call_count==1
+  data=path.read_bytes()
+  assert json.loads(data)['facts']['targetVersion']==fingerprint(config)
+  assert runner.review_month('2026-11',**kwargs)['status']=='already_completed'
+  assert path.read_bytes()==data and queried==['ODIN']
+  assert path.stat().st_mode & 0o777==0o644
+  assert path.parent.stat().st_mode & 0o777==0o750
+  with patch.object(runner,'load_active',return_value=config):
+   try:runner.review_month('2026-10',**kwargs)
+   except ValueError as error:assert str(error)=='review_target_period_mismatch'
+   else:raise AssertionError('wrong target month accepted')
+  assert not (root/'monthly'/'2026-10.json').exists()
+print(json.dumps({'monthly_archive':'passed','locks_idempotency_and_recovery':'passed','frozen_targets':'passed','current_journal_untouched':'passed'}))
