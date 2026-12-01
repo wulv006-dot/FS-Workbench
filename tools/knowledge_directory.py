@@ -225,6 +225,44 @@ def check_links(root, documents):
                 raise ValueError(f'无效目录链接: {name} {target.geturl()}')
 
 
+def root_search_rows(root, entries):
+    """One result per revision, unregistered document or historical review."""
+    titles = {}
+    for path in MANUAL.keys() | {r['source']['path'] for r in entries}:
+        if path.endswith('.md'):
+            with workspace_file(root, path).open(encoding='utf-8-sig') as source:
+                titles[path] = next((s[2:].strip() for s in source.read(8192).splitlines() if s.startswith('# ')), '')
+
+    revisions = []
+    layers = list(LAYERS)
+    for row in sorted(entries, key=lambda r: (layers.index(r['layer']), r['id'], r['revision'])):
+        identity, layer, status = row['id'], row['layer'], row['status']
+        topic, question = QUESTIONS[identity]
+        path = row['source']['path']
+        selector = row['source'].get('selector') or {}
+        passage = selector.get('start', '').lstrip('#- ')
+        scope = '冲突 · 暂停引用' if status == 'conflict' else LAYERS[layer]
+        title = titles.get(path)
+        fields = [f"{identity}@{row['revision']}", f'{layer}/{status}（{scope}）', topic, question, '、'.join(row['modules']),
+                  title if title != passage else '', path, '选段 ' + passage if passage else '']
+        revisions.append(' | '.join(filter(None, fields)))
+    manuals = [' | '.join(filter(None, ['无独立 ID', kind, topic, question, use, titles.get(path), path]))
+               for path, (topic, question, kind, use) in MANUAL.items()]
+
+    # The generated history table already binds each public subject and frozen version to its manifest.
+    reviews = []
+    for line in catalog.read_bound(root, HISTORY).decode('utf-8-sig').splitlines():
+        if line.startswith('## '):
+            topic = line[3:]
+        elif match := re.search(r'\((reviewed/[a-f0-9]{64}/record\.json)\) \|$', line):
+            detail, kind, modules, _ = line[2:-2].split(' | ')
+            path = 'knowledge/' + match[1]
+            candidate = json.loads(catalog.read_bound(root, path))['candidate_id']
+            detail = re.sub(r'\[([^\]]+)\]\([^)]+\)', r'\1', detail)
+            reviews.append(' | '.join([kind.replace('`', ''), topic, detail, modules, candidate, path]))
+    return [('五层索引修订', revisions), ('无独立 ID 资料', manuals), ('审核历史记录', reviews)]
+
+
 def build(root):
     index = json.loads(catalog.read_bound(root, INDEX))
     sources = {r['source']['path'] for r in index['entries']}
@@ -248,6 +286,8 @@ def build(root):
     lines = ['# MMOEXP 业务知识总目录', '',
              f'查今天的业务问题，先找下面四个主题中的 `current/effective` 条目，按游戏、模块、协议和时点核对原文。'
              f'查某次决定、经验、候选或旧操作，按对应状态或完整 `ID@修订` 搜索。查已审技能与记忆，到{history_link}按方法或原请求查。',
+             '', '在仓库运行 `python tools/knowledge_directory.py --find "fc.pricing.constraints"`，可将关键词换成题名、'
+             '业务问题、修订、方法名或审核编号。多个词用空格隔开。依次显示五层索引修订、无独立 ID 资料、审核历史和根外原件。',
              '', f'{index_link}登记 **{sum(layers.values())} 个修订**（{distribution}），指向 {len(sources)} 份原文，其中 {external_count} 份位于知识目录之外。'
              f'另收录 {len(manual)} 份无独立 ID 的资料，以及 {counts["records"]} 条审核历史。',
              '', f'**盘点范围。** `knowledge/` 和 `FC知识库/` 共有 {root_files} 个 Git 源文件（含索引和审核附件，'
@@ -292,12 +332,13 @@ def main():
     mode = parser.add_mutually_exclusive_group(required=True)
     mode.add_argument('--check', action='store_true')
     mode.add_argument('--write', action='store_true')
-    mode.add_argument('--find', metavar='关键词', help='按游戏、问题、状态或路径检索根外原件')
+    mode.add_argument('--find', metavar='关键词', help='按题名、业务主题、ID、修订、审核编号或路径检索知识和根外原件')
     mode.add_argument('--inventory', action='store_true', help='按来源和资料性质统计根外原件')
     args = parser.parse_args()
     tracked = external.tracked_documents(ROOT)
     if args.find is not None or args.inventory:
-        entries = json.loads(catalog.read_bound(ROOT, INDEX))['entries']
+        index = json.loads(catalog.read_bound(ROOT, INDEX))
+        entries = index['entries']
         if args.inventory:
             print(f'两个知识根以外的在册资料共 {len(tracked)} 份。')
             for label, counts in zip(('来源', '资料性质'), external.counts(tracked, entries)):
@@ -305,8 +346,17 @@ def main():
                 for key, count in sorted(counts.items()):
                     print(f'  {count:4}  {key}')
         else:
+            terms = args.find.casefold().split()
+            if not terms:
+                parser.error('--find 需要至少一个关键词')
+            print(f"Git 离线目录（索引发布状态 {index['release_state']}）")
+            for group, rows in root_search_rows(ROOT, entries):
+                hits = [line for line in rows if all(t in (group + ' ' + line).casefold() for t in terms)]
+                print(f'{group}  {len(hits)} / {len(rows)}')
+                for line in hits:
+                    print(line)
             matches = external.search(tracked, entries, args.find)
-            print(f'{len(matches)} / {len(tracked)} 份匹配')
+            print(f'根外原件  {len(matches)} / {len(tracked)} 份匹配')
             if matches:
                 print('资料性质 | 资料或路径日期 | 原文路径 | Git 暂存区版本 | 已登记的 ID@修订及状态（如有）')
             for line in matches:

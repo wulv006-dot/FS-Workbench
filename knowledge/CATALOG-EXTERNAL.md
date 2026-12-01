@@ -47,7 +47,7 @@
 
 ## 按原件回查
 
-在仓库运行 `python tools/knowledge_directory.py --find "PoE2"`。可换成 `Madden 采集`、`MLB 上架`、`候选 定价` 或 `docs/planning/rs-business-adapter`。多个词同时匹配。结果列出资料性质、资料或路径日期、仓库路径和 Git 暂存区对象版本。
+在仓库运行 `python tools/knowledge_directory.py --find "PoE2"`。可换成 `Madden 采集`、`MLB 上架`、`候选 定价` 或 `docs/planning/rs-business-adapter`。多个词同时匹配。先显示五层索引、无独立 ID 资料和审核历史。末组根外原件列出资料性质、资料或路径日期、仓库路径和 Git 暂存区对象版本。
 
 Aion2 三源跟价报告、D4 订单接线、RPG 控制台、Madden 采集隔离、MLB 本机执行器和 WOW 频道机器人可按游戏和名称回查原记录。技术说明与交付回执只说明对应实现或过去的验证。
 

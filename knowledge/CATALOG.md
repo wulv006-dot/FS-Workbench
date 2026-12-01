@@ -2,6 +2,8 @@
 
 查今天的业务问题，先找下面四个主题中的 `current/effective` 条目，按游戏、模块、协议和时点核对原文。查某次决定、经验、候选或旧操作，按对应状态或完整 `ID@修订` 搜索。查已审技能与记忆，到[审核历史与冻结包](CATALOG-REVIEWED.md)按方法或原请求查。
 
+在仓库运行 `python tools/knowledge_directory.py --find "fc.pricing.constraints"`，可将关键词换成题名、业务问题、修订、方法名或审核编号。多个词用空格隔开。依次显示五层索引修订、无独立 ID 资料、审核历史和根外原件。
+
 [五层索引](index.json)登记 **32 个修订**（current 21、decision 3、experience 4、candidate 2、archive 2），指向 22 份原文，其中 9 份位于知识目录之外。另收录 11 份无独立 ID 的资料，以及 27 条审核历史。
 
 **盘点范围。** `knowledge/` 和 `FC知识库/` 共有 180 个 Git 源文件（含索引和审核附件，生成目录另计）。五层索引另直接引用 9 份根外原文。查 Aion2、D4、PoE2、NBA、MLB、Madden、WOW 等游戏方法、公开技能和历史资料，见[各游戏与共用业务资料](CATALOG-EXTERNAL.md)。
