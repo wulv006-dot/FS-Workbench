@@ -399,6 +399,9 @@ class TrackingController:
             raise ValueError('maintenance_rollback_only')
         from maintenance_service import keys, strict_id
         phase = self.phase()
+        if action == 'phase_dispatched':
+            keys(data, 'day')
+            return phase.dispatched_view(data['day'])
         if action in ('phase_recommendations', 'phase_outreach_export'):
             export = action == 'phase_outreach_export'
             if set(data) - {'limit'}:

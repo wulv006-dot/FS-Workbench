@@ -769,6 +769,87 @@
     const discount = terms.discount && (terms.mode === 1 ? '立减 ' + terms.discount : terms.discount + ' OFF');
     return [discount || '折扣待核', terms.cap || '封顶金额待核', terms.validity || '有效期待核'].join('，');
   }
+  function setupDispatchedList() {
+    const form = get('phase-dispatched-form');
+    const dayInput = get('phase-dispatched-day');
+    const preview = get('phase-dispatched-preview');
+    const download = get('phase-dispatched-export');
+    const feedback = get('phase-dispatched-status');
+    const results = get('phase-dispatched-results');
+    const headers = ['邮箱', '派发状态', '登记状态', '派发时间（北京时间）', '价值档',
+      '优惠券', '优惠', '有效期', '原批次', '原任务号', '账本条目'];
+    let revision = 0;
+
+    function clear() {
+      revision++;
+      preview.disabled = download.disabled = false;
+      feedback.textContent = '';
+      results.replaceChildren();
+    }
+    function refreshToday() {
+      const parts = dateFormat.formatToParts(Date.now());
+      const field = type => parts.find(part => part.type === type).value;
+      const today = [field('year'), field('month'), field('day')].join('-');
+      if (dayInput.value === dayInput.max && dayInput.max !== today) {
+        dayInput.value = today;
+        clear();
+      }
+      dayInput.max = today;
+    }
+    refreshToday();
+    dayInput.addEventListener('focus', refreshToday);
+    dayInput.addEventListener('input', clear);
+    document.addEventListener('fs-tracking-private-clear', clear);
+    get('phase-scope').addEventListener('click', () => {
+      if (get('phase-panel').hidden) clear();
+      refreshToday();
+    });
+
+    form.addEventListener('submit', async event => {
+      event.preventDefault();
+      if (preview.disabled) return;
+      const day = dayInput.value;
+      const active = ++revision;
+      preview.disabled = download.disabled = true;
+      feedback.textContent = '正在读取已派发名单…';
+      results.replaceChildren();
+      try {
+        const data = await post('dispatched', {day});
+        if (active !== revision || document.hidden || get('app').hidden || get('phase-panel').hidden) return;
+        if (data.day !== day) throw Error('maintenance_dispatch_day');
+        const rows = data.items.map(row => {
+          const {mode, discount, cap, validity} = couponTerms(row.coupon);
+          const offer = discount ? (mode === 1 ? '立减 ' + discount : discount + ' OFF') : '优惠待核';
+          const issued = row.state === 'issued';
+          const title = row.coupon_title || (row.coupon_id ? '券 ID ' + row.coupon_id : '券名待核');
+          return [row.email, issued ? '已发放' : '已派送', issued ? '已登记' : '待登记',
+            row.dispatch_at, label(row.tier), title,
+            [offer, mode === 2 ? cap : null].filter(Boolean).join('，'), validity || '有效期待核',
+            row.batch, row.job_id, row.id];
+        });
+        if (!rows.length) {
+          feedback.textContent = day + ' 暂无已派发记录。';
+          return;
+        }
+        const previewRows = rows.map(([email, dispatched, registration, ...details]) => {
+          const recipient = node('div');
+          recipient.append(node('span', email), node('div', dispatched + '，' + registration, 'hint'));
+          return [recipient, ...details];
+        });
+        results.replaceChildren(table(['邮箱与状态', ...headers.slice(3)], previewRows, day + ' 已派发客户名单', true));
+        if (event.submitter === download) {
+          window.fsTrackingDownloadCsv(headers, rows, 'FC27-已派发-' + day + '.csv');
+          feedback.textContent = '已导出 ' + day + ' 的 ' + count(rows.length) + ' 条记录。';
+        } else {
+          feedback.textContent = day + ' 共 ' + count(rows.length) + ' 条已派发记录。';
+        }
+      } catch {
+        if (active === revision) feedback.textContent = '暂时无法读取已派发名单，请稍后重试。';
+      } finally {
+        if (active === revision) preview.disabled = download.disabled = false;
+      }
+    });
+  }
   function confirmRecommendations(bands, disable, viewer) {
     const ids = bands.flatMap(band => band.items.map(row => row.id));
     if (!ids.length || bulkPending || busy.size) return;
@@ -1095,6 +1176,7 @@
   more.addEventListener('click', () => { if (!pending && next !== null) { offset = next; load(); } });
   if (manual) load();
   else {
+    setupDispatchedList();
     get('phase-decision-recovery').addEventListener('click', recoverDecision);
     document.addEventListener('fs-tracking-private-clear', () => {
       sequence++;

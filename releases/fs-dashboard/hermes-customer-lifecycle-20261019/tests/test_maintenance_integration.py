@@ -246,6 +246,69 @@ class Integration(unittest.TestCase):
         view = controller.post('admin', view_query)[1]
         self.assertEqual(0, view['ready_count'])
 
+    def test_daily_dispatch_read_uses_shanghai_ledger_day_and_includes_all_receipted_rows(self):
+        # Today is Oct 14 in Shanghai, while the same instant is still Oct 13 in UTC.
+        self.now = INIT.replace(hour=0, minute=30).astimezone(timezone.utc)
+        start = datetime(2026, 10, 14, tzinfo=SH)
+        rule = dict(tier='high', coupon_id=123, template=dict(TEMPLATE, title='Fixture coupon', mode_type=2, reduce=88))
+
+        def entry(ident, at, state, *, has_batch=True, job='job-1', has_time=True):
+            return (ident, 'event-' + ident, ident, ident + '@example.invalid', 'first', 1, json.dumps(rule), state,
+                    (start - timedelta(days=3)).isoformat(),
+                    at.astimezone(timezone.utc).isoformat(timespec='microseconds') if has_time else None,
+                    at.date().isoformat(), 'batch-' + ident if has_batch else None, job)
+
+        rows = [
+            entry('before', start - timedelta(microseconds=1), 'issued'),
+            entry('at-midnight', start, 'issued', job=None),
+            entry('receipt', start + timedelta(seconds=1), 'pending_register'),
+            entry('no-batch', start, 'pending_register', has_batch=False),
+            entry('no-job', start, 'pending_register', job=''),
+            entry('no-time', start, 'pending_register', has_time=False),
+            entry('approved', start, 'confirmed'),
+            entry('in-progress', start, 'dispatching'),
+            entry('denied', start, 'rejected'),
+            entry('limited', start, 'limited'),
+            entry('unknown', start, 'unknown'),
+            entry('next-day', start + timedelta(days=1), 'issued'),
+        ]
+        rows.extend(entry(f'issued-{i:02}', start + timedelta(seconds=2), 'issued') for i in range(25))
+        with self.db() as db:
+            db.executemany('INSERT INTO maintenance_entries '
+                           '(id,event_id,customer_id,email,rule_id,rule_version,rule_body,state,created_at,'
+                           'dispatch_at,dispatch_day,batch,job_id) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)', rows)
+            before = list(db.iterdump())
+        controller = TrackingController(self.path.parent / 'dispatch-auth', lambda user: user == 'admin', auto_start=False)
+        controller.maintenance = self.service
+        query = dict(kind='hermes_customer_tracking', action='phase_dispatched', day='2026-10-14')
+        with self.assertRaises(PermissionError):
+            controller.post('viewer', query)
+        for day in (None, '20261014', '2026-02-30', '2026-10-15'):
+            with self.subTest(day=day), self.assertRaisesRegex(ValueError, 'maintenance_dispatch_day'):
+                controller.post('admin', dict(query, day=day))
+        with self.assertRaisesRegex(ValueError, 'maintenance_request_fields'):
+            controller.post('admin', dict(query, offset=20))
+        with patch.object(self.service, 'facts', side_effect=AssertionError('unexpected external read')), \
+             patch.object(self.bridge, 'detail', side_effect=AssertionError('unexpected template read')):
+            status, result = controller.post('admin', query)
+            previous = controller.post('admin', dict(query, day='2026-10-13'))[1]
+            empty = controller.post('admin', dict(query, day='2026-10-12'))[1]
+        self.assertEqual((200, '2026-10-14'), (status, result['day']))
+        self.assertEqual(['at-midnight', 'receipt', *(f'issued-{i:02}' for i in range(25))],
+                         [row['id'] for row in result['items']])
+        issued, receipt = result['items'][:2]
+        self.assertEqual(('2026-10-14 00:00:00+08:00', 'issued', None),
+                         (issued['dispatch_at'], issued['state'], issued['job_id']))
+        self.assertEqual(('receipt@example.invalid', 'pending_register', 'batch-receipt', 'job-1', 'high', 'Fixture coupon'),
+                         (receipt['email'], receipt['state'], receipt['batch'], receipt['job_id'],
+                          receipt['tier'], receipt['coupon_title']))
+        self.assertEqual({'time_effect': 2, 'days': 7, 'mode_type': 2, 'reduce': 88}, receipt['coupon'])
+        self.assertEqual(['before'], [row['id'] for row in previous['items']])
+        self.assertEqual([], empty['items'])
+        self.assertEqual([], self.bridge.sent)
+        with self.db() as db:
+            self.assertEqual(before, list(db.iterdump()))
+
     def test_needs_decision_lists_order_and_can_be_exported_for_followup(self):
         self.tick(20)
         self.service.save_rule('admin', dict(id='lost', expected_version=0, tier='high', stage='lost',

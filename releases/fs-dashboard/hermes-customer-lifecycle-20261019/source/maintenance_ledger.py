@@ -15,6 +15,7 @@ AWAITING = ('confirmed', 'auto_confirmed', 'deferred')
 REVOCABLE = ('reviewing', 'needs_decision', 'ready') + AWAITING
 RESERVED = ('dispatching', 'issued', 'pending_register', 'unknown')
 IN_FLIGHT = ('dispatching', 'pending_register', 'unknown')
+DISPATCHED_PENDING = "state='pending_register' AND length(batch)>0 AND length(job_id)>0 AND length(dispatch_at)>0"
 ALLOWED = {
     'reviewing': {'reviewing', 'ready', 'held', 'void', 'needs_decision', 'skipped'},
     'needs_decision': {'ready', 'removed', 'void'},
@@ -484,6 +485,15 @@ class Ledger:
                               + sql_filter + ' ORDER BY created_at,id LIMIT ? OFFSET ?',
                               (*states, *params, limit, offset))
             return [entry_view(row) for row in rows]
+
+    def dispatched_on(self, day):
+        # Claim records dispatch_day and dispatch_at together. Read the entire day in
+        # one SELECT so reconciliation cannot change the result between pages.
+        with self.db() as db:
+            return db.execute(
+                'SELECT id,email,dispatch_at,rule_body,state,batch,job_id FROM maintenance_entries '
+                f"WHERE dispatch_day=? AND length(dispatch_at)>0 AND (state='issued' OR ({DISPATCHED_PENDING})) "
+                'ORDER BY dispatch_at,id', (day,)).fetchall()
 
     def defer_dispatch(self, ident, at, identity_reason=None):
         with self.db(write=True) as db:
