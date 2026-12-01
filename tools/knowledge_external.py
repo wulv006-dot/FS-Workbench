@@ -142,7 +142,8 @@ TAGS = {
 
 def tracked_documents(root):
     # Git supplies names and blob IDs only. Do not open arbitrary documents, workbooks or raw evidence.
-    raw = subprocess.check_output(['git', 'ls-files', '--stage', '-z', '--', ':(icase)*.md', AION_REPORT], cwd=root)
+    git = ['git', '-c', 'safe.directory=' + str(root.resolve()), 'ls-files', '--stage', '-z', '--']
+    raw = subprocess.check_output([*git, ':(icase)*.md', AION_REPORT], cwd=root)
     result = {}
     for entry in raw.decode().split('\0'):
         if not entry:
