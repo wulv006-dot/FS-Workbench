@@ -270,3 +270,92 @@ class DailyPaidCohort(unittest.TestCase):
         self.assertEqual((ref['segment'],ref['basis'],ref['external_k'],ref['external_cost_cny']),
                          ('large','platform_combined','400','100'))
         self.order.delivery_page.assert_not_called()
+
+    def test_overlapping_receipt_with_unverified_external_revokes_then_restores_only_that_platform(self):
+        import os
+        self.write_market()
+        self.shipments[0]['quantity_unit'] = 'K'
+        self.shipments.append(dict(self.shipments[0], sn='missing',delivery_id='6',game='FC 27 ▶PC'))
+        self.rows[1]['fc27_coins']['platform'] = 'PC'
+
+        def save(name,data):
+            path = self.root / ('p2pah-cost-'+name+'.json')
+            path.write_text(json.dumps(data),encoding='utf8')
+            stamp = datetime.fromisoformat(data['checked_at']).timestamp()
+            os.utime(path,(stamp,stamp))
+
+        def margins():
+            source = weekly_daily.DailyCostSource(NOW)
+            day = source.read_week(START)['daily'][str(START)]
+            return tuple(day[platform]['small']['strategy_cost_high_cny'] for platform in ('PS','PC'))
+
+        path = self.root / 'p2pah-cost-3.json'
+        packet = json.loads(path.read_bytes())
+        ps = packet['costs'][0]['v6_delivery_samples']
+        pc = packet['costs'][2]['v6_delivery_samples']
+        pc['records'] = [dict(ps['records'][0],platform='PC',record_id='5')]
+        pc['excluded_supplier_records'] = [dict(ps['excluded_supplier_records'][0],platform='PC',record_id='6')]
+        packet['page_observations'][0]['observed']['deliveryRowCount'] = 4
+        save('3',packet)
+        self.assertEqual(margins(),('80','40'))
+
+        lo='2026-11-16T10:00:00+08:00'
+        hi='2026-11-16T13:00:00+08:00'
+        for cost in packet['costs']:
+            cost['v6_delivery_samples']['detail_scope'] = dict(full_detail_start=lo,list_start=lo,list_end=hi)
+        members = [dict(record_id=i,platform=p,trade_at=STAMP,supply_kind=k) for i,p,k in
+                   (('1','PS','own'),('2','PS','external'),('5','PC','external'),('6','PC','own'),('9','PS','external'))]
+        for page in packet['page_observations']:
+            page['ps_window'] = dict(start=lo,end=hi)
+            obs = page['observed']
+            obs['weekly_supply_members'] = members if page['requested_page']==1 else []
+            obs['deliveryRowCount'] = len(obs['weekly_supply_members'])
+            obs['weekly_supply_policy_revision'] = self.source.policy.revision
+        packet['checked_at']='2026-11-16T13:00:10+08:00'
+        save('overlap-partial',packet)
+        self.assertEqual(margins(),(None,'40'))
+
+        members[-1]['supply_kind'] = 'unknown'
+        packet['checked_at']='2026-11-16T13:00:20+08:00'
+        save('overlap-unknown',packet)
+        self.assertEqual(margins(),(None,'40'))
+        members[-1]['supply_kind'] = 'external'
+        ps['records'].append(dict(ps['records'][0],record_id='9',
+                                  quantity_evidence=dict(delivered_k='200',total_cny='200')))
+        # Rechecking only 11:00–14:00 leaves the superseded 10:00–11:00 interval open.
+        for cost in packet['costs']:
+            cost['v6_delivery_samples']['detail_scope'] = dict(
+                full_detail_start='2026-11-16T11:00:00+08:00',list_start='2026-11-16T11:00:00+08:00',
+                list_end='2026-11-16T14:00:00+08:00')
+        for page in packet['page_observations']:
+            page['ps_window'] = dict(start='2026-11-16T11:00:00+08:00',end='2026-11-16T14:00:00+08:00')
+        packet['checked_at']='2026-11-16T14:00:10+08:00'
+        save('overlap-partly-verified',packet)
+        self.assertEqual(margins(),(None,'40'))
+
+        for cost in packet['costs']:
+            cost['v6_delivery_samples']['detail_scope'] = dict(full_detail_start=lo,list_start=lo,list_end=hi)
+        for page in packet['page_observations']:
+            page['ps_window'] = dict(start=lo,end=hi)
+        packet['checked_at']='2026-11-16T14:01:00+08:00'
+        save('overlap-verified',packet)
+        self.assertEqual(margins(),('120','40'))
+
+        # A verified removal also removes the formerly verified amount from the weekly mean.
+        members.pop()
+        ps['records'].pop()
+        packet['page_observations'][0]['observed']['deliveryRowCount'] = len(members)
+        packet['checked_at']='2026-11-16T14:02:00+08:00'
+        save('overlap-removed',packet)
+        self.assertEqual(margins(),('80','40'))
+        self.order.delivery_page.assert_not_called()
+
+    def test_retry_after_invalid_paid_row_reads_full_week_once_data_is_corrected(self):
+        projection = self.rows[1]['fc27_coins']
+        projection['platform'] = None
+        with self.assertRaisesRegex(ValueError,'weekly_paid_population_unverified'):
+            self.source.read_week(START)
+        projection['platform'] = 'PS'
+        week = self.source.read_week(START)
+        self.assertEqual(week['daily'][str(START)]['PS']['small']['orders'],2)
+        self.assertEqual(self.admin.call_count,2)

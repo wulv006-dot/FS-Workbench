@@ -409,3 +409,18 @@ class DailyDecisionTests(unittest.TestCase):
         row = self.assess(resolve, [prior])['PS']
         self.assertEqual((Decimal(row['delta_t']), row['gap_reason']), (0, 'weekly_prior_freeze_unresolved'))
         resolve.assert_not_called()
+
+    def test_two_resolvable_open_orders_are_both_traced_while_they_matter(self):
+        row = self.gap(self.current, 'PS', 0, None, key='first')
+        row['gaps'].append(dict(row['gaps'][0], key='second', paid_cny='20'))
+        def resolve_one(week, key):
+            updated = deepcopy(week)
+            cell = updated['daily'][week['start']]['PS']['small']
+            cell['gaps'] = [g for g in cell['gaps'] if g['key'] != key]
+            cost = int(cell['strategy_cost_low_cny']) + 35
+            cell.update(strategy_cost_low_cny=cost, strategy_cost_high_cny=None if cell['gaps'] else cost)
+            return updated
+        resolve = Mock(side_effect=resolve_one)
+        result = self.assess(resolve)['PS']
+        self.assertEqual(resolve.call_count, 2)
+        self.assertEqual((result['strategy_gross_cny'], Decimal(result['delta_t'])), ('30', Decimal('.01')))

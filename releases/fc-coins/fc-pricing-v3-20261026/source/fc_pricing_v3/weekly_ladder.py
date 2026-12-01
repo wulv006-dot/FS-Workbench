@@ -196,11 +196,12 @@ def _daily_target(previous, current, platform, before, market, last, frozen, mon
         attempted.add((index, key))
         updated = resolve(weeks[index], key)
         weeks[index] = updated
-        old = summaries[index]
         narrowed = _daily_totals(updated, platform)
-        if not narrowed['low'].is_finite() and not old['low'].is_finite():
-            # A systemic missing upper bound still prevents a lower gross bound.
-            # Only continue for other candidates with independently bounded impact.
+        unresolved = next((g for g in narrowed['gaps'] if g['key'] == key), None)
+        if unresolved and unresolved['strategy_cost_high_cny'] is None:
+            # This exact order still lacks an upper bound after the targeted read.
+            # Leave the open tail visible; a successful read may leave other
+            # individually resolvable orders and must not suppress their lookup.
             skip_unbounded.add(index)
         summaries[index] = narrowed
     rules = {v[1] for v in outcomes}

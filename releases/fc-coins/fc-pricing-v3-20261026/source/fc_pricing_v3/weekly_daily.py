@@ -129,9 +129,10 @@ class DailyCostSource:
                 evidence_error = 'delivery_evidence_unavailable'
 
         deliveries = defaultdict(list)
+        stamps = dict(self.stamps)
         for record in (indexed or {}).get('rows', []):
             deliveries[record['sn']].append(record)
-            self.stamps[str(record['delivery_id'])] = instant(record['trade_at'])
+            stamps[str(record['delivery_id'])] = instant(record['trade_at'])
         try:
             status, receipts = read_main_paid_status(scope)
         except (ValueError, OSError, sqlite3.Error):
@@ -139,7 +140,9 @@ class DailyCostSource:
             evidence_error = evidence_error or 'paid_status_witness_unavailable'
 
         receipt_revision = fingerprint(receipts)
-        self.windows[days[0]] = dict(days=days, publication_id=coverage['publication_id'],
+        staged_orders = {}
+        staged_markets = dict(self.markets)
+        window = dict(days=days, publication_id=coverage['publication_id'],
             base_revision=fingerprint([coverage['source_revision'],coverage['day_revisions'],receipt_revision,
                                        (indexed or {}).get('revision')]), keys=[])
         for row in items:
@@ -149,7 +152,7 @@ class DailyCostSource:
             quantity = number(row.get('base_k'))
             cash = admin_money(raw.get('amount_rmb_format'), '¥￥')
             merchandise = number(row.get('merchandise_before_discount_usd'))
-            if (key in self.orders or day not in days or row['platform'] not in PLATFORMS
+            if (key in self.orders or key in staged_orders or day not in days or row['platform'] not in PLATFORMS
                     or not quantity):
                 raise ValueError('weekly_paid_population_unverified')
             sn = raw['order_no']
@@ -159,9 +162,12 @@ class DailyCostSource:
             item = dict(key=key, sn=sn, raw=raw, day=day, platform=row['platform'],
                         band=band(quantity), cash=cash, merchandise=merchandise,
                         delivered_k=row.get('delivered_k'), records=records, actual=actual, source_gap=evidence_error)
-            self.price(item)
-            self.orders[key] = item
-            self.windows[days[0]]['keys'].append(key)
+            self.price(item, staged_markets, stamps)
+            staged_orders[key] = item
+            window['keys'].append(key)
+        self.orders.update(staged_orders)
+        self.windows[days[0]] = window
+        self.markets, self.stamps = staged_markets, stamps
         return self.summary(days[0])
 
     def archive_evidence(self, keys, first_day):
@@ -203,7 +209,7 @@ class DailyCostSource:
         return dict(rows=[r for _,r in records.values()],revision=fingerprint(revisions),
                     intervals=[(index.local_second(a),index.local_second(b)) for a,b in windows])
 
-    def price(self, item):
+    def price(self, item, markets, stamps):
         records = item['records']
         observed = sum((v for r in records if (v := number(r.get('cost_total'))) is not None),Decimal(0))
         item.update(observed=observed, refs=[], can_resolve=True)
@@ -219,9 +225,9 @@ class DailyCostSource:
         for record in records:
             ident = str(record['delivery_id'])
             week = monday_at(record['trade_at'])
-            if week not in self.markets:
-                self.markets[week] = ShippingMarket(week,self.now,self.policy,self.stamps)
-            market = self.markets[week]
+            if week not in markets:
+                markets[week] = ShippingMarket(week,self.now,self.policy,stamps)
+            market = markets[week]
             platform = item['platform']
             cost = number(record.get('cost_total'))
             ext = market.external.get(ident)
@@ -230,9 +236,12 @@ class DailyCostSource:
             quantity = number(record.get('verified_k'))
             if ident not in market.conflicts and kind is None:
                 member = market.members.get(ident)
+                matched_external = ext and ext[:2] == (platform,instant(record['trade_at'])) and ext[3] == cost
                 if member and member[:2] == (platform,instant(record['trade_at'])):
                     kind = member[2]
-                if ext and ext[0]==platform and ext[1]==instant(record['trade_at']) and ext[3]==cost:
+                    if kind == 'external' and matched_external:
+                        quantity = ext[2]
+                elif matched_external:
                     kind,quantity = 'external',ext[2]
                 elif own and own==(platform,number(record.get('cost_unit'))):
                     kind = 'own'
@@ -282,7 +291,7 @@ class DailyCostSource:
             records, complete_total = self.lookup(item)
             actual = complete_total if item['raw'].get('status_format') == '已完成' else None
             updated = dict(item,records=records,actual=actual,shipment_complete=complete_total is not None,source_gap=None)
-            self.price(updated)
+            self.price(updated, self.markets, self.stamps)
             self.orders[key] = updated
         except (ValueError, KeyError, OSError, ArithmeticError, RuntimeError) as error:
             message = str(error)
@@ -475,6 +484,7 @@ class ShippingMarket:
         if any(hi-lo != timedelta(hours=3) for lo,hi in spans):
             return
         ext, own = {}, {}
+        local_conflicts = set()
         counted = set()
         for platform,sample in samples.items():
             scope = sample.get('detail_scope') or {}
@@ -501,7 +511,9 @@ class ShippingMarket:
                 if not list_start <= stamp <= hi:
                     continue
                 value = (platform,stamp,k,cost)
-                if ident in ext or ident in own or ident in self.owned or self.external.get(ident,value) != value:
+                if ident in ext or ident in own:
+                    local_conflicts.add(ident)
+                if not member_pages and (ident in local_conflicts or ident in self.owned or self.external.get(ident,value) != value):
                     self.conflicts.add(ident)
                     self.bad_platforms.update((platform,self.owned.get(ident,value)[0],self.external.get(ident,value)[0]))
                 ext[ident] = value
@@ -514,7 +526,9 @@ class ShippingMarket:
                 value = (platform,number(record.get('listed_cny_per_1k')))
                 if not ident.isdecimal() or value[1] is None or record.get('platform')!=platform:
                     continue
-                if ident in ext or ident in own or ident in self.external or self.owned.get(ident,value)!=value:
+                if ident in ext or ident in own:
+                    local_conflicts.add(ident)
+                if not member_pages and (ident in local_conflicts or ident in self.external or self.owned.get(ident,value)!=value):
                     self.conflicts.add(ident)
                     self.bad_platforms.update((platform,self.owned.get(ident,value)[0],self.external.get(ident,value)[0]))
                 own[ident] = value
@@ -524,8 +538,9 @@ class ShippingMarket:
         if len(spans)!=1:
             return
         lo,hi = spans.pop()
-        self.external.update(ext)
-        self.owned.update(own)
+        if not member_pages:
+            self.external.update(ext)
+            self.owned.update(own)
         pages = [p for p in data.get('page_observations',()) if (p.get('ps_window') or {}).get('start')==lo.isoformat()
                  and p['ps_window'].get('end')==hi.isoformat()]
         counts = []
@@ -539,16 +554,32 @@ class ShippingMarket:
         if not counts or counts[-1] != 0 or not all(n > 0 for n in counts[:-1]):
             return
         if any('weekly_supply_members' in p['observed'] for p in pages):
-            self.certify_members(pages,lo,hi,policy,ext)
+            self.certify_members(pages,lo,hi,policy,ext,own,local_conflicts)
         elif sum(counts) == len(counted):
             # Older snapshots did not retain zero-price or unclassified list members.
             for ident,(platform,stamp,_,_) in self.external.items():
                 if lo <= stamp <= hi and ident not in ext:
                     self.bad_platforms.add(platform)
             for platform in PLATFORMS:
-                self.spans[platform].append((lo,hi))
+                self.spans[platform].append((lo,hi + timedelta(seconds=1)))
 
-    def certify_members(self, pages, lo, hi, policy, ext):
+    def replace_span(self, platform, lo, hi, verified):
+        # Order windows have inclusive whole-second endpoints. Keep half-open spans internally.
+        end = hi + timedelta(seconds=1)
+        remainder = []
+        for start, stop in self.spans[platform]:
+            if stop <= lo or end <= start:
+                remainder.append((start,stop))
+            else:
+                if start < lo:
+                    remainder.append((start,lo))
+                if end < stop:
+                    remainder.append((end,stop))
+        if verified:
+            remainder.append((lo,end))
+        self.spans[platform] = remainder
+
+    def certify_members(self, pages, lo, hi, policy, ext, own, local_conflicts):
         # New receipts identify every original list row before zero-price/sample filtering.
         # An unidentified member or unverified external K only affects its own platform.
         members = {}
@@ -566,23 +597,28 @@ class ShippingMarket:
                         or kind not in ('own','external','unknown') or not lo <= stamp <= hi):
                     return
                 value = (platform,stamp,kind)
-                previous = self.members.get(ident)
-                if previous and previous != value:
-                    self.conflicts.add(ident)
-                    self.bad_platforms.update((platform,previous[0]))
                 if kind == 'unknown' or (kind == 'external' and (ident not in ext or ext[ident][:2] != value[:2])):
                     residual.add(platform)
-                if (ident in self.external and kind != 'external') or (ident in self.owned and kind != 'own'):
-                    self.conflicts.add(ident)
-                    self.bad_platforms.add(platform)
+                if ident in local_conflicts or (ident in own and kind != 'own'):
+                    residual.add(platform)
+                if ident in ext and (kind != 'external' or ext[ident][:2] != value[:2]):
+                    residual.update((platform,ext[ident][0]))
                 members[ident] = value
-        for ident,(platform,stamp,_,_) in self.external.items():
-            if lo <= stamp <= hi and ident not in members:
-                self.bad_platforms.add(platform)
+
+        # The latest complete list replaces the membership and quantitative proof inside
+        # its range. Do not retain a deleted shipment or reuse an older cost for a new gap.
+        superseded = {ident for ident,(_,stamp,_) in self.members.items() if lo <= stamp <= hi}
+        superseded.update(ident for ident,(_,stamp,_,_) in self.external.items() if lo <= stamp <= hi)
+        for ident in superseded | members.keys():
+            self.members.pop(ident,None)
+            self.external.pop(ident,None)
+            self.owned.pop(ident,None)
         self.members.update(members)
+        for ident,(platform,stamp,kind) in members.items():
+            if kind == 'external' and ident not in local_conflicts and ident in ext and ext[ident][:2] == (platform,stamp):
+                self.external[ident] = ext[ident]
         for platform in PLATFORMS:
-            if platform not in residual:
-                self.spans[platform].append((lo,hi))
+            self.replace_span(platform, lo, hi, platform not in residual)
 
     def rate(self, platform, segment):
         if platform not in self.complete_platforms:
