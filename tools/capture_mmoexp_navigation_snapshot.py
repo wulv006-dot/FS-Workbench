@@ -15,6 +15,12 @@ FS = Path('/var/lib/fs-hermes-fc/fs')
 RUNTIME = Path('/opt/fs-hermes-fc')
 BASELINE = RUNTIME / 'business-baseline.md'
 BASE_PUBLISHER = 'releases/fs-dashboard/channel-effects-20261021/deploy/release_navigation_base.py'
+NATIVE_SOURCE = 'releases/fs-dashboard/hermes-server-unify-20261022/fs_readonly/knowledge.py'
+KNOWLEDGE_PUBLISHER = 'releases/fs-dashboard/knowledge-layering-20261023/deploy/release.py'
+HISTORY_INPUTS = ('tools/prepare_owner_history_knowledge.py', 'tools/prepare_order_email_knowledge.py',
+                 'tools/capture_mmoexp_navigation_snapshot.py', 'knowledge/index.json', NATIVE_SOURCE,
+                 KNOWLEDGE_PUBLISHER, 'releases/fs-dashboard/fs-business-baseline-20261021/deploy/release.py',
+                 BASE_PUBLISHER, 'releases/fc-coins/fc-pricing-v3-20261026/deploy/release_readiness.py')
 PUBLIC_INPUTS = (
     'tools/prepare_order_email_knowledge.py', 'tools/capture_mmoexp_navigation_snapshot.py',
     'knowledge/navigation.md', 'knowledge/index.json', 'knowledge/reporting/fc27-monthly/DATA.md',
@@ -43,7 +49,7 @@ def publisher_protection(publisher):
     return paths
 
 
-def snapshot(guard_paths):
+def snapshot(guard_paths, *, owner_history=False):
     # The deployed reader already enforces no links, regular files, size and stable bytes.
     sys.path.insert(0, str(RUNTIME))
     import knowledge_catalog as catalog
@@ -57,6 +63,8 @@ def snapshot(guard_paths):
     manager_catalog = managers[0]['catalog']
     data = {'policy.json': policy_raw, 'business-baseline.md': catalog.read_bound(RUNTIME, BASELINE.name)}
     protected = {str(BASELINE): sha256(data['business-baseline.md']).hexdigest()}
+    if owner_history:
+        guard_paths = guard_paths | {RUNTIME / 'fs_native_knowledge.py'}
     routes = [*policy.get('requests', {}).values(), *policy['task_routes']['routes'],
               *policy.get('native', {}).get('routes', [])]
     for route in routes:
@@ -77,7 +85,12 @@ def snapshot(guard_paths):
                 if absolute not in protected or name == manager_catalog and path not in data:
                     body = catalog.read_bound(FS, path)
                     protected[absolute] = sha256(body).hexdigest()
-                    if name == manager_catalog:
+                    if owner_history and name == manager_catalog:
+                        source = row['source']
+                        normalized = body.replace(b'\r\n', b'\n') if source.get('hash_basis') == 'utf8_lf' else body
+                        if sha256(normalized).hexdigest() != source['sha256']:
+                            raise ValueError('owner_history_live_source_changed:' + row['id'])
+                    elif name == manager_catalog:
                         data[path] = body
             protected[str(FS / name)] = sha256(data[name]).hexdigest()
         if protected[str(FS / name)] != route['sha256']:
@@ -102,10 +115,20 @@ def snapshot(guard_paths):
     return data
 
 
-def public_source_pack(root, commit, output):
+def public_source_pack(root, commit, output, *, owner_history=False):
     if not re.fullmatch('[a-f0-9]{40}', commit or ''):
         raise ValueError('full_merged_commit_required')
-    files = {name: subprocess.check_output(['git', 'show', commit + ':' + name], cwd=root) for name in PUBLIC_INPUTS}
+    inputs = HISTORY_INPUTS if owner_history else PUBLIC_INPUTS
+    files = {name: subprocess.check_output(['git', 'show', commit + ':' + name], cwd=root) for name in inputs}
+    if owner_history:
+        from prepare_owner_history_knowledge import public_rows
+        from prepare_order_email_knowledge import git_bytes, pinned_module
+        publisher = pinned_module(root, commit, KNOWLEDGE_PUBLISHER)
+        for row in public_rows(publisher, json.loads(files['knowledge/index.json'])):
+            src = row['source']
+            content = git_bytes(root, commit, src['path']).replace(b'\r\n', b'\n')
+            if sha256(content).hexdigest() != src['sha256']:
+                raise ValueError('owner_history_git_source_changed:' + row['id'])
     manifest = json.dumps(dict(commit=commit, files={name: sha256(body).hexdigest() for name, body in files.items()}),
                           sort_keys=True).encode()
     with zipfile.ZipFile(output, 'x', compression=zipfile.ZIP_DEFLATED) as package:
@@ -116,22 +139,23 @@ def public_source_pack(root, commit, output):
                           sha256=sha256(output.read_bytes()).hexdigest(), manifest_sha256=sha256(manifest).hexdigest())))
 
 
-def verified_public_reader(root, commit, manifest_sha):
+def verified_public_reader(root, commit, manifest_sha, *, owner_history=False):
     from prepare_order_email_knowledge import bound
     raw = bound(root, 'navigation-public-files.json').read_bytes()
     if sha256(raw).hexdigest() != manifest_sha:
         raise ValueError('navigation_public_manifest_changed')
     manifest = json.loads(raw)
-    if manifest.get('commit') != commit or set(manifest['files']) != set(PUBLIC_INPUTS):
+    inputs = HISTORY_INPUTS if owner_history else PUBLIC_INPUTS
+    if manifest.get('commit') != commit or set(manifest['files']) != set(inputs):
         raise ValueError('navigation_public_source_scope')
     def read(request_root, requested_commit, name):
-        if request_root != root or requested_commit != commit or name not in PUBLIC_INPUTS:
+        if request_root != root or requested_commit != commit or name not in inputs:
             raise ValueError('navigation_public_source_scope')
         body = bound(root, name).read_bytes()
         if sha256(body).hexdigest() != manifest['files'][name]:
             raise ValueError('navigation_public_file_changed:' + name)
         return body
-    for name in PUBLIC_INPUTS:
+    for name in inputs:
         read(root, commit, name)
     return read
 
@@ -142,10 +166,11 @@ def main():
     mode.add_argument('--output', type=Path, help='New snapshot directory in private staging on 187')
     mode.add_argument('--public-source-pack', type=Path, help='Export the allowlisted public files and pinned hashes from local Git')
     parser.add_argument('--commit', help='Full merged Git commit for --public-source-pack')
+    parser.add_argument('--owner-history', action='store_true', help='Capture policy and hashes only or export the owner history reader pack')
     args = parser.parse_args()
     root = Path(__file__).resolve().parents[1]
     if args.public_source_pack:
-        public_source_pack(root, args.commit, args.public_source_pack)
+        public_source_pack(root, args.commit, args.public_source_pack, owner_history=args.owner_history)
         return
     if args.commit:
         parser.error('--commit is only used with --public-source-pack')
@@ -153,7 +178,7 @@ def main():
     if FS == output or FS in output.resolve().parents or not output.parent.is_dir():
         raise ValueError('choose_existing_staging_parent_outside_live_tree')
     os.umask(0o077)
-    data = snapshot(publisher_protection(root / BASE_PUBLISHER))
+    data = snapshot(publisher_protection(root / BASE_PUBLISHER), owner_history=args.owner_history)
     output.mkdir(mode=0o700)
     for relative, body in data.items():
         path = output / relative

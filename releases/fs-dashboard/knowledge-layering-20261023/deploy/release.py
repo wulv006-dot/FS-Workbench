@@ -20,6 +20,16 @@ SHARED_ADMIN_ES = 'fs-fc-admin-es-shared-20261113-r3'
 FC_V61 = 'fc-v61-average-discount-20261113-r1'
 CUSTOMER_LIFECYCLE = 'users-v4-maintenance-20261125-v1'
 NAVIGATION_RELEASE = 'mmoexp-knowledge-navigation'
+OWNER_HISTORY_RELEASE = 'fs-owner-history-20261202'
+NATIVE_FILE = 'runtime/fs_native_knowledge.py'
+POLICY_FILE = 'runtime/knowledge-load-policy.json'
+FS_ROOT = '/var/lib/fs-hermes-fc/fs/'
+HISTORY_TARGETS = {NATIVE_FILE: '/opt/fs-hermes-fc/fs_native_knowledge.py',
+                   POLICY_FILE: FS_ROOT + 'knowledge-load-policy.json'}
+HISTORY_READER_BEFORE = '72291f0b1e9b62999347973f564b7fbfaebd2f2b14391b36da4b8f8b24e0bff7'
+HISTORY_READER_AFTER = '011ac8f366a89579de8ff085bb132ae61b915937fe12bacb91bcc5caa58bfd8a'
+# Digest of the eight approved id/revision/layer/status/canonical path/LF SHA/selector tuples.
+HISTORY_FACTS_SHA = 'e0c0d22211f3677aecc6bb13068ce829ed1ac2fe982598b931b2230b5dafe2dc'
 NAVIGATION_ID = 'mmoexp.knowledge.navigation'
 NAVIGATION_SOURCE = 'knowledge/navigation.md'
 PRICING_REFERENCE_SOURCE = 'docs/planning/fs-fc-admin-es-20261112/HERMES-V61-CONTRACT.md'
@@ -166,7 +176,71 @@ def check_navigation(manifest, candidate):
         raise ValueError('navigation_unrelated_policy_change')
 
 
+def owner_history_rows(index, ids):
+    rows = [r for r in index['entries'] if r['id'] in ids]
+    facts = {r['id']: [r['revision'], r['layer'], r['status'],
+                       r['source'].get('canonical_path', r['source']['path']), r['source']['sha256'],
+                       r['source'].get('selector')] for r in rows}
+    raw = json.dumps(facts, sort_keys=True, separators=(',', ':')).encode()
+    if (len(rows) != 8 or len(set(ids)) != 8 or any(r['authority'] != 'git' for r in rows)
+            or hashlib.sha256(raw).hexdigest() != HISTORY_FACTS_SHA):
+        raise ValueError('owner_history_public_revision_or_source_changed')
+    return rows
+
+
+def check_owner_history(manifest, stage):
+    original = (stage / 'evidence/policy.json').read_bytes()
+    policy = json.loads(original)
+    manager = manager_route(policy)
+    updated = json.loads((stage / 'candidate' / POLICY_FILE).read_bytes())
+    before = manager.get('history_entry_ids', [])
+    after = manager_route(updated)['history_entry_ids']
+    added = after[len(before):]
+    if (not isinstance(before, list) or not isinstance(after, list) or after[:len(before)] != before
+            or len(added) != 8 or added != sorted(set(added)) or set(added).intersection(before)
+            or set(added).intersection(manager['entry_ids'])):
+        raise ValueError('owner_history_grant_scope')
+    manager['history_entry_ids'] = before + added
+    if policy != updated:
+        raise ValueError('owner_history_unrelated_policy_change')
+    files = {r['candidate']: r for r in manifest['files']}
+    protected = {r['path']: r['sha256'] for r in manifest['unchangedRequired']}
+    index_raw = (stage / 'evidence/index.json').read_bytes()
+    if (hashlib.sha256(original).hexdigest() != files[POLICY_FILE]['beforeSha256']
+            or hashlib.sha256(index_raw).hexdigest() != manager['sha256']
+            or protected.get(FS_ROOT + manager['catalog']) != manager['sha256']):
+        raise ValueError('owner_history_snapshot_cas')
+    index = json.loads(index_raw)
+    if index.get('release_state') != 'published' or not index.get('source_root', '').startswith('knowledge-releases/'):
+        raise ValueError('owner_history_published_index_required')
+    for row in owner_history_rows(index, added):
+        path = FS_ROOT + index['source_root'] + '/' + row['source']['path']
+        if not set(manager['modules']).intersection(row['modules']) or path not in protected:
+            raise ValueError('owner_history_source_out_of_scope')
+        # The archive-cycle Git blob uses CRLF. Its approved utf8_lf content has the same full text.
+        expected = {row['source']['sha256']}
+        if row['id'] == 'fs.experience.archive-cycle' and row['source'].get('hash_basis') == 'utf8_lf':
+            expected.add('b0c7cc04a4efbde7903567786f1a8a394598bc1325d4f97a779bf4ac322ad89e')
+        if protected[path] not in expected:
+            raise ValueError('owner_history_protected_source_changed:' + row['id'])
+    for route in [*policy.get('requests', {}).values(), *policy['task_routes']['routes'],
+                  *policy.get('native', {}).get('routes', [])]:
+        if protected.get(FS_ROOT + route['catalog']) != route['sha256']:
+            raise ValueError('owner_history_route_catalog_cas')
+
+
 def targets(manifest):
+    if manifest.get('knowledgeRelease', '').startswith(OWNER_HISTORY_RELEASE + '-'):
+        files = {r['candidate']: r for r in manifest['files']}
+        commit = manifest.get('sourceCommit', '')
+        if (not re.fullmatch('[a-f0-9]{40}', commit) or manifest['knowledgeRelease'] != OWNER_HISTORY_RELEASE + '-' + commit
+                or manifest.get('scope') != SCOPE or manifest.get('knowledgeOnly') is not True
+                or manifest.get('businessWrites') is not False or manifest.get('timersChanged') is not False
+                or 'navigationReaderPatch' in manifest or 'baselinePatch' in manifest
+                or len(manifest['files']) != 2 or {k: v['target'] for k, v in files.items()} != HISTORY_TARGETS
+                or (files[NATIVE_FILE]['beforeSha256'], files[NATIVE_FILE]['sha256']) != (HISTORY_READER_BEFORE, HISTORY_READER_AFTER)):
+            raise ValueError('owner_history_exact_scope')
+        return dict(HISTORY_TARGETS)
     runtime, prefix = RUNTIME, PREFIX
     baseline_contract = None
     if manifest.get('knowledgeOnly') is True:
@@ -236,6 +310,9 @@ def load_base():
     spec.loader.exec_module(adapter)
     manifest = json.loads((HERE / 'approved-manifest.json').read_text(encoding='utf-8'))
     mapping = targets(manifest)
+    owner_history = manifest.get('knowledgeRelease', '').startswith(OWNER_HISTORY_RELEASE + '-')
+    if owner_history:
+        check_owner_history(manifest, HERE)
     if manifest.get('knowledgeRelease') == NAVIGATION_RELEASE + '-' + str(manifest.get('sourceCommit')):
         check_navigation(manifest, HERE / 'candidate')
     adapter.HERE, adapter.SCOPE, adapter.TARGETS = HERE, SCOPE, mapping
@@ -253,7 +330,7 @@ def load_base():
 
     base.approved_daily_group = existing_shared_parent
     restart = base.restart_for
-    if 'navigationReaderPatch' in manifest:
+    if 'navigationReaderPatch' in manifest or owner_history:
         path = HERE / 'release_readiness.py'
         source = path.read_bytes().replace(b'\r\n', b'\n')
         if hashlib.sha256(source).hexdigest() != '334b44da945d02de8f222682add3fabc7737791062dc48a8fd57f72437a8020b':
@@ -263,7 +340,7 @@ def load_base():
         restart = partial(readiness['restart_with_hermes_readiness'], base, restart)
 
     def restart_changed_code(value, admission_fence=None):
-        if not any((r['candidate'] in RUNTIME or r['candidate'] == READER_FILE) and r['sha256'] != r['beforeSha256'] for r in value['files']):
+        if not any((r['candidate'] in RUNTIME or r['candidate'] in (READER_FILE, NATIVE_FILE)) and r['sha256'] != r['beforeSha256'] for r in value['files']):
             return
         if admission_fence is None:
             raise ValueError('knowledge_existing_admission_fence_required')
@@ -272,7 +349,7 @@ def load_base():
         restart(dict(value, scope=base.DEEP_SCOPE), admission_fence)
 
     base.restart_for = restart_changed_code
-    if manifest.get('knowledgeOnly') is True and 'navigationReaderPatch' not in manifest:
+    if manifest.get('knowledgeOnly') is True and 'navigationReaderPatch' not in manifest and not owner_history:
         base.knowledge_original_fence = base.hermes_admission_fence
 
         @contextmanager
