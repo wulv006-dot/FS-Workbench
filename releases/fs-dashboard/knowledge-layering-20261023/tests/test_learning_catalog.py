@@ -343,7 +343,8 @@ class LearningCatalog(unittest.TestCase):
                 self.assertIn('fs.procurement.inputs@fc_v61_insurance_15_40_20261117', row['supersedes'])
             elif row['id'] == 'fs.pricing.parameter-identity':
                 self.assertEqual(row['effective_at'],'2026-11-28')
-                self.assertEqual(row['revision'],'fc_v61_cost_roles_20261202')
+                self.assertEqual(row['revision'],'fc_v61_cost_roles_receipts_20261202')
+                self.assertIn('fs.pricing.parameter-identity@fc_v61_cost_roles_20261202',row['supersedes'])
                 self.assertIn('fs.pricing.parameter-identity@fc_v61_bf_fixes_20261128',row['supersedes'])
                 self.assertIn('2026-11-28 用户确认', row['effective_at_basis'])
             elif row['id'] == 'fs.learning.methods':
