@@ -111,6 +111,24 @@ def install(page, *, admin=True, bulk=False, weekly=True, late_phase=False):
             body = request.request.post_data_json
             assert body["kind"] == "hermes_customer_tracking"
             assert request.request.headers["x-fs-advisor-action"] == "submit"
+            if body['action'] == 'phase_dispatched':
+                assert set(body) == {'kind', 'action', 'day'} and not url.query
+                day = body['day']
+                state.setdefault('dispatch_days', []).append(day)
+                if state.get('deny_dispatch'):
+                    return request.fulfill(status=403, json={'error': 'admin_required'})
+                rows = []
+                if day == '2026-11-20':
+                    rows.append(dict(id='today-entry', email='today@example.invalid', state='issued',
+                                     dispatch_at=day + ' 00:00:00+08:00', tier='ultra', coupon_title='固定期券',
+                                     coupon=dict(mode_type=1, reduce=5, time_effect=1, end_time='2026-11-30 23:59:00'),
+                                     batch='batch-today'))
+                if day == '2026-11-19':
+                    rows.append(dict(id='prior-entry', email='=dispatch@example.invalid', state='pending_register',
+                                     dispatch_at=day + ' 23:59:59+08:00', tier='high', coupon_title='=SUM(1,2)',
+                                     coupon=dict(mode_type=2, reduce=88, max_reduce=50, time_effect=2, days=7),
+                                     batch='batch-previous', job_id='job-previous'))
+                return request.fulfill(json=dict(day=day, items=rows))
             if body['action'] == 'phase_decision_receipt':
                 assert body['viewer'] == state['viewer']
                 state['phase_readback'] = body['request_id']
@@ -798,6 +816,58 @@ def check_four_tiers(browser):
     page.close()
 
 
+def check_daily_dispatch(browser):
+    page = browser.new_page(viewport=dict(width=1440, height=900), timezone_id='America/Los_Angeles',
+                            accept_downloads=True)
+    state = install(page, weekly=False)
+    section = page.get_by_role('region', name='已派发客户名单', exact=True)
+    day = section.get_by_label('派发日期（北京时间）')
+    preview = section.get_by_role('button', name='查看名单')
+    download = section.get_by_role('button', name='导出当天已派发名单 CSV')
+    feedback = section.get_by_role('status')
+    expect(day).to_have_value('2026-11-20')
+    expect(day).to_have_attribute('max', '2026-11-20')
+    preview.click()
+    expect(feedback).to_contain_text('2026-11-20 共 1 条')
+    expect(section.get_by_text('today@example.invalid', exact=True)).to_be_visible()
+    expect(section.get_by_text('已发放，已登记', exact=True)).to_be_visible()
+    expect(section.get_by_text('有效期至 2026/11/30 23:59（北京时间）', exact=True)).to_be_visible()
+
+    day.fill('2026-11-19')
+    expect(section.get_by_text('today@example.invalid', exact=True)).to_have_count(0)
+    with page.expect_download() as file:
+        download.click()
+    assert file.value.suggested_filename == 'FC27-已派发-2026-11-19.csv'
+    raw = Path(file.value.path()).read_bytes()
+    assert raw.startswith(b'\xef\xbb\xbf')
+    row, = list(csv.DictReader(io.StringIO(raw.decode('utf-8-sig'))))
+    assert row == {'邮箱': "'=dispatch@example.invalid", '派发时间（北京时间）': '2026-11-19 23:59:59+08:00',
+                   '价值档': '高', '优惠券': "'=SUM(1,2)", '优惠': '12% OFF，最多减 $50.00', '有效期': '7 天有效',
+                   '派发状态': '已派送', '登记状态': '待登记', '原批次': 'batch-previous', '原任务号': 'job-previous',
+                   '账本条目': 'prior-entry'}
+    expect(section.get_by_text('已派送，待登记', exact=True)).to_be_visible()
+    for theme, width in [('light', 1440), ('dark', 1440), ('light', 390)]:
+        page.set_viewport_size(dict(width=width, height=900))
+        page.locator('#theme').select_option(theme)
+        expect(page.locator('html')).to_have_attribute('data-fs-theme', theme)
+        expect(download).to_be_visible()
+        assert page.evaluate('document.documentElement.scrollWidth === innerWidth')
+
+    day.fill('2026-11-18')
+    preview.click()
+    expect(feedback).to_have_text('2026-11-18 暂无已派发记录。')
+    day.fill('2026-11-21')
+    preview.click()
+    assert state['dispatch_days'] == ['2026-11-20', '2026-11-19', '2026-11-18']
+    day.fill('2026-11-19')
+    state['deny_dispatch'] = True
+    download.click()
+    expect(feedback).to_contain_text('暂时无法读取')
+    expect(download).to_be_enabled()
+    assert not state['phase_posts'] and not state['errors'], state['errors']
+    page.close()
+
+
 if __name__ == "__main__":
     with sync_playwright() as playwright:
         browser = playwright.chromium.launch(executable_path=os.environ.get('FS_BROWSER_EXECUTABLE'))
@@ -808,5 +878,6 @@ if __name__ == "__main__":
         check_phase(browser)
         check_review_decisions(browser)
         check_four_tiers(browser)
+        check_daily_dispatch(browser)
         browser.close()
     print("VIP tracking browser checks passed")

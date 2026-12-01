@@ -13,7 +13,7 @@
   <link rel="stylesheet" href="page.css?v=20261127-four-tiers">
   <script src="/dashboard/workspace-assets/workspace-native-20261006-561eda9b98e2/ui/fs-theme.js"></script>
   <script defer src="/__hub/hubnav.js?v=3dda7cae"></script>
-  <script defer src="phase.js?v=20261127-four-tiers"></script>
+  <script defer src="phase.js?v=20261201-daily-dispatch"></script>
   <script defer src="page.js?v=20261127-four-tiers"></script>
 <link rel="stylesheet" href="/__hub/hermes-nav.css?v=hermes-nav-20261019-v2">
 <script defer src="/__hub/nav.js?v=hermes-nav-20261019-v1"></script>
@@ -111,6 +111,17 @@
           </div>
           <p id="phase-status" class="status" role="status" aria-live="polite"></p>
           <button class="fs-btn" id="phase-decision-recovery" type="button" hidden>核对并补交上次请求</button>
+          <section class="phase-board" aria-labelledby="phase-dispatched-title">
+            <h3 id="phase-dispatched-title">已派发客户名单</h3>
+            <p class="hint">含已发放和已有派送回执、仍待登记的客户。</p>
+            <form id="phase-dispatched-form" class="phase-form" aria-labelledby="phase-dispatched-title" method="post">
+              <label>派发日期（北京时间）<input id="phase-dispatched-day" name="day" type="date" required></label>
+              <button class="fs-btn" id="phase-dispatched-preview" type="submit">查看名单</button>
+              <button class="fs-btn fs-btn--primary" id="phase-dispatched-export" type="submit">导出当天已派发名单 CSV</button>
+            </form>
+            <p id="phase-dispatched-status" class="status" role="status"></p>
+            <div id="phase-dispatched-results"></div>
+          </section>
           <div id="phase-recommendations" aria-busy="true"></div>
           <details class="phase-advanced">
           <summary>客户分层矩阵与完整待发区</summary>

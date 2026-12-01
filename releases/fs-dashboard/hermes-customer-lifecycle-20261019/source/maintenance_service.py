@@ -12,7 +12,7 @@ from threading import Lock
 from customer_segments import ConfigCommitUnknown, load_config, thresholds, write_config
 from maintenance_dispatch import Bridge, Dispatcher, checked_template
 from maintenance_effects import effects
-from maintenance_ledger import (AWAITING, IN_FLIGHT, REVOCABLE, Ledger, SHANGHAI, active_customer,
+from maintenance_ledger import (AWAITING, DISPATCHED_PENDING, IN_FLIGHT, REVOCABLE, Ledger, SHANGHAI, active_customer,
                                 enqueue_entry, entry_view, fetch_entry, fetch_rule, marks, quota_used,
                                 record_dispatch_identity, rule_view, stamp, transition)
 from maintenance_review import (CouponIndex, canonical, coupon_time, digest, email_key,
@@ -795,8 +795,8 @@ class Maintenance:
                                  LEFT JOIN vip_cases v ON v.id=c.case_id LEFT JOIN maintenance_overrides o USING(customer_id)
                                  ORDER BY s.customer_id''')
             queue_counts = dict(db.execute('SELECT state,count(*) FROM maintenance_entries GROUP BY state').fetchall())
-            dispatched = db.execute("""SELECT count(*) FROM maintenance_entries WHERE state='pending_register'
-                                       AND length(batch)>0 AND length(job_id)>0 AND length(dispatch_at)>0""").fetchone()[0]
+            dispatched = db.execute(
+                f'SELECT count(*) FROM maintenance_entries WHERE {DISPATCHED_PENDING}').fetchone()[0]
             sent = dict(issued=queue_counts.get('issued', 0), dispatched=dispatched,
                         total=queue_counts.get('issued', 0) + dispatched)
             counts, items, total = Counter(), [], 0
@@ -886,6 +886,26 @@ class Maintenance:
             db.execute('INSERT INTO maintenance_changes VALUES(?,?,?,?,?,?,?)',
                        (request_id, actor, 'case_link', customer_id, 'null', canonical(resolution), stamp(at)))
             return after
+
+    def dispatched_view(self, day):
+        if not isinstance(day, str) or not re.fullmatch(r'[0-9]{4}-[0-9]{2}-[0-9]{2}', day):
+            raise ValueError('maintenance_dispatch_day')
+        try:
+            selected = date.fromisoformat(day)
+        except ValueError:
+            raise ValueError('maintenance_dispatch_day') from None
+        if selected > self.clock().astimezone(SHANGHAI).date():
+            raise ValueError('maintenance_dispatch_day')
+        items = []
+        for row in self.ledger.dispatched_on(day):
+            rule = json.loads(row['rule_body'])
+            template = rule.get('template') or {}
+            dispatch_at = datetime.fromisoformat(row['dispatch_at']).astimezone(SHANGHAI)
+            items.append(dict(id=row['id'], email=row['email'], state=row['state'],
+                              dispatch_at=dispatch_at.isoformat(sep=' ', timespec='seconds'),
+                              tier=rule.get('tier'), coupon_id=rule.get('coupon_id'), coupon_title=template.get('title'),
+                              coupon=coupon_terms(rule), batch=row['batch'], job_id=row['job_id']))
+        return dict(day=day, items=items)
 
     def queue_view(self, view, offset=0):
         state_sets = {
