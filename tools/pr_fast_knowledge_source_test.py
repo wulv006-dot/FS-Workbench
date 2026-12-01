@@ -12,6 +12,25 @@ import pr_fast
 
 
 class KnowledgeSourceHashesTest(unittest.TestCase):
+    def test_navigation_rechecks_quoted_evidence_on_a_source_only_change(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            knowledge = root / "knowledge"
+            knowledge.mkdir()
+            (knowledge / "index.json").write_text('{"entries":[]}', encoding="utf-8")
+            (knowledge / "navigation.md").write_text("> agreed rule\n\n[Rule](../rule.md#rule)\n", encoding="utf-8")
+            rule = root / "rule.md"
+            rule.write_text("# Rule\nagreed rule\n", encoding="utf-8")
+            subprocess.run([
+                sys.executable, "-I", "-B", "-c",
+                "import runpy,sys; from pathlib import Path; "
+                "runpy.run_path(sys.argv[1])['check_knowledge_source_hashes'](Path(sys.argv[2]), ['rule.md'])",
+                str(Path(pr_fast.__file__).resolve()), str(root),
+            ], check=True)
+            rule.write_text("# Rule\nupdated rule\n", encoding="utf-8")
+            with self.assertRaisesRegex(RuntimeError, "quote_mismatch"):
+                pr_fast.check_knowledge_source_hashes(root, ['rule.md'])
+
     def test_pr_source_edit_requires_each_effective_hash_to_match(self):
         with tempfile.TemporaryDirectory() as folder:
             root = Path(folder).resolve()

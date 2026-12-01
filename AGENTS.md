@@ -50,7 +50,7 @@ Codex、Antigravity 和 Claude Code 共用本入口。项目技能只编辑 `.ag
 - 核 Admin 直接 API、备用桥、旧标量或 V6.1 writer → [本轮接管与直接 API](docs/agents/backend-access.md#admin-direct)。
 - 维护后台登录、共享会话、OCR 或二次验证 → [Admin / Order OCR 登录自动化](docs/agents/backend-access.md#ocr-login)。
 - 定实现边界、数据分段、改价写后读回 → [最小充分实现与写入核验](docs/agents/business-knowledge.md#implementation-and-verification)。
-- 读取现行业务知识、核取数口径、收尾知识或方法变更 → [当前业务基准](docs/agents/business-knowledge.md#business-baseline)。
+- 查询 MMOEXP 业务知识、区分当期与历史规则 → [业务知识导航](knowledge/navigation.md)；核取数口径、收尾知识或方法变更 → [当前业务基准](docs/agents/business-knowledge.md#business-baseline)。
 - 183／187 分工、Linux 隔离测试或复用 RPG 通道 → [183／187 协作与 Linux 测试](docs/agents/server-coordination.md#server-coordination)。
 - 新建、修改或验收 FS 界面、主题与手机宽度 → [FS 界面规范](docs/agents/fs-ui.md#fs-ui)。
 - 查 GitHub Issues、分诊标签、术语和 ADR → [Agent skills](docs/agents/agent-workflow.md#agent-skills)、[Issue tracker](docs/agents/issue-tracker.md)、[Triage labels](docs/agents/triage-labels.md)、[Domain docs](docs/agents/domain.md)。

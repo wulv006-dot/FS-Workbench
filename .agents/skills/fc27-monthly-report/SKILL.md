@@ -5,7 +5,7 @@ description: 制作或复盘MMOEXP FC27月报，复用现役取数路径、计�
 
 # FC27 月报
 
-先读项目 `knowledge/reporting/fc27-monthly/README.md`。它是Codex与经审核Hermes共用的方法入口；本技能不保存第二份业务规则。
+先读项目 `knowledge/reporting/fc27-monthly/README.md`。涉及 FC 金币定价或跨修订复盘时，从 `knowledge/navigation.md` 选定适用合同和取数来源。它是Codex与经审核Hermes共用的方法入口；本技能不保存第二份业务规则。
 
 按任务读取：
 

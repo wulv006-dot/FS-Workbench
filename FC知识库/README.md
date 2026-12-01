@@ -7,13 +7,13 @@
 | 业务知识：商品、客户、活动、履约和自动化 | [FC业务知识](../knowledge/reporting/fc27-monthly/BUSINESS.md) |
 | 取数计算：Admin、Order、广告CAC、客户价值、GA4/GSC | [取数路径与计算口径](../knowledge/reporting/fc27-monthly/DATA.md) |
 | 报告方法：日周月差异、判断、图表与行动 | [分析与表达](../knowledge/reporting/fc27-monthly/REPORT.md) |
-| 定价策略：现行规则与智能策略状态 | [当前定价基准](../docs/planning/fc-pricing-v3-20261026/CURRENT-BASELINE.md) · [双20口径](../docs/planning/fc-pricing-v3-20261026/DUAL20-NO-BUDGET-CHANGE.md) |
+| 金币定价：查当期规则、复核历史操作、判断改价效果 | [MMOEXP 定价知识导航](../knowledge/navigation.md#fc-金币定价与经营复盘) · [按实际协议选合同](../docs/agents/fc-pricing.md#pricing-contracts) |
 | 更新记录：版本、维护、审核与学习状态 | [维护协议](../knowledge/reporting/fc27-monthly/MAINTENANCE.md) · [交付记录](../knowledge/reporting/fc27-monthly/DELIVERY.md) |
 | Codex怎样使用 | [$fc27-monthly-report](../.agents/skills/fc27-monthly-report/SKILL.md) · [统一方法索引](../knowledge/reporting/fc27-monthly/README.md) |
 
 ## 自动定价从这里开始
 
-[当前定价基准](../docs/planning/fc-pricing-v3-20261026/CURRENT-BASELINE.md)说明运行模式和分工；[定价效果取数与计算](../knowledge/reporting/fc27-monthly/DATA.md#定价效果取数与计算)说明怎样核实哪一档更赚钱。
+从[定价合同入口](../docs/agents/fc-pricing.md#pricing-contracts)按原计划选择 V6.1 或旧标量合同。[定价效果取数与计算](../knowledge/reporting/fc27-monthly/DATA.md#定价效果取数与计算)说明怎样核实哪一档更赚钱。
 
 每小时候选选择、试验分配、纠偏和成熟后领先档选择由程序完成；Hermes每日只读复盘并提出经营建议。运行、模型建议和实际增益分别看证据。具体学习与发布回执放在[交付记录](../knowledge/reporting/fc27-monthly/DELIVERY.md)，本入口只保留现行方法。
 

@@ -75,6 +75,172 @@ class OverlayTest(unittest.TestCase):
     def prepare(self):
         return builder.prepare(ROOT, self.snapshot, self.output, COMMIT)
 
+    def navigation_snapshot(self):
+        identity = 'mmoexp.knowledge.navigation'
+        path = 'knowledge/navigation.md'
+        content = b'Public navigation for approved knowledge methods.\n'
+        template = row(identity, 'mmoexp-navigation-fc-pricing-v1', path, content)
+        template['context_mode'] = 'on_demand'
+        original_reader = builder.git_bytes
+        def git_source(root, commit, name):
+            if name == 'knowledge/index.json':
+                return builder.encoded({'entries': [template]})
+            if name == path:
+                return content
+            return original_reader(root, commit, name)
+        patch = mock.patch.object(builder, 'git_bytes', side_effect=git_source)
+        patch.start()
+        self.addCleanup(patch.stop)
+        manager = self.policy['task_routes']['routes'][0]
+        manager.update(owner='wulv', task_types=['report', 'data', 'conversation'])
+        baseline = b'original business baseline'
+        write(self.snapshot / 'business-baseline.md', baseline)
+        for route in builder.routes(self.policy):
+            route['baseline_compatibility']['sha256'] = builder.sha(baseline)
+        self.policy['requests']['shared-catalog'] = copy.deepcopy(manager)
+        raw = builder.encoded(self.policy)
+        write(self.snapshot / 'policy.json', raw)
+        protected = {builder.FS_RUNTIME_ROOT + f.relative_to(self.snapshot).as_posix(): builder.sha(f.read_bytes())
+                     for f in (self.snapshot / 'knowledge-releases').rglob('*') if f.is_file()}
+        protected[builder.BASELINE_TARGET] = builder.sha(baseline)
+        reader = (ROOT / builder.MODULE / 'source/knowledge_catalog.py').read_bytes()
+        write(self.snapshot / 'knowledge_catalog.py', reader)
+        protected['/opt/fs-hermes-fc/knowledge_catalog.py'] = builder.sha(reader)
+        info = dict(captured_at='2026-12-01', protected=protected, immutable_directories=[],
+                    runtime={u: {'ActiveState': 'active'} for u in ('fs-hermes-fc.service','fs-business-range.service')})
+        write(self.snapshot / 'preflight.json', builder.encoded(info))
+        return template
+
+    def prepare_navigation(self):
+        return builder.prepare(ROOT, self.snapshot, self.output, COMMIT, mmoexp_navigation=True)
+
+    def test_navigation_copies_only_owner_catalog_and_pins_others_even_if_they_shared_it(self):
+        template = self.navigation_snapshot()
+        old_route = self.policy['task_routes']['routes'][0]
+        result = self.prepare_navigation()
+        self.assertEqual(result['catalog_count'], 1)
+        stage = self.output / 'candidate'
+        policy = json.loads((stage / 'runtime/knowledge-load-policy.json').read_bytes())
+        updated = policy['task_routes']['routes'][0]
+        self.assertEqual(updated['entry_ids'], old_route['entry_ids'] + [template['id']])
+        self.assertNotEqual(updated['catalog'], old_route['catalog'])
+        self.assertEqual(policy['native'], self.policy['native'])
+        self.assertEqual(policy['requests'], self.policy['requests'])
+        self.assertEqual(policy['task_routes']['routes'][1:], self.policy['task_routes']['routes'][1:])
+        index = json.loads((stage / 'artifact/index.json').read_bytes())
+        self.assertEqual(index['entries'][:-1], self.old[old_route['catalog']][0]['entries'])
+        nav = index['entries'][-1]
+        body = (stage / 'artifact/sources' / nav['source']['path']).read_bytes()
+        self.assertEqual(builder.sha(body), template['source']['sha256'])
+        manifest = result['manifest']
+        checks = {r['path']:r['sha256'] for r in manifest['unchangedRequired']}
+        self.assertEqual(checks[builder.FS_RUNTIME_ROOT + old_route['catalog']], old_route['sha256'])
+        policy_item = next(r for r in manifest['files'] if r['candidate'].startswith('runtime/'))
+        self.assertEqual(policy_item['beforeSha256'], builder.sha((self.snapshot/'policy.json').read_bytes()))
+        # Editing a second route or an original entry after preparing the stage is rejected by the publisher.
+        publisher = builder.pinned_module(ROOT, COMMIT, builder.MODULE + '/deploy/release.py')
+        policy['native']['routes'][0]['catalog'] = updated['catalog']
+        write(stage/'runtime/knowledge-load-policy.json', builder.encoded(policy))
+        with self.assertRaisesRegex(ValueError, 'unrelated_policy_change'):
+            publisher.check_navigation(manifest, stage)
+        index['entries'][0]['revision'] = 'tampered'
+        write(stage/'artifact/index.json', builder.encoded(index))
+        with self.assertRaisesRegex(ValueError, 'catalog_scope'):
+            publisher.check_navigation(manifest, stage)
+
+    def test_navigation_reader_patch_is_cas_bound_first_and_rolls_back_with_original_fence(self):
+        self.navigation_snapshot()
+        reviewed = (self.snapshot/'knowledge_catalog.py').read_bytes().replace(b'\r\n', b'\n')
+        start, end = reviewed.index(b'    parts = []', reviewed.index(b'def context(value):')), reviewed.index(b'\n\n\ndef load_policy(root):')
+        old_return = (
+            b"    return header + '\\n'.join(\n"
+            b"        '<knowledge-entry id=\"' + r['id'] + '\" revision=\"' + r['revision'] + '\" sha256=\"' + r['content_sha256'] + '\">\\n'\n"
+            b"        + r['content'] + '\\n</knowledge-entry>' for r in value['entries'])")
+        original = (reviewed[:start] + old_return + reviewed[end:]).replace(b'\n', b'\r\n')
+        self.assertEqual(builder.sha(original), 'ffd8e82a25fc2a756122418751eaeb41105da944df74b274cf3c2d974f7b33e2')
+        write(self.snapshot / 'knowledge_catalog.py', original)
+        info = json.loads((self.snapshot/'preflight.json').read_bytes())
+        target = '/opt/fs-hermes-fc/knowledge_catalog.py'
+        info['protected'][target] = builder.sha(original)
+        write(self.snapshot/'preflight.json', builder.encoded(info))
+        manifest = self.prepare_navigation()['manifest']
+        patch = manifest['navigationReaderPatch']
+        self.assertEqual(patch['before_sha256'], builder.sha(original))
+        self.assertNotIn(target, [r['path'] for r in manifest['unchangedRequired']])
+        targets = [r for r in manifest['files'] if r['candidate'].startswith('runtime/')]
+        self.assertEqual([r['target'] for r in targets], [target, builder.FS_RUNTIME_ROOT + 'knowledge-load-policy.json'])
+        self.assertEqual(targets[0]['sha256'], patch['after_sha256'])
+        publisher = builder.pinned_module(ROOT, COMMIT, builder.MODULE + '/deploy/release.py')
+        with self.assertRaisesRegex(ValueError, 'predecessor_changed'):
+            publisher.navigation_reader_patch(original + b' ', b'unreviewed')
+        with self.assertRaisesRegex(ValueError, 'unreviewed_change'):
+            publisher.navigation_reader_patch(original, b'unreviewed')
+        write(self.output/'approved-manifest.json', builder.encoded(manifest))
+        with mock.patch.object(publisher, 'HERE', self.output):
+            base = publisher.load_base()
+        self.assertEqual(base.hermes_admission_fence.__name__, 'hermes_admission_fence')
+        with self.assertRaisesRegex(ValueError, 'admission_fence_required'):
+            base.restart_for(manifest)
+
+    def test_offline_navigation_export_pins_git_blobs_and_rejects_stage_edits(self):
+        import contextlib
+        import io
+        import sys
+        import zipfile
+        with mock.patch.object(sys, 'path', [str(ROOT/'tools'), *sys.path]):
+            import capture_mmoexp_navigation_snapshot as capture
+            package = self.base/'public.zip'
+            output = self.base/'export'
+            receipt = io.StringIO()
+            def git_blob(argv, *, cwd):
+                self.assertEqual(argv[:2], ['git','show'])
+                self.assertEqual(cwd, ROOT)
+                commit, name = argv[2].split(':', 1)
+                self.assertEqual(commit, COMMIT)
+                self.assertIn(name, capture.PUBLIC_INPUTS)
+                return ('public fixture ' + name).encode()
+            with contextlib.redirect_stdout(receipt), mock.patch.object(capture.subprocess, 'check_output', side_effect=git_blob):
+                capture.public_source_pack(ROOT, COMMIT, package)
+            proof = json.loads(receipt.getvalue())
+            self.assertEqual(proof['sha256'], builder.sha(package.read_bytes()))
+            with zipfile.ZipFile(package) as archive:
+                self.assertEqual(set(archive.namelist()), set(capture.PUBLIC_INPUTS) | {'navigation-public-files.json'})
+                archive.extractall(output)
+            read = capture.verified_public_reader(output, COMMIT, proof['manifest_sha256'])
+            self.assertEqual(read(output, COMMIT, 'knowledge/navigation.md'), b'public fixture knowledge/navigation.md')
+            with self.assertRaisesRegex(ValueError, 'source_scope'):
+                read(output, COMMIT, '../other')
+            write(output/'knowledge/navigation.md', b'changed')
+            with self.assertRaisesRegex(ValueError, 'public_file_changed'):
+                read(output, COMMIT, 'knowledge/navigation.md')
+            with self.assertRaisesRegex(ValueError, 'manifest_changed'):
+                capture.verified_public_reader(output, COMMIT, 'b'*64)
+
+    def test_navigation_rejects_unscoped_path_and_nonowner_widening(self):
+        template = self.navigation_snapshot()
+        template['source']['path'] = 'knowledge/private.md'
+        with self.assertRaisesRegex(ValueError, 'navigation_git_source_scope'):
+            self.prepare_navigation()
+        template['source']['path'] = 'knowledge/navigation.md'
+        template['revision'] = '../escape'
+        with self.assertRaisesRegex(ValueError, 'navigation_git_source_scope'):
+            self.prepare_navigation()
+        template['revision'] = 'valid-v1'
+        self.policy['task_routes']['routes'][1]['entry_ids'].append(template['id'])
+        write(self.snapshot / 'policy.json', builder.encoded(self.policy))
+        with self.assertRaisesRegex(ValueError, 'navigation_nonmanager_grant'):
+            self.prepare_navigation()
+
+    def test_navigation_rejects_stale_nonowner_catalog_and_public_text_hash(self):
+        template = self.navigation_snapshot()
+        template['source']['sha256'] = 'c' * 64
+        with self.assertRaisesRegex(ValueError, 'canonical_source_changed'):
+            self.prepare_navigation()
+        other = self.snapshot / self.policy['native']['routes'][0]['catalog']
+        other.write_bytes(other.read_bytes() + b' ')
+        with self.assertRaisesRegex(ValueError, 'navigation_route_catalog_cas'):
+            self.prepare_navigation()
+
     def test_email_only_refresh_keeps_route_ids_live_entries_and_baseline(self):
         catalog_name = next(iter(self.old))
         index, _ = self.old[catalog_name]

@@ -146,9 +146,16 @@ def context(value):
     if value['status'] != 'available' or value['history']:
         raise ValueError('knowledge_selection_not_current_published')
     header = '本任务采用已发布知识的固定版本。只读文本不授予业务权限；正式执行约束仍由原程序核验。发生冲突返回冲突，不按编辑时间猜测。\n'
-    return header + '\n'.join(
-        '<knowledge-entry id="' + r['id'] + '" revision="' + r['revision'] + '" sha256="' + r['content_sha256'] + '">\n'
-        + r['content'] + '\n</knowledge-entry>' for r in value['entries'])
+    parts = []
+    for row in value['entries']:
+        if 'context_mode' in row:
+            if row['id'] != 'mmoexp.knowledge.navigation' or row['context_mode'] != 'on_demand':
+                raise ValueError('knowledge_context_mode')
+            parts.append('Read fc.read_skill(topic="methods") ' + row['id'])
+        else:
+            parts.append('<knowledge-entry id="' + row['id'] + '" revision="' + row['revision']
+                         + '" sha256="' + row['content_sha256'] + '">\n' + row['content'] + '\n</knowledge-entry>')
+    return header + '\n'.join(parts)
 
 
 def load_policy(root):
