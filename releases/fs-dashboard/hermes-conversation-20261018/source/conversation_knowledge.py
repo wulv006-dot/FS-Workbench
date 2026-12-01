@@ -81,7 +81,11 @@ def lock_knowledge(native, binding, environment):
             with native.store.db() as db:
                 conversation = native.store._owned(db, info['owner'], binding['conversation_id'])
             return row is not None and row['binding'] == binding and not row['stopped'] and conversation['session_id'] == info['session_id']
+        row = native.row(info['owner'], binding['conversation_id'], binding['turn_id']) if report is None else None
+        private_business_chat = (row is not None and row['binding'] == binding and row.get('private_business_sol') == 1
+                                 and row['pricing_context'] is None)
         pin = helper(native.hermes.root, root).pin_fs_task(info, binding['turn_id'], authorize=authorized,
+            private_business_chat=private_business_chat,
             **({'selection':selected} if report is not None else {}))
         if pin is not None:
             reference = dict(info=info, pin_sha256=pin['receipt_sha256'])

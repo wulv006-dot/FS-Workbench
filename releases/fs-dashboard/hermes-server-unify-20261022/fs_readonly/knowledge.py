@@ -15,6 +15,26 @@ from report_artifacts import write_file
 READ_TOOLS = {'fs_get_knowledge_index', 'fs_read_knowledge'}
 LOCK = RLock()
 
+# Only an explicit history grant on the authenticated owner's FS route activates these revisions.
+OWNER_HISTORY = {
+    'fs.decision.pmax-authority-20261023': ('decision', '2026-10-23',
+        '1f82609002799891a0c7172d56e45a40af428c83b5ca4f946c88f14babe9a7bb'),
+    'fs.decision.aion2-distribution-20261023': ('decision', '2026-10-23',
+        '96d6aff8f5e0a319a0fbcb94441ef31ec32b3a02f45fc6d8fd8e7af79b3f6b03'),
+    'fc.pricing.decision.three-platform-100k': ('decision', '20261110-1',
+        '419877989e824681c832c20f1974a3445f4f7da7da0bf50f6ed7ba4f6a31a1e3'),
+    'fs.experience.archive-cycle': ('experience', '2026-10-22',
+        '50172e86b6f007b27b203270e0ba0f0afcc7e9725750f4cd51efef144c1a73f0'),
+    'fc.pricing.experience.platform-discount': ('experience', '20261110-1',
+        '100960ef8e627181c6b35ab8ead210fe5ad1d0e52208d1c8ecbf8fc7093882db'),
+    'fc.evolutions.experience.current-state-cutover': ('experience', '20261111-1',
+        'd31263361a716d3f7c200ef8c8f6c23894a607c49b12bf5b2d4b226cbff96b58'),
+    'fc.pricing.experience.lootbar-source-availability': ('experience', '20261111-3',
+        '5fa57cf958d224adeb2e31336aa03b1bbe110adaf2ae5a87e7fd4c8b7743f5e8'),
+    'fc.history.natural-1821': ('archive', '2026-10-22',
+        '122f0be96b6e1070fc8a6b4d23391091ac4a875d7c5802e6ab4ce31ac44649e0'),
+}
+
 
 def identity(value):
     if not isinstance(value, str) or not re.fullmatch(r'[A-Za-z0-9_.:-]{1,160}', value):
@@ -177,7 +197,7 @@ class NativeKnowledge:
             return None
         return self._pin_task(info, task_key, native_task_id, lambda: self.task_selection(info))
 
-    def pin_fs_task(self, info, turn_id, *, authorize=None, selection=None):
+    def pin_fs_task(self, info, turn_id, *, authorize=None, selection=None, private_business_chat=False):
         """Host-only FS admission; the Python callback authenticates this exact scope."""
         fields = {'owner', 'session_id', 'platform', 'profile_name'}
         if (type(info) is not dict or not fields.issubset(info)
@@ -196,9 +216,34 @@ class NativeKnowledge:
             return self._pin_task(info,turn_id,turn_id,lambda:selection)
         return self._pin_task(info, turn_id, turn_id, lambda: catalog.task_selection(
             self.root, owner=info['owner'], project='FS', channel='fs', task_type='conversation',
-            profile_name=info['profile_name']))
+            profile_name=info['profile_name']), private_business_chat=private_business_chat)
 
-    def _pin_task(self, info, task_key, native_task_id, select):
+    def _owner_private_history(self, selected):
+        # The shared selector deliberately omits private-chat grants from reports, data and connectors.
+        identity = selected['route_identity']
+        if (identity['owner'], identity['project'], identity['channel'], identity['task_type']) != (
+                'wulv', 'FS', 'fs', 'conversation'):
+            return set()
+        routes = (catalog.load_policy(self.root) or {}).get('task_routes', {})
+        matches = [row for row in routes.get('routes', [])
+                   if all(row.get(k) == identity[k] for k in ('owner', 'project', 'channel'))
+                   and identity['task_type'] in row.get('task_types', [])
+                   and all(k not in row or row[k] == identity.get(k) for k in ('profile_name', 'chat_id', 'thread_id'))]
+        if routes.get('enabled') is not True or len(matches) != 1:
+            raise ValueError('native_knowledge_private_route_changed')
+        route = matches[0]
+        if (route['catalog'] != selected['catalog'] or route['sha256'] != selected['catalog_sha256']
+                or sorted(set(route['modules'])) != selected['modules']
+                or route.get('entry_ids') != selected.get('entry_ids')
+                or route.get('history_entry_ids') != selected.get('history_entry_ids')):
+            raise ValueError('native_knowledge_private_route_changed')
+        ids = route.get('private_business_history_entry_ids', [])
+        if (not isinstance(ids, list) or any(not isinstance(i, str) or i not in OWNER_HISTORY for i in ids)
+                or len(ids) != len(set(ids))):
+            raise ValueError('native_knowledge_private_history_scope')
+        return set(ids)
+
+    def _pin_task(self, info, task_key, native_task_id, select, *, private_business_chat=False):
         session = identity(info.get('session_id'))
         identity(task_key); identity(native_task_id)
         key = dict(session_id=session, task_key=task_key)
@@ -226,7 +271,21 @@ class NativeKnowledge:
                            and set(row['modules']) & set(selected['modules'])}
             if history_ids - archive_ids:
                 raise ValueError('native_knowledge_history_entry_scope')
-            entries = [{k: row[k] for k in ('id', 'revision', 'layer', 'status', 'modules', 'effective_at', 'source', 'supersedes')}
+            owner_history = self._owner_private_history(selected) if (
+                private_business_chat is True and info['owner'] == 'wulv' and info['platform'] == 'api_server') else set()
+            if owner_history and (allowed_ids is None or owner_history.intersection(allowed_ids)):
+                raise ValueError('native_knowledge_history_current_overlap')
+            if owner_history.intersection(history_ids):
+                raise ValueError('native_knowledge_private_history_scope')
+            fields = ('id', 'revision', 'layer', 'status', 'modules', 'effective_at', 'source', 'supersedes')
+            history_entries = [{k: row[k] for k in fields} for row in index['entries'] if row['id'] in owner_history]
+            if len(history_entries) != len(owner_history) or any(
+                    (r['layer'], r['revision'], r['source']['sha256']) != OWNER_HISTORY[r['id']]
+                    or r['source'].get('selector') is not None
+                    or r['status'] != catalog.ACTIVE.get(r['layer'], 'archived')
+                    or not set(r['modules']).intersection(selected['modules']) for r in history_entries):
+                raise ValueError('native_knowledge_history_revision_scope')
+            entries = [{k: row[k] for k in fields}
                        for row in index['entries'] if row['layer'] != 'candidate'
                        and set(row['modules']) & set(selected['modules'])
                        and (allowed_ids is None or row['id'] in allowed_ids
@@ -262,7 +321,7 @@ class NativeKnowledge:
                 catalog_sha256=selected['catalog_sha256'], release=selected['release'],
                 source_commit=selected['source_commit'], modules=selected['modules'],
                 entries=entries, entry_ids=allowed_ids, selection_sha256=selected['selection_sha256'],
-                reviewed_skills=skills, readonly=None))
+                reviewed_skills=skills, readonly=None, **({'history_entries': history_entries} if owner_history else {})))
 
     def load_task(self, info, task_key, native_task_id, *, expected_sha256):
         """Load the caller's pinned turn; never select a newer policy or release."""
@@ -432,7 +491,10 @@ class NativeKnowledge:
                                          for row in result['entries']]
                     result['reviewed_skills'] = {k: v for k, v in pin['reviewed_skills'].items() if k != 'documents'}
                 result['history'] = args.get('history', False)
-                result['history_available'] = any(r['layer'] == 'archive' for r in pin['entries'])
+                history_entries = pin.get('history_entries', [])
+                result['history_available'] = bool(history_entries) or any(r['layer'] == 'archive' for r in pin['entries'])
+                if result['history']:
+                    result['entries'] = [*result['entries'], *history_entries]
                 if not result['history']:
                     result['entries'] = [r for r in result['entries'] if
                                          catalog.ACTIVE.get(r['layer']) == r['status'] or r['status'] == 'conflict']
@@ -461,6 +523,8 @@ class NativeKnowledge:
                 ids = args.get('entry_ids')
                 if pin['contract'] == 'fs-native-knowledge-task-v1':
                     permitted = {row['id'] for row in pin['entries']}
+                    if args.get('history') is True:
+                        permitted.update(row['id'] for row in pin.get('history_entries', []))
                     if ids is not None and not set(ids) <= permitted:
                         raise ValueError('native_knowledge_entry_scope')
                     if ids is None:
