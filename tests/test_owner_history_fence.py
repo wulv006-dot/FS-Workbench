@@ -48,7 +48,7 @@ class OwnerHistoryFence(unittest.TestCase):
             ('conversations/conversations.db', 'turns', ('running', 'dispatch_unknown')),
             ('pricing-reviews/conversations.db', 'turns',
              ('preparing', 'dispatch_unknown', 'queued', 'running', 'stopping', 'unexpected', None)),
-            ('tasks.sqlite3', 'tasks', ('QUEUED', 'DISPATCH_UNKNOWN', 'RUNNING', 'VALIDATING', 'NEEDS_RECONCILE')),
+            ('tasks.sqlite3', 'tasks', ('QUEUED', 'DISPATCH_UNKNOWN', 'RUNNING', 'VALIDATING', 'NEEDS_RECONCILE', 'unknown', None)),
         ):
             with closing(sqlite3.connect(self.database(name))) as db:
                 for state in states:
@@ -65,6 +65,34 @@ class OwnerHistoryFence(unittest.TestCase):
                            [(state,) for state in ('completed', 'cancelled', 'failed', 'interrupted')])
             db.commit()
         self.base.hermes_quiescent(self.root)
+
+    def test_material_cancel_requires_the_worker_to_acknowledge(self):
+        from pilot import TaskStore, TERMINAL
+        path = self.database('tasks.sqlite3')
+        with closing(sqlite3.connect(path)) as db:
+            # Replace the one-column test table with the real task state machine's schema.
+            db.execute('DROP TABLE tasks')
+        store = TaskStore(path)
+        task = store.create('wulv', dict(period={'start': '2026-10-05', 'end_exclusive': '2026-10-12',
+                                                 'timezone': 'Asia/Shanghai'}, snapshot_id='snapshot',
+                                         template_version='template', knowledge_version='knowledge', budget_policy_id='budget'))
+        store.reserve_dispatch(task['id'], task['owner'], 'lease')
+        task = store.change(store.get(task['id'], task['owner']), 'RUNNING')
+        for state in ('RUNNING', 'CANCEL_REQUESTED'):
+            with self.subTest(state=state):
+                if state == 'CANCEL_REQUESTED':
+                    task = store.change(task, state)
+                with self.assertRaisesRegex(ValueError, 'active_or_unknown_material_task'):
+                    self.base.hermes_quiescent(self.root)
+        task = store.change(task, 'CANCELLED')
+        self.assertEqual(task['state'], 'CANCELLED')
+        self.base.hermes_quiescent(self.root)
+        with store.db() as db:
+            for state in TERMINAL:
+                with self.subTest(terminal=state):
+                    db.execute('UPDATE tasks SET state=? WHERE id=?', (state, task['id']))
+                    db.commit()
+                    self.base.hermes_quiescent(self.root)
 
     def test_missing_store_or_unknown_schema_refuses_without_creating_it(self):
         path = self.database('pricing-reviews/conversations.db')

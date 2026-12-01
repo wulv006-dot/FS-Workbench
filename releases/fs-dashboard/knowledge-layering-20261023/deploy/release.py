@@ -240,8 +240,8 @@ def owner_history_idle(base, existing_idle, root):
     for name, query in (
         ('pricing-reviews/conversations.db', "SELECT 1 FROM turns WHERE state IS NULL OR state NOT IN "
                                              "('completed','failed','cancelled','interrupted') LIMIT 1"),
-        ('tasks.sqlite3', "SELECT 1 FROM tasks WHERE state IN "
-                          "('QUEUED','DISPATCH_UNKNOWN','RUNNING','VALIDATING','NEEDS_RECONCILE') LIMIT 1"),
+        ('tasks.sqlite3', "SELECT 1 FROM tasks WHERE state IS NULL OR state NOT IN "
+                          "('SUCCEEDED','PARTIAL','FAILED','CANCELLED','TIMED_OUT') LIMIT 1"),
     ):
         database = base.rooted(root, FS_ROOT + name)
         base.no_target_link(database)
