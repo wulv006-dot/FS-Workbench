@@ -736,6 +736,16 @@ def make_adapter(api_key):
             @functools.wraps(original_run)
             def run(*args, **run_kwargs):
                 with backend.scope(), knowledge.scope() if knowledge is not None else nullcontext():
+                    if report is None and pricing is None:
+                        # The SDK restores this session pin after FS registers the current tools.
+                        # Keep a resumed chat on the exact catalog admitted for this turn.
+                        session_id = fixed['session_id']
+                        session = session_db.get_session(session_id)
+                        if session is not None:
+                            from tools.mcp_tool_agent import tool_pin_version
+                            pin = {'version': tool_pin_version(), 'tools': measured['model_schemas']}
+                            if session.get('tool_names') != json.dumps(pin):
+                                session_db.update_session_tool_names(session_id, pin)
                     # History keeps its cid session. Official tool/cache state
                     # is turn-scoped so a stopped writer cannot reach its successor.
                     if len(args)>3:

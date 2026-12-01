@@ -431,7 +431,11 @@ class WorkerEnvironmentTests(unittest.TestCase):
                   'conversation':True,'ready':True,'run_id':bound['run_id'],'prompt':'',
                   'native_chat':{'binding':bound,'environment':{'files':[]},'key':'native-key','fingerprint':'0'*64}}
             worker.admission=lambda sid:item
-            adapter._ensure_session_db=lambda:types.SimpleNamespace(native_owner_profile=True)
+            pin = {'version': 'sdk-test', 'tools': [{'type': 'function', 'function': {'name': 'tool_search', 'description': 'old catalog'}}]}
+            session_db = types.SimpleNamespace(
+                get_session=lambda sid: {'tool_names': json.dumps(pin)},
+                update_session_tool_names=lambda sid, value: pin.update(value))
+            adapter._ensure_session_db = lambda: session_db
             @contextmanager
             def native_scope(**scope_kwargs):
                 calls['native_scope']=calls.get('native_scope',0)+1
@@ -464,7 +468,9 @@ class WorkerEnvironmentTests(unittest.TestCase):
                 self.assertEqual(registration[0][1]['model_schemas'],agent.tools)
                 self.assertEqual(kwargs['reasoning_config'],{'enabled':True,'effort':'high'})
                 self.assertEqual(registration[0][1]['reasoning_effort'],'high')
-                agent.run_conversation('unchanged original')
+                with patch.dict(sys.modules, {'tools.mcp_tool_agent': types.SimpleNamespace(tool_pin_version=lambda: 'sdk-test')}):
+                    agent.run_conversation('unchanged original')
+                self.assertEqual(pin['tools'], registration[0][1]['model_schemas'])
                 self.assertGreaterEqual(calls['native_scope'],2)
 
     def test_unrelated_adapter_initialization_errors_propagate(self):
