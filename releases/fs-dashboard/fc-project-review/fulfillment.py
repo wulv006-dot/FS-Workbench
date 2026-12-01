@@ -309,6 +309,7 @@ def collect(start, end, *, reader=None, deadline=None):
         "start": start.isoformat(), "end": end.isoformat(), "status": "partial" if samples else "unavailable",
         "asOf": datetime.now(CN).isoformat(),
         "source": "Order · FC 27 / www.mmoexp.com / Game Coins / 已完成 / 曾为问题单 / 订单明细",
+        "definition": "P50 为可计时已完成订单分层样本的中位数，P90 为该样本按时长排序的第 90 百分位。按入队日期归集，时长单位为分钟。",
         "reason": "已完成订单分层样本。按 Order 付款日读取候选，再要求首条入队日志处于本期。末次实际发货以发货记录时间和逐项数量对齐；样本配额不代表问题率。",
         "coverage": {"candidates": len(candidates), "selected": len(selected), "retained": len(samples),
                      "timed": outcomes["timed"], "payments": proofs, "outcomes": dict(outcomes),
