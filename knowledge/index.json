@@ -2388,7 +2388,7 @@
       "source_commit": null,
       "source": {
         "path": "knowledge/navigation.md",
-        "sha256": "fc2c4a6552e748dd05d516832057a991b6c04926c188fe0f784bf765a777dfb6",
+        "sha256": "6eaf2e4cff999d425ca002b06cc5517a9d4a65d66de2d2c8c5ac711beeffcf0b",
         "hash_basis": "utf8_lf"
       },
       "supersedes": [
