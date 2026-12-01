@@ -13,7 +13,7 @@ from .core import ContractError, Money, canonical, identity
 
 SOURCE_TZ = timezone(timedelta(hours=8))
 BINDINGS = (
-    ('6025', 'HWFC08', '1327', 8), ('6029', 'HWFC10', '1327', 10), ('6027', 'HWFC15', '1327', 15),
+    ('6029', 'HWFC10', '1327', 10), ('6027', 'HWFC15', '1327', 15),
     ('6031', 'HWAION08', '891', 8), ('6035', 'HWAION10', '891', 10), ('6033', 'HWAION15', '891', 15),
     ('6043', 'HWMAPLE08', '1333', 8), ('6047', 'HWMAPLE10', '1333', 10), ('6045', 'HWMAPLE15', '1333', 15),
     ('6091', 'HWD408', '456', 8), ('6093', 'HWD410', '456', 10), ('6085', 'HWD415', '456', 15),
@@ -42,8 +42,8 @@ def query_window(request):
         raise ContractError('MAX_31_DAY_UTC_WINDOW_REQUIRED') from None
     activity = request.get('activity', 'mmoexp-seasonal')
     game = request.get('game', 'all')
-    if activity == 'mmoexp-carnival' and request.get('action') == 'coupon_usage':
-        if game != 'all':
+    if activity == 'mmoexp-carnival':
+        if request.get('action') == 'coupon_usage' and game != 'all':
             raise ContractError('GAME_SCOPE_REQUIRED')
     else:
         campaign_bindings(activity)
@@ -152,6 +152,8 @@ def read_revenue(reader, request):
     deadline = time.monotonic() + 90
     start, end, game = query_window(request)
     activity = request.get('activity', 'mmoexp-seasonal')
+    if activity == 'mmoexp-carnival':
+        return carnival_revenue(reader, start, end, game)
     ids = {native: code for native, code, _, _ in campaign_bindings(activity)}
     # Include global-site collisions; a same-code record outside the approved IDs is ambiguous.
     natives = reader.pages('discounts', [('site_id', 'IN', '0,266'), ('code', 'IN', ','.join(ids.values()))],
@@ -421,7 +423,7 @@ def read_coupon_orders(reader, numbers):
     return orders
 
 
-def read_carnival_coupon_usage(reader, start, end):
+def carnival_catalogue(reader):
     groups = {module: tuple(map(str, ids)) for module, ids in CARNIVAL_COUPONS.items()}
     coupon_module = {cid: module for module, ids in groups.items() for cid in ids}
     rows = reader.pages('coupons', [
@@ -432,6 +434,64 @@ def read_carnival_coupon_usage(reader, start, end):
     by_id = {str(row['id']): row for row in rows}
     if by_id.keys() != coupon_module.keys() or len(rows) != len(coupon_module):
         raise ContractError('COUPON_CATALOGUE_INCOMPLETE')
+    return groups, coupon_module, by_id
+
+
+def carnival_revenue(reader, start, end, game):
+    """Intersect the verified coupon-use catalogue with Admin orders by actual payment time."""
+    _, modules, catalogue = carnival_catalogue(reader)
+    launch = datetime.strptime(CARNIVAL_WINDOW[0], '%Y-%m-%d %H:%M:%S').replace(tzinfo=SOURCE_TZ)
+    logs = read_coupon_logs(reader, tuple(modules), launch, end)
+    uses = {}
+    for row in logs:
+        number, cid = identity(str(row.get('order_no'))), str(row.get('coupon_id'))
+        if str(row.get('site_id')) != CARNIVAL_SITE_ID or cid not in modules:
+            raise ContractError('COUPON_LOG_SCOPE_MISMATCH')
+        if uses.setdefault(number, cid) != cid:
+            raise ContractError('CONFLICTING_DUPLICATE_COUPON_USE')
+    orders = read_coupon_orders(reader, uses)
+    buckets, daily, currencies, seen = {}, {}, defaultdict(Decimal), {}
+    def counts():
+        return dict(paid_orders=0, paid_usd_minor=0, refunded_orders=0)
+    totals = counts()
+    for row in orders:
+        number = identity(str(row.get('order_no')))
+        if str(row.get('site_id')) != CARNIVAL_SITE_ID or number not in uses:
+            raise ContractError('COUPON_ORDER_SCOPE_MISMATCH')
+        signature = canonical({k: row.get(k) for k in ('gid','pay_status','paytime','amount_usd_format','pay_money_format2','currency_code')})
+        if number in seen:
+            if signature != seen[number]:
+                raise ContractError('CONFLICTING_DUPLICATE_ORDER')
+            continue
+        seen[number] = signature
+        state, gid = str(row.get('pay_status')), str(row.get('gid'))
+        if state not in ('0','1','2'):
+            raise ContractError('PAYMENT_STATE_UNKNOWN')
+        if state == '0' or game not in ('all', gid):
+            continue
+        paid_at = datetime.strptime(row['paytime'], '%Y-%m-%d %H:%M:%S').replace(tzinfo=SOURCE_TZ)
+        if not start <= paid_at < end:
+            continue
+        usd, currency, paid = amount(row)
+        cid, date = uses[number], paid_at.astimezone(timezone.utc).date().isoformat()
+        bucket = buckets.setdefault((cid,gid), dict(native_id=cid, code=catalogue[cid]['title'], game_id=gid, **counts()))
+        day = daily.setdefault(date, dict(date=date, **counts()))
+        for group in (totals, bucket, day):
+            group['paid_orders'] += 1
+            group['paid_usd_minor'] += usd
+            group['refunded_orders'] += int(state == '2')
+        currencies[currency] += paid
+    if totals['paid_usd_minor'] > 9007199254740991:
+        raise ContractError('REPORT_MONEY_EXCEEDS_SAFE_INTEGER')
+    return dict(status='available', activity_id='mmoexp-carnival', basis='activity_coupon_admin_paid_order',
+                totals=totals, codes=list(buckets.values()), daily=[daily[k] for k in sorted(daily)],
+                paid_currencies=[dict(currency=k, amount=format(v,'f')) for k,v in sorted(currencies.items())],
+                coverage=dict(complete=True, orders_unmatched=len(uses.keys()-seen.keys())),
+                generated_at=datetime.now(timezone.utc).isoformat())
+
+
+def read_carnival_coupon_usage(reader, start, end):
+    groups, coupon_module, by_id = carnival_catalogue(reader)
     # The list formats validity days for display. Carnival uses only the two native counters.
     counters = {cid: dict(issued_total=coupon_counter(row, 'fetch_qty'), used_total=coupon_counter(row, 'used_qty'))
                 for cid, row in by_id.items()}

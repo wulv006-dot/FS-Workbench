@@ -2,7 +2,7 @@ import test from 'node:test';import assert from 'node:assert/strict';import fs f
 import {refreshPlan,runStatisticsRefresh,compactSource,readStatisticsSnapshot} from '../analytics/statistics-refresh.mjs';
 const published={release_id:'campaign-preview-16',halloween:{starts_at:'2026-10-27T00:00:00+08:00'},pages:[{page_id:'seasonal-vault',activity_id:'mmoexp-seasonal'}]};
 const at=Date.parse('2026-10-30T00:00:00Z'),stamp=new Date(at).toISOString();
-const ids=['1327','891','1333','456'],codes=['HWFC08','HWFC10','HWFC15','HWAION08','HWAION10','HWAION15','HWMAPLE08','HWMAPLE10','HWMAPLE15','HWD408','HWD410','HWD415'];
+const ids=['1327','891','1333','456'],codes=['HWFC10','HWFC15','HWAION08','HWAION10','HWAION15','HWMAPLE08','HWMAPLE10','HWMAPLE15','HWD408','HWD410','HWD415'];
 function values(){return {
  traffic:{status:'available',pageRequests:20,observedPageRequests:20,estimatedVisitors:99,coverage:{complete:true,from:'2026-10-20T00:00:00Z',through:stamp},raw:'fixture-ip-secret'},
  behavior:{status:200,body:{status:'available',generatedAt:stamp,report:{visits:5,visitors:3,seasonalTotals:{gameViews:4,revealed:2,selected:2,reviewed:1,cart:1,unconfirmed:0},seasonalGames:[{gameId:'1327',visits:4,revealed:2,selected:2,reviewed:1,cart:1,unconfirmed:0}],raw:'fixture-user-secret'},events:[{email:'fixture@example.invalid'}]}},

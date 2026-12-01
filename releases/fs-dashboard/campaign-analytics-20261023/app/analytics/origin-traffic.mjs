@@ -3,7 +3,7 @@ import fs from 'node:fs';
 import fsp from 'node:fs/promises';
 import path from 'node:path';
 import {createGunzip} from 'node:zlib';
-import {createHash} from 'node:crypto';
+import {createHash,randomUUID} from 'node:crypto';
 import core from './funnel-core.cjs';
 
 const paths=new Set(['/events/seasonal/index.html','/events/seasonal/']);
@@ -86,10 +86,10 @@ async function readLog(row,budget,maxFileBytes,selectedPaths){
  }finally{stream.destroy();if(stream!==input)input.destroy();await fd.close().catch(()=>{});}
 }
 
-export function makeOriginTraffic({logPath='/var/log/nginx/access.log',ttlMs=600000,maxBytes=256*1024*1024,maxFileBytes=32*1024*1024,maxFiles=12,now=Date.now}={}){
+export function makeOriginTraffic({logPath='/var/log/nginx/access.log',ttlMs=600000,snapshotDir=logPath==='/var/log/nginx/access.log'?'/var/lib/fs-campaign-dashboard/origin-days-v1':null,maxBytes=768*1024*1024,maxFileBytes=32*1024*1024,maxFiles=60,now=Date.now}={}){
  const cache=new Map();let flight=null;
  async function scan(range){
-  const controller=new AbortController(),timer=setTimeout(()=>controller.abort(),10000);timer.unref?.();
+  const controller=new AbortController(),timer=setTimeout(()=>controller.abort(),60000);timer.unref?.();
   const generatedAt=new Date(now()).toISOString(),budget={used:0,max:maxBytes,signal:controller.signal},days=new Map(),identities=new Set(),hashes=new Set();
   let first=Infinity,last=-Infinity,malformed=0,files=0,previousFirst=Infinity,previousRecords=new Set(),reason=null,initial;
   try{
@@ -106,7 +106,7 @@ export function makeOriginTraffic({logPath='/var/log/nginx/access.log',ttlMs=600
     previousFirst=r.first;previousRecords=r.firstRecords;first=Math.min(first,r.first);last=Math.max(last,r.last);malformed+=r.malformed;
     if(r.truncatedLine)reason='INCOMPLETE_LOG_LINE';
     for(const [day,row] of r.days){const d=days.get(day)||{successful:0,excluded:0,requests:0};for(const k of Object.keys(d))d[k]+=row[k];days.set(day,d);}
-    if(first<=range.from)break;
+    if(first<range.from)break;
    }
    // Recheck physical identities after the whole scan, including rename/copytruncate races.
    for(const row of initial.filter(r=>identities.has(stamp(r.stat)))){const s=await fsp.lstat(row.file);if(stamp(s)!==stamp(row.stat)||s.size<row.stat.size)throw Error('LOG_ROTATED_DURING_READ');}
@@ -118,6 +118,52 @@ export function makeOriginTraffic({logPath='/var/log/nginx/access.log',ttlMs=600
   }catch(error){return {...missing(controller.signal.aborted?'LOG_READ_TIMEOUT':['LOG_READ_LIMIT','LOG_LINE_LIMIT','LOG_ROTATED_DURING_READ','UNSAFE_LOG_FILE','LOG_ROTATION_FORMAT_MIXED'].includes(error.message)?error.message:'LOG_READ_FAILED'),generatedAt};}
   finally{clearTimeout(timer);}
  }
+ async function archivedScan(range){
+  if(!snapshotDir)return scan(range);
+  const dir=path.join(snapshotDir,range.activity);
+  await fsp.mkdir(dir,{recursive:true,mode:0o700});
+  const dayMs=86400000, iso=t=>new Date(t).toISOString().slice(0,10);
+  const daily=[],missingDays=[],today=iso(now());
+  for(let t=range.from;t<range.to;t+=dayMs){
+   const date=iso(t);
+   if(date!==today){
+    try{
+     const row=JSON.parse(await fsp.readFile(path.join(dir,date+'.json'),'utf8'));
+     if(row.date!==date||!['successful','excluded','requests'].every(k=>Number.isSafeInteger(row[k])&&row[k]>=0)||row.successful!==row.requests+row.excluded)throw Error('INVALID_DAY');
+     daily.push(row);
+     continue;
+    }catch(error){if(error.code!=='ENOENT')throw error;}
+   }
+   missingDays.push(t);
+  }
+  let data,partialReason=null,files=0,bytesRead=0;
+  for(let i=0;i<missingDays.length;){
+   const from=missingDays[i++];
+   let last=from;
+   while(i<missingDays.length&&missingDays[i]===last+dayMs)last=missingDays[i++];
+   data=await scan({...range,from,fromDay:iso(from),toDay:iso(last),to:Math.min(last+dayMs,range.to)});
+   if(data.status==='unavailable')return data;
+   if(data.status==='partial')partialReason=data.reason;
+   files+=data.coverage.files;bytesRead+=data.coverage.bytesRead;
+   for(let t=from;t<=last;t+=dayMs){
+    const date=iso(t),row=data.daily.find(r=>r.date===date)||{date,successful:0,excluded:0,requests:0};
+    if(row.successful||data.status==='available')daily.push(row);
+    if(data.status!=='available'||date===today||Date.parse(data.coverage.lastRecordAt)<t+dayMs)continue;
+    const target=path.join(dir,date+'.json'),temp=target+'.'+randomUUID();
+    try{
+     await fsp.writeFile(temp,JSON.stringify(row),{flag:'wx',mode:0o600});
+     await fsp.link(temp,target).catch(error=>{if(error.code!=='EEXIST')throw error;});
+    }finally{await fsp.unlink(temp).catch(error=>{if(error.code!=='ENOENT')throw error;});}
+   }
+  }
+  daily.sort((a,b)=>a.date.localeCompare(b.date));
+  const total=k=>daily.reduce((n,r)=>n+r[k],0);
+  return {...missing(null),...data,status:partialReason?'partial':'available',reason:partialReason,generatedAt:new Date(now()).toISOString(),
+   from:range.fromDay,to:range.toDay,pageRequests:partialReason?null:total('requests'),observedPageRequests:total('requests'),
+   successfulRequests:total('successful'),excludedRequests:total('excluded'),daily,
+   coverage:{complete:!partialReason,from:new Date(partialReason&&data?.coverage?.from?data.coverage.from:range.from).toISOString(),through:new Date(range.to).toISOString(),files,bytesRead},
+   repeatedRefreshCounted:true,cacheMissCoverageOnly:true,scope:'all_games_devices_channels',deduplication:'physical_or_identical_log_files_only',cacheTtlSeconds:ttlMs/1000};
+ }
  return async function query(params){
   const range=originRange(params,now()),key=range.activity+':'+range.fromDay+':'+range.toDay;
   const force=params.get('refresh')==='1';
@@ -127,7 +173,7 @@ export function makeOriginTraffic({logPath='/var/log/nginx/access.log',ttlMs=600
    if(old.data.status==='unavailable')return structuredClone(old.data);
    try{const s=await fsp.lstat(logPath);if(stamp(s)===old.identity&&s.size>=old.size)return structuredClone(old.data);}catch{}
   }
-  flight=(async()=>{const data=await scan(range),meta=data[snapshotKey];
+  flight=(async()=>{const data=await archivedScan(range).catch(()=>missing('DAY_SNAPSHOT_FAILED')),meta=data[snapshotKey];
    cache.set(key,{data,identity:meta?.identity,size:meta?.size,expires:now()+(data.status==='unavailable'?5000:ttlMs)});if(cache.size>8)cache.delete(cache.keys().next().value);return data;})();
   try{return structuredClone(await flight);}finally{flight=null;}
  };

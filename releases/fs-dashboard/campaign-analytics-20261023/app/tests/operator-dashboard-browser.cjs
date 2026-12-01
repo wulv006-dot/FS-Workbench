@@ -37,7 +37,7 @@ const {chromium}=require('playwright'),assert=require('node:assert/strict'),fs=r
   assert.equal(googleRequests.length,0);assert.deepEqual(await page.locator('#google-result .metric strong').allTextContents(),['—','—','—']);assert.match(await page.locator('#google-result').innerText(),/尚未查询/);await page.locator('#google-load').click();await page.waitForFunction(()=>document.getElementById('google-result').textContent.includes('未返回该活动页记录'));assert.equal(googleRequests.length,1);assert.equal(googleRequests[0].get('source'),'gsc');assert.match(await page.locator('#google-result').innerText(),/不能据此认定真实流量为零/);await page.locator('#from').focus();await page.evaluate(()=>window.__operatorCheck());await page.waitForTimeout(100);assert.equal(await page.evaluate(()=>document.activeElement.id),'from','Polling must retain keyboard focus in the moved query form');assert.equal(googleRequests.length,1,'Scheduled display refresh does not recollect Google');
   await page.locator('#google-source').selectOption('ads');await page.locator('#google-load').click();await page.waitForFunction(()=>document.querySelector('#google-result .metric strong')?.textContent==='3');assert.deepEqual(await page.locator('#google-result .metric strong').allTextContents(),['3','1','2.50']);assert.match(await page.locator('#google-load').getAttribute('class'),/fs-btn--primary/);
   await page.locator('#google-source').selectOption('ga4');await page.locator('#google-load').click();await page.waitForFunction(()=>document.querySelector('#google-result .metric strong')?.textContent==='10');assert.deepEqual(await page.locator('#google-result .metric strong').allTextContents(),['10','4']);assert.match(await page.locator('#google-result').innerText(),/汇总报表受阈值/);
-  const {runStatisticsRefresh}=await import('../analytics/statistics-refresh.mjs'),published=JSON.parse(fs.readFileSync(path.join(publicDir,'current.json'))),generatedAt=new Date().toISOString(),ids=['1327','891','1333','456'],codes=['HWFC08','HWFC10','HWFC15','HWAION08','HWAION10','HWAION15','HWMAPLE08','HWMAPLE10','HWMAPLE15','HWD408','HWD410','HWD415'];
+  const {runStatisticsRefresh}=await import('../analytics/statistics-refresh.mjs'),published=JSON.parse(fs.readFileSync(path.join(publicDir,'current.json'))),generatedAt=new Date().toISOString(),ids=['1327','891','1333','456'],codes=['HWFC10','HWFC15','HWAION08','HWAION10','HWAION15','HWMAPLE08','HWMAPLE10','HWMAPLE15','HWD408','HWD410','HWD415'];
   await runStatisticsRefresh({directory:path.join(dir,'statistics-refresh'),published,readers:{traffic:async()=>({status:'available',pageRequests:101,observedPageRequests:101,coverage:{complete:true,from:'2026-10-20T00:00:00Z',through:generatedAt}}),behavior:async()=>({status:200,body:{status:'available',generatedAt,report:{visits:5,visitors:3,seasonalTotals:{gameViews:4,revealed:2,selected:2,reviewed:1,cart:1,unconfirmed:0},seasonalGames:[{gameId:'456',visits:5,revealed:2,selected:2,reviewed:1,cart:1,unconfirmed:0}]}}}),revenue:async()=>({status:200,body:{status:'available',generated_at:generatedAt,coverage:{complete:true},totals:{paid_orders:12,paid_usd_minor:1200},paid_currencies:[{currency:'USD',amount:'12.00'}],codes:codes.map((code,i)=>({code,game_id:ids[Math.floor(i/3)],off_percent:[8,10,15][i%3],paid_orders:1,paid_usd_minor:100}))}})}});
   await page.evaluate(()=>window.__operatorCheck());await page.waitForFunction(()=>document.querySelector('#discount-revenue').textContent.includes('$12.00'));assert.match(await page.locator('#statistics-schedule').innerText(),/下次计划/);assert.match(await page.locator('#metrics').innerText(),/已授权访问批次\s*5/);assert.match(await page.locator('#basic-traffic-report').innerText(),/101/);
   await page.selectOption('#statistics-scope','campaign');await page.waitForFunction(()=>document.querySelector('#from').value==='2026-10-26');
@@ -132,6 +132,11 @@ const {chromium}=require('playwright'),assert=require('node:assert/strict'),fs=r
    return r.fulfill({json:{status:'available',activity_id:'mmoexp-carnival',generated_at:'2026-11-19T07:35:00Z',coverage:{complete:true,orders_unmatched:1},modules,games}});
   });
   await page.addInitScript(()=>{Date.now=()=>Date.parse('2026-11-18T08:00:00Z');});
+  await page.route('**/analytics/api/discount-revenue?**',r=>{
+   if(new URL(r.request().url()).searchParams.get('activity')!=='mmoexp-carnival')return r.fallback();
+   return r.fulfill({json:{status:'available',activity_id:'mmoexp-carnival',coverage:{complete:true,orders_unmatched:1},
+    totals:{paid_orders:2,refunded_orders:0,paid_usd_minor:1000},codes:[],paid_currencies:[],generated_at:'2026-11-19T08:00:00Z'}});
+  });
   const beforeCarnivalGoogle=googleRequests.length;
   await page.goto(base+'analytics/');
   await page.waitForFunction(()=>document.querySelector('#statistics-schedule')?.textContent.includes('活动尚未开始'));
@@ -148,6 +153,8 @@ const {chromium}=require('playwright'),assert=require('node:assert/strict'),fs=r
   await page.evaluate(()=>{Date.now=()=>Date.parse('2026-11-19T08:00:00Z');window.__operatorCheck();});
   await page.waitForFunction(()=>document.querySelectorAll('#funnel .step').length===2);
   await page.waitForFunction(()=>document.querySelectorAll('#coupon-usage tbody tr').length===6);
+  await page.waitForFunction(()=>document.querySelector('#discount-revenue')?.textContent.includes('未关联到订单的用券记录 1 条'));
+  assert.equal(await page.locator('#discount-revenue').isVisible(),true);
   const gameTable=page.getByRole('region',{name:'活动券使用 · 游戏'});
   assert.match(await gameTable.innerText(),/FC 27\s+3\s+3\s+0\s+\$3\.00/);
   assert.match(await gameTable.innerText(),/游戏待归类/);
