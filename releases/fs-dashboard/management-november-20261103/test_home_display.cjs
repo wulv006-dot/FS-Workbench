@@ -20,6 +20,32 @@ assert.equal(progress('2026-13','2026-11-04T10:00:00Z'),null);
 assert.equal(home.ratio(178119.46,2000680),178119.46/2000680*100);
 console.log('PASS: integer currency only on overview; raw ratios, game precision, missing values, Beijing month boundaries and leap year.');
 
+const project=(targetRevenue,targetProfit,rev,prof)=>({targets:{rev:targetRevenue,prof:targetProfit},month:{values:{rev,prof}}});
+const portfolio=[project(1000,400,200,-10),project(3000,900,300,60),project(6000,1000,500,null),project(1500,600,null,8)];
+const partial=home.overviewProfit(portfolio,true);
+assert.equal(partial.targetProfit,2900);
+assert.equal(partial.targetMargin,2900/11500*100);
+assert.equal(partial.profit,58);
+assert.equal(partial.profitCount,3);
+assert.equal(partial.margin,10);
+assert.equal(partial.marginCount,2);
+const firstDay=home.overviewProfit(portfolio,false);
+assert.equal(firstDay.targetMargin,partial.targetMargin);
+assert.equal(firstDay.profit,null);
+assert.equal(firstDay.margin,null);
+assert.equal(firstDay.profitCount,0);
+assert.equal(firstDay.marginCount,0);
+const zero=home.overviewProfit([project(0,0,0,0)],true);
+assert.equal(zero.profit,0);
+assert.equal(zero.margin,null);
+assert.equal(zero.targetMargin,null);
+const unknown=home.overviewProfit([project(100,null,100,null)],true);
+assert.equal(unknown.targetProfit,null);
+assert.equal(unknown.targetMargin,null);
+assert.equal(unknown.profit,null);
+assert.equal(unknown.marginCount,0);
+console.log('PASS: profit targets and weighted margins; paired actuals, partial coverage, launch day, zero and unknown.');
+
 async function archivedReview(){
  const period='2026-11',range=home.monthRange(period);
  assert.equal(range.end,'2026-11-30');
