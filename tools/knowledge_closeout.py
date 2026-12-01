@@ -1,6 +1,7 @@
 """One resumable closeout entry. Native tools and the existing publisher execute actions."""
 import argparse
 import hashlib
+import importlib.util
 import json
 import re
 import sqlite3
@@ -10,10 +11,11 @@ import sys
 from pathlib import Path, PurePosixPath
 from urllib.parse import unquote, urlsplit
 
-try:
-    from tools.sync_agent_skills import MARKDOWN_LINK
-except ModuleNotFoundError:  # Running the CLI with tools/ on sys.path.
-    from sync_agent_skills import MARKDOWN_LINK
+# The CLI and isolated test runner both load this file directly.
+_skills_spec = importlib.util.spec_from_file_location('sync_agent_skills', Path(__file__).with_name('sync_agent_skills.py'))
+_skills = importlib.util.module_from_spec(_skills_spec)
+_skills_spec.loader.exec_module(_skills)
+MARKDOWN_LINK = _skills.MARKDOWN_LINK
 
 ROOT = Path(__file__).resolve().parents[1]
 DB = ROOT / '.agent_runtime/knowledge-closeout/ledger.sqlite3'

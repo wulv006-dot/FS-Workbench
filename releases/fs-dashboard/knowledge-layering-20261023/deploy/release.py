@@ -7,6 +7,7 @@ import re
 import sqlite3
 import stat
 from contextlib import contextmanager
+from functools import partial
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
@@ -21,6 +22,7 @@ CUSTOMER_LIFECYCLE = 'users-v4-maintenance-20261125-v1'
 NAVIGATION_RELEASE = 'mmoexp-knowledge-navigation'
 NAVIGATION_ID = 'mmoexp.knowledge.navigation'
 NAVIGATION_SOURCE = 'knowledge/navigation.md'
+READINESS_SOURCE = 'releases/fc-coins/fc-pricing-v3-20261026/deploy/release_readiness.py'
 # The original publisher orders candidates lexically; install the reader before switching the policy.
 READER_FILE = 'runtime/context/knowledge_catalog.py'
 READER_TARGET = RUNTIME['runtime/knowledge_catalog.py']
@@ -187,6 +189,14 @@ def load_base():
 
     base.approved_daily_group = existing_shared_parent
     restart = base.restart_for
+    if 'navigationReaderPatch' in manifest:
+        path = HERE / 'release_readiness.py'
+        source = path.read_bytes().replace(b'\r\n', b'\n')
+        if hashlib.sha256(source).hexdigest() != '334b44da945d02de8f222682add3fabc7737791062dc48a8fd57f72437a8020b':
+            raise ValueError('navigation_readiness_adapter_drift')
+        readiness = {}
+        exec(compile(source, str(path), 'exec'), readiness)
+        restart = partial(readiness['restart_with_hermes_readiness'], base, restart)
 
     def restart_changed_code(value, admission_fence=None):
         if not any((r['candidate'] in RUNTIME or r['candidate'] == READER_FILE) and r['sha256'] != r['beforeSha256'] for r in value['files']):
