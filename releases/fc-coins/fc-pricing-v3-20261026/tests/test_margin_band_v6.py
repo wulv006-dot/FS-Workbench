@@ -708,16 +708,16 @@ class MarginBandWeekly(unittest.TestCase):
         return dict(market_anchor=market_anchor_parameters(anchors), margin_band=dict(
             schedule_hours=[2, 6, 9, 13, 17, 21], PS={'target': '.31'}, XBOX={'target': '.31'}, PC={'target': '.34'}))
 
-    def proposal(self, *, orders=100, gross='2000', delta='0', freeze=False, target='.31'):
+    def proposal(self, *, orders=100, gross='2000', actual=None, prior_actual='2000', delta='0', freeze=False, target='.31'):
         from datetime import timedelta
         from fc_pricing_v3.weekly_ladder import propose_adoption
         from test_weekly_ladder import NOW, weeks
 
         previous, current = weeks()
         for band in previous['platforms']['PS'].values():
-            band['procurement_gross_cny'] = '2000'
+            band.update(procurement_gross_cny=prior_actual, strategy_gross_cny='2000')
         for band in current['platforms']['PS'].values():
-            band.update(orders=orders, procurement_gross_cny=gross)
+            band.update(orders=orders, procurement_gross_cny=actual or gross, strategy_gross_cny=gross)
         prior = dict(platform='PS', week_start=(NOW.date() - timedelta(days=7)).isoformat(),
                      status='CONFIRMED', delta_t=delta)
         if freeze:
@@ -728,6 +728,16 @@ class MarginBandWeekly(unittest.TestCase):
                                   history=[prior], margin_band=params['margin_band'])
         self.assertEqual(result['gaps'], [])
         return next(row for row in result['proposals'] if row['platform'] == 'PS')
+
+    def test_weekly_uses_strategy_gross_for_probe_and_two_week_direction(self):
+        probe = self.proposal(actual='3200', gross='1800')
+        self.assertEqual((probe['rule'], Decimal(probe['delta_t'])), ('probe', Decimal('.01')))
+        self.assertEqual(Decimal(probe['procurement_gross_cny']), 6400)
+        self.assertEqual(Decimal(probe['strategy_gross_cny']), 3600)
+        prior = self.proposal(actual='3200', prior_actual='2200', gross='1900', delta='.01')
+        self.assertEqual(prior['rule'], 'revert_direction')
+        self.assertEqual(Decimal(prior['previous_procurement_gross_cny']), 4400)
+        self.assertEqual(Decimal(prior['previous_strategy_gross_cny']), 4000)
 
     def test_weekly_order_protection_precedes_low_margin_even_when_frozen(self):
         row = self.proposal(orders=84, gross='1500', delta='.01', freeze=True)

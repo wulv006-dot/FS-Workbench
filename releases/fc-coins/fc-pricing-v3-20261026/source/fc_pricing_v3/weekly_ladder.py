@@ -28,15 +28,35 @@ def money(value):
     return value
 
 
-def validate_week(week, start):
+def validate_week(week, start, *, strategy=False):
     days = [(start+timedelta(days=i)).isoformat() for i in range(7)]
     if (week.get('complete') is not True or week.get('start') != days[0] or week.get('end') != days[-1]
             or week.get('days') != days or not week.get('source_revision')):
         raise ValueError('weekly_days_incomplete')
+    if strategy and 'daily' in week:
+        if set(week['daily']) != set(days):
+            raise ValueError('weekly_days_incomplete')
+        for day in days:
+            for platform in PLATFORMS:
+                bands = week['daily'][day][platform]
+                if set(bands) != set(ANCHORS):
+                    raise ValueError('weekly_bands_incomplete')
+                for row in bands.values():
+                    if type(row['orders']) is not int or row['orders'] < 0 or (row['revenue_cny'] is not None and money(row['revenue_cny']) < 0):
+                        raise ValueError('weekly_paid_cohort_invalid')
+                    low, high = row['strategy_cost_low_cny'], row['strategy_cost_high_cny']
+                    for val in (row['actual_cost_cny'], low, high):
+                        if val is not None and money(val) < 0:
+                            raise ValueError('weekly_cost_bounds_invalid')
+                    if low is not None and high is not None and money(low) > money(high):
+                        raise ValueError('weekly_cost_bounds_invalid')
+        return
     for platform in PLATFORMS:
         for row in week['platforms'][platform].values():
             if type(row['orders']) is not int or row['orders'] < 0:
                 raise ValueError('weekly_order_count_invalid')
+            if strategy:
+                money(row['strategy_gross_cny'])
             for field in ('merchandise_usd', 'revenue_cny', 'procurement_gross_cny'):
                 amount = money(row[field])
                 if field != 'procurement_gross_cny' and amount < 0:
@@ -45,34 +65,182 @@ def validate_week(week, start):
             raise ValueError('weekly_bands_incomplete')
 
 
+def _target_outcomes(before, orders, previous_orders, low, high, previous_low, previous_high,
+                     revenue, market, previous_delta, frozen, monday):
+    """Enumerate feasible decisions over both gross intervals, including the threshold itself."""
+    step = Decimal('.01')
+    possibilities = []
+    if orders < previous_orders * market * Decimal('.85'):
+        possibilities.append((-step, 'protect_orders'))
+    else:
+        repair = revenue * Decimal('.28')
+        if revenue > 0 and low < repair:
+            possibilities.append((step, 'repair_margin'))
+        if revenue == 0 or high >= repair:
+            remaining_low = max(low, repair) if revenue > 0 else low
+            if frozen:
+                possibilities.append((Decimal(0), 'hold'))
+            elif previous_delta:
+                if high >= previous_low * market:
+                    possibilities.append((previous_delta, 'continue_direction'))
+                if remaining_low < previous_high * market:
+                    possibilities.append((-previous_delta, 'revert_direction'))
+            elif revenue > 0:
+                if remaining_low <= revenue * Decimal('.30'):
+                    possibilities.append((step, 'probe'))
+                if high > revenue * Decimal('.30'):
+                    possibilities.append((-step, 'probe'))
+            else:
+                possibilities.append((Decimal(0), 'hold'))
+    outcomes = []
+    for delta, rule in possibilities:
+        bound = not Decimal('.28') <= before + delta <= Decimal('.35')
+        freeze = (monday + timedelta(weeks=2)).isoformat() if rule == 'revert_direction' and not bound else None
+        outcomes.append((Decimal(0) if bound else delta, rule, freeze, bound))
+    return outcomes
+
+
+def _daily_totals(week, platform):
+    rows = [row for day in week['days'] for row in week['daily'][day][platform].values()]
+    def total(field):
+        return sum(money(r[field]) for r in rows) if all(r[field] is not None for r in rows) else None
+    revenue = total('revenue_cny')
+    cost_high, cost_low = total('strategy_cost_high_cny'), total('strategy_cost_low_cny')
+    actual = total('actual_cost_cny')
+    return dict(orders=sum(r['orders'] for r in rows), revenue=revenue,
+                actual=revenue-actual if revenue is not None and actual is not None else None,
+                low=revenue-cost_high if revenue is not None and cost_high is not None else Decimal('-Infinity'),
+                high=revenue-cost_low if revenue is not None and cost_low is not None else Decimal('Infinity'),
+                gaps=[g for r in rows for g in r['gaps']])
+
+
+def _daily_evidence(week, platform):
+    days = {}
+    for day in week['days']:
+        bands = {}
+        for name, row in week['daily'][day][platform].items():
+            if not row['orders']:
+                continue
+            bands[name] = {key:row[key] for key in ('orders','revenue_cny','actual_cost_cny','known_actual_cost_cny',
+                            'strategy_cost_low_cny','strategy_cost_high_cny')}
+            bands[name]['gap_reasons'] = sorted({g['reason'] for g in row['gaps']})
+            if row.get('strategy_cost_evidence'):
+                bands[name]['strategy_cost_evidence'] = row['strategy_cost_evidence']
+        if bands:
+            days[day] = bands
+    return dict(start=week['start'], revision=week['source_revision'], days=days)
+
+
+def _daily_target(previous, current, platform, before, market, last, frozen, monday, resolve, can_lookup):
+    weeks = [previous, current]
+    summaries = [_daily_totals(w, platform) for w in weeks]
+    prev_delta = money(last.get('delta_t', '0'))
+    attempted = set()
+    relevant = (1, 0) if prev_delta and not frozen else (1,)
+    initial_gaps = sum(len(v['gaps']) for v in summaries)
+    skip_unbounded = set()
+    gap_reason = 'weekly_cost_direction_unresolved'
+    def possible(prior, present):
+        states = (False, True) if frozen is None else (frozen,)
+        return [outcome for state in states for outcome in _target_outcomes(
+            before, present['orders'], prior['orders'], present['low'], present['high'],
+            prior['low'], prior['high'], present['revenue'], market, prev_delta, state, monday)]
+    while True:
+        prior, present = summaries
+        if market is None or (present['revenue'] is None and
+                              present['orders'] >= prior['orders'] * market * Decimal('.85')):
+            gap_reason = 'weekly_market_comparison_unavailable' if market is None else 'weekly_paid_revenue_unavailable'
+            outcomes, actions, certain = [], set(), False
+            break
+        outcomes = possible(prior, present)
+        actions = {delta for delta, _, _, _ in outcomes}
+        certain = len(actions) == 1
+        if certain or resolve is None:
+            break
+        if can_lookup is not None and not can_lookup():
+            gap_reason = 'weekly_targeted_lookup_unavailable'
+            break
+        candidates = []
+        for index in relevant:
+            row = summaries[index]
+            if row['revenue'] is None:
+                continue
+            gaps = row['gaps']
+            if any(g['strategy_cost_high_cny'] is None and (not g['can_resolve'] or index in skip_unbounded
+                   or (index, g['key']) in attempted) for g in gaps):
+                bounded = [g for g in gaps if g['can_resolve'] and (index, g['key']) not in attempted
+                           and None not in (g['strategy_cost_high_cny'], g['strategy_cost_low_cny'])]
+                swing = sum(money(g['strategy_cost_high_cny']) - money(g['strategy_cost_low_cny']) for g in bounded)
+                narrowed = list(summaries)
+                narrowed[index] = dict(row, high=row['high'] - swing)
+                # Even resolving every finite candidate at maximum cost cannot remove
+                # an action while an independent open cost keeps gross unbounded below.
+                if {d for d, _, _, _ in possible(*narrowed)} == actions:
+                    gaps = [g for g in gaps if g['strategy_cost_high_cny'] is None]
+            for gap in gaps:
+                key = gap['key']
+                if not gap.get('can_resolve') or (index, key) in attempted:
+                    continue
+                low, high = gap.get('strategy_cost_low_cny'), gap.get('strategy_cost_high_cny')
+                if index in skip_unbounded and high is None:
+                    continue
+                if low is not None and high is not None and money(low) == money(high):
+                    continue
+                width = money(high)-money(low) if high is not None and low is not None else Decimal('Infinity')
+                candidates.append((width, money(gap['paid_cny']) if gap.get('paid_cny') is not None else Decimal(0), index, key))
+        if not candidates:
+            if frozen is None:
+                gap_reason = 'weekly_prior_freeze_unresolved'
+            break
+        _, _, index, key = max(candidates)
+        attempted.add((index, key))
+        updated = resolve(weeks[index], key)
+        weeks[index] = updated
+        narrowed = _daily_totals(updated, platform)
+        unresolved = next((g for g in narrowed['gaps'] if g['key'] == key), None)
+        if unresolved and unresolved['strategy_cost_high_cny'] is None:
+            # This exact order still lacks an upper bound after the targeted read.
+            # Leave the open tail visible; a successful read may leave other
+            # individually resolvable orders and must not suppress their lookup.
+            skip_unbounded.add(index)
+        summaries[index] = narrowed
+    rules = {v[1] for v in outcomes}
+    rule = next(iter(rules)) if len(rules) == 1 else 'stable_direction'
+    delta = next(iter(actions)) if certain else Decimal(0)
+    freezes = {v[2] for v in outcomes} if certain else set()
+    freeze = next(iter(freezes)) if len(freezes) == 1 else None
+    possible_freeze = next((day for day in freezes if day), None) if len(freezes) > 1 else None
+    def amount(v):
+        return str(v) if v is not None and v.is_finite() else None
+    def exact(row):
+        return row['low'] if row['low'] == row['high'] else None
+    gross = exact(present)
+    return dict(platform=platform, before_t=str(before), after_t=str(before+delta), delta_t=str(delta),
+                previous_delta_t=str(prev_delta), rule=rule if certain else 'hold_cost_uncertain',
+                decision_basis='daily_strategy_bounds', t_bound_reached=bool(outcomes) and all(v[3] for v in outcomes),
+                freeze_until=freeze, possible_freeze_until=possible_freeze, orders=present['orders'], previous_orders=prior['orders'],
+                strategy_gross_bounds_cny=[amount(present[k]) for k in ('low','high')],
+                previous_strategy_gross_bounds_cny=[amount(prior[k]) for k in ('low','high')],
+                strategy_gross_cny=amount(gross), previous_strategy_gross_cny=amount(exact(prior)),
+                procurement_gross_cny=amount(present['actual']), previous_procurement_gross_cny=amount(prior['actual']),
+                margin_ratio=amount(gross/present['revenue']) if gross is not None and present['revenue'] else None,
+                market_ratio=str(market) if market is not None else None, detail_requests=len(attempted),
+                initial_gap_orders=initial_gaps, gap_orders=sum(len(row['gaps']) for row in summaries),
+                daily_evidence=[_daily_evidence(w, platform) for w in weeks],
+                gap_reason=None if certain else gap_reason)
+
+
 def _target_proposal(platform, before, orders, previous_orders, gross, previous_gross, revenue, market,
                      last, frozen, monday):
     margin = gross / revenue if revenue > 0 else None
     previous_delta = money(last.get('delta_t', '0'))
-    freeze_until = None
-    step = Decimal('.01')
-    if orders < previous_orders * market * Decimal('.85'):
-        delta, rule = -step, 'protect_orders'
-    elif margin is not None and margin < Decimal('.28'):
-        delta, rule = step, 'repair_margin'
-    elif frozen:
-        delta, rule = Decimal(0), 'hold'
-    elif previous_delta and gross >= previous_gross * market:
-        delta, rule = previous_delta, 'continue_direction'
-    elif previous_delta:
-        delta, rule = -previous_delta, 'revert_direction'
-        freeze_until = (monday + timedelta(weeks=2)).isoformat()
-    elif margin is not None:
-        delta, rule = (-step if margin > Decimal('.30') else step), 'probe'
-    else:
-        delta, rule = Decimal(0), 'hold'
-    bound = not Decimal('.28') <= before + delta <= Decimal('.35')
-    if bound:
-        delta, freeze_until = Decimal(0), None
+    outcome, = _target_outcomes(before, orders, previous_orders, gross, gross, previous_gross,
+                                previous_gross, revenue, market, previous_delta, frozen, monday)
+    delta, rule, freeze_until, bound = outcome
     return dict(platform=platform, before_t=str(before), after_t=str(before + delta), delta_t=str(delta),
                 previous_delta_t=str(previous_delta), rule=rule, t_bound_reached=bound, freeze_until=freeze_until,
-                orders=int(orders), previous_orders=int(previous_orders), procurement_gross_cny=str(gross),
-                previous_procurement_gross_cny=str(previous_gross), market_ratio=str(market),
+                orders=int(orders), previous_orders=int(previous_orders), strategy_gross_cny=str(gross),
+                previous_strategy_gross_cny=str(previous_gross), market_ratio=str(market),
                 margin_ratio=str(margin) if margin is not None else None)
 
 
@@ -89,17 +257,23 @@ def _promotion_requires_owner(proposal, margin_band):
             or _promotion_comparison_week(proposal['week_start'], margin_band))
 
 
-def propose_adoption(previous, current, parameters, *, now, history=(), blocked=None, margin_band=None):
+def propose_adoption(previous, current, parameters, *, now, history=(), blocked=None, margin_band=None, resolve=None, can_lookup=None):
     """W is the last closed week; the proposal takes effect during this week."""
     monday = week_start(now)
     try:
         parameters = market_anchor_parameters(parameters)
         margin_band = margin_band_parameters(margin_band, parameters)
-        validate_week(previous, monday-timedelta(days=14))
-        validate_week(current, monday-timedelta(days=7))
+        daily = bool(margin_band) and 'daily' in current
+        if bool(margin_band) and (daily != ('daily' in previous) or
+                daily and (not current.get('publication_id') or current['publication_id'] != previous.get('publication_id'))):
+            raise ValueError('weekly_comparison_publication_mismatch')
+        validate_week(previous, monday-timedelta(days=14), strategy=bool(margin_band))
+        validate_week(current, monday-timedelta(days=7), strategy=bool(margin_band))
     except (ValueError, KeyError, TypeError, ArithmeticError) as error:
         return dict(proposals=[], gaps=[str(error)], week_start=monday.isoformat())
-    totals = lambda week, platform, field: sum((money(row[field]) for row in week['platforms'][platform].values()), Decimal(0))
+    def totals(week, platform, field):
+        bands = [week['daily'][day][platform] for day in week['days']] if 'daily' in week else [week['platforms'][platform]]
+        return sum((money(row[field]) for group in bands for row in group.values()), Decimal(0))
     proposals = []
     expires = datetime.combine(monday + timedelta(days=3), datetime.min.time(), LOCAL).isoformat()
     field = 'delta_t' if margin_band else 'delta_p'
@@ -108,18 +282,29 @@ def propose_adoption(previous, current, parameters, *, now, history=(), blocked=
     for platform in PLATFORMS:
         others = [p for p in PLATFORMS if p != platform]
         denominator = sum(totals(previous,p,'orders') for p in others)
-        if denominator <= 0:
+        if denominator <= 0 and not daily:
             return dict(proposals=[], gaps=['weekly_market_comparison_unavailable'], week_start=monday.isoformat())
-        market = max(Decimal('.85'), min(Decimal('1.15'), sum(totals(current,p,'orders') for p in others)/denominator))
+        market = max(Decimal('.85'), min(Decimal('1.15'), sum(totals(current,p,'orders') for p in others)/denominator)) if denominator else None
         actions = sorted((r for r in history if r.get('platform') == platform and r.get('status') == 'CONFIRMED'
                           and field in r and r['week_start'] < monday.isoformat()), key=lambda r:r['week_start'])
         last = next((r for r in reversed(actions) if r['week_start'] == (monday-timedelta(days=7)).isoformat()), {})
         if margin_band:
             frozen = any(r.get('freeze_until') and r['freeze_until'] >= monday.isoformat() for r in actions)
+            if daily:
+                if not frozen and any((r.get('possible_freeze_until') or '') >= monday.isoformat() for r in actions):
+                    frozen = None
+                proposal = _daily_target(previous, current, platform, money(margin_band[platform]['target']),
+                                         market, last, frozen, monday, resolve, can_lookup)
+                proposals.append(dict(proposal, week_start=monday.isoformat(), expires_at=expires, **hold))
+                continue
             proposal = _target_proposal(platform, money(margin_band[platform]['target']),
                 totals(current, platform, 'orders'), totals(previous, platform, 'orders'),
-                totals(current, platform, 'procurement_gross_cny'), totals(previous, platform, 'procurement_gross_cny'),
+                totals(current, platform, 'strategy_gross_cny'), totals(previous, platform, 'strategy_gross_cny'),
                 totals(current, platform, 'revenue_cny'), market, last, frozen, monday)
+            proposal.update(procurement_gross_cny=str(totals(current, platform, 'procurement_gross_cny')),
+                            previous_procurement_gross_cny=str(totals(previous, platform, 'procurement_gross_cny')))
+            proposal['strategy_cost_evidence'] = {w['start']:w.get('strategy_cost_evidence', {}).get(platform, {})
+                                                  for w in (previous, current)}
             proposals.append(dict(proposal, week_start=monday.isoformat(), expires_at=expires, **hold))
             continue
         frozen = {r['band'] for r in actions if r.get('freeze_until') and r['freeze_until'] > monday.isoformat()}
@@ -160,8 +345,13 @@ def propose_adoption(previous, current, parameters, *, now, history=(), blocked=
     return dict(proposals=proposals, gaps=[], week_start=monday.isoformat())
 
 
-def read_week(start, now, *, publication_id=None):
+def read_week(start, now, *, publication_id=None, strategy=True, source=None):
     """Use the existing ES/Admin population and same-order archived procurement facts."""
+    if strategy:
+        if source is None:
+            from .weekly_daily import DailyCostSource
+            source = DailyCostSource(now)
+        return source.read_week(start, publication_id=publication_id)
     from .business_source import shared_curve_attachment
     sys.path[:0] = ['/opt/fs-exact-range-20261001', '/opt/fs-hermes-fc']
     from shared_es_facts import read
@@ -327,10 +517,15 @@ def run(db, plan_id, now):
     ids=[str(uuid.uuid5(uuid.NAMESPACE_URL,'fc-weekly-ladder:'+monday.isoformat()+':'+p)) for p in PLATFORMS]
     existing=[db.get('ladder_proposals',ident) for ident in ids]
     if not all(existing):
-        current=read_week(monday-timedelta(days=7),now)
-        previous=read_week(monday-timedelta(days=14),now,publication_id=current['publication_id'])
         parameters = plan.get('parameters') or {}
         margin_band = parameters.get('margin_band')
+        source = None
+        if margin_band:
+            from .weekly_daily import DailyCostSource
+            source = DailyCostSource(now)
+        options = dict(strategy=bool(margin_band), source=source)
+        current=read_week(monday-timedelta(days=7),now,**options)
+        previous=read_week(monday-timedelta(days=14),now,publication_id=current['publication_id'],**options)
         blocked = {}
         if not margin_band:
             snapshot=db.get('metadata','latest_snapshot:'+plan_id) or {}
@@ -353,7 +548,8 @@ def run(db, plan_id, now):
                     if band in ((selected.get('cost_protection') or {}).get('segments') or {}):blocked[p][band].append('financial_floor')
         assessment=propose_adoption(previous,current,parameters.get('market_anchor'),
                                     now=now,history=db.all('ladder_proposals'),blocked=blocked,
-                                    margin_band=margin_band)
+                                    margin_band=margin_band, resolve=source.resolve if source else None,
+                                    can_lookup=source.can_lookup if source else None)
         if assessment['gaps']:raise ValueError('weekly_assessment_incomplete:'+','.join(assessment['gaps']))
         with db.transaction() as conn:
             latest=db.get('pricing_plans',plan_id,conn)
@@ -362,7 +558,8 @@ def run(db, plan_id, now):
                 ident=ids[PLATFORMS.index(proposal['platform'])]
                 if not db.get('ladder_proposals',ident,conn):
                     row=dict(proposal,proposal_id=ident,plan_id=plan_id,plan_revision=plan['revision'],status='PROPOSED',
-                        created_at=now.isoformat(),source_revisions=[previous['source_revision'],current['source_revision']])
+                        created_at=now.isoformat(),source_revisions=[e['revision'] for e in proposal['daily_evidence']]
+                            if 'daily_evidence' in proposal else [previous['source_revision'],current['source_revision']])
                     row['evidence_hash']=fingerprint(row)
                     db.put('ladder_proposals',ident,row,conn)
         for ident in ids:db.incident('weekly_ladder_proposal','daily_effect_review',[db.get('ladder_proposals',ident)['platform']],error='proposal:'+ident)

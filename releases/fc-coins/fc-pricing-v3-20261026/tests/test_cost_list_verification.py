@@ -73,6 +73,33 @@ class CostListVerification(unittest.TestCase):
             self.assertTrue(platform['v6_delivery_samples']['window_complete'])
         return {r['record_id']: r for cost in result['costs'] for r in cost['v6_delivery_samples']['records']}
 
+    def test_existing_three_hour_pages_attest_zero_price_own_without_more_requests(self):
+        self.rows.append(dict(self.rows[0],id='888888',order='999999',price='0',total='0',list_qq='own'))
+        args=dict(curve_v6=True,confirmed_costs=dict.fromkeys(PLATFORMS,'.4'),supplier_policy=dict(own_supply_qq=['own']))
+        with patch.object(self.collector,'OrderHTTP',side_effect=lambda:OrderHTTP(fetch=self.fetch)), \
+                patch.object(self.collector,'datetime',wraps=datetime) as clock:
+            clock.now.side_effect=lambda tz:(self.trade+timedelta(minutes=5)).astimezone(tz)
+            report=self.collector.collect(**args)
+            requests=(list(self.page_reads),list(self.detail_reads))
+            self.page_reads.clear()
+            self.detail_reads.clear()
+            self.rows[-1]['list_qq']='other'
+            external=self.collector.collect(**args)
+        self.assertEqual((self.page_reads,self.detail_reads), requests)
+        self.assertEqual(report['costs'],external['costs'])
+        pages=[p for p in report['page_observations'] if 'weekly_supply_members' in p['observed']]
+        self.assertTrue(pages)
+        for page in pages:
+            window=page['ps_window']
+            self.assertEqual(datetime.fromisoformat(window['end'])-datetime.fromisoformat(window['start']),timedelta(hours=3))
+            self.assertEqual(len(page['observed']['weekly_supply_members']),page['observed']['deliveryRowCount'])
+        members=[r for p in pages for r in p['observed']['weekly_supply_members']]
+        zero=next(r for r in members if r['record_id']=='888888')
+        self.assertEqual(zero,dict(record_id='888888',platform='PS',trade_at=self.trade.strftime('%y-%m-%d %H:%M:%S'),
+                                   supply_kind='own'))
+        self.assertEqual(len({m['record_id'] for m in members}),19)
+        self.assertNotIn('999999',self.detail_reads)
+
     def test_own_supply_majority_is_excluded_before_history_and_band_fallback(self):
         from fc_pricing_v3.cost_inputs_v6 import smooth_delivery_cost
 

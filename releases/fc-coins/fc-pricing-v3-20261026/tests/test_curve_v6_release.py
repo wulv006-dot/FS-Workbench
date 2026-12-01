@@ -452,6 +452,57 @@ class CurveV6Release(unittest.TestCase):
         self.assertEqual(result['targets'], 2)
         self.assertEqual(adapter.SCOPED_TARGETS[scope], expected)
 
+    def test_weekly_daily_install_requires_both_new_modules_and_exact_live_baselines(self):
+        scope = target_map.CURVE_RECOVERY_SCOPES['weekly-supply']
+        targets = adapter.SCOPED_TARGETS[scope]
+        self.assertEqual(len(targets), 6)
+        collector = 'source/collect_p2pah_cost.py'
+        self.assertEqual(targets[collector], '/opt/fc27-cloud-browser/collect_p2pah_cost.py')
+        self.assertEqual(target_map.WEEKLY_SUPPLY_BASELINES[collector],
+                         'f8823702d115d2dae103432e325a2de1b07978f6809c8f44d966cff900dfd111')
+        daily = {'source/fc_pricing_v3/weekly_daily.py', 'source/hermes-copy/fc_pricing_v3/weekly_daily.py'}
+        self.assertEqual(adapter.SCOPED_NEW[scope], daily)
+        with tempfile.TemporaryDirectory() as folder:
+            output = Path(folder) / 'weekly-daily.tar.gz'
+            with patch.object(build_stage.subprocess, 'check_output', side_effect=['a' * 40, '']), \
+                 patch.object(build_stage, 'git_blob', side_effect=lambda _, path, rev: path.read_bytes()):
+                build_stage.build(ROOT, output, curve_recovery='weekly-supply')
+            with tarfile.open(output) as bundle:
+                source = json.load(bundle.extractfile('fc-pricing-v3-20261026/source-manifest.json'))
+        self.assertEqual(source['scope'], scope)
+        self.assertEqual(set(source['files']), set(targets))
+        self.assertNotIn('weeklyDailySha256', source)
+        self.assertEqual(source['files'][collector], hashlib.sha256((SOURCE / 'collect_p2pah_cost.py').read_bytes()).hexdigest())
+        rows = [dict(candidate=name, target=target, sha256=source['files'][name],
+                     beforeSha256=target_map.WEEKLY_SUPPLY_BASELINES[name], owner='0:0', mode='0o644')
+                for name, target in targets.items()]
+        manifest = dict(scope=scope, files=rows, businessWrites=False, timersChanged=False, releaseReady=True)
+        self.assertIs(adapter.checked_manifest(manifest), manifest)
+        for row in rows:
+            before = row['beforeSha256']
+            row['beforeSha256'] = '0' * 64
+            reason = 'new_existing_target_boundary_changed' if row['candidate'] in daily else 'weekly_supply_baseline_drift'
+            with self.subTest(candidate=row['candidate']), self.assertRaisesRegex(ValueError, reason):
+                adapter.checked_manifest(manifest)
+            row['beforeSha256'] = before
+        mirror = next(row for row in rows if row['candidate'] == 'source/hermes-copy/fc_pricing_v3/weekly_daily.py')
+        mirror['sha256'] = '0' * 64
+        with self.assertRaisesRegex(ValueError, 'module_copy_sha_mismatch'):
+            adapter.checked_manifest(manifest)
+
+    def test_legacy_scopes_with_weekly_caller_bind_each_installed_daily_module(self):
+        digest = 'a' * 64
+        for scope, targets in adapter.SCOPED_TARGETS.items():
+            callers = target_map.WEEKLY_LADDER_NAMES.intersection(targets)
+            if not callers or scope == target_map.CURVE_RECOVERY_SCOPES['weekly-supply']:
+                continue
+            with self.subTest(scope=scope):
+                required = target_map.weekly_daily_prerequisites(targets, {'weeklyDailySha256': digest})
+                self.assertEqual(required, {targets[caller].replace('weekly_ladder.py', 'weekly_daily.py'): digest
+                                            for caller in callers})
+                with self.assertRaisesRegex(ValueError, 'weekly_daily_git_dependency_required'):
+                    target_map.weekly_daily_prerequisites(targets, {})
+
     def test_review_scope_only_releases_identical_monitor_and_week_source_pairs(self):
         with tempfile.TemporaryDirectory() as folder:
             output=Path(folder)/'monitor.tar.gz'
@@ -464,6 +515,8 @@ class CurveV6Release(unittest.TestCase):
                 expected={prefix+'fc_pricing_v3/'+name for prefix in ('source/','source/hermes-copy/') for name in ('monitoring.py','weekly_ladder.py')}
                 self.assertEqual(set(provenance['files']),expected)
                 self.assertEqual(provenance['scope'],target_map.CURVE_REVIEW_SCOPE)
+                self.assertEqual(provenance['weeklyDailySha256'],
+                                 hashlib.sha256((SOURCE / 'fc_pricing_v3/weekly_daily.py').read_bytes()).hexdigest())
                 self.assertEqual(len(adapter.SCOPED_TARGETS[target_map.CURVE_REVIEW_SCOPE]),4)
                 self.assertEqual(bundle.extractfile(prefix+'candidate/source/fc_pricing_v3/monitoring.py').read(),
                                  bundle.extractfile(prefix+'candidate/source/hermes-copy/fc_pricing_v3/monitoring.py').read())
@@ -569,15 +622,27 @@ class CurveV6Release(unittest.TestCase):
             frozen = SimpleNamespace(HERMES_TARGETS={}, HERMES_CAPABILITY_TARGETS={},
                                      CAP_PROTECTED_SESSION=set(), HERMES_DIRECT_TARGETS={})
             regular, sha = prepare.regular, prepare.sha
+            daily_paths = set(target_map.WEEKLY_DAILY_TARGETS.values())
+            daily_sha = provenance['weeklyDailySha256']
+            live_daily = {path: daily_sha for path in daily_paths}
             with patch.object(prepare, 'STAGE', stage), patch.object(prepare, 'HERE', deploy), \
                  patch.object(prepare, 'curve_margin_band_targets', return_value=live_mapping), \
                  patch.object(prepare, 'regular', side_effect=lambda path, **kw: regular(path, **kw) if stage in path.parents else None), \
-                 patch.object(prepare, 'sha', side_effect=lambda path: sha(path) if stage in path.parents else 'e' * 64), \
+                 patch.object(prepare, 'sha', side_effect=lambda path: sha(path) if stage in path.parents
+                              else live_daily.get(path.as_posix(), 'e' * 64)), \
                  patch.object(prepare, 'stat', SimpleNamespace(S_IMODE=lambda _: 0o644)), \
                  patch.object(prepare, 'load_base', return_value=frozen), \
                  patch.object(prepare.subprocess, 'check_output', return_value='ActiveState=active'), \
                  patch.object(adapter, 'load_base', return_value=SimpleNamespace(inspect=inspect)):
                 result = prepare.prepare(curve_margin_band=True)
+                with patch.object(prepare, 'regular', side_effect=lambda path, **kw:
+                        regular(stage / 'absent-daily.py') if path.as_posix() in daily_paths else None):
+                    with self.assertRaisesRegex(ValueError, 'required_file_missing'):
+                        prepare.prepare(curve_margin_band=True)
+                path = next(iter(daily_paths))
+                live_daily[path] = '0' * 64
+                with self.assertRaisesRegex(ValueError, 'weekly_daily_dependency_drift'):
+                    prepare.prepare(curve_margin_band=True)
             self.assertEqual((result['files'], result['existing'], result['new']), (13, 13, 0))
 
     def test_stability_release_contains_only_cost_pipeline_and_two_paired_modules(self):

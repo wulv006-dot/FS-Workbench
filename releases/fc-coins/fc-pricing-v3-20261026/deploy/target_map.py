@@ -1,6 +1,7 @@
 """Exact FC code targets; the knowledge catalog has a separate release."""
 import ast
 import hashlib
+import re
 
 TARGET_COUNT = 101
 
@@ -342,7 +343,38 @@ OBSERVER_CONTROL_FILES = {
     'observer-retirement': (*OBSERVER_CACHE_CONTROL_FILES, 'fc_collection/contracts.py',
                             'fc_collection/package_reader.py', 'fc_collection/public_sources.py'),
 }
+WEEKLY_DAILY_TARGETS = {'source/' + name: path for name, path in module_targets(('weekly_daily.py',)).items()}
+WEEKLY_LADDER_NAMES = frozenset('source/' + name for name in module_targets(('weekly_ladder.py',)))
+
+
+def weekly_daily_prerequisites(names, source_manifest):
+    # Older exact scopes update the caller but cannot install the sibling module.
+    # Bind each installed sibling to the same Git revision as its staged caller.
+    required = {}
+    for caller in WEEKLY_LADDER_NAMES.intersection(names):
+        sibling = caller.replace('weekly_ladder.py', 'weekly_daily.py')
+        if sibling in names:
+            continue
+        digest = source_manifest.get('weeklyDailySha256')
+        if not isinstance(digest, str) or not re.fullmatch(r'[a-f0-9]{64}', digest):
+            raise ValueError('weekly_daily_git_dependency_required')
+        required[WEEKLY_DAILY_TARGETS[sibling]] = digest
+    return required
+
+
+WEEKLY_SUPPLY_BASELINES = {
+    **dict.fromkeys(WEEKLY_DAILY_TARGETS),
+    'source/collect_p2pah_cost.py': 'f8823702d115d2dae103432e325a2de1b07978f6809c8f44d966cff900dfd111',
+    **{'source/' + name: '426bc4535a5fda25773d24c616f9e5e5817fd12d453fec4960eb50d59a6d1f89'
+       for name in module_targets(('weekly_ladder.py',))},
+    'source/fc-pricing-v3.js': 'a83161115e3edb5f715329e13cd1097bf15a0278acbf9e772cec3896a0d89d83',
+}
 CURVE_RECOVERY_TARGETS = {
+    'weekly-supply': {
+        **module_targets(('weekly_ladder.py', 'weekly_daily.py')),
+        'collect_p2pah_cost.py': '/opt/fc27-cloud-browser/collect_p2pah_cost.py',
+        'fc-pricing-v3.js': '/var/www/dashboard/fc-pricing-v3.js',
+    },
     'observer-cache': {
         'control-role/' + name: '/opt/fs-fc-control/code/' + name for name in OBSERVER_CONTROL_FILES['observer-cache']
     },
@@ -437,6 +469,7 @@ OWN_SUPPLY_COST_BASELINES = {
 }
 CURVE_RECOVERY_SCOPES = {name: 'fc-pricing-v6-recovery-' + name + '-20261119'
                          for name in CURVE_RECOVERY_TARGETS}
+CURVE_RECOVERY_SCOPES['weekly-supply'] = 'fc-pricing-weekly-supply-20261201'
 CURVE_RECOVERY_SCOPES['own-supply-cost'] = 'fc-pricing-v6-own-supply-cost-20261201'
 CURVE_RECOVERY_SCOPES['market-packages'] = 'fc-pricing-v6-market-packages-20261124'
 CURVE_RECOVERY_SCOPES['observer-status'] = 'fc-pricing-v6-observer-status-20261124'

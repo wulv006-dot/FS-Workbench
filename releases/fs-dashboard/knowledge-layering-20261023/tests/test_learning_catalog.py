@@ -410,7 +410,7 @@ class LearningCatalog(unittest.TestCase):
             self.assertIn(token, texts['fs.data.sources'])
         self.assertIn('view=same-order', texts['fc.reporting.data'])
         pricing = kc.select(ROOT, 'knowledge/index.json', sha, ['FC27'], ['fc.pricing.v3'], preview=True)['entries'][0]
-        self.assertEqual(pricing['revision'], 'fc_v61_u4gm_only_observation_20261125')
+        self.assertEqual(pricing['revision'], 'fc_v61_weekly_daily_cost_20261201')
         self.assertIn('北京时间每小时 15 分到期', pricing['content'])
         self.assertIn('沿同一任务等待并续跑', pricing['content'])
         self.assertNotIn('看板自动读取使用原鉴权channel-effects入口mode=actual-profit', texts['fs.data.sources'])

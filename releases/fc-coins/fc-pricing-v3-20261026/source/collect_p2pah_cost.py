@@ -7,6 +7,7 @@ from datetime import datetime, timedelta, timezone
 from decimal import Decimal, InvalidOperation
 from http.client import HTTPException
 from itertools import islice
+from hashlib import sha256
 import json
 import os
 import re
@@ -253,6 +254,11 @@ def read_page(reader, number, observations=None, window=None):
             or any((area == '21942' and row['platform'] != 'PS')
                    or row['delivery_type'] != ORDER_DELIVERY for row in rows)):
         raise CostPageError('cost_ps_filter_unverified', diagnostic)
+    if window and (policy := window.get('weekly_membership_policy')):
+        observed['weekly_supply_policy_revision'] = policy.revision
+        observed['weekly_supply_members'] = [
+            dict(record_id=row['record_id'], platform=row['platform'], trade_at=row['trade_at'],
+                 supply_kind=policy.identity(row.get('supplier'))[0]) for row in rows]
     if observations is not None:
         observations.append(diagnostic)
     return data
@@ -363,17 +369,21 @@ class SupplierFilter:
         self.accounts = set(accounts)
         self.supplier_id = config.get('own_supply_supplier_id')
         self.excluded = {}
+        self.revision = sha256(json.dumps([self.supplier_id,sorted(self.accounts)],separators=(',', ':')).encode()).hexdigest()
 
-    def accepts(self, record):
-        """Judge identity from the list's 出货商 column only; own supply never needs a detail read."""
-        label = record['order_delivery'].get('supplier') or ''
+    def identity(self, label):
+        """Use the existing list-column supplier rule for both cost filtering and its receipt."""
+        label = label or ''
         match = re.fullmatch(r'.+?\s*\(([^()]+)\)', label.strip())
         if not match or not match[1].strip():
-            reason, qq = 'cost_supplier_identity_unverified', None
-        elif match[1] in self.accounts:
-            reason, qq = 'own_supply', match[1]
-        else:
+            return 'unknown', None
+        return ('own' if match[1] in self.accounts else 'external'), match[1]
+
+    def accepts(self, record):
+        kind, qq = self.identity(record['order_delivery'].get('supplier'))
+        if kind == 'external':
             return True
+        reason = 'own_supply' if kind == 'own' else 'cost_supplier_identity_unverified'
         self.excluded[record['record_id']] = dict(
             record_id=record['record_id'], platform=record['platform'], listed_cny_per_1k=record['cny_per_1k'],
             qq=qq, reason=reason)
@@ -521,6 +531,8 @@ def collect_v6_delivery_samples(reader, observations, order_cache, confirmed_cos
         window = dict(start=start, end=end, area='0')
         if supplier_filter:
             window['check_supplier'] = True
+            if hours == 3:
+                window['weekly_membership_policy'] = supplier_filter
         deliveries = {}
         orders_in_window = set()
         list_complete = False

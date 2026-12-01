@@ -18,6 +18,7 @@ from target_map import (CURVE_V6_BASE, CURVE_V6_SCOPE, CURVE_V6_SOURCE_NAMES, CU
                         MONITOR_SQLITE_CANDIDATE, MONITOR_SQLITE_SHA, MONITOR_SQLITE_PROVENANCE)
 from target_map import CURVE_AVERAGE_SCOPE, CURVE_AVERAGE_TARGET_COUNT, curve_average_targets
 from target_map import CURVE_INSURANCE_SCOPE, CURVE_INSURANCE_TARGET_COUNT, curve_insurance_targets
+from target_map import WEEKLY_DAILY_TARGETS, WEEKLY_LADDER_NAMES
 from target_map import CURVE_WEEKLY_SCOPE, CURVE_WEEKLY_TARGET_COUNT, CURVE_WEEKLY_NEW, curve_weekly_targets
 from target_map import CURVE_MARKET_SCOPE, CURVE_MARKET_TARGET_COUNT, curve_market_targets
 from target_map import CURVE_ARAB_QUOTE_SCOPE, CURVE_ARAB_QUOTE_TARGET_COUNT, curve_arab_quote_targets
@@ -156,6 +157,10 @@ def build(checkout, output, coupon_display=False, three_platform=False, monitor_
             (deployment / name).write_bytes(read_blob(release / 'deploy' / name))
         provenance = {'sourceCommit': commit,
                       'files': {'source/' + name: digest(candidate / name) for name in sorted(mapping)}}
+        staged_names = set(provenance['files'])
+        if WEEKLY_LADDER_NAMES.intersection(staged_names) and not WEEKLY_DAILY_TARGETS.keys() <= staged_names:
+            dependency = read_blob(source / 'fc_pricing_v3/weekly_daily.py')
+            provenance['weeklyDailySha256'] = hashlib.sha256(dependency).hexdigest()
         if coupon_display:provenance['repositorySources']={'source/storefront_monitor.py':COUPON_DISPLAY_SOURCE}
         if lootbar:provenance['repositorySources']=LOOTBAR_CALLER_REPOSITORY_SOURCES
         if three_platform:

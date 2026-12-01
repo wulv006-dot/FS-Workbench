@@ -222,6 +222,13 @@
     curveActivationControls();
     renderWeekly(current);
   }
+  function weeklyStrategyAmount(exact,bounds){
+    if(exact!=null)return yuan(exact);
+    const [lower,upper]=bounds||[];
+    if(lower==null)return upper==null?'待核':`至多 ${yuan(upper)}`;
+    if(upper==null)return `至少 ${yuan(lower)}`;
+    return `${yuan(lower)} 至 ${yuan(upper)}`;
+  }
   function renderWeekly(state){
     const weekly=state?.weekly_ladder,plan=state?.plan,control=weekly?.control||{};
     const panel=$('v3-weekly-panel'),output=$('v3-weekly-proposals'),automatic=$('v3-weekly-auto');
@@ -230,27 +237,43 @@
     if(panel.hidden)return;
     $('v3-weekly-mode').textContent=control.automatic?'自动调整已开启':'由创建者逐周确认';
     const marginBand=!!plan.parameters?.margin_band;
-    $('v3-weekly-help').textContent=(marginBand?'按两个完整自然周的订单和实际采购毛利调整目标利润率。确认后按新目标在决策轮核价。':'按两个完整自然周比较订单和实际采购毛利。确认后下一自然轮按新定位核价。')+
+    $('v3-weekly-help').textContent=(marginBand?'按日汇总订单和策略毛利，再比较两个完整自然周。自产按发货周同平台外采成本计价。确认后按新目标在决策轮核价。':'按两个完整自然周比较订单和实际采购毛利。确认后下一自然轮按新定位核价。')+
       (control.eligible_after?`前四周逐周确认，可开启自动的日期：${when(control.eligible_after)}。`:'首次周一评估后开始计算四周确认期。');
     const rows=weekly.proposals||[],week=rows[0]?.week_start;
-    const rules={retain_raise:'保留上次定位',rollback_raise:'上次上调未达到保留条件，退回并冻结两周',recover_orders:'先改善订单量',raise_position:'小步提高定位',protect_orders:'订单低于底线，下调目标利润率',repair_margin:'实际毛利率低于 28%，上调目标利润率',continue_direction:'沿上周方向继续调整',revert_direction:'回退上周调整并冻结两周',probe:'试探调整目标利润率',hold:'保持目标利润率'};
+    const rules={retain_raise:'保留上次定位',rollback_raise:'上次上调未达到保留条件，退回并冻结两周',recover_orders:'先改善订单量',raise_position:'小步提高定位',protect_orders:'订单低于底线，下调目标利润率',repair_margin:'评估毛利率低于 28%，上调目标利润率',continue_direction:'沿上周方向继续调整',revert_direction:'回退上周调整并冻结两周',probe:'试探调整目标利润率',hold:'保持目标利润率',hold_cost_uncertain:'调整方向待核，保持当前目标',stable_direction:'在当前成本区间内，各规则给出的调整方向一致'};
+    const gapReasons={weekly_paid_revenue_unavailable:'缺少同一付款订单群的人民币实收',weekly_prior_freeze_unresolved:'上次调整的冻结条件仍待核',weekly_cost_direction_unresolved:'尚未核实的成本可能改变本周动作',weekly_market_comparison_unavailable:'缺少其余两平台的订单对比',weekly_targeted_lookup_unavailable:'缺少能缩小成本区间的订单证据'};
     for(const proposal of rows.filter(row=>row.week_start===week)){
       const card=node('div');card.className='market-quote';
       const target=proposal.before_t!=null;
       const percent=value=>`${(Number(value)*100).toFixed(target?1:0)}%`;
       const platform=proposal.platform==='XBOX'?'Xbox':proposal.platform;
       card.append(node('h3',target?platform:`${platform} · ${proposal.band==='small'?'小额':'大额'}`));
+      const dailyBounds=target&&proposal.decision_basis==='daily_strategy_bounds';
+      const strategyGross=target&&proposal.strategy_gross_cny!=null&&proposal.previous_strategy_gross_cny!=null;
       if(target){
         card.append(node('p',`目标利润率 ${percent(proposal.before_t)} → ${percent(proposal.after_t)}`),
-          node('p',proposal.t_bound_reached?'目标利润率已到边界，保持当前目标':rules[proposal.rule]),
-          node('p',`平台订单 ${proposal.previous_orders} → ${proposal.orders}；采购毛利 ¥${proposal.previous_procurement_gross_cny} → ¥${proposal.procurement_gross_cny}`));
+          node('p',proposal.t_bound_reached?'目标利润率已到边界，保持当前目标':rules[proposal.rule]));
+        if(dailyBounds){
+          const prior=weeklyStrategyAmount(proposal.previous_strategy_gross_cny,proposal.previous_strategy_gross_bounds_cny);
+          const latest=weeklyStrategyAmount(proposal.strategy_gross_cny,proposal.strategy_gross_bounds_cny);
+          card.append(node('p',`平台订单：前一周 ${proposal.previous_orders} 单，最近一周 ${proposal.orders} 单`),
+            node('p',`策略毛利：前一周 ${prior}，最近一周 ${latest}`),
+            node('p',`实际采购毛利：前一周 ${yuan(proposal.previous_procurement_gross_cny)}，最近一周 ${yuan(proposal.procurement_gross_cny)}`),
+            node('p',`两周未决付款订单 ${proposal.gap_orders==null?'待核':proposal.gap_orders+' 单'}，已尝试定点核查 ${proposal.detail_requests==null?'待核':proposal.detail_requests+' 单'}`));
+          if(proposal.possible_freeze_until)card.append(node('p',`本周方向已确定，是否冻结至 ${proposal.possible_freeze_until} 仍待核。`));
+            if(proposal.gap_reason)card.append(node('p',gapReasons[proposal.gap_reason]||`缺口原因待核（${proposal.gap_reason}）`));
+        }else{
+          card.append(node('p',`平台订单 ${proposal.previous_orders} → ${proposal.orders}；采购毛利 ¥${proposal.previous_procurement_gross_cny} → ¥${proposal.procurement_gross_cny}`));
+          if(strategyGross)card.append(node('p',`调整依据 · 策略毛利 ¥${proposal.previous_strategy_gross_cny} → ¥${proposal.strategy_gross_cny}`));
+        }
       }else{
         card.append(node('p',`Lootbar 定位溢价 ${percent(proposal.before_p)} → ${percent(proposal.after_p)}`),
           node('p',Number(proposal.delta_p)===0&&proposal.rule==='raise_position'?'当前无可上调量段，保持定位':rules[proposal.rule]||'保持当前定位'));
         const before=proposal.prior?.[proposal.band],after=proposal.current?.[proposal.band];
         if(before&&after)card.append(node('p',`该段订单 ${before.orders} → ${after.orders}；采购毛利 ¥${before.procurement_gross_cny} → ¥${after.procurement_gross_cny}`));
       }
-      if(proposal.market_ratio)card.append(node('p',`其余两平台订单系数 ${Number(proposal.market_ratio).toFixed(2)}；优先评估采购毛利率较低的平台。`));
+      if(proposal.market_ratio!=null)card.append(node('p',`其余两平台订单系数 ${Number(proposal.market_ratio).toFixed(2)}`+
+        (dailyBounds?'':`；优先评估${strategyGross?'策略':'采购'}毛利率较低的平台。`)));
       const labels={PROPOSED:'待确认',CONFIRMED:'已确认',REJECTED:'已拒绝',EXPIRED:'已过期'};
       card.append(node('p',`${labels[proposal.status]||'待核'} · 确认截止 ${when(proposal.expires_at)}`));
       const actions=node('div');actions.className='actions';
