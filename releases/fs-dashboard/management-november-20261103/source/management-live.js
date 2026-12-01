@@ -16,6 +16,19 @@ function subtotal(xs){
  const known=xs.filter(N);
  return {value:known.length?known.reduce((a,b)=>a+b,0):null,count:known.length,total:xs.length,complete:known.length>0&&known.length===xs.length};
 }
+function overviewProfit(projects,hasCompleteDay){
+ const targetProfit=sum(projects.map(project=>project.targets.prof));
+ const targetRevenue=sum(projects.map(project=>project.targets.rev));
+ const actuals=hasCompleteDay?projects.map(project=>project.month.values):[];
+ const profit=subtotal(actuals.map(values=>values.prof));
+ const paired=actuals.filter(values=>N(values.prof)&&N(values.rev));
+ return {
+  targetProfit,targetMargin:ratio(targetProfit,targetRevenue),
+  profit:profit.value,profitCount:profit.count,
+  margin:ratio(sum(paired.map(values=>values.prof)),sum(paired.map(values=>values.rev))),
+  marginCount:paired.length
+ };
+}
 function adviceValid(a,d,now=new Date()){return !!a&&a.status==='succeeded'&&a.snapshotId===d.snapshotId&&a.businessDate===today(now)&&d.businessDate===today(now)&&Number.isFinite(Date.parse(a.validUntil))&&Date.parse(a.validUntil)>now.getTime();}
 function validSnapshot(d){return d?.contract===CONTRACT&&d.dataScope==='all-websites-v1'&&/^management-[a-f0-9]{24}$/.test(d.snapshotId||'')&&/^\d{4}-\d{2}-\d{2}$/.test(d.businessDate||'')&&d.timezone==='Asia/Shanghai'&&Array.isArray(d.projects)&&new Set(d.projects.map(x=>x.profile)).size===d.projects.length;}
 function health(row,timePercent){const p=ratio(row.month?.values?.rev,row.targets?.rev);return !N(p)||!N(timePercent)?'unknown':p-timePercent>=15?'good':p-timePercent<=-15?'bad':'within';}
@@ -104,7 +117,7 @@ async function ensureTargetVersion(current,currentHash,required,loader,hasher){
  if(hash!==required)throw Error('每日事实与目标配置版本不一致，等待同版数据，暂不混用目标。');
  return {config:candidate,hash};
 }
-if(typeof module!=='undefined'&&module.exports){module.exports={monthProgress,N,esc,today,fmt,pct,ratio,sum,subtotal,adviceValid,validSnapshot,health,ensureTargetVersion,metricNote,advicePanelTag,monthRange,periodLink,reviewBundle,reviewContent,matchesCurrentPeriod};return;}
+if(typeof module!=='undefined'&&module.exports){module.exports={monthProgress,N,esc,today,fmt,pct,ratio,sum,subtotal,overviewProfit,adviceValid,validSnapshot,health,ensureTargetVersion,metricNote,advicePanelTag,monthRange,periodLink,reviewBundle,reviewContent,matchesCurrentPeriod};return;}
 const $=id=>document.getElementById(id),view=document.body.dataset.view,profile=new URLSearchParams(location.search).get('game')||document.body.dataset.profile;
 let sandbox=null,sandboxVersion=null;
 let config=null,configHash=null,data=null,statusInfo=null,identity=null,generation=0,controller=null,metric='rev',group='ALL',timer=null,expiryTimer=null;
@@ -164,21 +177,30 @@ function overview(){
  renderTimeProgress();
  $('overviewPeriod').textContent='三组进度 · 健康度责任到人 · 目标沙盘与经营决策 · 目标周期 '+data.targetPeriod+' · 数据截至 '+data.period.end+' · 已过 '+data.period.observed+'/'+data.period.month_days+' 个完整日';
  $('timeLegend').textContent='时间进度 '+pct(timeP())+'（应到位置）';
- const all=data.projects,other=data.otherGames?.values||{},revenue=subtotal(all.map(x=>x.month.values.rev)),prof=subtotal(all.map(x=>x.month.values.prof)),tRev=sum(all.map(x=>x.targets.rev)),tOrd=sum(all.map(x=>x.targets.ord));
+ const all=data.projects,scoped=rows(),other=data.otherGames?.values||{};
+ const tRev=sum(scoped.map(x=>x.targets.rev)),tOrd=sum(scoped.map(x=>x.targets.ord));
+ const profit=overviewProfit(scoped,monthEligible());
  const includeOther=k=>group==='ALL'&&(k==='rev'||k==='ord');
  const total=(projects,k,include)=>subtotal([...projects.map(x=>x.month.values[k]),...(include?[other[k]]:[])]);
- const rev=total(all,'rev',true),ord=total(all,'ord',true);
+ const rev=total(scoped,'rev',includeOther('rev')),ord=total(scoped,'ord',includeOther('ord'));
  const complete=all.filter(x=>N(x.month.values.rev)).length;
- $('topKpis').innerHTML=[['全盘营收目标',fmt(tRev),all.length+' 款合计 · '+data.targetPeriod],
+ const scopeLabel=group==='ALL'?'全盘':group;
+ $('topKpis').innerHTML=[[scopeLabel+'营收目标',fmt(tRev),scoped.length+' 款合计 · '+data.targetPeriod],
   [rev.complete?'当前 MTD 营收':'已知 MTD 营收小计',fmt(rev.value),'项目覆盖 '+rev.count+'/'+rev.total+' · 完成 '+pct(monthEligible()&&rev.complete?ratio(rev.value,tRev):null)+' · 应到 '+pct(timeP())],
   [ord.complete?'MTD 订单':'已知 MTD 订单小计',fmt(ord.value,'ord'),'项目覆盖 '+ord.count+'/'+ord.total+' · 目标 '+fmt(tOrd,'ord')+' 单'],
-  [prof.complete?'MTD 预估利润':'已知 MTD 预估利润小计',fmt(prof.value),'单列项目覆盖 '+prof.count+'/'+prof.total+' · 参考利润率 '+pct(prof.complete&&revenue.complete?ratio(prof.value,revenue.value):null)]
- ].map(x=>'<div class="kp"><div class="l">'+esc(x[0])+'</div><div class="n">'+esc(x[1])+'</div><div class="s">'+esc(x[2])+'</div></div>').join('');
- $('groupCards').innerHTML=config.overview.groups.map(g=>{
+  ['累计毛利润（预估）',fmt(profit.profit,'prof'),'实绩覆盖 '+profit.profitCount+'/'+scoped.length+' 款',fmt(profit.targetProfit,'prof')],
+  ['累计利润率（预估）',fmt(profit.margin,'mar'),'同口径覆盖 '+profit.marginCount+'/'+scoped.length+' 款',fmt(profit.targetMargin,'mar')]
+ ].map(([label,value,note,target])=>'<div class="kp"><div class="l">'+esc(label)+'</div><div class="n">'+esc(value)+'</div>'+
+  (target===undefined?'':'<div class="s">月目标 <strong>'+esc(target)+'</strong></div>')+
+  '<div class="s">'+esc(note)+'</div></div>').join('');
+ const groupCards=$('groupCards');
+ const focusedGroup=groupCards.contains(document.activeElement)?document.activeElement.dataset.g:null;
+ groupCards.innerHTML=config.overview.groups.map(g=>{
   const ps=all.filter(x=>x.group===g.key),known=subtotal(ps.map(x=>x.month.values.rev)),a=known.complete?known.value:null,t=sum(ps.map(x=>x.targets.rev)),p=known.complete?sum(ps.map(x=>x.forecast.rev)):null,pc=monthEligible()?ratio(a,t):null,delta=N(pc)?pc-timeP():null;
-  return '<div class="gc'+(group===g.key?' on':'')+'" data-g="'+esc(g.key)+'" role="button" tabindex="0"><div class="gh"><span class="gn">'+esc(g.key)+'</span><span class="gl">组长 '+esc(g.leader)+' · '+ps.length+' 款</span></div><div class="pct">'+pct(pc)+'</div><div class="vs '+(N(delta)?delta>=0?'ahead':'behind':'flat')+'">'+(N(delta)?(delta>=0?'超前 ':'落后 ')+Math.abs(delta).toFixed(1)+'p（应到 '+pct(timeP())+'）':'数据不足，未评估')+'</div><div class="sub">'+(known.complete?'MTD ':'已知 MTD 小计 ')+fmt(known.value)+' · 项目覆盖 '+known.count+'/'+known.total+' · 目标 '+fmt(t)+' · 月末线性预测 '+(known.complete?fmt(p):'未评估')+'</div><div class="ringwrap"><i style="flex:'+Math.min(pc||0,100)+';background:linear-gradient(90deg,#2f9e7d,#3bb38d)"></i><i style="flex:'+Math.max(0,Math.min(ratio(p,t)||0,100)-Math.min(pc||0,100))+';background:#cdd8e0"></i></div></div>';
+  return '<div class="gc'+(group===g.key?' on':'')+'" data-g="'+esc(g.key)+'" role="button" aria-pressed="'+(group===g.key)+'" tabindex="0"><div class="gh"><span class="gn">'+esc(g.key)+'</span><span class="gl">组长 '+esc(g.leader)+' · '+ps.length+' 款</span></div><div class="pct">'+pct(pc)+'</div><div class="vs '+(N(delta)?delta>=0?'ahead':'behind':'flat')+'">'+(N(delta)?(delta>=0?'超前 ':'落后 ')+Math.abs(delta).toFixed(1)+'p（应到 '+pct(timeP())+'）':'数据不足，未评估')+'</div><div class="sub">'+(known.complete?'MTD ':'已知 MTD 小计 ')+fmt(known.value)+' · 项目覆盖 '+known.count+'/'+known.total+' · 目标 '+fmt(t)+' · 月末线性预测 '+(known.complete?fmt(p):'未评估')+'</div><div class="ringwrap"><i style="flex:'+Math.min(pc||0,100)+';background:linear-gradient(90deg,#2f9e7d,#3bb38d)"></i><i style="flex:'+Math.max(0,Math.min(ratio(p,t)||0,100)-Math.min(pc||0,100))+';background:#cdd8e0"></i></div></div>';
  }).join('');
- const selected=rows().slice().sort((a,b)=>(b.targets[metric]||0)-(a.targets[metric]||0));
+ if(focusedGroup)Array.from(groupCards.children).find(card=>card.dataset.g===focusedGroup)?.focus({preventScroll:true});
+ const selected=scoped.slice().sort((a,b)=>(b.targets[metric]||0)-(a.targets[metric]||0));
  $('rows').innerHTML=selected.map((p,i)=>{const original=config.overview.games.find(g=>g.profile===p.profile),a=p.month.values[metric],t=p.targets[metric],pc=monthEligible()?ratio(a,t):null,delta=N(pc)?pc-timeP():null;return '<tr class="clickable" data-file="'+esc(original.file)+'" tabindex="0"><td><span class="rank'+(i<3?' top':'')+'">'+(i+1)+'</span><span class="gname">'+esc(p.name)+' <span class="tag '+esc(original.tier==='长尾'?'long':original.tier)+'">'+esc(original.tier)+'</span></span><div class="gmeta">'+esc(p.group+' · '+p.owner+' · '+original.regime)+'</div></td><td class="barcell">'+bar(a,t,p.forecast[metric])+'</td><td class="num"><span class="badge '+badges(pc,timeP())+'">'+pct(pc)+'</span></td><td class="num nums"><div class="act">'+fmt(a,metric)+'</div><div class="tgt">目标 '+fmt(t,metric)+'</div></td><td class="num nums"><div class="gap '+(N(delta)?delta>=0?'ahead':'behind':'flat')+'">'+(N(delta)?(delta>=0?'超前 ':'落后 ')+Math.abs(delta).toFixed(1)+'p':'未评估')+'</div><div class="tgt">预测达成 '+pct(monthEligible()?ratio(p.forecast[metric],t):null)+'</div></td></tr>';}).join('');
  const showOther=includeOther(metric);
  if(showOther)$('rows').insertAdjacentHTML('beforeend','<tr><td><span class="gname">其他游戏</span><div class="gmeta">未单列游戏 · 计入全盘完成额</div></td><td class="barcell">无单独目标</td><td class="num">—</td><td class="num nums"><div class="act">'+fmt(other[metric],metric)+'</div></td><td class="num nums">'+(N(other[metric])?'—':'待核对')+'</td></tr>');
@@ -187,7 +209,11 @@ function overview(){
  for(const [kind,id] of [['good','hbGood'],['bad','hbBad']]){const ps=all.filter(x=>health(x,timeP())===kind);$(id).innerHTML=ps.length?ps.map(p=>'<div class="item"><div><span class="nm">'+esc(p.name)+'</span> <span class="ow">'+esc(p.owner)+'</span><div class="ow">完成率 '+pct(ratio(p.month.values.rev,p.targets.rev))+' · 月末线性预测 '+fmt(p.forecast.rev)+'</div></div><span class="vl">'+pct(ratio(p.month.values.rev,p.targets.rev)-timeP())+'</span></div>').join(''):'<div class="empty">当前没有满足该进度条件的已读取项目；缺失项目不算健康。</div>';}
  $('dataNote').textContent='数据截至 '+data.period.end+' · 全站营收可用 '+complete+'/'+all.length+' · 灰色为线性预测，非承诺';
  platformChart();$('foot').textContent=data.profitPolicy+'。正式目标沿用 '+data.targetPeriod+' DY 基线；逐日快照与最新区间统计可能有时间水位差异。';
- $('grpTab').querySelectorAll('button').forEach(b=>b.classList.toggle('on',b.dataset.g===group));
+ $('grpTab').querySelectorAll('button').forEach(b=>{
+  const checked=b.dataset.g===group;
+  b.classList.toggle('on',checked);
+  b.setAttribute('aria-pressed',checked);
+ });
 }
 function platformChart(){const ds=data.platformHistory||[];const valid=ds.filter(x=>N(x.rev));if(!valid.length){$('chartBox').innerHTML='<div class="fs-missing">半年真实营收尚未完整读取；没有使用参考包的旧数值。</div>';return;}const W=1200,H=230,pl=58,pr=58,pt=20,pb=34,n=ds.length,max=Math.max(...valid.map(x=>x.rev),1)*1.12,gap=(W-pl-pr)/n,bw=gap*.56,Y=v=>H-pb-(H-pt-pb)*v/max;let svg='<svg viewBox="0 0 '+W+' '+H+'" preserveAspectRatio="none" aria-label="全部网站近半年营收">';for(let g=0;g<=4;g++)svg+='<line x1="'+pl+'" y1="'+Y(max*g/4)+'" x2="'+(W-pr)+'" y2="'+Y(max*g/4)+'" stroke="#eef2f6"/><text x="'+(pl-8)+'" y="'+(Y(max*g/4)+4)+'" text-anchor="end" font-size="11" fill="#9aa6b8">$'+Math.round(max*g/4000)+'k</text>';ds.forEach((d,i)=>{const x=pl+gap*i+(gap-bw)/2;if(N(d.rev))svg+='<rect x="'+x+'" y="'+Y(d.rev)+'" width="'+bw+'" height="'+(H-pb-Y(d.rev))+'" rx="4" fill="'+(d.mtd?'#9fc8c3':'#1f6f73')+'"><title>'+esc(d.start+' 至 '+d.end+'：'+fmt(d.rev))+'</title></rect><text x="'+(x+bw/2)+'" y="'+(Y(d.rev)-6)+'" text-anchor="middle" font-size="11">'+esc(fmt(d.rev))+'</text>';svg+='<text x="'+(x+bw/2)+'" y="'+(H-pb+18)+'" text-anchor="middle" font-size="11" fill="#74819a">'+esc(d.lab)+(d.mtd?'*':'')+(N(d.rev)?'':' 待读取')+'</text>';});const margins=ds.map(d=>ratio(d.prof,d.rev)),known=margins.filter(N),upper=Math.max(50,...known,1),lower=Math.min(0,...known),MY=v=>H-pb-(H-pt-pb)*(v-lower)/(upper-lower);let previous=null;
  ds.forEach((d,i)=>{const value=margins[i],x=pl+gap*(i+.5);if(N(value)){const y=MY(value);if(previous)svg+='<line x1="'+previous.x+'" y1="'+previous.y+'" x2="'+x+'" y2="'+y+'" stroke="#cf8a2e" stroke-width="2.5"/>';svg+='<circle cx="'+x+'" cy="'+y+'" r="4" fill="#cf8a2e"><title>'+esc(d.lab+'参考利润率 '+pct(value))+'</title></circle>';previous={x,y};}else previous=null;});
