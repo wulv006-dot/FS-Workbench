@@ -60,6 +60,7 @@ class KnowledgeSourceHashesTest(unittest.TestCase):
             paths.write_bytes(source_path.encode() + b"\0")
 
             with patch.object(pr_fast, "ROOT", root), patch.object(pr_fast, "selfcheck"), \
+                    patch.object(pr_fast, "check_knowledge_directory") as directory_check, \
                     patch.object(sys, "argv", ["pr_fast.py", str(paths), "HEAD", "HEAD"]), \
                     contextlib.redirect_stdout(io.StringIO()):
                 with self.assertRaises(RuntimeError) as failure:
@@ -75,3 +76,4 @@ class KnowledgeSourceHashesTest(unittest.TestCase):
                     row["source"]["sha256"] = expected
                 index.write_text(json.dumps({"entries": entries}), encoding="utf-8")
                 pr_fast.main()
+                directory_check.assert_called_once_with()
