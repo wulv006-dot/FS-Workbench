@@ -23,13 +23,18 @@ NAVIGATION_RELEASE = 'mmoexp-knowledge-navigation'
 NAVIGATION_ID = 'mmoexp.knowledge.navigation'
 NAVIGATION_SOURCE = 'knowledge/navigation.md'
 PRICING_REFERENCE_SOURCE = 'docs/planning/fs-fc-admin-es-20261112/HERMES-V61-CONTRACT.md'
+BASELINE_REFERENCE_SOURCE = 'docs/planning/fs-business-baseline-20261021/BUSINESS-BASELINE.md'
 NAVIGATION_REFERENCE_SOURCES = {
+    'fc.reporting.data': 'knowledge/reporting/fc27-monthly/DATA.md',
+    'fs.data.sources': BASELINE_REFERENCE_SOURCE,
     'fc.pricing.constraints': PRICING_REFERENCE_SOURCE,
     'fc.pricing.v3': PRICING_REFERENCE_SOURCE,
-    'fs.pricing.parameter-identity': 'docs/planning/fs-business-baseline-20261021/BUSINESS-BASELINE.md',
+    'fs.pricing.parameter-identity': BASELINE_REFERENCE_SOURCE,
 }
 WEEKLY_PRICING_SECTION = '### 每周定位溢价修复（2026-11-17）'
 NAVIGATION_REFERENCE_SECTIONS = {
+    'fc.reporting.data': None,
+    'fs.data.sources': {'start': '## 1. 取数原则与来源分工', 'end': '## 2. 订单详情与问题原因'},
     'fc.pricing.constraints': {'start': '## 财务、竞品和地区', 'end': WEEKLY_PRICING_SECTION},
     'fc.pricing.v3': {'start': WEEKLY_PRICING_SECTION},
     'fs.pricing.parameter-identity': {'start': '## 6. 金币价格管理：四个同名陷阱', 'end': '## 7. 折扣码、订单来源与流量归因'},

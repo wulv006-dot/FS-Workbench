@@ -42,7 +42,7 @@
     },
     {
       "id": "fs.data.sources",
-      "revision": "shared-order-cost-tools-20261120",
+      "revision": "fs-report-cost-sources-20261202",
       "layer": "current",
       "status": "effective",
       "modules": [
@@ -74,7 +74,8 @@
         "fs.data.sources@order-email-sources-20261111",
         "fs.data.sources@fs-fc-admin-es-shared-20261113-r1",
         "fs.data.sources@fs-fc-admin-es-shared-20261113-r2",
-        "fs.data.sources@20261113-v61-reporting-sources"
+        "fs.data.sources@20261113-v61-reporting-sources",
+        "fs.data.sources@shared-order-cost-tools-20261120"
       ],
       "provenance": [
         {
@@ -168,6 +169,11 @@
           "date": "2026-11-28",
           "prior_source_sha256": "fd9979f52653dd8e6fd39e0fd46d20602d73f67200b7c0ec66c73bd310f8cb56",
           "scope": "selected_section_unchanged"
+        },
+        {
+          "kind": "project_contract",
+          "path": "docs/planning/fc-project-review-20261119/connector.md",
+          "decision": "同单采购毛利沿现行只读取数合同核期间、覆盖和缺口。"
         }
       ],
       "consumers": [
@@ -175,7 +181,7 @@
         "Hermes selected knowledge candidate"
       ],
       "time_precision": "date_only",
-      "knowledge_updated_at": "2026-11-20"
+      "knowledge_updated_at": "2026-12-02"
     },
     {
       "id": "fs.data.currency",
@@ -2370,7 +2376,7 @@
     },
     {
       "id": "mmoexp.knowledge.navigation",
-      "revision": "mmoexp-navigation-fc-pricing-v3",
+      "revision": "mmoexp-navigation-fc-reporting-v1",
       "layer": "current",
       "status": "effective",
       "modules": [
@@ -2382,12 +2388,13 @@
       "source_commit": null,
       "source": {
         "path": "knowledge/navigation.md",
-        "sha256": "b7a753ac9fcd5e743442f13d6bf0b3d07b93bda1c29abfe5b1b65fda65a87415",
+        "sha256": "6eaf2e4cff999d425ca002b06cc5517a9d4a65d66de2d2c8c5ac711beeffcf0b",
         "hash_basis": "utf8_lf"
       },
       "supersedes": [
         "mmoexp.knowledge.navigation@mmoexp-navigation-fc-pricing-v1",
-        "mmoexp.knowledge.navigation@mmoexp-navigation-fc-pricing-v2"
+        "mmoexp.knowledge.navigation@mmoexp-navigation-fc-pricing-v2",
+        "mmoexp.knowledge.navigation@mmoexp-navigation-fc-pricing-v3"
       ],
       "provenance": [
         {
@@ -2404,6 +2411,11 @@
           "kind": "project_contract",
           "path": "knowledge/reporting/fc27-monthly/DATA.md",
           "decision": "复盘按确认事件匹配价窗，证据不足时保留未归属。"
+        },
+        {
+          "kind": "project_contract",
+          "path": "knowledge/reporting/fc27-monthly/REPORT.md",
+          "decision": "周月报与复盘按报告期、销售和成本时点及同单覆盖选择出处。"
         }
       ],
       "time_precision": "date_only",
@@ -2411,7 +2423,9 @@
       "source_references": {
         "fc.pricing.constraints": "fc_v61_finance_sources_20261202",
         "fc.pricing.v3": "fc_v61_weekly_daily_cost_20261201",
-        "fs.pricing.parameter-identity": "fc_v61_cost_roles_20261202"
+        "fs.pricing.parameter-identity": "fc_v61_cost_roles_20261202",
+        "fc.reporting.data": "fc27-seo-weekly-ranks-20261130",
+        "fs.data.sources": "fs-report-cost-sources-20261202"
       }
     }
   ],
