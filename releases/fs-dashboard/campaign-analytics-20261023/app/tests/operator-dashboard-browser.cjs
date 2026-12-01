@@ -132,6 +132,11 @@ const {chromium}=require('playwright'),assert=require('node:assert/strict'),fs=r
    return r.fulfill({json:{status:'available',activity_id:'mmoexp-carnival',generated_at:'2026-11-19T07:35:00Z',coverage:{complete:true,orders_unmatched:1},modules,games}});
   });
   await page.addInitScript(()=>{Date.now=()=>Date.parse('2026-11-18T08:00:00Z');});
+  await page.route('**/analytics/api/discount-revenue?**',r=>{
+   if(new URL(r.request().url()).searchParams.get('activity')!=='mmoexp-carnival')return r.fallback();
+   return r.fulfill({json:{status:'available',activity_id:'mmoexp-carnival',coverage:{complete:true,orders_unmatched:1},
+    totals:{paid_orders:2,refunded_orders:0,paid_usd_minor:1000},codes:[],paid_currencies:[],generated_at:'2026-11-19T08:00:00Z'}});
+  });
   const beforeCarnivalGoogle=googleRequests.length;
   await page.goto(base+'analytics/');
   await page.waitForFunction(()=>document.querySelector('#statistics-schedule')?.textContent.includes('活动尚未开始'));
@@ -148,6 +153,8 @@ const {chromium}=require('playwright'),assert=require('node:assert/strict'),fs=r
   await page.evaluate(()=>{Date.now=()=>Date.parse('2026-11-19T08:00:00Z');window.__operatorCheck();});
   await page.waitForFunction(()=>document.querySelectorAll('#funnel .step').length===2);
   await page.waitForFunction(()=>document.querySelectorAll('#coupon-usage tbody tr').length===6);
+  await page.waitForFunction(()=>document.querySelector('#discount-revenue')?.textContent.includes('未关联到订单的用券记录 1 条'));
+  assert.equal(await page.locator('#discount-revenue').isVisible(),true);
   const gameTable=page.getByRole('region',{name:'活动券使用 · 游戏'});
   assert.match(await gameTable.innerText(),/FC 27\s+3\s+3\s+0\s+\$3\.00/);
   assert.match(await gameTable.innerText(),/游戏待归类/);
