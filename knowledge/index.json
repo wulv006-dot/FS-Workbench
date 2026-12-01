@@ -2356,27 +2356,39 @@
     },
     {
       "id": "mmoexp.knowledge.navigation",
-      "revision": "mmoexp-navigation-fc-pricing-v1",
+      "revision": "mmoexp-navigation-fc-pricing-v2",
       "layer": "current",
       "status": "effective",
       "modules": [
         "FS"
       ],
-      "effective_at": "2026-12-01",
+      "effective_at": "2026-12-02",
       "owner": "MMOEXP 业务知识维护者",
       "authority": "git",
       "source_commit": null,
       "source": {
         "path": "knowledge/navigation.md",
-        "sha256": "87e55ec159dea87b10a0bdddb030f548d0ba36ad57239f0b289663a9c75531dc",
+        "sha256": "0413716cd188bfac2627edffbd728bee29c5a8d6187aaaa4f9a178db88dd47f7",
         "hash_basis": "utf8_lf"
       },
-      "supersedes": [],
+      "supersedes": [
+        "mmoexp.knowledge.navigation@mmoexp-navigation-fc-pricing-v1"
+      ],
       "provenance": [
         {
           "kind": "project_contract",
           "path": "docs/agents/fc-pricing.md",
           "decision": "按实际计划与原操作选择现行或历史合同，复盘沿用已确认的经营口径。"
+        },
+        {
+          "kind": "project_contract",
+          "path": "docs/planning/fs-fc-admin-es-20261112/HERMES-V61-CONTRACT.md",
+          "decision": "为分段成本、市场锚与模型恢复保留可校验的原文。"
+        },
+        {
+          "kind": "project_contract",
+          "path": "knowledge/reporting/fc27-monthly/DATA.md",
+          "decision": "复盘按确认事件匹配价窗，证据不足时保留未归属。"
         }
       ],
       "time_precision": "date_only",
