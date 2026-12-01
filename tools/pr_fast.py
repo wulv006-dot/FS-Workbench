@@ -665,7 +665,8 @@ def selfcheck():
 def select(paths):
     groups=set();unmapped=[]
     for name in paths:
-        if name in ('tools/knowledge_directory.py', 'tools/knowledge_directory_topics.py', 'tests/test_knowledge_directory.py'):
+        if name in ('tools/knowledge_directory.py', 'tools/knowledge_directory_topics.py', 'tools/knowledge_external.py',
+                    'tests/test_knowledge_directory.py', 'tests/test_knowledge_external.py'):
             groups.add('knowledge-directory');continue
         if name == "docs/planning/fs-query-perf-20261119/release_archive_timers.py":
             groups.add("user-analytics");continue
@@ -1171,14 +1172,22 @@ def knowledge_directory_affected(root, paths):
                'releases/fs-dashboard/knowledge-layering-20261023/source/knowledge_catalog.py'}
     if readers.intersection(paths) or any(p.startswith(('knowledge/', 'FC知识库/')) for p in paths):
         return True
+    if any(p.lower().endswith(('.md', '.html')) for p in paths):
+        sys.path.insert(0, str(Path(__file__).resolve().parent))
+        try:
+            from knowledge_external import LOOKUPS, route_map
+        finally:
+            sys.path.pop(0)
+        if set(paths).intersection(route_map()) or set(paths).intersection(LOOKUPS):
+            return True
     index = json.loads((root / 'knowledge/index.json').read_bytes())
     return bool(set(paths) & {row['source']['path'] for row in index['entries']})
 
 
 def check_knowledge_directory():
-    subprocess.run([sys.executable, '-I', '-B', str(ROOT / 'tools/knowledge_directory.py'), '--check'],
+    subprocess.run([sys.executable, '-I', '-B', '-X', 'utf8', str(ROOT / 'tools/knowledge_directory.py'), '--check'],
                    cwd=ROOT, check=True, timeout=30)
-    units('tests', ['test_knowledge_directory'])
+    units('tests', ['test_knowledge_directory', 'test_knowledge_external'])
 
 
 def main():

@@ -2,9 +2,11 @@
 
 查今天的业务问题，先找下面四个主题中的 `current/effective` 条目，按游戏、模块、协议和时点核对原文。查某次决定、经验、候选或旧操作，按对应状态或完整 `ID@修订` 搜索。查已审技能与记忆，到[审核历史与冻结包](CATALOG-REVIEWED.md)按方法或原请求查。
 
+在仓库运行 `python tools/knowledge_directory.py --find "fc.pricing.constraints"`，可将关键词换成题名、业务问题、修订、方法名或审核编号。多个词用空格隔开。依次显示五层索引修订、无独立 ID 资料、审核历史和根外原件。
+
 [五层索引](index.json)登记 **32 个修订**（current 21、decision 3、experience 4、candidate 2、archive 2），指向 22 份原文，其中 9 份位于知识目录之外。另收录 11 份无独立 ID 的资料，以及 27 条审核历史。
 
-**盘点范围。** `knowledge/` 和 `FC知识库/` 共有 180 个 Git 源文件（含索引和审核附件，两册生成目录另计）。根外只逐项核索引所列的 9 份原文。原文中的进一步阅读链接可按需追查，其他游戏方法、项目技能和历次运维交付的状态留待单独归类。
+**盘点范围。** `knowledge/` 和 `FC知识库/` 共有 180 个 Git 源文件（含索引和审核附件，生成目录另计）。五层索引另直接引用 9 份根外原文。查 Aion2、D4、PoE2、NBA、MLB、Madden、WOW 等游戏方法、公开技能和历史资料，见[各游戏与共用业务资料](CATALOG-EXTERNAL.md)。
 
 **Git 与生产各看什么。** Git 索引发布状态为 `candidate`，索引版本为 `fc-v61-average-discount-20261113-r1`。在获授权的 Hermes 会话先用 `fs_get_knowledge_index` 查本人可见条目，再用 `fs_read_knowledge` 按模块和 ID 读固定版本的正文。历史回放还须核本人可见的历史修订。目录缺项或正文被拒时记为待核。实际问答采用情况须查同一身份的新会话、读取的正文版本、回答及其出处。业务写入另按原任务授权和操作回执核验。
 
@@ -100,4 +102,4 @@
 
 **审核记录。** [审核历史与冻结包](CATALOG-REVIEWED.md)收录 27 条脱敏记录、18 个包清单、127 个包内文件及 1 份独立方法附件。按原记录核历史，不进入普通业务规则。
 
-维护时运行 `python tools/knowledge_directory.py --write` 生成两册，运行 `python tools/knowledge_directory.py --check` 核对覆盖、状态、原文和附件。
+维护时运行 `python tools/knowledge_directory.py --write` 生成目录，运行 `python tools/knowledge_directory.py --check` 核对覆盖、状态、原文和附件。
