@@ -11,7 +11,8 @@ SCOPE = 'fs-seo-daily-four-games-v1'
 PIN = '5548d9c8411eb5bb888672b0e58246bfd9043a5e519decb1f8407d2da9e71357'
 FORMAL = '/etc/nginx/fs-navigation-formal-analytics-20261006.locations.conf'
 NAV = '/var/www/dashboard/fs-home/navigation.json'
-UNITS = ('fs-seo-web.service','fs-seo-daily.service','fs-seo-daily.timer','fs-seo-notify.service','fs-seo-notify.timer')
+UNITS = ('fs-seo-web.service','fs-seo-daily.service','fs-seo-daily.timer','fs-seo-notify.service','fs-seo-notify.timer',
+         'fs-seo-reino-sync.service','fs-seo-reino-sync.timer')
 ORDER_FACTS_MODULES = frozenset('mmoexp_google_data/seo/'+name for name in ('order_reader.py','order_source.py'))
 
 
@@ -70,7 +71,7 @@ def publisher(stage, manifest):
                 if item.exists() and (item.stat().st_uid!=0 or item.stat().st_gid!=0 or item.stat().st_mode&0o022):
                     raise ValueError('UNSAFE_SEO_RELEASE_BOUNDARY')
                 if item==root:break
-        for unit in ('fs-seo-daily.service','fs-seo-notify.service'):
+        for unit in ('fs-seo-daily.service','fs-seo-notify.service','fs-seo-reino-sync.service'):
             state=subprocess.run(['systemctl','is-active',unit],stdout=subprocess.PIPE,universal_newlines=True).stdout.strip()
             if state in ('active','activating','deactivating','reloading'):
                 raise ValueError('SEO_BATCH_BUSY_DEFER_RELEASE')
@@ -82,16 +83,18 @@ def publisher(stage, manifest):
         if m.get('scope')!=SCOPE:
             raise ValueError('UNEXPECTED_SEO_ACTIVATION')
         subprocess.run(['nginx','-t'],check=True)
-        notify='fs-seo-notify.timer'
-        has_notify=Path('/etc/systemd/system',notify).exists()
-        if not has_notify:
-            # Upgrade rollback can retain the old web/daily units but remove this timer.
-            state=subprocess.run(['systemctl','is-active',notify],stdout=subprocess.PIPE,universal_newlines=True).stdout.strip()
+        timers = ['fs-seo-daily.timer']
+        for timer in ('fs-seo-notify.timer', 'fs-seo-reino-sync.timer'):
+            if Path('/etc/systemd/system', timer).exists():
+                timers.append(timer)
+                continue
+            # An upgrade rollback can remove either optional timer independently.
+            state=subprocess.run(['systemctl','is-active',timer],stdout=subprocess.PIPE,universal_newlines=True).stdout.strip()
             if state in ('active','activating','deactivating','reloading'):
-                subprocess.run(['systemctl','stop',notify],check=True)
-            link=Path('/etc/systemd/system/timers.target.wants',notify)
+                subprocess.run(['systemctl','stop',timer],check=True)
+            link=Path('/etc/systemd/system/timers.target.wants',timer)
             if link.is_symlink():
-                if str(link.readlink())!='/etc/systemd/system/'+notify: raise ValueError('SEO_ENABLE_LINK_DRIFT')
+                if str(link.readlink())!='/etc/systemd/system/'+timer: raise ValueError('SEO_ENABLE_LINK_DRIFT')
                 link.unlink()
         if Path('/etc/systemd/system/fs-seo-web.service').exists():
             for name in ('fs-seo','fs-seo-control','fs-seo-ai'):
@@ -99,7 +102,6 @@ def publisher(stage, manifest):
             subprocess.run(['systemctl','daemon-reload'],check=True)
             subprocess.run(['systemctl','enable','fs-seo-web.service'],check=True)
             subprocess.run(['systemctl','restart','fs-seo-web.service'],check=True)
-            timers=['fs-seo-daily.timer']+([notify] if has_notify else [])
             subprocess.run(['systemctl','enable','--now',*timers],check=True)
             subprocess.run(['systemctl','is-active','--quiet','fs-seo-web.service',*timers],check=True)
         else:

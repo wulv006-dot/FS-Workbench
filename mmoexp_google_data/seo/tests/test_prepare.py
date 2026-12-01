@@ -30,7 +30,7 @@ class Prepare(unittest.TestCase):
             self.assertEqual(actual['tools'][:-1],nav['tools'])
             self.assertEqual(actual['sections'][0]['ids'][:-1],nav['sections'][0]['ids'])
             self.assertTrue((output/'candidate/routes.conf').read_bytes().startswith(formal))
-            self.assertEqual({p.name for p in (output/'candidate/units').iterdir() if 'OnCalendar=' in p.read_text()}, {'fs-seo-daily.timer','fs-seo-notify.timer'})
+            self.assertEqual({p.name for p in (output/'candidate/units').iterdir() if 'OnCalendar=' in p.read_text()}, {'fs-seo-daily.timer','fs-seo-notify.timer','fs-seo-reino-sync.timer'})
             self.assertNotIn('Hermes',(output/'candidate/units/fs-seo-daily.service').read_text())
             self.assertEqual(manifest['package'],result['package'])
             self.assertTrue((output/'candidate/runtime/mmoexp_google_data/seo/calendar.fc27.user-provided.json').exists())

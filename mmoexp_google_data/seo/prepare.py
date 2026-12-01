@@ -20,6 +20,8 @@ def units(runtime):
     return {
         'fs-seo-web.service':'[Unit]\nDescription=FS SEO frozen snapshot API'+common+'Type=simple\nMemoryLimit=2G\nExecStart='+python+'web --config /etc/fs-seo/config.json\nRestart=on-failure\nRestartSec=5\n\n[Install]\nWantedBy=multi-user.target\n',
         'fs-seo-daily.service':'[Unit]\nDescription=FS SEO single nightly base batch'+common+'Type=oneshot\nEnvironmentFile=-/etc/fs-seo/brightdata.env\nEnvironmentFile=-/etc/fs-seo/reino.env\nMemoryLimit=4G\nTimeoutStartSec=0\nExecStart='+python+'runtime --config /etc/fs-seo/config.json\n',
+        'fs-seo-reino-sync.service':'[Unit]\nDescription=FS SEO Reino country presync'+common+'Type=oneshot\nEnvironmentFile=-/etc/fs-seo/reino.env\nMemoryLimit=256M\nTimeoutStartSec=0\nExecStart='+python+'reino_sync --config /etc/fs-seo/config.json\n',
+        'fs-seo-reino-sync.timer':'[Unit]\nDescription=FS SEO Reino presync\n\n[Timer]\nOnCalendar=*-*-* 02:30:00\nAccuracySec=1s\nPersistent=false\nUnit=fs-seo-reino-sync.service\n\n[Install]\nWantedBy=timers.target\n',
         'fs-seo-notify.service':'[Unit]\nDescription=FS SEO published alert digest'+common+'Type=oneshot\nMemoryLimit=256M\nExecStart='+python+'notify --config /etc/fs-seo/config.json --notify-config /etc/fs-seo/notify.json\n',
         'fs-seo-notify.timer':'[Unit]\nDescription=FS SEO morning digest (no collection)\n\n[Timer]\nOnCalendar=*-*-* 09:30:00\nAccuracySec=1s\nPersistent=false\nUnit=fs-seo-notify.service\n\n[Install]\nWantedBy=timers.target\n',
         'fs-seo-daily.timer':'[Unit]\nDescription=FS SEO four games one daily batch\n\n[Timer]\nOnCalendar=*-*-* 03:20:00\nAccuracySec=1s\nPersistent=false\nUnit=fs-seo-daily.service\n\n[Install]\nWantedBy=timers.target\n'
