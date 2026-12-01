@@ -82,7 +82,7 @@ def build(checkout, output, coupon_display=False, three_platform=False, monitor_
     if curve_stability:paths.extend(CURVE_STABILITY_REPOSITORY_SOURCES.values())
     repository_sources = (MARKET_PACKAGE_REPOSITORY_SOURCES if curve_recovery == 'market-packages'
                           else OBSERVER_RETIREMENT_REPOSITORY_SOURCES if curve_recovery == 'observer-retirement'
-                          else ORDER_HTTP_COST_REPOSITORY_SOURCES if curve_recovery == 'order-http-cost'
+                          else ORDER_HTTP_COST_REPOSITORY_SOURCES if curve_recovery in ('order-http-cost', 'own-supply-cost')
                           else CURVE_V6_REPOSITORY_SOURCES if curve_v6 else {})
     paths.extend(repository_sources.values())
     if channel_overlay is not None:paths.append(ORDER_COST_CHANNEL_REPOSITORY)

@@ -39,7 +39,7 @@ class CostListVerification(unittest.TestCase):
         if '/admin_order/' in route.path:
             order = route.path.rsplit('/', 1)[1].removesuffix('.html')
             self.detail_reads.append(order)
-            shipments = {r['id']: dict(id=r['id'], pid='700018', qty='111', give='1',
+            shipments = {r['id']: dict(id=r['id'], qq=r.get('detail_qq', 'external'), pid='700018', qty='111', give='1',
                                        delivery_price=r['price'], delivery_amount=r['total'])
                          for r in self.rows if r['order'] == order}
             html = re.sub(r'(var orderDeliveryData = )[^;]+', lambda m: m[1] + json.dumps(shipments), DETAIL_HTML)
@@ -52,6 +52,7 @@ class CostListVerification(unittest.TestCase):
             eligible = [r for r in self.rows if start <= r['trade'].strftime('%Y-%m-%d %H:%M:%S') <= end]
             for r in eligible[(page - 1) * 9:page * 9]:
                 html_row = (LIST_ROW.replace('700000', r['id']).replace('700001', r['order'])
+                            .replace('<span>fixture</span>', '<span>供货 (' + r.get('list_qq', 'external') + ')</span>', 1)
                             .replace('▶PS', '▶' + r['platform']).replace('1.111111', r['price'])
                             .replace(' 111</span>', ' ' + r.get('quantity', '111') + '</span>')
                             .replace(' 1</span>', ' ' + r.get('gift', '1') + '</span>')
@@ -71,6 +72,100 @@ class CostListVerification(unittest.TestCase):
         for platform in result['costs']:
             self.assertTrue(platform['v6_delivery_samples']['window_complete'])
         return {r['record_id']: r for cost in result['costs'] for r in cost['v6_delivery_samples']['records']}
+
+    def test_own_supply_majority_is_excluded_before_history_and_band_fallback(self):
+        from fc_pricing_v3.cost_inputs_v6 import smooth_delivery_cost
+
+        from test_cost_inputs_v6 import AS_OF
+
+        self.trade = AS_OF - timedelta(minutes=5)
+        for i, row in enumerate(self.rows.copy()):
+            row['trade'] = self.trade - timedelta(hours=5, seconds=i)
+            for offset in (100, 200):
+                self.rows.append(dict(row, id=str(800000+i+offset), order=str(900000+i+offset),
+                                      trade=self.trade - timedelta(hours=4 if offset == 200 else 0), price='.30', total='33.60',
+                                      list_qq='own', detail_qq='own'))
+        policy = dict(own_supply_qq=['own'], own_supply_supplier_id=5797)
+        with patch.object(self.collector, 'OrderHTTP', side_effect=lambda **kw: OrderHTTP(fetch=self.fetch, **kw)), \
+                patch.object(self.collector, 'datetime', wraps=datetime) as frozen:
+            frozen.now.side_effect = lambda tz: AS_OF.astimezone(tz)
+            report = self.collector.collect(curve_v6=True, confirmed_costs=dict.fromkeys(PLATFORMS, '.4'),
+                                            supplier_policy=policy)
+        for source in report['costs']:
+            samples = source['v6_delivery_samples']
+            excluded = samples['excluded_supplier_records']
+            self.assertEqual(len(excluded), 12)
+            self.assertEqual({(r['platform'], r['qq'], r['reason']) for r in excluded},
+                             {(source['platform'], 'own', 'own_supply')})
+            cost = smooth_delivery_cost(source, source['platform'], AS_OF, '.4')
+            self.assertEqual((cost['cny_per_1k'], cost['window']), ('0.4', 'latest_six'))
+            self.assertEqual(cost['bands']['large']['basis'], 'combined_fallback')
+            self.assertEqual(cost['bands']['large']['cny_per_1k'], '0.4')
+            self.assertEqual({r['cny_per_1k'] for r in samples['records']}, {'0.4'})
+
+        from decimal import Decimal
+        from fc_pricing_v3 import runtime
+        from fc_pricing_v3.average_discount_v6 import average_discount
+        from test_curve_strategy_v6 import fixture
+        from test_cost_inputs_v6 import CUT, attachment, fx, rows_for
+
+        curve, _, _ = fixture()
+        closed = attachment(list(rows_for([48] * 30)))
+        closed['historical_orders_coverage'].update(shared_publication_id='fixture',
+            shared_source_revision='fixture', paid_window_start=(CUT-timedelta(days=8)).isoformat())
+        for row in closed['historical_orders']:
+            row.update(single_line_unit_purchase=True, merchandise_before_discount_usd='100', actual_es_discount_usd='9')
+        now = AS_OF
+        cost = smooth_delivery_cost(report['costs'][0], 'PS', now, '.4')
+        inputs = runtime._average_discount_proof_input(curve, 'PS', closed, closed, CUT.isoformat(), now,
+            average=average_discount(closed, 'PS', CUT), route={'propagation_revision': 'fixture'},
+            facts=None, fx=fx(now, cny_per_usd='8'), current_cost=cost)
+        proof = runtime._validated_curve(curve, inputs)
+        for path in proof['paths']:
+            self.assertEqual(Decimal(path['safe_cost_usd']), Decimal(path['promised_delivered_k']) * Decimal('.05'))
+        for basket in proof['baskets'].values():
+            self.assertEqual(Decimal(basket['safe_cost_usd']), Decimal('51.5') * 30)
+
+    def test_cli_loads_supplier_policy_and_fails_closed_on_invalid_list(self):
+        for accounts, expected in ((['external'], 'valid'), ('external', 'missing')):
+            output = StringIO()
+            with patch('order_http.OrderHTTP', side_effect=lambda **kw: OrderHTTP(fetch=self.fetch, **kw)), \
+                    patch.dict('os.environ', FC_V6_COST_REFERENCES='{}',
+                               FC_V6_SUPPLIER_POLICY=json.dumps({'own_supply_qq': accounts})), \
+                    redirect_stdout(output), self.assertRaises(SystemExit):
+                runpy.run_path(str(SOURCE / 'collect_p2pah_cost.py'), run_name='__main__')
+            result = json.loads(output.getvalue())
+            self.assertEqual(result['status'], expected)
+            if expected == 'missing':
+                self.assertEqual(result['reason'], 'cost_supplier_config_invalid')
+            else:
+                for row in result['costs']:
+                    self.assertEqual(row['status'], 'missing')
+                    self.assertEqual(len(row['v6_delivery_samples']['excluded_supplier_records']), 6)
+
+    def test_unverified_supplier_rows_leave_a_cost_gap(self):
+        for row in self.rows[::3]:
+            row['detail_qq'] = None if int(row['id']) % 2 else 'different'
+        self.rows[0].update(list_qq='', detail_qq='')
+        self.rows[3].update(list_qq='OWN', detail_qq='own')
+        with patch.object(self.collector, 'OrderHTTP', side_effect=lambda **kw: OrderHTTP(fetch=self.fetch, **kw)):
+            report = self.collector.collect(curve_v6=True, confirmed_costs=dict.fromkeys(PLATFORMS, '.4'),
+                                            supplier_policy={'own_supply_qq': ['own']})
+        ps, xbox, pc = report['costs']
+        self.assertEqual((ps['status'], ps['reason']), ('missing', 'cost_supplier_identity_unverified'))
+        self.assertEqual(ps['v6_delivery_samples']['records'], [])
+        self.assertEqual(len(ps['v6_delivery_samples']['excluded_supplier_records']), 6)
+        self.assertEqual((xbox['status'], pc['status']), ('valid', 'valid'))
+
+    def test_empty_supplier_list_preserves_original_collection(self):
+        clock = self.collector.datetime
+        with patch.object(self.collector, 'OrderHTTP', side_effect=lambda: OrderHTTP(fetch=self.fetch)), \
+                patch.object(self.collector, 'datetime', wraps=clock) as frozen:
+            frozen.now.side_effect = lambda tz: self.trade.astimezone(tz) + timedelta(minutes=5)
+            args = dict(curve_v6=True, confirmed_costs=dict.fromkeys(PLATFORMS, '.4'))
+            original = self.collector.collect(**args)
+            self.assertEqual(original, self.collector.collect(**args, supplier_policy={'own_supply_qq': []}))
+        self.assertEqual(self.detail_reads, [])
 
     def test_normal_list_rows_do_not_read_details_and_keep_evidence(self):
         self.rows[0].update(price='.28', total='31.37')

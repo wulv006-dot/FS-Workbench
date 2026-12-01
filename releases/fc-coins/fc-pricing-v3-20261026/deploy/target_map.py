@@ -428,8 +428,12 @@ CURVE_RECOVERY_TARGETS = {
         'fc_pricing_v3/business_source.py': '/opt/fc27-cloud-browser/fc_pricing_v3/business_source.py',
     },
 }
+CURVE_RECOVERY_TARGETS['own-supply-cost'] = CURVE_RECOVERY_TARGETS['order-http-cost']
+OWN_SUPPLY_COST_BASELINES = dict(ORDER_HTTP_COST_BASELINES)
+OWN_SUPPLY_COST_BASELINES['source/collect_p2pah_cost.py'] = '47d6cec7d21e42276b0c0d97c77ce0a5b0f3d268df41a29ad7e432293b8b3deb'
 CURVE_RECOVERY_SCOPES = {name: 'fc-pricing-v6-recovery-' + name + '-20261119'
                          for name in CURVE_RECOVERY_TARGETS}
+CURVE_RECOVERY_SCOPES['own-supply-cost'] = 'fc-pricing-v6-own-supply-cost-20261201'
 CURVE_RECOVERY_SCOPES['market-packages'] = 'fc-pricing-v6-market-packages-20261124'
 CURVE_RECOVERY_SCOPES['observer-status'] = 'fc-pricing-v6-observer-status-20261124'
 CURVE_RECOVERY_SCOPES['observer-cache'] = 'fc-pricing-v6-observer-cache-20261124'

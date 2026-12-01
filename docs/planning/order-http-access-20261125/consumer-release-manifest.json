@@ -8,7 +8,7 @@
     },
     {
       "target": "/opt/fs-order-session/order_http.py",
-      "sha256": "4bc456a1146df3934b071c694607f2692424fb9ff8c2724cf5912247ab564256"
+      "sha256": "1fddd39095fe7615411e92951428da29dd041c4d5290cb40702059e87b16d392"
     }
   ],
   "files": [

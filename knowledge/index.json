@@ -55,7 +55,7 @@
       "source_commit": null,
       "source": {
         "path": "docs/planning/fs-business-baseline-20261021/BUSINESS-BASELINE.md",
-        "sha256": "862090fe6b3394117aacd03c1e5626d12dc9de85a011a6d489c39f1e79e3c76d",
+        "sha256": "be705402a50718d812acea66624a8dcf69ee49dd5603abe5bb78e3434d6c0aa1",
         "hash_basis": "utf8_lf",
         "selector": {
           "start": "## 1. 取数原则与来源分工",
@@ -192,7 +192,7 @@
       "source_commit": null,
       "source": {
         "path": "docs/planning/fs-business-baseline-20261021/BUSINESS-BASELINE.md",
-        "sha256": "862090fe6b3394117aacd03c1e5626d12dc9de85a011a6d489c39f1e79e3c76d",
+        "sha256": "be705402a50718d812acea66624a8dcf69ee49dd5603abe5bb78e3434d6c0aa1",
         "hash_basis": "utf8_lf",
         "selector": {
           "start": "- 订单金额 USD；",
@@ -285,7 +285,7 @@
       "source_commit": null,
       "source": {
         "path": "docs/planning/fs-business-baseline-20261021/BUSINESS-BASELINE.md",
-        "sha256": "862090fe6b3394117aacd03c1e5626d12dc9de85a011a6d489c39f1e79e3c76d",
+        "sha256": "be705402a50718d812acea66624a8dcf69ee49dd5603abe5bb78e3434d6c0aa1",
         "hash_basis": "utf8_lf",
         "selector": {
           "start": "- UID=0 是正常游客",
@@ -380,7 +380,7 @@
       "source_commit": null,
       "source": {
         "path": "docs/planning/fs-business-baseline-20261021/BUSINESS-BASELINE.md",
-        "sha256": "862090fe6b3394117aacd03c1e5626d12dc9de85a011a6d489c39f1e79e3c76d",
+        "sha256": "be705402a50718d812acea66624a8dcf69ee49dd5603abe5bb78e3434d6c0aa1",
         "hash_basis": "utf8_lf",
         "selector": {
           "start": "## 采购毛利逐单核算更正",
@@ -474,7 +474,7 @@
       "source_commit": null,
       "source": {
         "path": "docs/planning/fs-fc-admin-es-20261112/HERMES-V61-CONTRACT.md",
-        "sha256": "be8d037396471dbc2555a79060be4484c321ae701859844d6bdfc4a7cce71d1f",
+        "sha256": "e9c8575baef1feb746c22aa4ee039234c45c9a0e119d8e537a579784e9aab9c0",
         "hash_basis": "utf8_lf",
         "selector": {
           "start": "## 财务、竞品和地区",
@@ -802,7 +802,7 @@
       "source_commit": null,
       "source": {
         "path": "docs/planning/fs-business-baseline-20261021/BUSINESS-BASELINE.md",
-        "sha256": "862090fe6b3394117aacd03c1e5626d12dc9de85a011a6d489c39f1e79e3c76d",
+        "sha256": "be705402a50718d812acea66624a8dcf69ee49dd5603abe5bb78e3434d6c0aa1",
         "hash_basis": "utf8_lf",
         "selector": {
           "start": "## 7. 折扣码、订单来源与流量归因",
@@ -928,7 +928,7 @@
       "source_commit": null,
       "source": {
         "path": "docs/planning/fs-business-baseline-20261021/BUSINESS-BASELINE.md",
-        "sha256": "862090fe6b3394117aacd03c1e5626d12dc9de85a011a6d489c39f1e79e3c76d",
+        "sha256": "be705402a50718d812acea66624a8dcf69ee49dd5603abe5bb78e3434d6c0aa1",
         "hash_basis": "utf8_lf",
         "selector": {
           "start": "## 4. 履约采购、供应商与成本",
@@ -1029,7 +1029,7 @@
       "source_commit": null,
       "source": {
         "path": "docs/planning/fs-business-baseline-20261021/BUSINESS-BASELINE.md",
-        "sha256": "862090fe6b3394117aacd03c1e5626d12dc9de85a011a6d489c39f1e79e3c76d",
+        "sha256": "be705402a50718d812acea66624a8dcf69ee49dd5603abe5bb78e3434d6c0aa1",
         "hash_basis": "utf8_lf",
         "selector": {
           "start": "## 6. 金币价格管理：四个同名陷阱",
@@ -1162,7 +1162,7 @@
       "source_commit": null,
       "source": {
         "path": "docs/planning/fs-business-baseline-20261021/BUSINESS-BASELINE.md",
-        "sha256": "862090fe6b3394117aacd03c1e5626d12dc9de85a011a6d489c39f1e79e3c76d",
+        "sha256": "be705402a50718d812acea66624a8dcf69ee49dd5603abe5bb78e3434d6c0aa1",
         "hash_basis": "utf8_lf",
         "selector": {
           "start": "## 8. 产品身份和查询边界",
@@ -1317,7 +1317,7 @@
       "source_commit": null,
       "source": {
         "path": "docs/planning/fs-business-baseline-20261021/BUSINESS-BASELINE.md",
-        "sha256": "862090fe6b3394117aacd03c1e5626d12dc9de85a011a6d489c39f1e79e3c76d",
+        "sha256": "be705402a50718d812acea66624a8dcf69ee49dd5603abe5bb78e3434d6c0aa1",
         "hash_basis": "utf8_lf",
         "selector": {
           "start": "## 10. Hermes 的学习和决策方法",
@@ -1533,7 +1533,7 @@
       "source_commit": null,
       "source": {
         "path": "docs/planning/fs-fc-admin-es-20261112/HERMES-V61-CONTRACT.md",
-        "sha256": "be8d037396471dbc2555a79060be4484c321ae701859844d6bdfc4a7cce71d1f",
+        "sha256": "e9c8575baef1feb746c22aa4ee039234c45c9a0e119d8e537a579784e9aab9c0",
         "hash_basis": "utf8_lf",
         "selector": {
           "start": "### 每周定位溢价修复（2026-11-17）"
@@ -2331,7 +2331,7 @@
       "source_commit": null,
       "source": {
         "path": "docs/planning/fs-fc-admin-es-20261112/HERMES-V61-CONTRACT.md",
-        "sha256": "be8d037396471dbc2555a79060be4484c321ae701859844d6bdfc4a7cce71d1f",
+        "sha256": "e9c8575baef1feb746c22aa4ee039234c45c9a0e119d8e537a579784e9aab9c0",
         "hash_basis": "utf8_lf",
         "selector": {
           "start": "### 历史回放：三站与试价",

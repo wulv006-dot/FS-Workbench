@@ -242,6 +242,8 @@ def read_page(reader, number, observations=None, window=None):
                              delivery_type=row[type_header], trade_at=row[headers[5]],
                              cny_per_1k=row[headers[9]], order_id=order_id,
                              quantity=row[headers[7]], gift=row[headers[8]], cost_total=row[headers[10]]))
+            if window and window.get('check_supplier') and len(headers) > 13 and headers[13] == '出货商':
+                rows[-1]['supplier'] = row.get('出货商')
     data = dict(rows=rows, **{key: observed[key] for key in ('hasDataRows', 'empty', 'deliveryRowCount')})
     if window is not None and (
             area != window.get('area', '21942')
@@ -350,10 +352,40 @@ def list_verified_cost(record, reference, repeated_orders):
                                        total_cny=str(total)))
 
 
-def verified_v6_deliveries(reader, deliveries, order_cache, timed_out, list_verified):
+class SupplierFilter:
+    def __init__(self, config):
+        if not isinstance(config, dict):
+            raise ValueError('cost_supplier_config_invalid')
+        accounts = config.get('own_supply_qq', [])
+        if not isinstance(accounts, list) or any(
+                not isinstance(qq, str) or not qq.strip() or qq != qq.strip() for qq in accounts):
+            raise ValueError('cost_supplier_config_invalid')
+        self.accounts = set(accounts)
+        self.supplier_id = config.get('own_supply_supplier_id')
+        self.excluded = {}
+
+    def accepts(self, record, detail):
+        matched = [row for row in detail.get('deliveries', ())
+                   if str(row.get('id')) == record['record_id']]
+        qq = matched[0].get('qq') if len(matched) == 1 else None
+        label = record['order_delivery']['supplier'] or ''
+        match = re.fullmatch(r'.+?\s*\(([^()]+)\)', label.strip())
+        if not match or not isinstance(qq, str) or not qq.strip() or qq != qq.strip() or match[1] != qq:
+            reason = 'cost_supplier_identity_unverified'
+        elif qq in self.accounts:
+            reason = 'own_supply'
+        else:
+            return True
+        self.excluded[record['record_id']] = dict(
+            record_id=record['record_id'], platform=record['platform'], listed_cny_per_1k=record['cny_per_1k'],
+            qq=qq if reason == 'own_supply' else None, reason=reason)
+        return False
+
+
+def verified_v6_deliveries(reader, deliveries, order_cache, timed_out, list_verified, supplier_filter=None):
     order_platforms = {}
     for _, record in deliveries:
-        if record['record_id'] in list_verified:
+        if not supplier_filter and record['record_id'] in list_verified:
             continue
         order_id = delivery_order_id(record)
         if order_id is not None:
@@ -364,7 +396,7 @@ def verified_v6_deliveries(reader, deliveries, order_cache, timed_out, list_veri
     for _, record in deliveries:
         if record['platform'] in timed_out:
             continue
-        if record['record_id'] in list_verified:
+        if not supplier_filter and record['record_id'] in list_verified:
             yield record, list_verified[record['record_id']]
             continue
         order_id = delivery_order_id(record)
@@ -380,6 +412,9 @@ def verified_v6_deliveries(reader, deliveries, order_cache, timed_out, list_veri
                     raise ValueError('cost_order_detail_response_unverified')
                 prefetched.update(zip(pair, details))
             detail = prefetched.pop(order_id)
+            if detail is None and supplier_filter:
+                supplier_filter.accepts(record, {})
+                continue
             if detail is None:
                 raise ValueError('cost_order_detail_unavailable')
             if not isinstance(detail, dict):
@@ -393,6 +428,12 @@ def verified_v6_deliveries(reader, deliveries, order_cache, timed_out, list_veri
         if order_cache.get(order_id, {}).get('timed_out') is True:
             timed_out.update(order_platforms[order_id])
             continue
+        if supplier_filter:
+            if not supplier_filter.accepts(record, order_cache.get(order_id, {})):
+                continue
+            if record['record_id'] in list_verified:
+                yield record, list_verified[record['record_id']]
+                continue
         normal = verified_delivery_cost(reader, record, order_cache, retry_timeout_ms=16000)
         yield record, dict(normal, verification='order_detail') if normal is not None else None
 
@@ -411,7 +452,7 @@ def delivery_sample_band(row):
 
 
 def fill_delivery_history(reader, platform, records, candidates, order_cache, list_verified, bounds,
-                          timed_out, *, fill_bands=False):
+                          timed_out, *, fill_bands=False, supplier_filter=None):
     """Read the few older candidates needed to fill the combined or band samples."""
     lower, upper = bounds
     counts = dict(small=0, large=0)
@@ -449,7 +490,7 @@ def fill_delivery_history(reader, platform, records, candidates, order_cache, li
         inspected += len(batch)
         older_timeouts = set()
         try:
-            for _, normal in verified_v6_deliveries(reader, batch, order_cache, older_timeouts, list_verified):
+            for _, normal in verified_v6_deliveries(reader, batch, order_cache, older_timeouts, list_verified, supplier_filter):
                 if normal is not None:
                     band = delivery_sample_band(normal)
                     if not fill_bands or band is None or counts[band] < 6:
@@ -469,7 +510,7 @@ def fill_delivery_history(reader, platform, records, candidates, order_cache, li
     return inspected, qualified, needs_bands(), history_gap
 
 
-def collect_v6_delivery_samples(reader, observations, order_cache, confirmed_costs=None):
+def collect_v6_delivery_samples(reader, observations, order_cache, confirmed_costs=None, supplier_filter=None):
     """Verify three hours of deliveries and fill recent sample gaps by quantity band."""
     end = datetime.now(SHANGHAI).replace(microsecond=0)
     recent_start = end - timedelta(hours=3)
@@ -487,6 +528,8 @@ def collect_v6_delivery_samples(reader, observations, order_cache, confirmed_cos
     for hours in (3, 6, 12, 24, 48, 96, 192):
         start = end - timedelta(hours=hours)
         window = dict(start=start, end=end, area='0')
+        if supplier_filter:
+            window['check_supplier'] = True
         deliveries = {}
         orders_in_window = set()
         list_complete = False
@@ -511,6 +554,8 @@ def collect_v6_delivery_samples(reader, observations, order_cache, confirmed_cos
                 valid = valid_record(raw)
                 if valid and not start <= valid[0] <= end:
                     raise ValueError('cost_time_window_filter_unverified')
+                if valid and supplier_filter:
+                    valid[1]['order_delivery']['supplier'] = raw.get('supplier')
                 remember(deliveries, valid)
             if data['deliveryRowCount'] == 0:
                 list_complete = True
@@ -529,6 +574,8 @@ def collect_v6_delivery_samples(reader, observations, order_cache, confirmed_cos
                             order_cache.pop(delivery_order_id(value[1]), None)
         previous = deliveries
 
+        if supplier_filter:
+            supplier_filter.excluded.clear()
         list_verified = {}
         for _, record in deliveries.values():
             normal = list_verified_cost(record, references[record['platform']], repeated_orders)
@@ -543,13 +590,13 @@ def collect_v6_delivery_samples(reader, observations, order_cache, confirmed_cos
         recent_timeouts = timed_out.copy()
         try:
             for record, normal in verified_v6_deliveries(
-                    reader, recent, order_cache, recent_timeouts, list_verified):
+                    reader, recent, order_cache, recent_timeouts, list_verified, supplier_filter):
                 if normal is not None:
                     verified[record['platform']].append(normal)
-            if combined_ready and recent_timeouts - timed_out:
+            if combined_ready and recent_timeouts - timed_out and not supplier_filter:
                 raise ValueError('cost_order_detail_timeout')
         except (ValueError, OSError) as error:
-            if not combined_ready:
+            if not combined_ready or supplier_filter:
                 raise
             for platform in needs_more:
                 result[platform]['segment_history_gap'] = str(error)
@@ -563,7 +610,7 @@ def collect_v6_delivery_samples(reader, observations, order_cache, confirmed_cos
             ordered_older = sorted(older[platform], key=lambda item: (item[0], item[1]['record_id']), reverse=True)
             older[platform] = ordered_older
             history[platform] = fill_delivery_history(reader, platform, records, ordered_older, order_cache,
-                                                       list_verified, bounds[platform], timed_out)
+                                                       list_verified, bounds[platform], timed_out, supplier_filter=supplier_filter)
 
         combined_ready = all(qualified >= 6 for p, (_, qualified, _, _) in history.items()
                              if p not in timed_out)
@@ -577,7 +624,7 @@ def collect_v6_delivery_samples(reader, observations, order_cache, confirmed_cos
             if band_gap and (combined_ready or hours == 192):
                 extra, _, band_gap, history_gap = fill_delivery_history(
                     reader, platform, records, remaining, order_cache, list_verified, bounds[platform],
-                    timed_out, fill_bands=True)
+                    timed_out, fill_bands=True, supplier_filter=supplier_filter)
                 inspected += extra
             unchecked = len(older[platform]) - inspected
             scope = dict(list_start=start.isoformat(), list_end=end.isoformat(),
@@ -590,6 +637,12 @@ def collect_v6_delivery_samples(reader, observations, order_cache, confirmed_cos
             result[platform] = dict(records=records, window_complete=True,
                                     history_complete=hours == 192 and not unchecked and not history_gap,
                                     detail_scope=scope)
+            if supplier_filter:
+                excluded = [r for r in supplier_filter.excluded.values() if r['platform'] == platform]
+                result[platform].update(excluded_supplier_records=excluded,
+                                        own_supply_supplier_id=supplier_filter.supplier_id)
+                if not records and any(r['reason'] == 'cost_supplier_identity_unverified' for r in excluded):
+                    result[platform]['reason'] = 'cost_supplier_identity_unverified'
             if history_gap:
                 result[platform]['segment_history_gap'] = history_gap
             if qualified < 6 or (band_gap and not history_gap):
@@ -599,14 +652,20 @@ def collect_v6_delivery_samples(reader, observations, order_cache, confirmed_cos
     for platform in timed_out:
         result[platform] = dict(records=[], window_complete=False, history_complete=False,
                                 reason='cost_order_detail_timeout')
+        if supplier_filter:
+            result[platform].update(own_supply_supplier_id=supplier_filter.supplier_id, excluded_supplier_records=[
+                row for row in supplier_filter.excluded.values() if row['platform'] == platform])
     return result
 
 
-def collect(*, curve_v6=False, confirmed_costs=None):
-    reader = OrderHTTP()
+def collect(*, curve_v6=False, confirmed_costs=None, supplier_policy=None):
+    supplier_filter = SupplierFilter(supplier_policy) if curve_v6 and supplier_policy is not None else None
+    if supplier_filter and not supplier_filter.accounts:
+        supplier_filter = None
+    reader = OrderHTTP(include_supplier_qq=True) if supplier_filter else OrderHTTP()
     if curve_v6:
         observations = []
-        samples = collect_v6_delivery_samples(reader, observations, {}, confirmed_costs)
+        samples = collect_v6_delivery_samples(reader, observations, {}, confirmed_costs, supplier_filter)
         checked_at = datetime.now(timezone.utc).isoformat()
         records = []
         for platform in PLATFORMS:
@@ -676,8 +735,12 @@ def failure_result(exc):
 if __name__ == "__main__":
     try:
         references = os.environ.get('FC_V6_COST_REFERENCES')
+        policy = json.loads(os.environ.get('FC_V6_SUPPLIER_POLICY', '{}'))
+        if not isinstance(policy, dict):
+            raise ValueError('cost_supplier_config_invalid')
         result = collect(curve_v6=references is not None,
-                         confirmed_costs=json.loads(references) if references is not None else None)
+                         confirmed_costs=json.loads(references) if references is not None else None,
+                         supplier_policy=policy)
         print(json.dumps(result))
         raise SystemExit(0 if result["status"] == "valid" else 1)
     except Exception as exc:
