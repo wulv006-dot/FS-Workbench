@@ -32,3 +32,12 @@ test('all three FC pages share one paid-code query and never become per-page att
  for(const activity of ['fc27-weekly','fc27-sbc','fc27-trio']){const p=params();p.set('activity',activity);const r=await query(p);assert.equal(r.body.attribution_level,'shared_activity_group');assert.equal(r.body.page_allocation,'not_available');}
  assert.equal(calls,1);const invalid=params();invalid.set('activity','fc27-weekly');invalid.set('game','891');assert.equal((await query(invalid)).status,400);assert.equal(calls,1);
 });
+
+test('carnival requests select their own dedicated coupon revenue',async()=>{
+ const query=makeDiscountRevenue(request=>{
+  assert.equal(request.activity,'mmoexp-carnival');
+  return {status:'available',coverage:{complete:true}};
+ });
+ const p=params();p.set('activity','mmoexp-carnival');
+ assert.equal((await query(p)).status,200);
+});

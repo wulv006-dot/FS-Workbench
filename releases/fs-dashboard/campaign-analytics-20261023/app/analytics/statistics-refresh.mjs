@@ -83,9 +83,9 @@ export function compactSource(name,value,activity='mmoexp-seasonal'){
   return {status:'available',data:{source:'opt_in_production_events',generatedAt:iso(v.generatedAt),visits:count(r.visits),sessionVisitors:count(r.visitors),totals,byGame,notAllVisitors:true,lateEventsMayRevise:true}};
  }
  const fc=activity==='fc27-season2';
- if(name!=='revenue'||fc&&v.activity_id!=='fc27-season2'||v.coverage?.complete!==true||!Array.isArray(v.codes)||v.codes.length!==(fc?1:12)||!Array.isArray(v.paid_currencies)||v.paid_currencies.length>20)throw Error('INVALID_AGGREGATE');
+ if(name!=='revenue'||fc&&v.activity_id!=='fc27-season2'||v.coverage?.complete!==true||!Array.isArray(v.codes)||v.codes.length!==(fc?1:11)||!Array.isArray(v.paid_currencies)||v.paid_currencies.length>20)throw Error('INVALID_AGGREGATE');
  const codes=v.codes.map(c=>{if(!games.has(c.game_id)||!(fc?c.code==='FCSCOUT10'&&c.native_id==='6049'&&c.game_id==='1327'&&c.off_percent===10:/^HW[A-Z0-9]{3,17}$/.test(c.code))||![8,10,15].includes(c.off_percent))throw Error('INVALID_AGGREGATE');return {code:c.code,gameId:c.game_id,offPercent:c.off_percent,paidOrders:count(c.paid_orders),paidUsdMinor:count(c.paid_usd_minor)};});
- if(new Set(codes.map(c=>c.code)).size!==(fc?1:12))throw Error('INVALID_AGGREGATE');
+ if(new Set(codes.map(c=>c.code)).size!==(fc?1:11))throw Error('INVALID_AGGREGATE');
  let productSales;
  if(fc&&v.product_sales){
   const p=v.product_sales,c=p.coverage;if(!['available','partial','unavailable'].includes(p.status)||!c||typeof c.complete!=='boolean'||p.rows!==null&&!Array.isArray(p.rows))throw Error('INVALID_AGGREGATE');
@@ -149,7 +149,7 @@ async function readCampaignSource(name,reader,window,activity,deadline){
  if(name==='behavior')return compactSource(name,await reader(window),activity);
  const parts=[];
  for(let start=Date.parse(window.from);start<=Date.parse(window.to);start+=31*DAY){
-  const reserve=name==='revenue'?120000:10000;
+  const reserve=name==='revenue'?120000:65000;
   if(Date.now()+reserve>deadline)throw Error('RUN_TIME_BUDGET_EXHAUSTED');
   const segment=windowFor(day(start),day(Math.min(start+30*DAY,Date.parse(window.to))),window.kind,Date.now());
   const result=compactSource(name,await reader(segment),activity);
@@ -194,7 +194,7 @@ export async function runStatisticsRefresh({directory,published,readers,now=Date
   const results=await Promise.all(sources.map(async name=>{
    if(window.reason)return {status:'unavailable',reason:window.reason};
    if(state.blockedSources[name])return {status:'blocked',reason:state.blockedSources[name].reason};
-   return retrySource(async()=>{try{return await readCampaignSource(name,readers[name],window,activity,deadline);}catch(error){return sourceFailure(error);}},{deadline,attemptTimeoutMs:({traffic:10000,behavior:15000,revenue:120000})[name],isCurrent});
+   return retrySource(async()=>{try{return await readCampaignSource(name,readers[name],window,activity,deadline);}catch(error){return sourceFailure(error);}},{deadline,attemptTimeoutMs:({traffic:65000,behavior:15000,revenue:120000})[name],isCurrent});
   }));
   for(let i=0;i<sources.length;i++){
    const name=sources[i],result=results[i],at=new Date(now()).toISOString(),lastSuccess=priorCompatible?prior?.sources?.[name]?.lastSuccess||null:null;
