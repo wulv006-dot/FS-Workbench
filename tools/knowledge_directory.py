@@ -15,6 +15,7 @@ LOADER = 'releases/fs-dashboard/knowledge-layering-20261023/source'
 sys.path[:0] = [str(ROOT / 'tools'), str(ROOT / LOADER)]
 import hermes_review_archive as archive
 import knowledge_catalog as catalog
+import knowledge_external as external
 from knowledge_closeout import MARKDOWN_LINK, markdown_lines, markdown_sections, workspace_file
 from knowledge_directory_topics import MANUAL, MEMORY_QUESTIONS, QUESTIONS, SKILL_SUBJECTS
 
@@ -33,6 +34,10 @@ LAYERS = {
 
 def digest(raw):
     return hashlib.sha256(raw).hexdigest()
+
+
+def document_hash(root, path):
+    return digest(workspace_file(root, path).read_bytes().replace(b'\r\n', b'\n'))
 
 
 def link(label, path, anchor=''):
@@ -60,7 +65,7 @@ def inventory(root, sources):
 def source_link(root, row):
     source = row['source']
     path = archive.relative(source['path']).as_posix()
-    if path.startswith(REVIEWED) or path in (MAIN, HISTORY, INDEX):
+    if path.startswith(REVIEWED) or path in (MAIN, HISTORY, external.GUIDE, INDEX):
         raise ValueError('目录或审核归档不能作为条目原文: ' + path)
     raw = catalog.read_bound(root, path)
     if source.get('hash_basis') == 'utf8_lf':
@@ -226,7 +231,7 @@ def build(root):
     files = inventory(root, sources)
     rows = indexed_rows(root, index, files)
     reviewed, counts = reviewed_rows(root, files)
-    manual = set(files) - sources - {MAIN, HISTORY, INDEX} - {p for p in files if p.startswith(REVIEWED)}
+    manual = set(files) - sources - {MAIN, HISTORY, external.GUIDE, INDEX} - {p for p in files if p.startswith(REVIEWED)}
     if manual != MANUAL.keys():
         raise ValueError('人工资料分类须与 Git 一致: ' + ', '.join(sorted(manual ^ MANUAL.keys())))
     readme = workspace_file(root, 'knowledge/README.md')
@@ -236,18 +241,18 @@ def build(root):
         raise ValueError('知识入口缺少总目录链接')
     layers = Counter(row['layer'] for row in index['entries'])
     distribution = '、'.join(f'{layer} {layers[layer]}' for layer in LAYERS)
-    external = sum(not p.startswith(('knowledge/', 'FC知识库/')) for p in sources)
-    root_files = sum(p.startswith(('knowledge/', 'FC知识库/')) and p not in (MAIN, HISTORY) for p in files)
+    external_count = sum(not p.startswith(('knowledge/', 'FC知识库/')) for p in sources)
+    root_files = sum(p.startswith(('knowledge/', 'FC知识库/')) and p not in (MAIN, HISTORY, external.GUIDE) for p in files)
     index_link = link('五层索引', INDEX)
     history_link = link('审核历史与冻结包', HISTORY)
     lines = ['# MMOEXP 业务知识总目录', '',
              f'查今天的业务问题，先找下面四个主题中的 `current/effective` 条目，按游戏、模块、协议和时点核对原文。'
              f'查某次决定、经验、候选或旧操作，按对应状态或完整 `ID@修订` 搜索。查已审技能与记忆，到{history_link}按方法或原请求查。',
-             '', f'{index_link}登记 **{sum(layers.values())} 个修订**（{distribution}），指向 {len(sources)} 份原文，其中 {external} 份位于知识目录之外。'
+             '', f'{index_link}登记 **{sum(layers.values())} 个修订**（{distribution}），指向 {len(sources)} 份原文，其中 {external_count} 份位于知识目录之外。'
              f'另收录 {len(manual)} 份无独立 ID 的资料，以及 {counts["records"]} 条审核历史。',
              '', f'**盘点范围。** `knowledge/` 和 `FC知识库/` 共有 {root_files} 个 Git 源文件（含索引和审核附件，'
-             f'两册生成目录另计）。根外只逐项核索引所列的 {external} 份原文。原文中的进一步阅读链接可按需追查，'
-             '其他游戏方法、项目技能和历次运维交付的状态留待单独归类。',
+             f'生成目录另计）。五层索引另直接引用 {external_count} 份根外原文。查 Aion2、D4、PoE2、NBA、MLB、Madden、'
+             f'WOW 等游戏方法、公开技能和历史资料，见{link("各游戏与共用业务资料", external.GUIDE)}。',
              '', f'**Git 与生产各看什么。** Git 索引发布状态为 `{index["release_state"]}`，索引版本为 `{index["release"]}`。'
              '在获授权的 Hermes 会话先用 `fs_get_knowledge_index` 查本人可见条目，再用 `fs_read_knowledge` '
              '按模块和 ID 读固定版本的正文。历史回放还须核本人可见的历史修订。目录缺项或正文被拒时记为待核。'
@@ -261,13 +266,13 @@ def build(root):
     manuals = []
     for path in sorted(manual, key=lambda p: (MANUAL[p][0], p)):
         topic, question, role, use = MANUAL[path]
-        version = digest(workspace_file(root, path).read_bytes().replace(b'\r\n', b'\n'))[:12]
+        version = document_hash(root, path)[:12]
         manuals.append(f'| {topic} · {question} | {role} | {use} | `{version}` | {link(PurePosixPath(path).name, path)} |')
     table(lines, '人工入口、方法与交付说明',
           '| 业务问题 | 资料性质 | 怎样使用 | 原文 SHA-256 前 12 位（LF） | 原文 |', manuals)
     lines.extend(['', f'**审核记录。** {history_link}收录 {counts["records"]} 条脱敏记录、{counts["packages"]} 个包清单、'
                   f'{counts["package_files"]} 个包内文件及 {counts["notes"]} 份独立方法附件。按原记录核历史，不进入普通业务规则。',
-                  '', '维护时运行 `python tools/knowledge_directory.py --write` 生成两册，运行 '
+                  '', '维护时运行 `python tools/knowledge_directory.py --write` 生成目录，运行 '
                   '`python tools/knowledge_directory.py --check` 核对覆盖、状态、原文和附件。'])
     history = ['# MMOEXP 审核历史与冻结包', '', f'{link("返回业务知识总目录", MAIN)}',
                '', '每行均为 Git 中的一次历史审核，原记录标记 `approve`、`completed_applied`、'
@@ -279,7 +284,6 @@ def build(root):
     for group, items in sorted(reviewed.items()):
         table(history, group, '| 检索主题或冻结包 | 记录性质 | 原模块 | 原请求 / 清单 |', sorted(items))
     documents = {MAIN: '\n'.join(lines) + '\n', HISTORY: '\n'.join(history) + '\n'}
-    check_links(root, documents)
     return documents
 
 
@@ -288,14 +292,36 @@ def main():
     mode = parser.add_mutually_exclusive_group(required=True)
     mode.add_argument('--check', action='store_true')
     mode.add_argument('--write', action='store_true')
+    mode.add_argument('--find', metavar='关键词', help='按游戏、问题、状态或路径检索根外原件')
+    mode.add_argument('--inventory', action='store_true', help='按来源和资料性质统计根外原件')
     args = parser.parse_args()
-    for name, expected in build(ROOT).items():
+    tracked = external.tracked_documents(ROOT)
+    if args.find is not None or args.inventory:
+        entries = json.loads(catalog.read_bound(ROOT, INDEX))['entries']
+        if args.inventory:
+            print(f'两个知识根以外的在册资料共 {len(tracked)} 份。')
+            for label, counts in zip(('来源', '资料性质'), external.counts(tracked, entries)):
+                print(label)
+                for key, count in sorted(counts.items()):
+                    print(f'  {count:4}  {key}')
+        else:
+            matches = external.search(tracked, entries, args.find)
+            print(f'{len(matches)} / {len(tracked)} 份匹配')
+            if matches:
+                print('资料性质 | 资料或路径日期 | 原文路径 | Git 暂存区版本 | 已登记的 ID@修订及状态（如有）')
+            for line in matches:
+                print(line)
+        return
+    documents = build(ROOT)
+    documents[external.GUIDE] = external.guide(tracked, link, lambda path: document_hash(ROOT, path))
+    check_links(ROOT, documents)
+    for name, expected in documents.items():
         path = workspace_file(ROOT, name)
         if args.write:
             path.write_bytes(expected.encode('utf-8'))
         elif not path.is_file() or path.read_text(encoding='utf-8') != expected:
             raise ValueError('总目录缺失或已过期，请运行 --write: ' + name)
-    print('知识总目录与审核历史已' + ('生成' if args.write else '核对'))
+    print('知识总目录、审核历史与根外业务资料已' + ('生成' if args.write else '核对'))
 
 
 if __name__ == '__main__':
