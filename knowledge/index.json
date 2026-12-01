@@ -55,7 +55,7 @@
       "source_commit": null,
       "source": {
         "path": "docs/planning/fs-business-baseline-20261021/BUSINESS-BASELINE.md",
-        "sha256": "14ccf93480c13039a641ce18c9de6de8ef39b5b8c7512e114d6289c2676c5bc5",
+        "sha256": "1308ad75ca1646a740fd4b50c3f582c62a30afc20d5e912c76287bc4effbe023",
         "hash_basis": "utf8_lf",
         "selector": {
           "start": "## 1. 取数原则与来源分工",
@@ -198,7 +198,7 @@
       "source_commit": null,
       "source": {
         "path": "docs/planning/fs-business-baseline-20261021/BUSINESS-BASELINE.md",
-        "sha256": "14ccf93480c13039a641ce18c9de6de8ef39b5b8c7512e114d6289c2676c5bc5",
+        "sha256": "1308ad75ca1646a740fd4b50c3f582c62a30afc20d5e912c76287bc4effbe023",
         "hash_basis": "utf8_lf",
         "selector": {
           "start": "- 订单金额 USD；",
@@ -291,7 +291,7 @@
       "source_commit": null,
       "source": {
         "path": "docs/planning/fs-business-baseline-20261021/BUSINESS-BASELINE.md",
-        "sha256": "14ccf93480c13039a641ce18c9de6de8ef39b5b8c7512e114d6289c2676c5bc5",
+        "sha256": "1308ad75ca1646a740fd4b50c3f582c62a30afc20d5e912c76287bc4effbe023",
         "hash_basis": "utf8_lf",
         "selector": {
           "start": "- UID=0 是正常游客",
@@ -386,7 +386,7 @@
       "source_commit": null,
       "source": {
         "path": "docs/planning/fs-business-baseline-20261021/BUSINESS-BASELINE.md",
-        "sha256": "14ccf93480c13039a641ce18c9de6de8ef39b5b8c7512e114d6289c2676c5bc5",
+        "sha256": "1308ad75ca1646a740fd4b50c3f582c62a30afc20d5e912c76287bc4effbe023",
         "hash_basis": "utf8_lf",
         "selector": {
           "start": "## 采购毛利逐单核算更正",
@@ -815,7 +815,7 @@
       "source_commit": null,
       "source": {
         "path": "docs/planning/fs-business-baseline-20261021/BUSINESS-BASELINE.md",
-        "sha256": "14ccf93480c13039a641ce18c9de6de8ef39b5b8c7512e114d6289c2676c5bc5",
+        "sha256": "1308ad75ca1646a740fd4b50c3f582c62a30afc20d5e912c76287bc4effbe023",
         "hash_basis": "utf8_lf",
         "selector": {
           "start": "## 7. 折扣码、订单来源与流量归因",
@@ -927,7 +927,7 @@
     },
     {
       "id": "fs.procurement.inputs",
-      "revision": "fc27-scm-reads-20261130",
+      "revision": "fc27-procurement-cost-20261202",
       "layer": "current",
       "status": "effective",
       "modules": [
@@ -941,7 +941,7 @@
       "source_commit": null,
       "source": {
         "path": "docs/planning/fs-business-baseline-20261021/BUSINESS-BASELINE.md",
-        "sha256": "14ccf93480c13039a641ce18c9de6de8ef39b5b8c7512e114d6289c2676c5bc5",
+        "sha256": "1308ad75ca1646a740fd4b50c3f582c62a30afc20d5e912c76287bc4effbe023",
         "hash_basis": "utf8_lf",
         "selector": {
           "start": "## 4. 履约采购、供应商与成本",
@@ -952,7 +952,8 @@
         "fs.procurement.inputs@existing-contract-20261023",
         "fs.procurement.inputs@fc-v3-20261026",
         "fs.procurement.inputs@fc_v61_market_anchor_weekly_20261117",
-        "fs.procurement.inputs@fc_v61_insurance_15_40_20261117"
+        "fs.procurement.inputs@fc_v61_insurance_15_40_20261117",
+        "fs.procurement.inputs@fc27-scm-reads-20261130"
       ],
       "provenance": [
         {
@@ -1020,15 +1021,20 @@
           "date": "2026-11-30",
           "url": "https://github.com/wulv006-dot/FS-Workbench/pull/1411",
           "method": "knowledge/scm-procurement.md"
+        },
+        {
+          "kind": "project_contract",
+          "path": "docs/agents/fc-pricing.md",
+          "decision": "FC27 采购成交、当轮分段预测与历史同单实际成本分别取证。"
         }
       ],
       "effective_at_basis": "2026-11-17 confirmed FC V6 rule synchronization; other protocols retain their original meaning",
       "original_effective_at": null,
-      "knowledge_updated_at": "2026-11-30"
+      "knowledge_updated_at": "2026-12-02"
     },
     {
       "id": "fs.pricing.parameter-identity",
-      "revision": "fc_v61_cost_roles_20261202",
+      "revision": "fc_v61_cost_roles_receipts_20261202",
       "layer": "current",
       "status": "effective",
       "modules": [
@@ -1042,7 +1048,7 @@
       "source_commit": null,
       "source": {
         "path": "docs/planning/fs-business-baseline-20261021/BUSINESS-BASELINE.md",
-        "sha256": "14ccf93480c13039a641ce18c9de6de8ef39b5b8c7512e114d6289c2676c5bc5",
+        "sha256": "1308ad75ca1646a740fd4b50c3f582c62a30afc20d5e912c76287bc4effbe023",
         "hash_basis": "utf8_lf",
         "selector": {
           "start": "## 6. 金币价格管理：四个同名陷阱",
@@ -1060,7 +1066,8 @@
         "fs.pricing.parameter-identity@fc_v61_market_packages_observers_20261124",
         "fs.pricing.parameter-identity@fc_v61_market_observation_receipts_20261124",
         "fs.pricing.parameter-identity@fc_v61_u4gm_only_observation_20261125",
-        "fs.pricing.parameter-identity@fc_v61_bf_fixes_20261128"
+        "fs.pricing.parameter-identity@fc_v61_bf_fixes_20261128",
+        "fs.pricing.parameter-identity@fc_v61_cost_roles_20261202"
       ],
       "provenance": [
         {
@@ -1160,6 +1167,11 @@
           "date": "2026-12-02",
           "path": "docs/planning/fs-fc-admin-es-20261112/HERMES-V61-CONTRACT.md",
           "decision": "区分列表与详情的成本量、经营与财务优惠、同单实际毛利与周阶梯策略毛利。"
+        },
+        {
+          "kind": "project_contract",
+          "path": "docs/planning/fs-fc-admin-es-20261112/HERMES-V61-CONTRACT.md",
+          "decision": "保留全球分平台口径、普通档估算及缺少采集领取或回执时的未核状态。"
         }
       ],
       "effective_at_basis": "2026-11-28 用户确认；代码修复随对应版本发布生效。",
@@ -1182,7 +1194,7 @@
       "source_commit": null,
       "source": {
         "path": "docs/planning/fs-business-baseline-20261021/BUSINESS-BASELINE.md",
-        "sha256": "14ccf93480c13039a641ce18c9de6de8ef39b5b8c7512e114d6289c2676c5bc5",
+        "sha256": "1308ad75ca1646a740fd4b50c3f582c62a30afc20d5e912c76287bc4effbe023",
         "hash_basis": "utf8_lf",
         "selector": {
           "start": "## 8. 产品身份和查询边界",
@@ -1323,7 +1335,7 @@
     },
     {
       "id": "fs.learning.methods",
-      "revision": "fc_v61_margin_band_20261118",
+      "revision": "fs-learning-protocols-20261202",
       "layer": "current",
       "status": "effective",
       "modules": [
@@ -1337,7 +1349,7 @@
       "source_commit": null,
       "source": {
         "path": "docs/planning/fs-business-baseline-20261021/BUSINESS-BASELINE.md",
-        "sha256": "14ccf93480c13039a641ce18c9de6de8ef39b5b8c7512e114d6289c2676c5bc5",
+        "sha256": "1308ad75ca1646a740fd4b50c3f582c62a30afc20d5e912c76287bc4effbe023",
         "hash_basis": "utf8_lf",
         "selector": {
           "start": "## 10. Hermes 的学习和决策方法",
@@ -1349,7 +1361,8 @@
         "fs.learning.methods@fc-v3-20261026",
         "fs.learning.methods@20261110-three-platform-100k",
         "fs.learning.methods@fs-fc-admin-es-shared-20261113-r1",
-        "fs.learning.methods@fc_v61_100k_market_two_band_20261113"
+        "fs.learning.methods@fc_v61_100k_market_two_band_20261113",
+        "fs.learning.methods@fc_v61_margin_band_20261118"
       ],
       "provenance": [
         {
@@ -1413,22 +1426,27 @@
           "date": "2026-11-28",
           "prior_source_sha256": "fd9979f52653dd8e6fd39e0fd46d20602d73f67200b7c0ec66c73bd310f8cb56",
           "scope": "selected_section_unchanged"
+        },
+        {
+          "kind": "project_contract",
+          "path": "docs/agents/fc-pricing.md",
+          "decision": "以实际计划协议区分 V6 与旧标量的规则、写入证据和经营结果。"
         }
       ],
       "effective_at_basis": "2026-11-18 吴律确认阶段 5 规则，适用性以实际计划修订为准",
       "original_effective_at": null,
-      "knowledge_updated_at": "2026-11-18"
+      "knowledge_updated_at": "2026-12-02"
     },
     {
       "id": "fs.project.execution",
-      "revision": "existing-contract-20261023",
+      "revision": "fs-public-project-20261202",
       "layer": "current",
       "status": "effective",
       "modules": [
         "FS",
         "FC27"
       ],
-      "effective_at": "2026-10-23",
+      "effective_at": "2026-11-21",
       "time_precision": "date_only",
       "owner": "吴律；原模块维护者",
       "authority": "git",
@@ -1438,16 +1456,24 @@
         "sha256": "f98511c9a218c4730cb1ece4832a67519d8c8f4a5247813c4cea5773fdad76a2",
         "hash_basis": "utf8_lf"
       },
-      "supersedes": [],
+      "supersedes": [
+        "fs.project.execution@existing-contract-20261023"
+      ],
       "provenance": [
         {
           "kind": "existing_confirmed_contract_indexed_without_policy_change",
           "path": "docs/ops/HOTFIX.md",
           "base_commit": "6a0f424ac020694e67f8ae5d825ce871d1a7faf1"
+        },
+        {
+          "kind": "project_contract",
+          "path": "docs/ops/HOTFIX.md",
+          "decision": "2026-11-21 公开仓库合同见 ddb09319780b31a3db563d2645347b1c883b49a0，凭据与生产数据仍留原系统。"
         }
       ],
-      "effective_at_basis": "本知识修订截至日",
-      "original_effective_at": null
+      "effective_at_basis": "公开仓库条文的 Git 记录日期",
+      "original_effective_at": null,
+      "knowledge_updated_at": "2026-12-02"
     },
     {
       "id": "fs.decision.aion2-distribution-20261023",
@@ -2376,7 +2402,7 @@
     },
     {
       "id": "mmoexp.knowledge.navigation",
-      "revision": "mmoexp-navigation-fc-reporting-v1",
+      "revision": "mmoexp-navigation-business-v1",
       "layer": "current",
       "status": "effective",
       "modules": [
@@ -2388,13 +2414,14 @@
       "source_commit": null,
       "source": {
         "path": "knowledge/navigation.md",
-        "sha256": "6eaf2e4cff999d425ca002b06cc5517a9d4a65d66de2d2c8c5ac711beeffcf0b",
+        "sha256": "2c6405fa4435f0f5d469b4e3fba74dcf74e9e4aac5ec8dc28e3bc3bfdcb1f495",
         "hash_basis": "utf8_lf"
       },
       "supersedes": [
         "mmoexp.knowledge.navigation@mmoexp-navigation-fc-pricing-v1",
         "mmoexp.knowledge.navigation@mmoexp-navigation-fc-pricing-v2",
-        "mmoexp.knowledge.navigation@mmoexp-navigation-fc-pricing-v3"
+        "mmoexp.knowledge.navigation@mmoexp-navigation-fc-pricing-v3",
+        "mmoexp.knowledge.navigation@mmoexp-navigation-fc-reporting-v1"
       ],
       "provenance": [
         {
@@ -2416,6 +2443,11 @@
           "kind": "project_contract",
           "path": "knowledge/reporting/fc27-monthly/REPORT.md",
           "decision": "周月报与复盘按报告期、销售和成本时点及同单覆盖选择出处。"
+        },
+        {
+          "kind": "project_contract",
+          "path": "knowledge/navigation.md",
+          "decision": "按本人目录和实际游戏选择采购、客户、订单、渠道、看板、方法、归档与交付的原文。"
         }
       ],
       "time_precision": "date_only",
@@ -2423,10 +2455,14 @@
       "source_references": {
         "fc.pricing.constraints": "fc_v61_finance_sources_20261202",
         "fc.pricing.v3": "fc_v61_weekly_daily_cost_20261201",
-        "fs.pricing.parameter-identity": "fc_v61_cost_roles_20261202",
+        "fs.pricing.parameter-identity": "fc_v61_cost_roles_receipts_20261202",
         "fc.reporting.data": "fc27-seo-weekly-ranks-20261130",
-        "fs.data.sources": "fs-report-cost-sources-20261202"
-      }
+        "fs.data.sources": "fs-report-cost-sources-20261202",
+        "fs.procurement.inputs": "fc27-procurement-cost-20261202",
+        "fs.learning.methods": "fs-learning-protocols-20261202",
+        "fs.project.execution": "fs-public-project-20261202"
+      },
+      "knowledge_updated_at": "2026-12-02"
     }
   ],
   "base_commit": "b375b7835b7f3fdd2bbbea8470c228f4c555de79"

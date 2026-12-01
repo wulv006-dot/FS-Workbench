@@ -87,11 +87,11 @@ class OverlayTest(unittest.TestCase):
     def prepare(self):
         return builder.prepare(ROOT, self.snapshot, self.output, COMMIT)
 
-    def navigation_snapshot(self, reference_rows=(), public_sources=None):
+    def navigation_snapshot(self, reference_rows=(), public_sources=None, navigation_entry=None):
         identity = 'mmoexp.knowledge.navigation'
         path = 'knowledge/navigation.md'
-        content = b'Public navigation for approved knowledge methods.\n'
-        template = row(identity, 'mmoexp-navigation-fc-pricing-v1', path, content)
+        content = (ROOT / path).read_bytes() if navigation_entry else b'Public navigation for approved knowledge methods.\n'
+        template = navigation_entry or row(identity, 'mmoexp-navigation-fc-pricing-v1', path, content)
         template['context_mode'] = 'on_demand'
         original_reader = builder.git_bytes
         def git_source(root, commit, name):
@@ -257,6 +257,59 @@ class OverlayTest(unittest.TestCase):
         changed = next(r for r in index['entries'] if r['id'] == 'fc.pricing.constraints')
         self.assertEqual(changed['source']['path'], 'overlay/' + changed['revision'] + '/' + changed['id'] + '/' + PRICING_SOURCE)
 
+    def test_business_navigation_updates_only_pinned_entries_on_the_existing_manager_route(self):
+        rows = json.loads((ROOT / 'knowledge/index.json').read_bytes())['entries']
+        current = {r['id']: r for r in rows if r['layer'] == 'current' and r['status'] == 'effective'}
+        nav = current['mmoexp.knowledge.navigation']
+        references = nav['source_references']
+        manager = self.policy['task_routes']['routes'][0]
+        manager['modules'] = ['FS', 'FC27']
+        prior = json.loads((self.snapshot / manager['catalog']).read_bytes())
+        catalog = builder.pinned_module(ROOT, COMMIT, builder.MODULE + '/source/knowledge_catalog.py')
+        prior['entries'] = []
+        originals = {}
+        for identity, entry in current.items():
+            source = entry['source']
+            canonical = (ROOT / source['path']).read_text(encoding='utf-8')
+            body = catalog.extract(canonical, source.get('selector')).encode()
+            revision = entry['revision']
+            if identity in references or identity == nav['id']:
+                revision = entry['supersedes'][-1].split('@')[1]
+                body = ('Previous text for ' + identity).encode()
+            elif identity in {'fs.finance.procurement', 'fs.customer.identity', 'fc.marketing.attribution'}:
+                body += b'\n'
+            original = row(identity, revision, identity + '.md', body)
+            original.update(owner='original-owner', modules=entry['modules'])
+            if 'context_mode' in entry:
+                original['context_mode'] = entry['context_mode']
+            prior['entries'].append(original)
+            write(self.snapshot / prior['source_root'] / original['source']['path'], body)
+            originals[identity] = body
+        raw = builder.encoded(prior)
+        manager['sha256'] = builder.sha(raw)
+        write(self.snapshot / manager['catalog'], raw)
+        self.navigation_snapshot([current[identity] for identity in references], navigation_entry=nav)
+        manager['entry_ids'] = list(current)
+        write(self.snapshot / 'policy.json', builder.encoded(self.policy))
+        self.prepare_navigation()
+        artifact = self.output / 'candidate/artifact'
+        updated = {r['id']: r for r in json.loads((artifact / 'index.json').read_bytes())['entries']}
+        self.assertEqual(set(updated), set(current))
+        for old in prior['entries']:
+            identity = old['id']
+            new = updated[identity]
+            if identity in references or identity == nav['id']:
+                self.assertEqual(new['revision'], current[identity]['revision'])
+                if identity in references:
+                    self.assertEqual((new['owner'], new['modules']), (old['owner'], old['modules']))
+            else:
+                self.assertEqual(new, old)
+                self.assertEqual((artifact / 'sources' / new['source']['path']).read_bytes(), originals[identity])
+        after = json.loads((self.output / 'candidate/runtime/knowledge-load-policy.json').read_bytes())
+        self.assertEqual(after['task_routes']['routes'][0]['entry_ids'], manager['entry_ids'])
+        self.assertEqual(after['requests'], self.policy['requests'])
+        self.assertEqual(after['native'], self.policy['native'])
+
     def test_navigation_rejects_conflicting_git_rows_and_incorrect_reference_pins_sources_or_selectors(self):
         nav, templates, _ = self.pricing_navigation_snapshot()
         original = copy.deepcopy(templates[0])
@@ -277,7 +330,7 @@ class OverlayTest(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, error):
                     self.prepare_navigation()
         templates[0] = original
-        nav['source_references']['fs.project.execution'] = 'test-revision'
+        nav['source_references']['fs.customer.identity'] = 'test-revision'
         with self.assertRaisesRegex(ValueError, 'navigation_reference_scope'):
             self.prepare_navigation()
 

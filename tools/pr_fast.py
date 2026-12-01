@@ -831,7 +831,8 @@ def select(paths):
             groups.add("order-daily-profit");continue
         if name.startswith("shared_backend_session/") or (name.startswith("sales_shared_session_20261021/") and not (ROOT/name).exists()):
             groups.add("admin-single-owner");continue
-        if name.startswith("releases/fs-dashboard/fs-business-baseline-20261021/"):
+        if (name.startswith("releases/fs-dashboard/fs-business-baseline-20261021/")
+                or name == "docs/planning/fs-business-baseline-20261021/BUSINESS-BASELINE.md"):
             groups.add("fs-business-baseline");continue
         if name.startswith("releases/fs-dashboard/hermes-v2-simulation-learning-20261021/"):
             groups.add("hermes-v2-simulation-learning");continue
@@ -1871,6 +1872,7 @@ def main():
             units("releases/fs-dashboard/hermes-ops-20261020",["test_ops","test_schedule_alert"])
         elif group=="fs-business-baseline":
             units("releases/fs-dashboard/fs-business-baseline-20261021",["test_baseline"])
+            units("releases/fc-coins/fc-pricing-v3-20261026/tests",["test_current_dashboard_baseline"])
         elif group=="hermes-v2-simulation-learning":
             units("releases/fs-dashboard/hermes-v2-simulation-learning-20261021",["test_simulation_learning"])
         elif group=="hermes-v2-ui-fit":
