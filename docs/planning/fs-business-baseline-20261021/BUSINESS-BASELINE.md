@@ -414,7 +414,7 @@ FC27 PS Coins PID `163329311` 是 PS 全档位产品族汇总，不能称单档�
 
 ### FC27 三平台定价与实际决策
 
-按已启用计划的协议和修订核 PS、Xbox、PC 各自的价格、优惠及效果。smart、daily 和 revenue_sprint 见[旧标量协议](../../agents/fc-pricing.md#legacy-pricing)。SBC、Players、Packs、捆绑包及进化沿本模块公式读取请求平台的实际 Coins 美元 rate。
+按已启用计划的协议和修订核 PS、Xbox、PC 各自的价格、优惠及效果。smart、daily 和 revenue_sprint 见[旧标量协议](../../agents/fc-pricing.md#legacy-pricing)。SBC、Players、Packs、捆绑包及进化按原自动流程读取对应平台 Coins 美元 rate，禁止跨平台套用。
 
 程序每轮按计划协议与实际修订选择候选，核财务条件并沿原 ID 核实写入结果。Hermes 通过 `pricing_review_v3` 复盘时段效果和实际毛利。定价读取 `fc.pricing.constraints`、`fc.pricing.v3`，经营报告读取 `fc.reporting.business`、`fc.reporting.data`，动态参数及生效时间回当前计划与原回执。工具合同见[FC27 V6.1 合同](../fs-fc-admin-es-20261112/HERMES-V61-CONTRACT.md)。
 
@@ -422,7 +422,7 @@ Admin同字段优先、Order补缺。Coins样本只含主站FC27 Gold且已核�
 
 先核来源、币种、单位、金额和数量恒等式，再比较候选及敏感性。未知需求基数可按已核真实窗口建立清楚标注的初始估计，并开展授权探索；没有月目标不造目标值。成本、优惠或来源硬证明缺失不能放行新价，但缺完美因果证明不形成任意长期等待。销量盈亏平衡量是条件，不是销量预测。
 
-工具能力以实际 capabilities 和回执为准。候选、审核、队列受理、后台确认、缓存确认、公开暴露及经营效果分别记录。V6 走 Admin writer，核本次成功回执和 MMOEXP 主站完整价表；旧标量核原 Order 成功回执与 Admin 同商品单位价。未知送达沿原 ID 对账。程序逐轮自主执行，模型失败时保留已核程序方案及实际审核状态。
+工具能力以实际 capabilities 和回执为准。候选、审核、队列受理、后台确认、缓存确认、公开暴露及经营效果分别记录。V6 走 Admin writer，核本次成功回执和 MMOEXP 主站完整价表；旧标量核原 Order 成功回执与 Admin 同商品单位价。未知送达沿原 ID 对账。模型失败时程序沿已核方案继续执行，保留真实审核状态，禁止恢复旧加权或钉价。
 
 长期知识保存方法、字段合同、反例及修订条件；成本、价格和当前开关留在带时点的业务事实。真实训练只使用可证明生效的价格窗口和实际订单，影子订单不进入训练。用留出新场景及实际工具检验Hermes决策和审核能力；资料装入、自评、照抄答案均不等于学会。知识版本沿既有审核/CAS与可撤销流程，不开放模型任意代码、权限或插件修改。
 
