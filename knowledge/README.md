@@ -2,6 +2,8 @@
 
 [MMOEXP 业务知识导航](navigation.md)供 Agent 与 Hermes 按问题选择可核实的来源。首个主题覆盖 FC 金币写入协议、历史版本和周月报中的定价效果。
 
+吴律在 FS 的 Hermes 私聊直接提问，业务分析默认使用 OpenAI `gpt-6.2-sol`。简单查数可在消息开头输入 `/快查`、一个空格和问题，例如 `/快查 昨天 FC27 有多少个付款订单？`，这一轮使用 `deepseek-flash`。两种方式都按本人会话可见的目录和数据权限取证。遇到已提交但结果未知的请求，先核原请求回执，再决定是否使用备用模型。
+
 查 FC27 金币落选报价、候选资格及分批发货，见 [SCM 采购与履约查询](scm-procurement.md)。采购基准条目为 `fs.procurement.inputs`。
 
 FC26 / FC27 负责人专项日、周、月及自定义复盘从 [FC 项目经营复盘入口](../docs/planning/fc-project-review-20261119/README.md) 进入。人工核对遵循 [FC 项目经理的复盘分工](reporting/fc-project-owner.md)。查看全站总盘，再按商品、客户、国家、支付、投放、自然搜索、价格和交付追查变化。

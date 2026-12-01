@@ -122,19 +122,20 @@ class NativeUserRelay(unittest.TestCase):
         args = dict(scope="site", scope_id="266", game="1327", start="2026-10-01",
                     end_exclusive="2026-10-25")
         complete = Event()
-        materialize = self.original.v4.materialize
+        jobs = self.original.v4.jobs
+        run = jobs.run
 
-        def delayed(*parts):
+        def delayed(query, user):
             if not complete.wait(5):
                 raise AssertionError("fixture never released")
-            return materialize(*parts)
+            return run(query, user)
 
         try:
-            with patch("user_summary_jobs.wait"), patch.object(self.original.v4, "materialize", side_effect=delayed):
+            with patch("user_summary_jobs.wait"), patch.object(jobs, "run", side_effect=delayed):
                 pending = self.call("fs_query_user_analytics", args)
                 self.assertEqual(pending["http_status"], 202)
                 complete.set()
-                self.original.v4.jobs.pool.submit(lambda: None).result(5)
+                jobs.pool.submit(lambda: None).result(5)
                 continued = self.call("fs_query_user_analytics", {"query_id": pending["query_id"]})
             hot = self.call("fs_query_user_analytics", args)
             for value in (continued, hot):
