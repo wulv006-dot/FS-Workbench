@@ -1,5 +1,6 @@
 from copy import deepcopy
 from datetime import datetime, timedelta, timezone
+from decimal import Decimal
 from pathlib import Path
 import sys
 import tempfile
@@ -22,7 +23,7 @@ def weeks(now=NOW):
         start = monday-timedelta(days=age)
         result.append(dict(start=start.isoformat(), end=(start+timedelta(days=6)).isoformat(), complete=True, publication_id='pin',
             days=[(start+timedelta(days=i)).isoformat() for i in range(7)], source_revision='actual-week-'+str(age),
-            platforms={p:{b:dict(orders=100, merchandise_usd='1000', revenue_cny='6000', procurement_gross_cny='1200')
+            platforms={p:{b:dict(orders=100, merchandise_usd='1000', revenue_cny='6000', procurement_gross_cny='1200', strategy_gross_cny='1200')
                           for b in ('small','large')} for p in ('PS','XBOX','PC')}))
     return result
 
@@ -51,7 +52,8 @@ class WeeklyLadder(unittest.TestCase):
             market_anchor=dict(parameters=market_anchor_parameters()[p],reference_usd_per_100k={'Lootbar':'10','U7Buy':'12'})))
             for p in ('PS','XBOX','PC')]))
         bridge=SimpleNamespace(review=Mock(return_value={'phase':'completed'}))
-        with patch('fc_pricing_v3.average_discount_v6.yesterday_es_ready',return_value=True), \
+        with patch('fc_pricing_v3.weekly_supply.WeeklySupply'), \
+             patch('fc_pricing_v3.average_discount_v6.yesterday_es_ready',return_value=True), \
              patch.object(ladder,'read_week',side_effect=[b,a]) as source, \
              patch.dict(sys.modules,{'hermes_pricing_bridge':bridge}):
             first=ladder.run(self.db,'plan',now)
@@ -185,12 +187,12 @@ class WeeklyLadder(unittest.TestCase):
              patch.object(business_source,'shared_curve_attachment',return_value=attachment), \
              patch.object(business_source,'_period_population',side_effect=AssertionError('retired_day_cache_read')), \
              patch.object(runtime,'ordinary_delivery_archives',return_value={'orders':[actual]}):
-            week=ladder.read_week(start,NOW)
+            week=ladder.read_week(start,NOW,strategy=False)
             self.assertEqual(week['platforms']['PS']['small'],dict(orders=1,merchandise_usd='110',revenue_cny='700',procurement_gross_cny='100'))
             for cost,coverage in (('600','partial'),(None,'complete')):
                 actual.update(actual_cost_cny=cost,cost_coverage=coverage)
                 with self.subTest(cost=cost,coverage=coverage), self.assertRaisesRegex(ValueError,'procurement_missing'):
-                    ladder.read_week(start,NOW)
+                    ladder.read_week(start,NOW,strategy=False)
 
     def propose(self, previous=None, current=None, history=(), blocked=None):
         a,b=weeks()
@@ -241,6 +243,107 @@ class WeeklyLadder(unittest.TestCase):
         for band in parameters['PS'].values():band['p']='.15'
         row=next(r for r in ladder.propose_adoption(a,b,parameters,now=NOW)['proposals'] if r['platform']=='PS')
         self.assertEqual(row['delta_p'],'0')
+
+
+class WeeklySupplyRead(unittest.TestCase):
+    def setUp(self):
+        import hashlib
+        sys.path.insert(0, str(Path(__file__).resolve().parents[4] / "order_global_session_20261021"))
+        import collect_p2pah_cost as collector
+        from fc_pricing_v3 import business_source, runtime
+        self.start = start = NOW.date() - timedelta(days=14)
+        shipped = start + timedelta(days=7)
+        trade = shipped.isoformat() + ' 12:00:00'
+        key = hashlib.sha256(b'site266:FC27:Coins:order').hexdigest()
+        shared = dict(rows=[dict(order_no='order', amount_usd_format='100', amount_rmb_format='700')],
+                      coverage=dict(publication_id='pin', source_revision='s', day_revisions={
+                          str(start + timedelta(days=i)): 'r' for i in range(7)}))
+        self.history = history = dict(historical_orders_coverage={'window_complete': True}, historical_orders=[
+            dict(order_key=key, platform='PS', base_k='1600', delivered_k='1600',
+                 paid_at=start.isoformat() + 'T12:00:00+08:00', merchandise_before_discount_usd='100')])
+        self.actual = actual = dict(order_no='order', status='已完成', actual_cost_cny='360', admin_paid_usd='100',
+                      cost_coverage='complete', cost_records=[
+                          dict(cost_record_id='1', trade_at=trade, cost_cny='60'),
+                          dict(cost_record_id='2', trade_at=trade, cost_cny='300')])
+        def row(ident, quantity, price, total, supplier):
+            return dict(record_id=ident, platform='PS', quantity=quantity, gift='0', cost_total=total,
+                        cny_per_1k=price, supplier='seller (' + supplier + ')', order_id='1' + ident,
+                        delivery_type=collector.ORDER_DELIVERY, trade_at=trade)
+        self.rows = rows = [row('1','600','.1','60','own'), row('2','1000','.3','300','other'),
+                row('3','100','.3','30','other'), row('4','300','.4','120','other')]
+        def page(reader, number, observations=None, window=None):
+            self.assertEqual(window['start'].date(), shipped)
+            # Order displays date filters to the minute: query up to next Monday.
+            self.assertEqual(window['end'].strftime('%Y-%m-%d %H:%M'), '2026-11-23 00:00')
+            return dict(rows=rows if number == 1 else [], empty=number == 2)
+
+        from contextlib import ExitStack
+        stack = ExitStack()
+        self.addCleanup(stack.close)
+        stack.enter_context(patch.dict(sys.modules, {'shared_es_facts': SimpleNamespace(read=Mock(return_value=shared))}))
+        stack.enter_context(patch.object(business_source, 'shared_curve_attachment', return_value=history))
+        stack.enter_context(patch.object(runtime, 'ordinary_delivery_archives', return_value={'orders':[actual]}))
+        self.pages = stack.enter_context(patch.object(collector, 'read_page', side_effect=page))
+        stack.enter_context(patch('pathlib.Path.read_text', return_value='{"own_supply_qq":["own"]}'))
+        stack.enter_context(patch.object(runtime, 'ledger'))
+        stack.enter_context(patch.object(runtime, '_confirmed_cost_references', return_value={'PS':'.34'}))
+
+    def read(self):
+        return ladder.read_week(self.start, NOW)
+
+    def test_prices_split_own_delivery_from_its_shipping_week_external_band(self):
+        week = self.read()
+        band = week['platforms']['PS']['large']
+        self.assertEqual(Decimal(band['procurement_gross_cny']), 340)
+        # (30+120)/(100+300)=.375; strategy cost=300+225.
+        self.assertEqual(Decimal(band['strategy_gross_cny']), 175)
+        evidence = week['strategy_cost_evidence']['PS']['2026-11-16']['small']
+        self.assertEqual(evidence['basis'], 'segment')
+        self.assertEqual(Decimal(evidence['external_k']), 400)
+
+    def test_uses_platform_combined_rate_only_if_the_segment_has_no_external_shipments(self):
+        del self.rows[2:]
+        week = self.read()
+        self.assertEqual(Decimal(week['platforms']['PS']['large']['strategy_gross_cny']), 220)
+        self.assertEqual(week['strategy_cost_evidence']['PS']['2026-11-16']['small']['basis'], 'platform_combined')
+
+    def test_zero_actual_cost_uses_independent_fulfilled_k_to_resolve_itemized_gift(self):
+        self.rows[0].update(quantity='590', gift='10', cny_per_1k='0', cost_total='0')
+        self.actual.update(actual_cost_cny='300')
+        self.actual['cost_records'][0]['cost_cny'] = '0'
+        band = self.read()['platforms']['PS']['large']
+        self.assertEqual((Decimal(band['procurement_gross_cny']), Decimal(band['strategy_gross_cny'])), (400, 175))
+
+    def test_ambiguous_gifts_and_units_in_multiple_zero_cost_lines_hold_the_week(self):
+        # 2.0 native units could mean [500,1500] K or gifts yielding [1000,1000] K.
+        # Both match the order total, but put different self-supplied K in each band.
+        self.history['historical_orders'][0]['delivered_k'] = '2000'
+        for row, quantity, gift in zip(self.rows[:2], ('.5','1.5'), ('999.5','998.5')):
+            row.update(quantity=quantity, gift=gift, cny_per_1k='0', cost_total='0', supplier='seller (own)')
+        self.actual['actual_cost_cny'] = '0'
+        for record in self.actual['cost_records']:
+            record['cost_cny'] = '0'
+        with self.assertRaisesRegex(ValueError, 'weekly_own_quantity_unverified'):
+            self.read()
+
+    def test_external_xbox_stock_cannot_supply_a_missing_ps_reference(self):
+        self.rows[1]['supplier'] = 'seller (own)'
+        for row in self.rows[2:]:
+            row['platform'] = 'XBOX'
+        with self.assertRaisesRegex(ValueError, 'weekly_platform_external_cost_missing'):
+            self.read()
+
+    def test_unidentified_supplier_cannot_be_classified_as_external(self):
+        self.rows[0]['supplier'] = ''
+        with self.assertRaisesRegex(ValueError, 'cost_supplier_identity_unverified'):
+            self.read()
+
+    def test_incomplete_same_order_accounting_never_starts_a_weekly_supplier_scan(self):
+        orders = self.history['historical_orders']
+        orders.append(dict(orders[0], order_key='missing-cost'))
+        with self.assertRaisesRegex(ValueError, 'weekly_same_order_procurement_missing'):
+            self.read()
+        self.pages.assert_not_called()
 
 
 if __name__=='__main__':unittest.main()

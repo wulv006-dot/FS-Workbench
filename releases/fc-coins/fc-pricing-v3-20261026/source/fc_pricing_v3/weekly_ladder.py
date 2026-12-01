@@ -28,7 +28,7 @@ def money(value):
     return value
 
 
-def validate_week(week, start):
+def validate_week(week, start, *, strategy=False):
     days = [(start+timedelta(days=i)).isoformat() for i in range(7)]
     if (week.get('complete') is not True or week.get('start') != days[0] or week.get('end') != days[-1]
             or week.get('days') != days or not week.get('source_revision')):
@@ -37,6 +37,8 @@ def validate_week(week, start):
         for row in week['platforms'][platform].values():
             if type(row['orders']) is not int or row['orders'] < 0:
                 raise ValueError('weekly_order_count_invalid')
+            if strategy:
+                money(row['strategy_gross_cny'])
             for field in ('merchandise_usd', 'revenue_cny', 'procurement_gross_cny'):
                 amount = money(row[field])
                 if field != 'procurement_gross_cny' and amount < 0:
@@ -71,8 +73,8 @@ def _target_proposal(platform, before, orders, previous_orders, gross, previous_
         delta, freeze_until = Decimal(0), None
     return dict(platform=platform, before_t=str(before), after_t=str(before + delta), delta_t=str(delta),
                 previous_delta_t=str(previous_delta), rule=rule, t_bound_reached=bound, freeze_until=freeze_until,
-                orders=int(orders), previous_orders=int(previous_orders), procurement_gross_cny=str(gross),
-                previous_procurement_gross_cny=str(previous_gross), market_ratio=str(market),
+                orders=int(orders), previous_orders=int(previous_orders), strategy_gross_cny=str(gross),
+                previous_strategy_gross_cny=str(previous_gross), market_ratio=str(market),
                 margin_ratio=str(margin) if margin is not None else None)
 
 
@@ -95,8 +97,8 @@ def propose_adoption(previous, current, parameters, *, now, history=(), blocked=
     try:
         parameters = market_anchor_parameters(parameters)
         margin_band = margin_band_parameters(margin_band, parameters)
-        validate_week(previous, monday-timedelta(days=14))
-        validate_week(current, monday-timedelta(days=7))
+        validate_week(previous, monday-timedelta(days=14), strategy=bool(margin_band))
+        validate_week(current, monday-timedelta(days=7), strategy=bool(margin_band))
     except (ValueError, KeyError, TypeError, ArithmeticError) as error:
         return dict(proposals=[], gaps=[str(error)], week_start=monday.isoformat())
     totals = lambda week, platform, field: sum((money(row[field]) for row in week['platforms'][platform].values()), Decimal(0))
@@ -118,8 +120,12 @@ def propose_adoption(previous, current, parameters, *, now, history=(), blocked=
             frozen = any(r.get('freeze_until') and r['freeze_until'] >= monday.isoformat() for r in actions)
             proposal = _target_proposal(platform, money(margin_band[platform]['target']),
                 totals(current, platform, 'orders'), totals(previous, platform, 'orders'),
-                totals(current, platform, 'procurement_gross_cny'), totals(previous, platform, 'procurement_gross_cny'),
+                totals(current, platform, 'strategy_gross_cny'), totals(previous, platform, 'strategy_gross_cny'),
                 totals(current, platform, 'revenue_cny'), market, last, frozen, monday)
+            proposal.update(procurement_gross_cny=str(totals(current, platform, 'procurement_gross_cny')),
+                            previous_procurement_gross_cny=str(totals(previous, platform, 'procurement_gross_cny')))
+            proposal['strategy_cost_evidence'] = {w['start']:w.get('strategy_cost_evidence', {}).get(platform, {})
+                                                  for w in (previous, current)}
             proposals.append(dict(proposal, week_start=monday.isoformat(), expires_at=expires, **hold))
             continue
         frozen = {r['band'] for r in actions if r.get('freeze_until') and r['freeze_until'] > monday.isoformat()}
@@ -160,7 +166,7 @@ def propose_adoption(previous, current, parameters, *, now, history=(), blocked=
     return dict(proposals=proposals, gaps=[], week_start=monday.isoformat())
 
 
-def read_week(start, now, *, publication_id=None):
+def read_week(start, now, *, publication_id=None, strategy=True, supply=None):
     """Use the existing ES/Admin population and same-order archived procurement facts."""
     from .business_source import shared_curve_attachment
     sys.path[:0] = ['/opt/fs-exact-range-20261001', '/opt/fs-hermes-fc']
@@ -182,6 +188,8 @@ def read_week(start, now, *, publication_id=None):
     admin = {hashlib.sha256(('site266:FC27:Coins:'+row['order_no']).encode()).hexdigest():row for row in shared['rows']}
     totals = {p:{b:dict(orders=0, merchandise_usd=Decimal(0), revenue_cny=Decimal(0), procurement_gross_cny=Decimal(0))
                  for b in ANCHORS} for p in PLATFORMS}
+    evidence = {}
+    strategy_orders = []
     seen = set()
     for row in attachment['historical_orders']:
         key, platform = row['order_key'], row['platform']
@@ -203,12 +211,26 @@ def read_week(start, now, *, publication_id=None):
         target['merchandise_usd'] += money(row['merchandise_before_discount_usd'])
         target['revenue_cny'] += paid
         target['procurement_gross_cny'] += paid-cost
+        if strategy:
+            strategy_orders.append((row, actual, target))
+    # Prove the paid cohort first; an incomplete same-order week needs no supplier scan.
+    if strategy:
+        from .weekly_supply import WeeklySupply
+        if supply is None:
+            supply = WeeklySupply(now)
+        for bands in totals.values():
+            for target in bands.values():
+                target['strategy_gross_cny'] = target['procurement_gross_cny']
+        for row, actual, target in strategy_orders:
+            target['strategy_gross_cny'] -= supply.adjustment(row, actual, evidence)
     for bands in totals.values():
         for row in bands.values():
+            if strategy:
+                row['strategy_gross_cny'] = str(row['strategy_gross_cny'])
             for key in ('merchandise_usd','revenue_cny','procurement_gross_cny'):row[key]=str(row[key])
     return dict(start=scope['start'], end=scope['end'], days=days, complete=True, platforms=totals,
-                publication_id=coverage['publication_id'], source_revision=fingerprint(dict(
-                    shared=coverage['source_revision'], days=coverage['day_revisions'], procurement=provenance)))
+                strategy_cost_evidence=evidence, publication_id=coverage['publication_id'], source_revision=fingerprint(dict(
+                    shared=coverage['source_revision'], days=coverage['day_revisions'], procurement=provenance, strategy=evidence, totals=totals)))
 
 
 def expire(db, now):
@@ -327,10 +349,13 @@ def run(db, plan_id, now):
     ids=[str(uuid.uuid5(uuid.NAMESPACE_URL,'fc-weekly-ladder:'+monday.isoformat()+':'+p)) for p in PLATFORMS]
     existing=[db.get('ladder_proposals',ident) for ident in ids]
     if not all(existing):
-        current=read_week(monday-timedelta(days=7),now)
-        previous=read_week(monday-timedelta(days=14),now,publication_id=current['publication_id'])
         parameters = plan.get('parameters') or {}
         margin_band = parameters.get('margin_band')
+        from .weekly_supply import WeeklySupply
+        supply = WeeklySupply(now) if margin_band else None
+        options = dict(strategy=bool(margin_band), supply=supply)
+        current=read_week(monday-timedelta(days=7),now,**options)
+        previous=read_week(monday-timedelta(days=14),now,publication_id=current['publication_id'],**options)
         blocked = {}
         if not margin_band:
             snapshot=db.get('metadata','latest_snapshot:'+plan_id) or {}

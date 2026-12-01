@@ -20,6 +20,7 @@ from target_map import (THREE_PLATFORM_NAMES, THREE_PLATFORM_SCOPE, THREE_PLATFO
 from target_map import CURVE_V6_EXECUTABLES, CURVE_V6_SCOPE, CURVE_V6_NEW, curve_v6_targets
 from target_map import CURVE_AVERAGE_SCOPE, CURVE_AVERAGE_NEW, curve_average_targets
 from target_map import CURVE_INSURANCE_SCOPE, curve_insurance_targets
+from target_map import WEEKLY_SUPPLY_NEW, WEEKLY_SUPPLY_BASELINES
 from target_map import CURVE_WEEKLY_SCOPE, CURVE_WEEKLY_TARGET_COUNT, CURVE_WEEKLY_NEW, curve_weekly_targets
 from target_map import CURVE_MARKET_SCOPE, CURVE_MARKET_TARGET_COUNT, curve_market_targets
 from target_map import CURVE_ARAB_QUOTE_SCOPE, curve_arab_quote_targets
@@ -85,7 +86,7 @@ SCOPED_TARGETS = {
     OPERATING_SCOPE: OPERATING_TARGETS,
     SCOPE: TARGETS,
 }
-SCOPED_NEW = {CURVE_WEEKLY_SCOPE: CURVE_WEEKLY_NEW, CURVE_AVERAGE_SCOPE: CURVE_AVERAGE_NEW, CURVE_V6_SCOPE: CURVE_V6_NEW, THREE_PLATFORM_SCOPE: THREE_PLATFORM_NEW,
+SCOPED_NEW = {CURVE_RECOVERY_SCOPES['weekly-supply']: WEEKLY_SUPPLY_NEW, CURVE_WEEKLY_SCOPE: CURVE_WEEKLY_NEW, CURVE_AVERAGE_SCOPE: CURVE_AVERAGE_NEW, CURVE_V6_SCOPE: CURVE_V6_NEW, THREE_PLATFORM_SCOPE: THREE_PLATFORM_NEW,
               OPERATING_SCOPE: OPERATING_NEW, DELTA_SCOPE: DELTA_NEW}
 BUNDLE_SOURCE=Path('/opt/fc27-pack-bundles/pack_bundles_server.py')
 BUNDLE_CONFIG=Path('/opt/fc27-pack-bundles/data/config.json')
@@ -274,6 +275,9 @@ def checked_manifest(value):
         raise ValueError('fc_v3_reconcile_script_must_be_executable')
     if scope==LOOTBAR_CALLER_SCOPE and next(r for r in rows if r['candidate']=='source/collect_lootbar.sh')['mode']!='0o755':
         raise ValueError('lootbar_collector_must_be_executable')
+    if scope == CURVE_RECOVERY_SCOPES['weekly-supply']:
+        if {row['candidate']: row['beforeSha256'] for row in rows} != WEEKLY_SUPPLY_BASELINES:
+            raise ValueError('weekly_supply_baseline_drift')
     if scope == CURVE_RECOVERY_SCOPES['order-cost']:
         active_hashes = {row['candidate']: row['beforeSha256'] for row in rows}
         if active_hashes.pop(ORDER_COST_CHANNEL_OVERLAY['candidate']) != ORDER_COST_CHANNEL_OVERLAY['beforeSha256']:

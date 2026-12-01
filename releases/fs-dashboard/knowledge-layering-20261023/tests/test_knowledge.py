@@ -71,7 +71,7 @@ class Knowledge(unittest.TestCase):
         self.assertNotIn('18:21最新自然验收', v['entries'][0]['content'])
         method = kc.select(ROOT, 'knowledge/index.json', sha, ['FC27'], ['fc.pricing.v3'], preview=True)
         self.assertIn('订单归属和跨日试验复盘', method['entries'][0]['content'])
-        self.assertIn('启用 `margin_band` 后按平台合计两段的实际采购毛利额和订单量',
+        self.assertIn('启用 `margin_band` 后按平台合计两段的策略毛利额和订单量',
                       method['entries'][0]['content'])
         self.assertIn('每周定位溢价修复', method['entries'][0]['content'])
         self.assertIn('满28天后仍由吴律明确开启自动', method['entries'][0]['content'])
