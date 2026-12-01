@@ -520,7 +520,8 @@ def _native_charts(root):
 
 
 class OrderHTTP:
-    def __init__(self, fetch=None):
+    def __init__(self, fetch=None, *, include_supplier_qq=False):
+        self._include_supplier_qq = include_supplier_qq
         self._fetch = fetch
         self._transport = None
         self._session_lock = Lock()
@@ -930,10 +931,14 @@ class OrderHTTP:
                           for row in table.find('tr') if 'data-pid' in row.attrs)
             fields = dict(id='id', pid='pid', qty='qty', gift='give',
                           price='delivery_price', total='delivery_amount')
-            deliveries = tuple({key: item[field] for key, field in fields.items()}
-                               for item in json.loads(scripts[0]).values())
+            deliveries = []
+            for item in json.loads(scripts[0]).values():
+                delivery = {key: item[field] for key, field in fields.items()}
+                if self._include_supplier_qq:
+                    delivery['qq'] = item.get('qq')
+                deliveries.append(delivery)
             log = next(root.find('tr', 'log-item'), None)
-            return DetailResult('found', goods, deliveries,
+            return DetailResult('found', goods, tuple(deliveries),
                                 log is not None and next(log.find('td', 'order-status-3'), None) is not None)
         except HTTPError as exc:
             if exc.fp is not None:

@@ -18,7 +18,7 @@
       "source": "order_global_session_20261021/order_http.py",
       "target": "/opt/fs-order-session/order_http.py",
       "beforeSha256": "9ac00d8a5dcb5ae5f06245392f89cefe51b536f4ad054d0eb5545ea7b9724c45",
-      "sha256": "4bc456a1146df3934b071c694607f2692424fb9ff8c2724cf5912247ab564256"
+      "sha256": "1fddd39095fe7615411e92951428da29dd041c4d5290cb40702059e87b16d392"
     },
     {
       "source": "order_global_session_20261021/fs-order-session.service",

@@ -243,7 +243,7 @@ class SupersededAllCodePublish(unittest.TestCase):
                 expected = ('fc27-cloud-api.service', 'fc27-cloud-worker.service', 'fc-pricing-v3.service')
                 if kind == CURVE_RECOVERY_SCOPES['observer-cache']:
                     expected = ('fc-pricing-v3.service',)
-                elif kind == CURVE_RECOVERY_SCOPES['order-http-cost']:
+                elif kind in (CURVE_RECOVERY_SCOPES['order-http-cost'], CURVE_RECOVERY_SCOPES['own-supply-cost']):
                     expected = ()
                     process.run.assert_not_called()
                 self.assertEqual(restarts, [['systemctl', 'restart', name] for name in expected])

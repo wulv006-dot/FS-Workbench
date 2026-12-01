@@ -103,7 +103,7 @@ def prepare(delta=False, shadow=False, operating=False, collection=False, bidire
         raise ValueError('curve_arab_quote_source_provenance_changed')
     if curve_recovery and provenance.get('scope') != CURVE_RECOVERY_SCOPES[curve_recovery]:
         raise ValueError('curve_recovery_source_provenance_changed')
-    if curve_recovery == 'order-http-cost' and (
+    if curve_recovery in ('order-http-cost', 'own-supply-cost') and (
             provenance.get('repositorySources') != ORDER_HTTP_COST_REPOSITORY_SOURCES
             or 'liveSourceOverlays' in provenance):
         raise ValueError('order_http_cost_source_provenance_changed')
