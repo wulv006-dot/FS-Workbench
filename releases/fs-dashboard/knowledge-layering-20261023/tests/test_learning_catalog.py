@@ -337,18 +337,26 @@ class LearningCatalog(unittest.TestCase):
                 self.assertIn('fs.customer.lifecycle@buyer-candidates-20261110-v1', row['supersedes'])
             elif row['id'] == 'fs.procurement.inputs':
                 self.assertEqual(row['effective_at'],'2026-11-30')
-                self.assertEqual(row['revision'],'fc27-scm-reads-20261130')
-                self.assertEqual(row['knowledge_updated_at'],'2026-11-30')
+                self.assertEqual(row['revision'],'fc27-procurement-cost-20261202')
+                self.assertEqual(row['knowledge_updated_at'],'2026-12-02')
+                self.assertIn('fs.procurement.inputs@fc27-scm-reads-20261130', row['supersedes'])
                 self.assertIn('fs.procurement.inputs@fc_v61_insurance_15_40_20261117', row['supersedes'])
             elif row['id'] == 'fs.pricing.parameter-identity':
                 self.assertEqual(row['effective_at'],'2026-11-28')
-                self.assertEqual(row['revision'],'fc_v61_cost_roles_20261202')
+                self.assertEqual(row['revision'],'fc_v61_cost_roles_receipts_20261202')
+                self.assertIn('fs.pricing.parameter-identity@fc_v61_cost_roles_20261202',row['supersedes'])
                 self.assertIn('fs.pricing.parameter-identity@fc_v61_bf_fixes_20261128',row['supersedes'])
                 self.assertIn('2026-11-28 用户确认', row['effective_at_basis'])
             elif row['id'] == 'fs.learning.methods':
                 self.assertEqual(row['effective_at'],'2026-11-18')
-                self.assertEqual(row['revision'],'fc_v61_margin_band_20261118')
+                self.assertEqual(row['revision'],'fs-learning-protocols-20261202')
+                self.assertIn('fs.learning.methods@fc_v61_margin_band_20261118', row['supersedes'])
                 self.assertIn('实际计划修订', row['effective_at_basis'])
+            elif row['id'] == 'fs.project.execution':
+                self.assertEqual(row['effective_at'], '2026-11-21')
+                self.assertEqual(row['knowledge_updated_at'], '2026-12-02')
+                self.assertIn('fs.project.execution@existing-contract-20261023', row['supersedes'])
+                self.assertIn('仓库为公开仓库', lf(ROOT / row['source']['path']).decode())
             else:
                 self.assertEqual(row['effective_at'], '2026-10-23')
                 self.assertEqual(row['effective_at_basis'], '本知识修订截至日')
@@ -391,7 +399,7 @@ class LearningCatalog(unittest.TestCase):
         self.assertEqual({r['id'] for r in value['entries'] if r['revision']==SHARED_REVISION},expected-updated-new-{'fs.learning.methods'})
         for ident in expected:
             expected_date = {'fs.data.sources': '2026-12-02', 'fc.reporting.data': '2026-11-30',
-                             'fs.learning.methods': '2026-11-18'}.get(ident, '2026-11-13')
+                             'fs.learning.methods': '2026-12-02'}.get(ident, '2026-11-13')
             self.assertEqual(rows[ident]['knowledge_updated_at'],expected_date)
             self.assertTrue(rows[ident]['supersedes'])
         mail = rows['fs.orders.email_export']
@@ -463,6 +471,8 @@ class LearningCatalog(unittest.TestCase):
             self.assertLess(len(knowledge['text'].encode()), bc.MAX_TOTAL)
             navigation = next(row for row in selection['entries'] if row['id'] == 'mmoexp.knowledge.navigation')
             self.assertEqual(navigation['context_mode'], 'on_demand')
+            mentioned = set(re.findall(r'`((?:fs|fc|mmoexp)\.[a-z][a-z0-9_.-]+)`', navigation['content']))
+            self.assertEqual(mentioned, CURRENT_IDS)
             pinned = {row['id']: row['revision'] for row in selection['entries']}
             for entry_id, revision in navigation['source_references'].items():
                 self.assertEqual(pinned[entry_id], revision, entry_id)

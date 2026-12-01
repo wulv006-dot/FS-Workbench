@@ -2,9 +2,11 @@
 
 查今天的业务问题，先找下面四个主题中的 `current/effective` 条目，按游戏、模块、协议和时点核对原文。查某次决定、经验、候选或旧操作，按对应状态或完整 `ID@修订` 搜索。查已审技能与记忆，到[审核历史与冻结包](CATALOG-REVIEWED.md)按方法或原请求查。
 
+在仓库运行 `python tools/knowledge_directory.py --find "fc.pricing.constraints"`，可将关键词换成题名、业务问题、修订、方法名或审核编号。多个词用空格隔开。依次显示五层索引修订、无独立 ID 资料、审核历史和根外原件。
+
 [五层索引](index.json)登记 **32 个修订**（current 21、decision 3、experience 4、candidate 2、archive 2），指向 22 份原文，其中 9 份位于知识目录之外。另收录 11 份无独立 ID 的资料，以及 27 条审核历史。
 
-**盘点范围。** `knowledge/` 和 `FC知识库/` 共有 180 个 Git 源文件（含索引和审核附件，两册生成目录另计）。根外只逐项核索引所列的 9 份原文。原文中的进一步阅读链接可按需追查，其他游戏方法、项目技能和历次运维交付的状态留待单独归类。
+**盘点范围。** `knowledge/` 和 `FC知识库/` 共有 180 个 Git 源文件（含索引和审核附件，生成目录另计）。五层索引另直接引用 9 份根外原文。查 Aion2、D4、PoE2、NBA、MLB、Madden、WOW 等游戏方法、公开技能和历史资料，见[各游戏与共用业务资料](CATALOG-EXTERNAL.md)。
 
 **Git 与生产各看什么。** Git 索引发布状态为 `candidate`，索引版本为 `fc-v61-average-discount-20261113-r1`。在获授权的 Hermes 会话先用 `fs_get_knowledge_index` 查本人可见条目，再用 `fs_read_knowledge` 按模块和 ID 读固定版本的正文。历史回放还须核本人可见的历史修订。目录缺项或正文被拒时记为待核。实际问答采用情况须查同一身份的新会话、读取的正文版本、回答及其出处。业务写入另按原任务授权和操作回执核验。
 
@@ -16,9 +18,9 @@
 | --- | --- | --- | --- | --- |
 | V6.1 如何确定市场定位、分段目标和调价阶段？ | `current/effective` | `fc.pricing.v3@fc_v61_weekly_daily_cost_20261201` | FC27 | [每周定位溢价修复（2026-11-17）](../docs/planning/fs-fc-admin-es-20261112/HERMES-V61-CONTRACT.md#每周定位溢价修复2026-11-17) |
 | 同单采购毛利怎样算，缺成本怎样处理？ | `current/effective` | `fs.finance.procurement@fs-fc-admin-es-shared-20261113-r1` | FS、FC27 | [采购毛利逐单核算更正](../docs/planning/fs-business-baseline-20261021/BUSINESS-BASELINE.md#采购毛利逐单核算更正v102026-10-22) |
-| 同名价格参数和成本分别用于哪一步？ | `current/effective` | `fs.pricing.parameter-identity@fc_v61_cost_roles_20261202` | FS、FC27 | [6. 金币价格管理：四个同名陷阱](../docs/planning/fs-business-baseline-20261021/BUSINESS-BASELINE.md#6-金币价格管理四个同名陷阱) |
+| 同名价格参数和成本分别用于哪一步？ | `current/effective` | `fs.pricing.parameter-identity@fc_v61_cost_roles_receipts_20261202` | FS、FC27 | [6. 金币价格管理：四个同名陷阱](../docs/planning/fs-business-baseline-20261021/BUSINESS-BASELINE.md#6-金币价格管理四个同名陷阱) |
 | 这笔金币操作适用哪一版财务和竞品约束？ | `current/effective` | `fc.pricing.constraints@fc_v61_finance_sources_20261202` | FC27 | [财务、竞品和地区](../docs/planning/fs-fc-admin-es-20261112/HERMES-V61-CONTRACT.md#财务竞品和地区) |
-| 采购成本、供应商报价和发货从哪里核？ | `current/effective` | `fs.procurement.inputs@fc27-scm-reads-20261130` | FS、FC27 | [4. 履约采购、供应商与成本](../docs/planning/fs-business-baseline-20261021/BUSINESS-BASELINE.md#4-履约采购供应商与成本) |
+| 采购成本、供应商报价和发货从哪里核？ | `current/effective` | `fs.procurement.inputs@fc27-procurement-cost-20261202` | FS、FC27 | [4. 履约采购、供应商与成本](../docs/planning/fs-business-baseline-20261021/BUSINESS-BASELINE.md#4-履约采购供应商与成本) |
 
 ## 订单、商品与客户
 
@@ -47,9 +49,9 @@
 
 | 业务问题 | 层 / 状态 | ID@修订 | 模块 | 原文 |
 | --- | --- | --- | --- | --- |
-| Hermes 如何学习并复核业务判断？ | `current/effective` | `fs.learning.methods@fc_v61_margin_band_20261118` | FS、FC27 | [10. Hermes 的学习和决策方法](../docs/planning/fs-business-baseline-20261021/BUSINESS-BASELINE.md#10-hermes-的学习和决策方法) |
-| 任务、授权、发布和真实验收按什么约定执行？ | `current/effective` | `fs.project.execution@existing-contract-20261023` | FS、FC27 | [HOTFIX.md](../docs/ops/HOTFIX.md) |
-| 按业务问题怎样选合同和证据？ | `current/effective` | `mmoexp.knowledge.navigation@mmoexp-navigation-fc-reporting-v1` | FS（按需读取） | [navigation.md](navigation.md) |
+| Hermes 如何学习并复核业务判断？ | `current/effective` | `fs.learning.methods@fs-learning-protocols-20261202` | FS、FC27 | [10. Hermes 的学习和决策方法](../docs/planning/fs-business-baseline-20261021/BUSINESS-BASELINE.md#10-hermes-的学习和决策方法) |
+| 任务、授权、发布和真实验收按什么约定执行？ | `current/effective` | `fs.project.execution@fs-public-project-20261202` | FS、FC27 | [HOTFIX.md](../docs/ops/HOTFIX.md) |
+| 按业务问题怎样选合同和证据？ | `current/effective` | `mmoexp.knowledge.navigation@mmoexp-navigation-business-v1` | FS（按需读取） | [navigation.md](navigation.md) |
 
 ## 已确认决定 · 按决定时点解释
 
@@ -87,7 +89,7 @@
 | 业务问题 | 资料性质 | 怎样使用 | 原文 SHA-256 前 12 位（LF） | 原文 |
 | --- | --- | --- | --- | --- |
 | 知识维护、权限与交付 · 现行、经验、候选分别是什么意思？ | 术语 | 解释目录用语 | `0771bbc4ca37` | [GLOSSARY.md](GLOSSARY.md) |
-| 知识维护、权限与交付 · 知识读取、发布与消费从哪里开始？ | 导航 | 按任务和身份查索引 | `f7de8073e608` | [README.md](README.md) |
+| 知识维护、权限与交付 · 知识读取、发布与消费从哪里开始？ | 导航 | 按任务和身份查索引 | `220e6e754051` | [README.md](README.md) |
 | 知识维护、权限与交付 · 首批知识发布交付了哪些范围？ | 历史发布记录 | 只核原发布时点和范围 | `a983c36674df` | [RELEASED.json](RELEASED.json) |
 | 经营看板、渠道与报告 · FC 报告与知识维护有哪些人工入口？ | 导航 | 转到对应方法或正式条目 | `5095c71840ec` | [README.md](../FC知识库/README.md) |
 | 经营看板、渠道与报告 · 经营复盘中的 SEO、广告和其他事项交给谁？ | 协作说明 | 核项目负责人和本次任务范围 | `bf822a9b4ebf` | [fc-project-owner.md](reporting/fc-project-owner.md) |
@@ -100,4 +102,4 @@
 
 **审核记录。** [审核历史与冻结包](CATALOG-REVIEWED.md)收录 27 条脱敏记录、18 个包清单、127 个包内文件及 1 份独立方法附件。按原记录核历史，不进入普通业务规则。
 
-维护时运行 `python tools/knowledge_directory.py --write` 生成两册，运行 `python tools/knowledge_directory.py --check` 核对覆盖、状态、原文和附件。
+维护时运行 `python tools/knowledge_directory.py --write` 生成目录，运行 `python tools/knowledge_directory.py --check` 核对覆盖、状态、原文和附件。

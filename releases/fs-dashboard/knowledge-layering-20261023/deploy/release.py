@@ -25,6 +25,9 @@ NAVIGATION_SOURCE = 'knowledge/navigation.md'
 PRICING_REFERENCE_SOURCE = 'docs/planning/fs-fc-admin-es-20261112/HERMES-V61-CONTRACT.md'
 BASELINE_REFERENCE_SOURCE = 'docs/planning/fs-business-baseline-20261021/BUSINESS-BASELINE.md'
 NAVIGATION_REFERENCE_SOURCES = {
+    'fs.project.execution': 'docs/ops/HOTFIX.md',
+    'fs.learning.methods': BASELINE_REFERENCE_SOURCE,
+    'fs.procurement.inputs': BASELINE_REFERENCE_SOURCE,
     'fc.reporting.data': 'knowledge/reporting/fc27-monthly/DATA.md',
     'fs.data.sources': BASELINE_REFERENCE_SOURCE,
     'fc.pricing.constraints': PRICING_REFERENCE_SOURCE,
@@ -33,6 +36,9 @@ NAVIGATION_REFERENCE_SOURCES = {
 }
 WEEKLY_PRICING_SECTION = '### 每周定位溢价修复（2026-11-17）'
 NAVIGATION_REFERENCE_SECTIONS = {
+    'fs.project.execution': None,
+    'fs.learning.methods': {'start': '## 10. Hermes 的学习和决策方法', 'end': '## 11. 废弃规则清单'},
+    'fs.procurement.inputs': {'start': '## 4. 履约采购、供应商与成本', 'end': '## 5. Order 统计的用途'},
     'fc.reporting.data': None,
     'fs.data.sources': {'start': '## 1. 取数原则与来源分工', 'end': '## 2. 订单详情与问题原因'},
     'fc.pricing.constraints': {'start': '## 财务、竞品和地区', 'end': WEEKLY_PRICING_SECTION},

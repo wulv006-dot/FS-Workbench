@@ -665,7 +665,8 @@ def selfcheck():
 def select(paths):
     groups=set();unmapped=[]
     for name in paths:
-        if name in ('tools/knowledge_directory.py', 'tools/knowledge_directory_topics.py', 'tests/test_knowledge_directory.py'):
+        if name in ('tools/knowledge_directory.py', 'tools/knowledge_directory_topics.py', 'tools/knowledge_external.py',
+                    'tests/test_knowledge_directory.py', 'tests/test_knowledge_external.py'):
             groups.add('knowledge-directory');continue
         if name == "docs/planning/fs-query-perf-20261119/release_archive_timers.py":
             groups.add("user-analytics");continue
@@ -830,7 +831,8 @@ def select(paths):
             groups.add("order-daily-profit");continue
         if name.startswith("shared_backend_session/") or (name.startswith("sales_shared_session_20261021/") and not (ROOT/name).exists()):
             groups.add("admin-single-owner");continue
-        if name.startswith("releases/fs-dashboard/fs-business-baseline-20261021/"):
+        if (name.startswith("releases/fs-dashboard/fs-business-baseline-20261021/")
+                or name == "docs/planning/fs-business-baseline-20261021/BUSINESS-BASELINE.md"):
             groups.add("fs-business-baseline");continue
         if name.startswith("releases/fs-dashboard/hermes-v2-simulation-learning-20261021/"):
             groups.add("hermes-v2-simulation-learning");continue
@@ -1170,14 +1172,22 @@ def knowledge_directory_affected(root, paths):
                'releases/fs-dashboard/knowledge-layering-20261023/source/knowledge_catalog.py'}
     if readers.intersection(paths) or any(p.startswith(('knowledge/', 'FC知识库/')) for p in paths):
         return True
+    if any(p.lower().endswith(('.md', '.html')) for p in paths):
+        sys.path.insert(0, str(Path(__file__).resolve().parent))
+        try:
+            from knowledge_external import LOOKUPS, route_map
+        finally:
+            sys.path.pop(0)
+        if set(paths).intersection(route_map()) or set(paths).intersection(LOOKUPS):
+            return True
     index = json.loads((root / 'knowledge/index.json').read_bytes())
     return bool(set(paths) & {row['source']['path'] for row in index['entries']})
 
 
 def check_knowledge_directory():
-    subprocess.run([sys.executable, '-I', '-B', str(ROOT / 'tools/knowledge_directory.py'), '--check'],
+    subprocess.run([sys.executable, '-I', '-B', '-X', 'utf8', str(ROOT / 'tools/knowledge_directory.py'), '--check'],
                    cwd=ROOT, check=True, timeout=30)
-    units('tests', ['test_knowledge_directory'])
+    units('tests', ['test_knowledge_directory', 'test_knowledge_external'])
 
 
 def main():
@@ -1862,6 +1872,7 @@ def main():
             units("releases/fs-dashboard/hermes-ops-20261020",["test_ops","test_schedule_alert"])
         elif group=="fs-business-baseline":
             units("releases/fs-dashboard/fs-business-baseline-20261021",["test_baseline"])
+            units("releases/fc-coins/fc-pricing-v3-20261026/tests",["test_current_dashboard_baseline"])
         elif group=="hermes-v2-simulation-learning":
             units("releases/fs-dashboard/hermes-v2-simulation-learning-20261021",["test_simulation_learning"])
         elif group=="hermes-v2-ui-fit":

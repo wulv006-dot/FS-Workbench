@@ -16,7 +16,7 @@ The 100K revision also updates the existing parameter and learning rule entries.
 section against their previous Git bodies, retaining the current V6 pricing entries.
 --email-only refreshes existing email entries and retains route selections and baseline.
 --customer-lifecycle refreshes the existing customer lifecycle entry and its baseline binding.
---mmoexp-navigation stages the Git navigation page and its pinned pricing references for wulv's existing FS task route.
+--mmoexp-navigation stages the Git navigation page and its pinned knowledge references for wulv's existing FS task route.
 This scope requires preflight protection of each policy catalog and the original manager source tree.
 """
 import argparse

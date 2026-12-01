@@ -2,6 +2,10 @@
 
 用这页为一个业务问题选出处。Agent 从主题下的原文开始，Hermes 从本人本次任务可见的知识目录按所列 ID 取正文。引用实际读到的条目 ID 和修订。若用导航中的原文引述，注明导航版本和引述的原始段落；目录只列出、正文未能读取的来源，标明待核。涉及订单、报价或执行结果时，通过已授权的只读入口核对当时记录。
 
+本人目录里的本页为 `mmoexp.knowledge.navigation`。管理者从已授权本地 SSH 通道调 FS 只读服务，成员用本人连接器，Hermes 查当前任务可用工具。来源未授权、返回部分结果或日期有缺口时，注明缺哪一段及对结论的影响。[按发起人选择入口](../docs/agents/backend-access.md#read-routing)
+
+[定价](#fc-金币定价与经营复盘) · [周月报](#fc-周报月报与经营复盘) · [采购与履约](#采购与履约) · [客户与订单](#客户订单与商品) · [跨游戏看板与渠道](#跨游戏看板与渠道) · [归档与执行](#归档方法维护与项目执行)
+
 要回答“现在怎么做”，在本人 Hermes 会话先用 `fs_get_knowledge_index` 取本轮目录，再按其中的 ID 与模块读取正文。问“当时怎么做”，先定操作或报告的日期，再显式查询历史，选定具体修订。若只查到待审材料，可指向本人有权使用的审核入口，并注明仍待决定。
 
 重跑周报、月报时，从原报告入口按期间取已完成的报告和版本，保留原报告 ID。原报告能证明当时写了什么；核验当时采用的知识修订，还需读该任务的知识回执。复查报告引用的 FC 项目复盘数据时，可按同一游戏、期间和 revision 展开归档。[项目复盘数据的版本读取](../docs/planning/fc-project-review-20261119/connector.md#按版本展开与复查完整报告)
@@ -47,7 +51,7 @@
 
 [复盘与周阶梯的原文](../docs/planning/fs-fc-admin-es-20261112/HERMES-V61-CONTRACT.md#分时段目标利润率阶段-5)
 
-**分段成本。** 同平台、同量段先用最近三小时的全部合格样本。窗内有七笔时，七笔都参与；只有样本不足才扩窗。比较不同日期的成本时先确认当时适用的成本合同。
+**分段成本。** 用 `fs.pricing.parameter-identity` 区分报价预测成本、同单实际采购和商品售价参数。同平台、同量段先用最近三小时的全部合格样本。窗内有七笔时，七笔都参与；只有样本不足才扩窗。比较不同日期的成本时先确认当时适用的成本合同。[参数与成本的用途](../docs/planning/fs-business-baseline-20261021/BUSINESS-BASELINE.md#6-金币价格管理四个同名陷阱)
 
 > 同平台按 1000K 分段，取近三小时有效单价的 K 加权中位数，不足六笔取最近六笔，不足三笔标明回退平台成本。
 
@@ -93,3 +97,67 @@
 > 分游戏率用该行原值；全局率=总采购毛利÷总销售额，不平均游戏/日期百分比。
 
 [汇总毛利率原文](reporting/fc27-monthly/DATA.md#销售采购毛利与优惠)
+
+## 采购与履约
+
+**本周选标有没有买贵？** `fs.procurement.inputs` 指向 MMOEXP 整单均为 FC27 Coins 的 SCM 比价。按北京比价创建日查 `scm.comparisons`，持数值型比价 ID 查 `scm.candidates`。比较同单、同规格、同币种且有资格的报价，分列并列最低、资格缺失与未参报价。先读完当前数组的 `next_offset`，再沿业务 `next_page` 翻页；过滤后即使本页为空也查下一页。[比价与两层分页](scm-procurement.md#跟一张比价单)
+
+**周日中标、下周才发，客户等了多久？** 按每个采购单号读 `scm.shipments`，按批次号核数量、调整、末批和实际发货时间。只回查本周创建的比价单会漏掉以前下单、本周发货的批次。核整周发货要对同周后台发货明细。正常单用 Order 来单至完成，问题单用首次可识别人工接手至末批发货，单列在途及接手时间缺失。[发货与等待的分母](scm-procurement.md#周报取数口径)
+
+> 按批次 `ship_time` 归周，纳入以前创建、本周发货的单。
+
+[批次归周原文](scm-procurement.md#周报取数口径)
+
+**这批付款订单实际赚了多少采购毛利？** 读 `fs.finance.procurement` 和 `fs.data.sources`。沿同站母订单核收入一次，按交货记录 ID 去重、汇集实际发货。逐单人民币口径用同批已核的 Admin 人民币收入减 Order 实际采购，分别报完整覆盖单数、收入、成本和未核收入。报价和已读一批发货都不足以证明整单成本，未知费用、退款覆盖另列。[同单成本](../docs/planning/fs-business-baseline-20261021/BUSINESS-BASELINE.md#采购毛利逐单核算更正v102026-10-22)
+
+## 客户、订单与商品
+
+| 业务问题 | 可读条目与核对办法 |
+|---|---|
+| 新客、游客和复购人数怎么数？ | 先读 `fs.customer.identity`。UID=0 的游客各自保留，按已核客户邮箱关联，订单的新老客看下单时 ES 标记，缺失或冲突单列。再读 `fs.customer.lifecycle`，主站 266 可选全部游戏、FC 系列（FC26、FC27）或单款。按覆盖期站内首单归批，同范围不同订单相隔至少 24 小时才计复购。各期列已成熟、观察中和覆盖缺口人数。复算沿同一 `snapshot_id` 读 `users.summary` 或 `analytics.user_section`。[订单身份](../docs/planning/fs-business-baseline-20261021/BUSINESS-BASELINE.md#3-admin-全站订单下载优惠和客户) · [批次与成熟分母](customer-tracking/BUYER-ID-CANDIDATES.md#用户分析-v4) |
+| 今天要跟进哪些客户？上次实际发给谁？ | FC27 单款的阶段维护按价值档、阶段、新老客在原管理员入口 `customer_tracking.stage_groups` 读组及名单，沿 `next_offset` 续查。推荐名单只回答本次建议，实际联系或派发回原案件时间线、发送记录和回执核对。未取得回执就保留待核。[阶段维护](customer-tracking/BUYER-ID-CANDIDATES.md#当前取数与维护) · [阶段与案件查询](../fs_mcp_connector/catalog.json) |
+| 上月全部游戏订单覆盖多少邮箱？ | `fs.orders.email_export` 按原站点、付款时间及筛选查询。全部游戏单选 `gid=0`，选具体游戏时分别取各自区服。沿各窗口原游标读完，只取 `user_email`，去首尾空白、忽略大小写去重。实时分页要记录截止与完整性；完成全部窗口后页面才导出 XLSX。实际发送人数和营销同意要另查相应记录。[订单邮箱口径与导出](order-email-export.md#业务口径) |
+| 两站同名商品能直接比价吗？客户付欧元时怎样算利润？ | `fs.product.identity` 按游戏、类目、模型、站点、平台和实际产品 ID 对齐；分别核实 Admin 与 Order 映射及数量规格。`fs.data.currency` 区分订单及优惠 USD、实付原币和 Order 发货人民币。算毛利先选同批收入、完整采购、同一币种；需要折算时要有对应时点汇率。[产品身份](../docs/planning/fs-business-baseline-20261021/BUSINESS-BASELINE.md#8-产品身份和查询边界) · [金额与币种](../docs/planning/fs-business-baseline-20261021/BUSINESS-BASELINE.md#3-admin-全站订单下载优惠和客户) |
+
+> 只有时间已满且覆盖完整的客户进入分母，观察中和覆盖缺口分别列出。
+
+[复购分母原文](customer-tracking/BUYER-ID-CANDIDATES.md#用户分析-v4)
+
+> 仅提取user_email，不替换为支付邮箱
+
+[订单邮箱字段原文](order-email-export.md#业务口径)
+
+> 订单金额 USD；折扣/优惠金额 USD；实付金额保留实际支付币种，例如 GBP。
+
+[币种原文](../docs/planning/fs-business-baseline-20261021/BUSINESS-BASELINE.md#3-admin-全站订单下载优惠和客户)
+
+## 跨游戏看板与渠道
+
+**FC 和其他游戏能否放在同一张表？** 读 `fs.data.sources` 和 `fs.dashboard.shipping-profit`。先用本人可见的 `business.catalog` 核网站、游戏及可用日期，再用 `business.summary` 对齐期间、站点、币种、筛选和来源。看板主毛利取同范围 Order 发货交易日；当天注明截止，缺日留空。RS 当前积压另看当前状态。FC 专项 `business.fc_project_review` 只覆盖 FC26／FC27。[范围与刷新](../docs/planning/business-dashboard-refresh-20261025/CONTRACT.md#读取归档与刷新) · [RS 积压](../docs/planning/business-dashboard-refresh-20261025/CONTRACT.md#rs-筛选与当前积压) · [操作适用范围](../fs_mcp_connector/catalog.json)
+
+| 深查哪款游戏 | 原业务入口与所需条件 |
+|---|---|
+| NBA | `nba.current` 读现价，`nba.competitors` 读竞品，保留原记录的商品和时间。 |
+| Madden | `madden.quotes` 按原报价 ID 读已存报价。只有日期或商品时先定位那次报价，再按 Madden 合同解释。 |
+| MLB | `mlb.stats` 读原统计，金币汇率看 `mlb.coins_rate`；核原单位和数据时点。 |
+| D4 | `rpg.cost_status` 读已存成本及来源状态，某商品的历史决定用已注册商品键读 `rpg.history`。记录采集时点、缺源与实际覆盖。 |
+
+以上是 Git 中已映射的读取入口。每款游戏的价格、采购和执行责任沿该游戏原合同。先核本人目录、原字段、数据时间和返回的完整性；只有汇总覆盖时，只回答汇总能支持的问题。[各游戏原服务及读取范围](../docs/planning/fs-data-connector-20261109/DATA-SOURCES.md#已有候选操作) · [分游戏操作与覆盖记录](../fs_mcp_connector/catalog.json) · [按本人范围发现数据](../docs/planning/fs-data-connector-20261109/DATA-METHODS.md#现有两工具)
+
+**FC 排名改善，能归因多少成交？** 查 `fc.reporting.data` 的同国家、设备、词和页面排名快照，对照 GSC 曝光及点击、GA4 自然落地及购买。Ads 另核同期间的账户、系列、花费和归因窗口。订单侧用 `fc.marketing.attribution` 按归因渠道、订单来源、推广人及折扣码的顺序认主渠道，同站母订单收入只记一次，保留协助触点、冲突和未知。没有订单与会话连接时分别报告。SEO 负责人核页面和词，广告负责人核系列及投放，其余 FC 经营问题由吴律追踪。[自然搜索与购买](reporting/fc27-monthly/DATA.md#自然搜索与页面购买) · [订单主归因](../docs/planning/fs-business-baseline-20261021/BUSINESS-BASELINE.md#主归因与协助维度2026-11-13) · [项目分工](reporting/fc-project-owner.md)
+
+> 每单收入计一次，原字段和协助保留。
+
+[渠道收入原文](../docs/planning/fs-business-baseline-20261021/BUSINESS-BASELINE.md#主归因与协助维度2026-11-13)
+
+## 归档、方法维护与项目执行
+
+| 什么时候查 | 适用条目与证据 |
+|---|---|
+| 晚发货、退款更正后，怎样重现原报表？ | `fs.data.sources` 固定付款与发货的发布版本、来源、范围及覆盖；更正回原单和原价格时段。重看旧报告沿原 revision，当前汇总注明新截止与缺日，同范围历史最后成功值注明刷新状态。[同单与跨日](../docs/planning/fs-business-baseline-20261021/BUSINESS-BASELINE.md#同单采购成本与跨日查询2026-11-19) · [看板归档](../docs/planning/business-dashboard-refresh-20261025/CONTRACT.md#读取归档与刷新) |
+| 该保存一条方法、当期数字还是经验？ | `fs.learning.methods` 保存有来源、适用条件和反例的方法；价格、成本、开关及结果留在有时点的业务记录。FC 报告从 `fc.reporting.methods` 选分册，按 `fc.reporting.maintenance` 在交付后记录核查日期、原文、范围和替代关系。历史经验注明原时点，候选留待原负责人审核，获准使用的版本以原审核及实际读取为据。[学习方法](../docs/planning/fs-business-baseline-20261021/BUSINESS-BASELINE.md#10-hermes-的学习和决策方法) · [报告入口](reporting/fc27-monthly/README.md#事实有效期与冲突取舍) · [方法维护](reporting/fc27-monthly/MAINTENANCE.md#每次交付的最小收尾) · [知识状态](GLOSSARY.md) |
+| 从保存草稿到正式发布，谁执行，怎样确认？ | `fs.project.execution` 按本次授权和原模块负责人交付。活动编辑、周更保存草稿、三页正式发布分别查原操作；其他项目沿自己的发布器、锁与回执。结果未知先核原 ID、目标与实际状态。分别记代码、CI、合并、部署、实际入口及需要的自然周期。FS-Workbench 公开，凭据和业务私有原件留在原系统。[草稿与发布](../docs/planning/fs-business-baseline-20261021/BUSINESS-BASELINE.md#同单采购成本与跨日查询2026-11-19) · [项目执行合同](../docs/ops/HOTFIX.md) |
+
+> 仓库为公开仓库。凭据、生产数据库、日志和缓存不入库。
+
+[仓库与数据边界原文](../docs/ops/HOTFIX.md)
