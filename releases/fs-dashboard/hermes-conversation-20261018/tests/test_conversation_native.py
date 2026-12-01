@@ -4,7 +4,7 @@ import importlib.util
 import json
 import threading
 import types
-from contextlib import contextmanager
+from contextlib import closing, contextmanager, nullcontext
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 import sys
@@ -243,6 +243,114 @@ class NativeDispatchTests(unittest.TestCase):
         service._monitor=lambda *a:None
         cid=service.store.create('alice')['conversation_id']
         return service,cid
+
+    @contextmanager
+    def private_monitor(self):
+        core = SOURCE.parents[1] / 'hermes-v2-core-20261020'
+        knowledge = SOURCE.parents[1] / 'knowledge-layering-20261023/source'
+        with tempfile.TemporaryDirectory() as root, patch.object(sys, 'path', [str(core), str(knowledge), *sys.path]), \
+                patch.dict(sys.modules, self.modules):
+            from test_material_transport import MaterialTransport
+            clock = types.SimpleNamespace(now=0)
+            with MaterialTransport().fixture() as transport:
+                grants = transport.transport.Grants(clock=lambda: clock.now)
+            service, _ = self.fixture(root)
+            owner = 'wulv'
+            service.hermes.authorizer = lambda user: user == owner
+            service.hermes.grants = grants
+            cid = service.create(owner)['conversation_id']
+            text, request = 'synthetic private business request', 'private_monitor_01'
+            turn = service.submit(owner, cid, text, request)['turn_id']
+            with service.store.db() as db:
+                session = service.store._owned(db, owner, cid)['session_id']
+            run = 'run_' + 'b' * 32
+            with patch.object(service, '_request', return_value=(202, {'run_id': run})) as submit:
+                service._dispatch(owner, cid, turn, session, text, request)
+                submit.assert_called_once()
+            del service._monitor  # The dispatch fixture pauses just before the real monitor.
+            service.run_root.mkdir(exist_ok=True)
+            (service.run_root / 'api-key').write_text('synthetic-worker', encoding='ascii')
+            timer = types.SimpleNamespace(monotonic=lambda: clock.now, sleep=lambda seconds: None)
+            with patch.object(self.active, 'time', timer):
+                yield service, (owner, cid, turn, run, service.live[turn]), clock
+
+    def test_single_sse_renews_original_private_grant_and_resumes_at_last_seq(self):
+        with self.private_monitor() as (service, args, clock):
+            owner, cid, turn, run, (task, lease, token) = args
+            grants = service.hermes.grants
+            self.assertEqual(grants.resolve(token).expires, 600)
+            def long_stream():
+                yield from (b'id: 7\n', b'data: {"event":"message.delta","delta":"one"}\n', b'\n')
+                for clock.now in range(15, 616, 15):
+                    yield b': heartbeat\n'
+                    yield b'\n'
+                try:
+                    current = grants.resolve(token)
+                    bound = service.hermes.gateways[task].scope.context(owner, task, lease)
+                except PermissionError as error:
+                    self.fail(f'Original grant rejected at {clock.now}s on the first stream: {error}')
+                self.assertEqual((current.owner, current.task_id, current.lease, current.reasoning_effort),
+                                 (owner, task, lease, 'high'))
+                self.assertEqual((bound['turn_id'], bound['run_id']), (turn, run))
+                raise OSError('synthetic stream disconnect')
+            replay = iter([b'id: 7\n', b'data: {"event":"message.delta","delta":"one"}\n', b'\n',
+                           b'id: 8\n', b'data: {"event":"message.delta","delta":"two"}\n', b'\n'])
+            with patch.object(self.active, 'build_opener') as opener, patch.object(service, '_request',
+                    side_effect=[(200, {'status':'running'}), (200, {'status':'completed','output':'done'})]) as status:
+                opens = opener.return_value.open
+                opens.side_effect = [closing(long_stream()), nullcontext(replay)]
+                service._monitor(*args)
+            path = '/v1/runs/' + run
+            self.assertEqual([c.args[0].full_url for c in opens.call_args_list],
+                             [self.active.RUNNER + path + '/events', self.active.RUNNER + path + '/events?last_seq=7'])
+            self.assertEqual([c.args for c in status.call_args_list], [('GET', path), ('GET', path)])
+            events = service.store.events(owner, cid)
+            self.assertEqual([e['payload'].get('delta') for e in events if e['type']=='message.delta'], ['one','two'])
+            self.assertEqual(service.store.run(owner, cid, run)['state'], 'completed')
+            with self.assertRaises(PermissionError):
+                grants.resolve(token)
+
+    def test_private_monitor_never_extends_a_lost_authorization(self):
+        for loss in ('iam', 'stopped', 'changed_lease', 'other_task', 'archived', 'revoked_token', 'expired_token'):
+            with self.subTest(loss=loss), self.private_monitor() as (service, args, clock):
+                owner, cid, turn, run, (_, _, token) = args
+                grants = service.hermes.grants
+                if loss == 'other_task':
+                    task, lease = 'f' * 32, 'e' * 32
+                    token = grants.mint(owner, task, lease)
+                    args = (owner, cid, turn, run, (task, lease, token))
+                def first_stream():
+                    if loss == 'expired_token':
+                        clock.now = 600
+                    yield b': heartbeat\n'
+                    if loss == 'revoked_token':
+                        grants.revoke(token)
+                    elif loss == 'iam':
+                        service.hermes.authorizer = lambda _: False
+                    elif loss == 'stopped':
+                        service.native.fence(owner, cid, turn)
+                    elif loss == 'changed_lease':
+                        with service.store.db() as db:
+                            db.execute('UPDATE turns SET lease=? WHERE id=?', ('0'*32, turn))
+                    elif loss == 'archived':
+                        service.store.is_archived = lambda *args: True
+                    clock.now += 300
+                    yield b': heartbeat\n'
+                    yield b'\n'
+                def second_stream():
+                    if loss in ('revoked_token', 'expired_token'):
+                        with self.assertRaises(PermissionError):
+                            grants.resolve(token)
+                    else:
+                        self.assertEqual(grants.resolve(token).expires, 600)
+                    yield b': heartbeat\n'
+                with patch.object(self.active, 'build_opener') as opener, patch.object(service, '_request',
+                        side_effect=[(200, {'status':'running'}), (200, {'status':'cancelled'})]):
+                    opener.return_value.open.side_effect = [closing(first_stream()), closing(second_stream())]
+                    service._monitor(*args)
+                if loss == 'archived':
+                    self.assertEqual(grants.resolve(token).expires, 600)
+                    self.assertEqual(opener.return_value.open.call_count, 1)
 
     def test_concurrent_private_model_migration_preserves_preexisting_turns(self):
         from conversation_native import NativeConversation

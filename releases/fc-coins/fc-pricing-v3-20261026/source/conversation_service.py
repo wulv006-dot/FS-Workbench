@@ -24,6 +24,7 @@ from pilot import SHANGHAI, digest, encoded
 
 RUNNER = "http://127.0.0.1:8941"
 MAX_RESPONSE = 10 * 1024 * 1024
+STREAM_GRANT_CHECK_SECONDS = 60
 
 
 def dispatch_failure(root,owner,conversation_id,turn_id,request_id,stage,error):
@@ -433,6 +434,21 @@ class ConversationService:
         from native_reports import find
         native_row=self.native.row(user,conversation_id,turn_id) if self.native else None
         report=find(self.native,native_row['binding']) if native_row else None
+        chat_binding = (native_row['binding'] if native_row and native_row['pricing_context'] is None
+                        and report is None else None)
+        next_grant_check = time.monotonic()
+
+        def renew_live_grant():
+            task_id, lease, token = live
+            try:
+                if chat_binding is not None:
+                    expected = (chat_binding['turn_id'], chat_binding['lease'], chat_binding['run_id'])
+                    if expected != (task_id, lease, run_id) or self.native.authorized(chat_binding) is not True:
+                        return
+                self.hermes.grants.renew(token, user, task_id, lease)
+            except (LookupError, PermissionError):
+                pass
+
         while True:
             if self.store.is_archived(user,conversation_id,turn_id):return
             if report is not None:
@@ -457,6 +473,10 @@ class ConversationService:
                     for raw in stream:
                         if len(raw) > MAX_RESPONSE:
                             raise ValueError("event_size")
+                        # Heartbeats can keep this SSE response open for the entire run.
+                        if live and chat_binding is not None and time.monotonic() >= next_grant_check:
+                            renew_live_grant()
+                            next_grant_check = time.monotonic() + STREAM_GRANT_CHECK_SECONDS
                         line = raw.decode("utf-8").rstrip("\r\n")
                         if line.startswith("id:"):
                             event_id = int(line[3:].strip())
@@ -525,9 +545,7 @@ class ConversationService:
             self.store.set_state(user, conversation_id, turn_id,
                                  state if state in {"running", "stopping", "queued"} else "running" if state == "waiting_for_approval" else "dispatch_unknown")
             if live:
-                task_id, lease, token = live
-                try:self.hermes.grants.renew(token, user, task_id, lease)
-                except PermissionError:pass
+                renew_live_grant()
             time.sleep(1)
 
     def _release_live(self, turn_id, live):
