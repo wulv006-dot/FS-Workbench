@@ -102,6 +102,12 @@ class Sync(unittest.TestCase):
         self.assertEqual(receipt['error'], 'DEADLINE')
         self.assertEqual(receipt['countries'][0]['elapsed_seconds'], 1)
 
+    def test_configured_deadline_cannot_extend_past_0315(self):
+        self.now = NOW.replace(hour=3, minute=21)
+        with patch.dict(CONFIG['sources']['reino']['presync'], deadline='03:30'):
+            self.run_sync()
+        self.assertEqual(self.calls, [])
+
     def test_rejects_other_function_rest_write_and_out_of_scope_project(self):
         client = reino_sync.SyncClient({}, lambda: 180)
         body = dict(projectId='other', countryId='us', keywordId=None, groupId=None, device=None, force=False)

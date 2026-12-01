@@ -89,7 +89,8 @@ def run(config, clock=lambda: dt.datetime.now(BUSINESS_TZ)):
         return receipt
     if cfg.get('game') != 'FC27' or not isinstance(cfg['projects'], list) or not cfg['projects']:
         raise ValueError('REINO_SCOPE')
-    end = dt.time.fromisoformat(settings.get('deadline', '03:15'))
+    # Hard ceiling: never write to Reino at or after 03:15 Beijing, whatever the config says (03:20 daily batch).
+    end = min(dt.time.fromisoformat(settings.get('deadline', '03:15')), dt.time(3, 15))
     cutoff = dt.datetime.combine(clock().astimezone(BUSINESS_TZ).date(), end, BUSINESS_TZ)
 
     def remaining():
