@@ -102,3 +102,21 @@ test('known non200 Nginx invalid-request records do not hide otherwise complete 
  const unknownSuccess=fixture(t,anchor+line()+invalid(200));assert.equal((await unknownSuccess.query(params())).reason,'UNPARSED_LOG_ROWS');assert.equal((await unknownSuccess.query(params())).pageRequests,null);
  const invalidTime=fixture(t,anchor+line()+invalid(400).replace('30/Oct/2026','99/Oct/2026'));assert.equal((await invalidTime.query(params())).pageRequests,null);
 });
+
+test('sealed UTC days survive rotation and combine with a live day',async t=>{
+ const {dir,logPath}=fixture(t,line('28/Oct/2026:23:59:59 +0000','/health')+line('29/Oct/2026:10:00:00 +0000')+line());
+ const options={logPath,snapshotDir:path.join(dir,'days'),now:()=>clock};
+ const history=params('2026-10-29');
+ assert.equal((await makeOriginTraffic(options)(history)).pageRequests,1);
+ fs.writeFileSync(logPath,line('30/Oct/2026:00:00:00 +0000')+line());
+ const result=await makeOriginTraffic(options)(params('2026-10-29','2026-10-30'));
+ assert.equal(result.pageRequests,3);
+ assert.deepEqual(result.daily.map(r=>r.requests),[1,2]);
+});
+
+test('archive includes distinct midnight requests on both sides of a rotation',async t=>{
+ const {dir,logPath}=fixture(t,line('29/Oct/2026:00:00:00 +0000','/events/seasonal/')+line());
+ fs.writeFileSync(logPath+'.1',line('28/Oct/2026:23:59:59 +0000','/health')+line('29/Oct/2026:00:00:00 +0000'));
+ const query=makeOriginTraffic({logPath,snapshotDir:path.join(dir,'days'),now:()=>clock});
+ assert.equal((await query(params('2026-10-29'))).pageRequests,2);
+});

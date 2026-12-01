@@ -80,6 +80,15 @@ class CarnivalCouponUsageTests(unittest.TestCase):
         self.request = dict(action='coupon_usage', site_id='266', activity='mmoexp-carnival',
                             **{'from': '2026-11-19', 'to': '2026-11-19'})
 
+    def test_revenue_uses_actual_payment_day_and_reports_unmatched_coupon_uses(self):
+        logs = [log(n, coupon_id=1399, use_time='2026-11-19 14:00:00') for n in ('D1','D2','D3')]
+        orders = [order('D1',gid=1327,paytime='2026-11-21 02:00:00'),
+                  order('D2',gid=1327,paytime='2026-11-19 15:00:00')]
+        request = dict(self.request, action='discount_revenue', **{'from':'2026-11-20','to':'2026-11-20'})
+        result = handle(request, reader_factory=lambda: CarnivalReader(logs=logs, orders=orders))
+        self.assertEqual(result['daily'], [dict(date='2026-11-20',paid_orders=1,paid_usd_minor=11952,refunded_orders=0)])
+        self.assertEqual(result['coverage']['orders_unmatched'], 1)
+
     def test_groups_read_all_approved_templates_and_aggregate_refunds(self):
         ids = (1399, 1401, 1435, 1443, 1499, 1513, 1515, 1501, 1511)
         logs = [log('D%d' % cid, id=cid, coupon_id=cid, use_time='2026-11-19 14:00:00') for cid in ids]

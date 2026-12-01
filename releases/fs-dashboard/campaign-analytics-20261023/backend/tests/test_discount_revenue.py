@@ -26,7 +26,7 @@ class DiscountRevenueTests(unittest.TestCase):
         self.assertEqual(value['totals'],dict(paid_orders=2,paid_usd_minor=31382,refunded_orders=1))
         self.assertEqual(value['coverage']['excluded_unpaid'],1)
         self.assertIsNone(value['refund_amount']);self.assertIsNone(value['net_amount'])
-        self.assertNotIn('fixture-1',str(value));self.assertEqual(len(value['codes']),12)
+        self.assertNotIn('fixture-1',str(value));self.assertEqual(len(value['codes']),11)
 
     def test_deduplicate_order_and_reject_conflicts(self):
         self.assertEqual(self.summary([order(),order()])['totals']['paid_orders'],1)

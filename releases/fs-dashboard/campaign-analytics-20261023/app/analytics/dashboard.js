@@ -13,7 +13,7 @@
    generation++;revenueGeneration++;trafficGeneration++;trafficState=null;currentDiagnostics=null;fcRevenue=null;scheduleStatus.hidden=true;show(null,$('mode').value);
    $('feedback').textContent='筛选条件已更改，尚未查询；请点击“更新分析”。';
    if(carnival()||fcActivity()){couponGeneration++;couponUsage={status:'unavailable',message:'筛选条件已更改，请更新分析。'};renderCouponPanel();}
-   if(!carnival()&&$('discount-revenue'))$('discount-revenue').innerHTML='<h2>活动码付款收入</h2><p>— · 尚未查询，请点击“更新分析”。</p>';
+   if($('discount-revenue'))$('discount-revenue').innerHTML='<h2>活动码付款收入</h2><p>— · 尚未查询，请点击“更新分析”。</p>';
   }
  });
  $('statistics-scope').addEventListener('change',()=>{if($('statistics-scope').value!=='custom'){for(const id of ['game','device','source','platform','match'])$(id).value='all';$('mode').value='live';$('template').value='commerce';$('windowHours').value='24';}refresh();});
@@ -46,7 +46,7 @@
   const generation=++revenueGeneration;
   let section=$('discount-revenue');if(!section){section=document.createElement('section');section.id='discount-revenue';section.className='panel';$('metrics').after(section);}
   const fc=core.canonicalActivity(filter.activity)==='fc27-season2';if(fc){fcRevenue={status:filter.mode==='live'?'loading':'unavailable'};renderFcRevenueCard();}
-  section.hidden=!seasonal()&&!fc;if(section.hidden)return;
+  section.hidden=!seasonal()&&!fc&&!carnival();if(section.hidden)return;
   if(filter.mode!=='live'){section.innerHTML='<h2>活动码付款收入</h2><p>测试模式不查询或混入正式订单。请切换正式访客数据查看活动码收入。</p>';return;}
   section.innerHTML='<h2>活动码付款收入</h2><p role="status">正在读取已付款订单，行为统计可继续查看…</p>';
   const params=new URLSearchParams(Object.fromEntries(['activity','mode','from','to','game'].map(k=>[k,filter[k]||'all'])));
@@ -56,7 +56,7 @@
    if(generation!==revenueGeneration)return;
    if(!response.ok||r.status!=='available'||r.coverage?.complete!==true)throw Error(r.message||'付款订单读取未完成');
    if(fc){fcRevenue=r;renderFcRevenueCard();renderCouponPanel();}
-   section.innerHTML='<h2 id="revenue-title">'+(fc?'FC三页合计用码付款':'活动码付款收入')+'</h2><p class="muted">'+(fc?'FCSCOUT10 已付款用码订单为三页合计；不归给当前单页，不与单页访客漏斗相除。':'只统计 MMOEXP 的 12 个活动专属码。')+'按上方 UTC 付款日期和游戏筛选；不按访客设备、渠道拆分，不计算访客付款转化率。</p><div class="metrics">'+[['用码付款订单',num(r.totals.paid_orders)],['付款订单金额 · USD',usd(r.totals.paid_usd_minor)],['含退款的付款订单',num(r.totals.refunded_orders)]].map(([k,v])=>'<article class="metric"><span>'+k+'</span><strong>'+v+'</strong></article>').join('')+'</div><p>后台付款显示金额：'+esc(r.paid_currencies.map(x=>x.currency+' '+x.amount).join(' · ')||'当前窗口无付款')+'</p><p class="muted">整单金额采用 Admin 付款订单美元口径；混合购物车不分摊到商品。退款保留原付款记录并另列笔数；退款金额和净收入尚未核实，不按 0 计算。更新时间：'+esc(bjt(r.generated_at))+'（北京时间），最多缓存 10 分钟。</p><div class="report-table-wrap" tabindex="0" role="region" aria-labelledby="revenue-title"><table><thead><tr>'+['游戏','活动专属码','折扣','付款订单','订单金额 · USD','含退款订单'].map(x=>'<th scope="col">'+x+'</th>').join('')+'</tr></thead><tbody>'+r.codes.map(x=>'<tr><th scope="row">'+esc(gameNames[x.game_id]||x.game_id)+'</th><td>'+esc(x.code)+'</td><td>'+num(x.off_percent)+'% OFF</td><td>'+num(x.paid_orders)+'</td><td>'+usd(x.paid_usd_minor)+'</td><td>'+num(x.refunded_orders)+'</td></tr>').join('')+'</tbody></table></div>';
+   section.innerHTML='<h2 id="revenue-title">'+(fc?'FC三页合计用码付款':'活动码付款收入')+'</h2><p class="muted">'+(fc?'FCSCOUT10 已付款用码订单为三页合计；不归给当前单页，不与单页访客漏斗相除。':(r.activity_id==='mmoexp-carnival'?'狂欢盛典专属券关联的 Admin 已付款订单。未关联到订单的用券记录 '+num(r.coverage.orders_unmatched)+' 条。':'只统计 MMOEXP 的 11 个活动专属码。'))+'按上方 UTC 付款日期和游戏筛选；不按访客设备、渠道拆分，不计算访客付款转化率。</p><div class="metrics">'+[['用码付款订单',num(r.totals.paid_orders)],['付款订单金额 · USD',usd(r.totals.paid_usd_minor)],['含退款的付款订单',num(r.totals.refunded_orders)]].map(([k,v])=>'<article class="metric"><span>'+k+'</span><strong>'+v+'</strong></article>').join('')+'</div><p>后台付款显示金额：'+esc(r.paid_currencies.map(x=>x.currency+' '+x.amount).join(' · ')||'当前窗口无付款')+'</p><p class="muted">整单金额采用 Admin 付款订单美元口径；混合购物车不分摊到商品。退款保留原付款记录并另列笔数；退款金额和净收入尚未核实，不按 0 计算。更新时间：'+esc(bjt(r.generated_at))+'（北京时间），最多缓存 10 分钟。</p><div class="report-table-wrap" tabindex="0" role="region" aria-labelledby="revenue-title"><table><thead><tr>'+['游戏','活动专属码','折扣','付款订单','订单金额 · USD','含退款订单'].map(x=>'<th scope="col">'+x+'</th>').join('')+'</tr></thead><tbody>'+r.codes.map(x=>'<tr><th scope="row">'+esc(gameNames[x.game_id]||x.game_id)+'</th><td>'+esc(x.code)+'</td><td>'+(x.off_percent==null?'—':num(x.off_percent)+'% OFF')+'</td><td>'+num(x.paid_orders)+'</td><td>'+usd(x.paid_usd_minor)+'</td><td>'+num(x.refunded_orders)+'</td></tr>').join('')+'</tbody></table></div>';
    if(fc){section.querySelector('.metrics').insertAdjacentHTML('afterend',completionSummary(r.completed));section.insertAdjacentHTML('beforeend',productSalesHtml(r.product_sales));}
    if($('payment-read-state'))$('payment-read-state').textContent='活动码付款收入已接入；逐访客结账、付款回传未接入';
   }catch(error){if(generation!==revenueGeneration)return;if(fc){fcRevenue={status:'unavailable'};renderFcRevenueCard();renderFcPaymentTrend();}section.innerHTML='<h2>活动码付款收入</h2><p role="status">'+esc(error.name==='TimeoutError'?'付款订单查询超时，请更新分析重试；未完成不记为零。':error.message)+'</p>';}
@@ -241,7 +241,7 @@
   document.body.classList.add('operator-seasonal');
   $('activity-summary').hidden=false;
   $('activity-summary').innerHTML='<h2>活动时间 · 北京时间</h2><p>'+esc(bjt(start))+' 至 '+esc(bjt(end))+'</p>';
-  for(const id of ['game-filter','game-report','discount-revenue'])if($(id))$(id).hidden=true;
+  for(const id of ['game-filter','game-report'])if($(id))$(id).hidden=true;
   seasonalTable();showBasicTraffic(false);
   $('metrics').replaceChildren();
   $('window-label').textContent='按访问批次去重';
@@ -309,6 +309,7 @@
     showCarnival(behavior?.report);
     $('mode-notice').textContent='行为仅覆盖已同意统计的访问。计划汇总于北京时间 00:00、08:00、16:00 更新。';
     scheduleStatus.textContent=v.status==='not_started'?'活动尚未开始，统计将在开始后更新。':behavior?'行为汇总截至 '+bjt(source('behavior')?.at)+'（北京时间）':'当前区间尚无完整行为汇总 · 下次计划 '+bjt(v.nextScheduledAt)+'（北京时间）';
+    if(v.status!=='not_started')void loadRevenue({activity:v.activityId,mode:'live',from:v.window.from,to:v.window.to,game:'all'});
     void loadCouponUsage({activity:v.activityId,mode:'live',from:v.window.from,to:v.window.to},false);
     return;
    }
@@ -323,7 +324,7 @@
    const t=traffic||attempt?.summary,ready=!!traffic;
    $('basic-traffic-report').innerHTML='<h2>基础访问量 · 187侧页面请求</h2><div class="metrics"><article class="metric"><span>187侧活动页面请求（估算）</span><strong>'+(ready?num(traffic.pageRequests):'缺测')+'</strong></article><article class="metric"><span>估算访客数 · 按IP去重</span><strong>缺测</strong></article></div><p>最后成功 '+esc(bjt(source('traffic')?.at))+'（北京时间）；'+(!ready&&t?.observedPageRequests!=null?'部分日志已观察 '+num(t.observedPageRequests)+' 次，不能当整段总量。':'')+'</p>'+(t?.coverage?'<p>日志覆盖 '+esc(bjt(t.coverage.from))+' 至 '+esc(bjt(t.coverage.through))+'（北京时间）。</p>':'')+'<p class="muted">仅187侧成功HTML GET估算；刷新会重复计数，边缘缓存可能漏计。真实访客IP链未核实，不把请求或出口IP当人数。</p>';
    let section=$('discount-revenue');if(!section){section=document.createElement('section');section.id='discount-revenue';section.className='panel';$('metrics').after(section);}section.hidden=false;
-   section.innerHTML='<h2>活动码付款收入</h2>'+(revenue?'<div class="metrics"><article class="metric"><span>用码付款订单</span><strong>'+num(revenue.paidOrders)+'</strong></article><article class="metric"><span>付款订单金额 · USD</span><strong>'+usd(revenue.paidUsdMinor)+'</strong></article></div><p>后台付款显示金额：'+esc(revenue.paidCurrencies.map(c=>c.currency+' '+c.amount).join(' · ')||'当前区间无付款')+'</p><div class="report-table-wrap"><table><thead><tr><th>游戏</th><th>活动码</th><th>优惠</th><th>付款订单</th><th>金额 · USD</th></tr></thead><tbody>'+revenue.codes.map(c=>'<tr><th>'+esc(gameNames[c.gameId]||c.gameId)+'</th><td>'+esc(c.code)+'</td><td>'+num(c.offPercent)+'% OFF</td><td>'+num(c.paidOrders)+'</td><td>'+usd(c.paidUsdMinor)+'</td></tr>').join('')+'</tbody></table></div>':'<p>当前区间付款数据缺测，未填零。</p>')+'<p class="muted">12个活动专属码的已付款订单美元金额；未扣退款，不是净收入或逐访客归因。最后成功 '+esc(bjt(source('revenue')?.at))+'（北京时间）。</p>';
+   section.innerHTML='<h2>活动码付款收入</h2>'+(revenue?'<div class="metrics"><article class="metric"><span>用码付款订单</span><strong>'+num(revenue.paidOrders)+'</strong></article><article class="metric"><span>付款订单金额 · USD</span><strong>'+usd(revenue.paidUsdMinor)+'</strong></article></div><p>后台付款显示金额：'+esc(revenue.paidCurrencies.map(c=>c.currency+' '+c.amount).join(' · ')||'当前区间无付款')+'</p><div class="report-table-wrap"><table><thead><tr><th>游戏</th><th>活动码</th><th>优惠</th><th>付款订单</th><th>金额 · USD</th></tr></thead><tbody>'+revenue.codes.map(c=>'<tr><th>'+esc(gameNames[c.gameId]||c.gameId)+'</th><td>'+esc(c.code)+'</td><td>'+num(c.offPercent)+'% OFF</td><td>'+num(c.paidOrders)+'</td><td>'+usd(c.paidUsdMinor)+'</td></tr>').join('')+'</tbody></table></div>':'<p>当前区间付款数据缺测，未填零。</p>')+'<p class="muted">11个活动专属码的已付款订单美元金额；未扣退款，不是净收入或逐访客归因。最后成功 '+esc(bjt(source('revenue')?.at))+'（北京时间）。</p>';
    $('feedback').textContent='计划汇总已读取；统计日期采用UTC，运行时间显示北京时间。';
   }catch(error){if(gen!==generation)return;fcRevenue=null;show(null,'live');for(const id of ['basic-traffic-report','discount-revenue'])if($(id))$(id).innerHTML='<h2>计划数据暂不可读</h2><p>未显示旧筛选数字，也不把失败填为零。</p>';if(carnival()){if(!retainCoupon(couponCurrentFilter(),'统计区间读取失败，请更新分析；保留同一范围上次成功结果。'))couponUsage={status:'unavailable',message:'统计区间读取失败，请更新分析。'};renderCouponPanel();}scheduleStatus.textContent=error.message;$('feedback').textContent=error.message;}
  }
