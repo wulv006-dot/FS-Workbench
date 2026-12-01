@@ -21,7 +21,12 @@ class KnowledgeSourceHashesTest(unittest.TestCase):
             (knowledge / "navigation.md").write_text("> agreed rule\n\n[Rule](../rule.md#rule)\n", encoding="utf-8")
             rule = root / "rule.md"
             rule.write_text("# Rule\nagreed rule\n", encoding="utf-8")
-            pr_fast.check_knowledge_source_hashes(root, ['rule.md'])
+            subprocess.run([
+                sys.executable, "-I", "-B", "-c",
+                "import runpy,sys; from pathlib import Path; "
+                "runpy.run_path(sys.argv[1])['check_knowledge_source_hashes'](Path(sys.argv[2]), ['rule.md'])",
+                str(Path(pr_fast.__file__).resolve()), str(root),
+            ], check=True)
             rule.write_text("# Rule\nupdated rule\n", encoding="utf-8")
             with self.assertRaisesRegex(RuntimeError, "quote_mismatch"):
                 pr_fast.check_knowledge_source_hashes(root, ['rule.md'])

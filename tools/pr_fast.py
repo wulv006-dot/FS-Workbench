@@ -1130,10 +1130,12 @@ def check_knowledge_source_hashes(root, paths):
     if not index.is_file():
         return
     changed = set(paths)
-    if __package__:
-        from .knowledge_closeout import navigation_review
-    else:
+    # The pr-fast runner uses Python -I and omits the script directory from sys.path.
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+    try:
         from knowledge_closeout import navigation_review
+    finally:
+        sys.path.pop(0)
     review = navigation_review(root, changed)
     if review and review['invalid_links']:
         details = ', '.join(f"{link['target']} ({link['reason']})" for link in review['invalid_links'])
