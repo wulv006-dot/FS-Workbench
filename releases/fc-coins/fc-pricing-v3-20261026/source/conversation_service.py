@@ -434,19 +434,26 @@ class ConversationService:
         from native_reports import find
         native_row=self.native.row(user,conversation_id,turn_id) if self.native else None
         report=find(self.native,native_row['binding']) if native_row else None
-        chat_binding = (native_row['binding'] if native_row and native_row['pricing_context'] is None
-                        and report is None else None)
-        next_grant_check = time.monotonic()
+        private_binding = None
+        if (user == 'wulv' and native_row and native_row['private_business_sol'] == 1
+                and native_row['pricing_context'] is None and report is None):
+            private_binding = native_row['binding']
+        next_grant_check = time.monotonic() if live and private_binding is not None else None
 
         def renew_live_grant():
             task_id, lease, token = live
-            try:
-                if chat_binding is not None:
-                    expected = (chat_binding['turn_id'], chat_binding['lease'], chat_binding['run_id'])
-                    if expected != (task_id, lease, run_id) or self.native.authorized(chat_binding) is not True:
+            if private_binding is not None:
+                expected = (private_binding['turn_id'], private_binding['lease'], private_binding['run_id'])
+                if expected != (task_id, lease, run_id):
+                    return
+                try:
+                    if self.native.authorized(private_binding) is not True:
                         return
+                except (LookupError, PermissionError):
+                    return
+            try:
                 self.hermes.grants.renew(token, user, task_id, lease)
-            except (LookupError, PermissionError):
+            except PermissionError:
                 pass
 
         while True:
@@ -474,7 +481,7 @@ class ConversationService:
                         if len(raw) > MAX_RESPONSE:
                             raise ValueError("event_size")
                         # Heartbeats can keep this SSE response open for the entire run.
-                        if live and chat_binding is not None and time.monotonic() >= next_grant_check:
+                        if next_grant_check is not None and time.monotonic() >= next_grant_check:
                             renew_live_grant()
                             next_grant_check = time.monotonic() + STREAM_GRANT_CHECK_SECONDS
                         line = raw.decode("utf-8").rstrip("\r\n")

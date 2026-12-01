@@ -245,7 +245,7 @@ class NativeDispatchTests(unittest.TestCase):
         return service,cid
 
     @contextmanager
-    def private_monitor(self):
+    def private_monitor(self, owner='wulv', text='synthetic private business request'):
         core = SOURCE.parents[1] / 'hermes-v2-core-20261020'
         knowledge = SOURCE.parents[1] / 'knowledge-layering-20261023/source'
         with tempfile.TemporaryDirectory() as root, patch.object(sys, 'path', [str(core), str(knowledge), *sys.path]), \
@@ -255,11 +255,10 @@ class NativeDispatchTests(unittest.TestCase):
             with MaterialTransport().fixture() as transport:
                 grants = transport.transport.Grants(clock=lambda: clock.now)
             service, _ = self.fixture(root)
-            owner = 'wulv'
             service.hermes.authorizer = lambda user: user == owner
             service.hermes.grants = grants
             cid = service.create(owner)['conversation_id']
-            text, request = 'synthetic private business request', 'private_monitor_01'
+            request = 'private_monitor_01'
             turn = service.submit(owner, cid, text, request)['turn_id']
             with service.store.db() as db:
                 session = service.store._owned(db, owner, cid)['session_id']
@@ -351,6 +350,49 @@ class NativeDispatchTests(unittest.TestCase):
                 if loss == 'archived':
                     self.assertEqual(grants.resolve(token).expires, 600)
                     self.assertEqual(opener.return_value.open.call_count, 1)
+
+    def test_member_chat_and_manager_quick_query_keep_status_only_renewal(self):
+        for owner, text in (('alice', 'wulv private business request'), ('wulv', '/快查 今日订单')):
+            with self.subTest(owner=owner), self.private_monitor(owner, text) as (service, args, clock):
+                _, cid, turn, _, (task, lease, token) = args
+                grants = service.hermes.grants
+                self.assertEqual(service.native.row(owner, cid, turn)['private_business_sol'], 0)
+
+                def stream_until(start, end):
+                    for clock.now in range(start, end + 1, 15):
+                        yield b': heartbeat\n'
+                        yield b'\n'
+
+                def resumed_stream():
+                    self.assertEqual(grants.resolve(token).expires, 900)
+                    yield from stream_until(315, 915)
+                    with self.assertRaises(PermissionError):
+                        grants.resolve(token)
+
+                with patch.object(self.active, 'build_opener') as opener, patch.object(service, '_request',
+                        side_effect=[(200, {'status':'running'}), (200, {'status':'cancelled'})]), \
+                        patch.object(service.native, 'authorized', wraps=service.native.authorized) as authorized, \
+                        patch.object(grants, 'renew', wraps=grants.renew) as renew:
+                    opener.return_value.open.side_effect = [closing(stream_until(15, 300)), closing(resumed_stream())]
+                    service._monitor(*args)
+                self.assertEqual(clock.now, 915)
+                authorized.assert_not_called()
+                renew.assert_called_once_with(token, owner, task, lease)
+
+    def test_member_status_renewal_preserves_exception_handling(self):
+        for error in (PermissionError, LookupError):
+            with self.subTest(error=error), self.private_monitor('alice') as (service, args, _):
+                owner, cid, _, run, _ = args
+                with patch.object(self.active, 'build_opener') as opener, patch.object(service, '_request',
+                        side_effect=[(200, {'status':'running'}), (200, {'status':'cancelled'})]), \
+                        patch.object(service.hermes.grants, 'renew', side_effect=error('synthetic grant error')):
+                    opener.return_value.open.side_effect = [nullcontext(()), nullcontext(())]
+                    if error is LookupError:
+                        with self.assertRaisesRegex(LookupError, 'synthetic grant error'):
+                            service._monitor(*args)
+                    else:
+                        service._monitor(*args)
+                        self.assertEqual(service.store.run(owner, cid, run)['state'], 'cancelled')
 
     def test_concurrent_private_model_migration_preserves_preexisting_turns(self):
         from conversation_native import NativeConversation
