@@ -667,6 +667,8 @@ def prepare(root, snapshot, output, commit, *, shared_admin_es=False, fc_v61=Fal
     adapters = {'release.py': MODULE + '/deploy/release.py',
                 'release_adapter_base.py': 'releases/fs-dashboard/fs-business-baseline-20261021/deploy/release.py',
                 'release_navigation_base.py': 'releases/fs-dashboard/channel-effects-20261021/deploy/release_navigation_base.py'}
+    if reader_patch:
+        adapters['release_readiness.py'] = publisher.READINESS_SOURCE
     copies = {name: read(root, commit, path) for name, path in adapters.items()}
     # select() resolves source_root from the fs root, NOT from the catalog directory.
     # Use a separate local validation mirror with the exact deployed relative paths.

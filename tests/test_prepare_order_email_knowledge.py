@@ -182,6 +182,31 @@ class OverlayTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'admission_fence_required'):
             base.restart_for(manifest)
 
+        # Both services can begin listening after the frozen publisher's first 50 probes.
+        import io
+        fence = mock.Mock(root=self.base)
+        write(self.base / 'run/fs-hermes-fc/api-key', b'fixture-key')
+        probes = {}
+        def late_listener(request, timeout):
+            url = request if isinstance(request, str) else request.full_url
+            probes[url] = probes.get(url, 0) + 1
+            if probes[url] <= 50:
+                raise ConnectionRefusedError('fixture: listener still starting')
+            if url.endswith('/v1/capabilities'):
+                self.assertEqual(request.get_header('Authorization'), 'Bearer fixture-key')
+                return io.BytesIO(b'{"tools":[]}')
+            self.assertEqual(url, 'http://127.0.0.1:8931/health')
+            return io.BytesIO(b'{"ok":true}')
+        with mock.patch('subprocess.run', return_value=mock.Mock(returncode=0)) as run, \
+                mock.patch('urllib.request.urlopen', side_effect=late_listener), mock.patch('time.sleep'):
+            base.restart_for(manifest, fence)
+        fence.stop_then_unlock_database.assert_called_once_with()
+        self.assertEqual([call.args[0][2] for call in run.call_args_list if call.args[0][1] == 'restart'],
+                         ['fs-hermes-fc.service', 'fs-business-range.service'])
+        write(self.output / 'release_readiness.py', b'raise RuntimeError("unexpected helper")')
+        with mock.patch.object(publisher, 'HERE', self.output), self.assertRaisesRegex(ValueError, 'readiness_adapter_drift'):
+            publisher.load_base()
+
     def test_offline_navigation_export_pins_git_blobs_and_rejects_stage_edits(self):
         import contextlib
         import io

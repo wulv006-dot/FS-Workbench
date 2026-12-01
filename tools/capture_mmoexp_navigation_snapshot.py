@@ -20,7 +20,8 @@ PUBLIC_INPUTS = (
     'knowledge/navigation.md', 'knowledge/index.json',
     'releases/fs-dashboard/knowledge-layering-20261023/source/knowledge_catalog.py',
     'releases/fs-dashboard/knowledge-layering-20261023/deploy/release.py',
-    'releases/fs-dashboard/fs-business-baseline-20261021/deploy/release.py', BASE_PUBLISHER)
+    'releases/fs-dashboard/fs-business-baseline-20261021/deploy/release.py', BASE_PUBLISHER,
+    'releases/fc-coins/fc-pricing-v3-20261026/deploy/release_readiness.py')
 
 
 
