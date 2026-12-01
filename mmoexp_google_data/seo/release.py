@@ -63,6 +63,16 @@ def publisher(stage, manifest):
         if order_facts_enabled(config) and not {'runtime/'+name for name in ORDER_FACTS_MODULES} <= set(allowed):
             raise ValueError('SEO_ORDER_FACTS_MODULES_REQUIRED')
         return original_validate(m, stage)
+    def require_idle():
+        for unit in ('fs-seo-daily.service','fs-seo-notify.service','fs-seo-reino-sync.service'):
+            state=subprocess.run(['systemctl','is-active',unit],stdout=subprocess.PIPE,universal_newlines=True).stdout.strip()
+            if state in ('active','activating','deactivating','reloading'):
+                raise ValueError('SEO_BATCH_BUSY_DEFER_RELEASE')
+    original_rollback_journal = b.rollback_journal
+    def rollback_journal(backup, journal, root):
+        require_idle()
+        return original_rollback_journal(backup, journal, root)
+    b.rollback_journal = rollback_journal
     def guards(m, root):
         original_guards(m,root)
         for target in allowed.values():
@@ -71,10 +81,7 @@ def publisher(stage, manifest):
                 if item.exists() and (item.stat().st_uid!=0 or item.stat().st_gid!=0 or item.stat().st_mode&0o022):
                     raise ValueError('UNSAFE_SEO_RELEASE_BOUNDARY')
                 if item==root:break
-        for unit in ('fs-seo-daily.service','fs-seo-notify.service','fs-seo-reino-sync.service'):
-            state=subprocess.run(['systemctl','is-active',unit],stdout=subprocess.PIPE,universal_newlines=True).stdout.strip()
-            if state in ('active','activating','deactivating','reloading'):
-                raise ValueError('SEO_BATCH_BUSY_DEFER_RELEASE')
+        require_idle()
         if Path('/etc/localtime').read_bytes()!=Path('/usr/share/zoneinfo/Asia/Shanghai').read_bytes():
             raise ValueError('FS_TIMER_TIMEZONE_MUST_BE_SHANGHAI')
     def atomic(path,data,mode=0o644):
@@ -103,7 +110,8 @@ def publisher(stage, manifest):
             subprocess.run(['systemctl','enable','fs-seo-web.service'],check=True)
             subprocess.run(['systemctl','restart','fs-seo-web.service'],check=True)
             subprocess.run(['systemctl','enable','--now',*timers],check=True)
-            subprocess.run(['systemctl','is-active','--quiet','fs-seo-web.service',*timers],check=True)
+            for unit in ('fs-seo-web.service', *timers):
+                subprocess.run(['systemctl','is-active','--quiet',unit],check=True)
         else:
             for unit in ('fs-seo-daily.timer','fs-seo-web.service'):
                 state=subprocess.run(['systemctl','is-active',unit],stdout=subprocess.PIPE,universal_newlines=True).stdout.strip()

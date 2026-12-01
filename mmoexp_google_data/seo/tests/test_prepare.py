@@ -91,3 +91,21 @@ class Prepare(unittest.TestCase):
                     config['sources']['orders']=invalid
                     prepare.build(repo,baseline,formal,raw,config,output)
                 self.assertFalse(output.exists())
+
+    def test_manual_rollback_refuses_active_presync_before_reading_file_backups(self):
+        from types import SimpleNamespace
+        from contextlib import nullcontext
+        repo, baseline, formal, raw, config, _ = self.release_inputs()
+        with tempfile.TemporaryDirectory() as tmp:
+            stage = Path(tmp) / 'release'
+            prepare.build(repo, baseline, formal, raw, config, stage)
+            manifest = json.loads((stage / 'manifest.json').read_text())
+            publisher = release.publisher(stage, manifest)
+            (stage / 'journal.json').write_text(json.dumps({'manifest': manifest}))
+            def state(args, **kwargs):
+                return SimpleNamespace(stdout='activating' if args[-1] == 'fs-seo-reino-sync.service' else 'inactive')
+            with patch.object(publisher, 'locks', return_value=nullcontext()), \
+                 patch.object(publisher, 'rollback_credentials'), \
+                 patch.object(release.subprocess, 'run', side_effect=state), \
+                 self.assertRaisesRegex(ValueError, 'SEO_BATCH_BUSY_DEFER_RELEASE'):
+                publisher.rollback(stage, 'test')

@@ -108,3 +108,9 @@ class Sync(unittest.TestCase):
         for path in ('/functions/v1/serp-rank-check', '/functions/v1/other', '/rest/v1/projects'):
             with self.subTest(path=path), self.assertRaises(ValueError):
                 client.request(path, body)
+
+    def test_duplicate_catalog_entry_never_replays_an_unknown_result(self):
+        self.countries.insert(1, self.countries[0])
+        self.responses = [504, DONE]
+        self.run_sync()
+        self.assertEqual([call['countryId'] for call in self.calls], ['us', 'de'])

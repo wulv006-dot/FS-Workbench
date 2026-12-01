@@ -45,8 +45,11 @@ class SyncClient(Client):
             for country in self.rows('project_countries', project_id='eq.' + project['id'], order='id'):
                 if not country['id'] or not re.fullmatch(r'[A-Za-z]{2}', country['code']):
                     raise ValueError('REINO_SCOPE')
-                self.countries.add((project['id'], country['id']))
                 found = True
+                pair = (project['id'], country['id'])
+                if pair in self.countries:
+                    continue
+                self.countries.add(pair)
                 yield project['id'], country
             if not found:
                 raise ValueError('REINO_EMPTY_CATALOG')
