@@ -474,7 +474,7 @@
       "source_commit": null,
       "source": {
         "path": "docs/planning/fs-fc-admin-es-20261112/HERMES-V61-CONTRACT.md",
-        "sha256": "6ec07706b59f119b921451ae9be2d125210428bbb56e65a99ade1531e8dc1167",
+        "sha256": "40e134132d76751529169a117e99147ef573af68bb69185a639ff988688fb52a",
         "hash_basis": "utf8_lf",
         "selector": {
           "start": "## 财务、竞品和地区",
@@ -1533,7 +1533,7 @@
       "source_commit": null,
       "source": {
         "path": "docs/planning/fs-fc-admin-es-20261112/HERMES-V61-CONTRACT.md",
-        "sha256": "6ec07706b59f119b921451ae9be2d125210428bbb56e65a99ade1531e8dc1167",
+        "sha256": "40e134132d76751529169a117e99147ef573af68bb69185a639ff988688fb52a",
         "hash_basis": "utf8_lf",
         "selector": {
           "start": "### 每周定位溢价修复（2026-11-17）"
@@ -2331,7 +2331,7 @@
       "source_commit": null,
       "source": {
         "path": "docs/planning/fs-fc-admin-es-20261112/HERMES-V61-CONTRACT.md",
-        "sha256": "6ec07706b59f119b921451ae9be2d125210428bbb56e65a99ade1531e8dc1167",
+        "sha256": "40e134132d76751529169a117e99147ef573af68bb69185a639ff988688fb52a",
         "hash_basis": "utf8_lf",
         "selector": {
           "start": "### 历史回放：三站与试价",

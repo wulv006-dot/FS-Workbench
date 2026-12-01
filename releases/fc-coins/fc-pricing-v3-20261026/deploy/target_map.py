@@ -432,7 +432,7 @@ CURVE_RECOVERY_TARGETS['own-supply-cost'] = CURVE_RECOVERY_TARGETS['order-http-c
 # Live hashes after nav-20261201T024309Z (#1427); the list-only follow-up replaces the collector only.
 OWN_SUPPLY_COST_BASELINES = {
     'source/order_http.py': '1fddd39095fe7615411e92951428da29dd041c4d5290cb40702059e87b16d392',
-    'source/collect_p2pah_cost.py': '2ae36577b4e73cfd9d7facc77c785dc516c43bf2b316ab780a5b69d7d99be1d7',
+    'source/collect_p2pah_cost.py': 'f8823702d115d2dae103432e325a2de1b07978f6809c8f44d966cff900dfd111',
     'source/collect_p2pah_cost.sh': '22cbc9b578afe74a028703dc771944d43abb08f3a4b269068b3134febab5cb40',
 }
 CURVE_RECOVERY_SCOPES = {name: 'fc-pricing-v6-recovery-' + name + '-20261119'
