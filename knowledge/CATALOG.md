@@ -24,7 +24,7 @@
 
 | 业务问题 | 层 / 状态 | ID@修订 | 模块 | 原文 |
 | --- | --- | --- | --- | --- |
-| Admin、Order 与其他数据源分别回答什么？ | `current/effective` | `fs.data.sources@shared-order-cost-tools-20261120` | FS、FC27 | [1. 取数原则与来源分工](../docs/planning/fs-business-baseline-20261021/BUSINESS-BASELINE.md#1-取数原则与来源分工) |
+| Admin、Order 与其他数据源分别回答什么？ | `current/effective` | `fs.data.sources@fs-report-cost-sources-20261202` | FS、FC27 | [1. 取数原则与来源分工](../docs/planning/fs-business-baseline-20261021/BUSINESS-BASELINE.md#1-取数原则与来源分工) |
 | 怎样查复购、生命周期和客户维护名单？ | `current/effective` | `fs.customer.lifecycle@users-v4-maintenance-20261125-v1` | FS、FC27 | [当前取数与维护](customer-tracking/BUYER-ID-CANDIDATES.md#当前取数与维护) |
 | 怎样确认游戏、商品、平台和查询范围？ | `current/effective` | `fs.product.identity@fc-v3-20261026` | FS、FC27 | [8. 产品身份和查询边界](../docs/planning/fs-business-baseline-20261021/BUSINESS-BASELINE.md#8-产品身份和查询边界) |
 | 怎样筛选跨月、多游戏订单并导出邮箱？ | `current/effective` | `fs.orders.email_export@order-email-all-games-20261118` | FS、marketing | [order-email-export.md](order-email-export.md) |
@@ -49,7 +49,7 @@
 | --- | --- | --- | --- | --- |
 | Hermes 如何学习并复核业务判断？ | `current/effective` | `fs.learning.methods@fc_v61_margin_band_20261118` | FS、FC27 | [10. Hermes 的学习和决策方法](../docs/planning/fs-business-baseline-20261021/BUSINESS-BASELINE.md#10-hermes-的学习和决策方法) |
 | 任务、授权、发布和真实验收按什么约定执行？ | `current/effective` | `fs.project.execution@existing-contract-20261023` | FS、FC27 | [HOTFIX.md](../docs/ops/HOTFIX.md) |
-| 按业务问题怎样选合同和证据？ | `current/effective` | `mmoexp.knowledge.navigation@mmoexp-navigation-fc-pricing-v3` | FS（按需读取） | [navigation.md](navigation.md) |
+| 按业务问题怎样选合同和证据？ | `current/effective` | `mmoexp.knowledge.navigation@mmoexp-navigation-fc-reporting-v1` | FS（按需读取） | [navigation.md](navigation.md) |
 
 ## 已确认决定 · 按决定时点解释
 
