@@ -18,6 +18,16 @@ PREFIX = '/var/lib/fs-hermes-fc/fs/knowledge-releases/' + RELEASE + '/'
 SHARED_ADMIN_ES = 'fs-fc-admin-es-shared-20261113-r3'
 FC_V61 = 'fc-v61-average-discount-20261113-r1'
 CUSTOMER_LIFECYCLE = 'users-v4-maintenance-20261125-v1'
+NAVIGATION_RELEASE = 'mmoexp-knowledge-navigation'
+NAVIGATION_ID = 'mmoexp.knowledge.navigation'
+NAVIGATION_SOURCE = 'knowledge/navigation.md'
+# The original publisher orders candidates lexically; install the reader before switching the policy.
+READER_FILE = 'runtime/context/knowledge_catalog.py'
+READER_TARGET = RUNTIME['runtime/knowledge_catalog.py']
+READER_ORIGINAL_SHA = 'ffd8e82a25fc2a756122418751eaeb41105da944df74b274cf3c2d974f7b33e2'
+# The same reviewed context() change in either Git line-ending convention.
+READER_PATCH_SHAS = {'03ea0183419316b1b5e83b487f7d898b898c1fe2f31a5034e9605f564142a53e',
+                     '5bf511dd43dfdeff5f227fbc3029df6af94089f1590ece3b73a02ded587eb24b'}
 BASELINE_CANDIDATE = 'runtime/business-baseline.md'
 BASELINE_TARGET = '/opt/fs-hermes-fc/business-baseline.md'
 BASELINE_PATCH_CONTRACT = 'fc-v61-current-baseline-patch-v1'
@@ -25,6 +35,69 @@ BASELINE_PATCH_CONTRACTS = {
     FC_V61: BASELINE_PATCH_CONTRACT,
     CUSTOMER_LIFECYCLE: 'users-maintenance-current-baseline-patch-v1',
 }
+
+
+def navigation_reader_patch(before, after):
+    if before == after:
+        return None
+    if hashlib.sha256(before).hexdigest() != READER_ORIGINAL_SHA:
+        raise ValueError('navigation_reader_live_predecessor_changed')
+    after_sha = hashlib.sha256(after).hexdigest()
+    if after_sha not in READER_PATCH_SHAS:
+        raise ValueError('navigation_reader_unreviewed_change')
+    return {'before_sha256': READER_ORIGINAL_SHA, 'after_sha256': after_sha}
+
+
+def manager_route(policy):
+    group = policy.get('task_routes', {})
+    matches = [r for r in group.get('routes', []) if
+               (r.get('owner'), r.get('project'), r.get('channel')) == ('wulv', 'FS', 'fs')]
+    if policy.get('contract') != 'fs-knowledge-load-policy-v1' or group.get('enabled') is not True or len(matches) != 1:
+        raise ValueError('navigation_manager_route_required')
+    route = matches[0]
+    if ('FS' not in route.get('modules', []) or set(route.get('task_types', [])) != {'report', 'data', 'conversation'}
+            or not isinstance(route.get('entry_ids'), list) or not route['entry_ids']
+            or len(set(route['entry_ids'])) != len(route['entry_ids'])):
+        raise ValueError('navigation_manager_route_scope')
+    return route
+
+
+def check_navigation(manifest, candidate):
+    before_raw = (candidate / 'artifact/originals/policy.json').read_bytes()
+    original = json.loads(before_raw)
+    previous = manager_route(original)
+    policy_file = next(r for r in manifest['files'] if r['candidate'] == 'runtime/knowledge-load-policy.json')
+    prior_index = (candidate / 'artifact/originals/root/index.json').read_bytes()
+    if (hashlib.sha256(before_raw).hexdigest() != policy_file['beforeSha256'] or
+            hashlib.sha256(prior_index).hexdigest() != previous['sha256']):
+        raise ValueError('navigation_predecessor_cas')
+    prior = json.loads(prior_index)
+    index_raw = (candidate / 'artifact/index.json').read_bytes()
+    index = json.loads(index_raw)
+    prefix = 'knowledge-releases/' + manifest['knowledgeRelease']
+    if (index.get('source_root') != prefix + '/sources' or index.get('source_commit') != manifest['sourceCommit']
+            or index.get('release') != manifest['knowledgeRelease'] or index.get('release_state') != 'published'
+            or [r for r in index['entries'] if r['id'] != NAVIGATION_ID] !=
+               [r for r in prior['entries'] if r['id'] != NAVIGATION_ID]
+            or [r for r in index['entries'] if r['id'] == NAVIGATION_ID and r['layer'] != 'current'] !=
+               [r for r in prior['entries'] if r['id'] == NAVIGATION_ID and r['layer'] != 'current']):
+        raise ValueError('navigation_catalog_scope')
+    entries = [r for r in index['entries'] if r['id'] == NAVIGATION_ID and r['layer'] == 'current']
+    if len(entries) != 1:
+        raise ValueError('navigation_current_entry_required')
+    entry = entries[0]
+    if (entry.get('context_mode') != 'on_demand' or entry.get('status') != 'effective' or entry.get('modules') != ['FS'] or entry.get('authority') != 'git'
+            or entry.get('source_commit') != manifest['sourceCommit']
+            or not re.fullmatch('[a-z0-9][a-z0-9_.-]{0,99}', entry['revision'])
+            or entry['source'].get('canonical_path') != NAVIGATION_SOURCE
+            or entry['source']['path'] != 'overlay/' + entry['revision'] + '/' + NAVIGATION_SOURCE):
+        raise ValueError('navigation_git_source_scope')
+    previous['catalog'] = prefix + '/index.json'
+    previous['sha256'] = hashlib.sha256(index_raw).hexdigest()
+    if NAVIGATION_ID not in previous['entry_ids']:
+        previous['entry_ids'].append(NAVIGATION_ID)
+    if original != json.loads((candidate / 'runtime/knowledge-load-policy.json').read_bytes()):
+        raise ValueError('navigation_unrelated_policy_change')
 
 
 def targets(manifest):
@@ -35,13 +108,25 @@ def targets(manifest):
         release = manifest.get('knowledgeRelease', '')
         if (not re.fullmatch('[a-f0-9]{40}', commit) or
                 release not in ('fc-reporting-knowledge-20261105-' + commit[:8], SHARED_ADMIN_ES + '-' + commit,
-                                FC_V61 + '-' + commit, CUSTOMER_LIFECYCLE + '-' + commit) or
+                                FC_V61 + '-' + commit, CUSTOMER_LIFECYCLE + '-' + commit, NAVIGATION_RELEASE + '-' + commit) or
                 manifest.get('scope') != SCOPE or manifest.get('businessWrites') is not False or
                 manifest.get('timersChanged') is not False):
             raise ValueError('knowledge_only_identity_or_authority')
         runtime = {'runtime/knowledge-load-policy.json': '/var/lib/fs-hermes-fc/fs/knowledge-load-policy.json'}
         prefix = '/var/lib/fs-hermes-fc/fs/knowledge-releases/' + release + '/'
         baseline_contract = BASELINE_PATCH_CONTRACTS.get(release.removesuffix('-' + commit))
+    if 'navigationReaderPatch' in manifest:
+        patch = manifest['navigationReaderPatch']
+        if (manifest.get('knowledgeRelease') != NAVIGATION_RELEASE + '-' + str(manifest.get('sourceCommit'))
+                or not manifest.get('knowledgeOnly') or not isinstance(patch, dict)
+                or set(patch) != {'before_sha256', 'after_sha256'} or patch['before_sha256'] != READER_ORIGINAL_SHA
+                or patch['after_sha256'] not in READER_PATCH_SHAS):
+            raise ValueError('navigation_reader_patch_binding')
+        reader = [r for r in manifest['files'] if r['candidate'] == READER_FILE]
+        if (len(reader) != 1 or (reader[0]['beforeSha256'], reader[0]['sha256']) !=
+                (patch['before_sha256'], patch['after_sha256'])):
+            raise ValueError('navigation_reader_patch_hash')
+        runtime[READER_FILE] = READER_TARGET
     if 'baselinePatch' in manifest:
         if baseline_contract is None:
             raise ValueError('knowledge_baseline_patch_scope')
@@ -61,9 +146,14 @@ def targets(manifest):
     result = {r['candidate']: r['target'] for r in manifest['files']}
     if len(result) != len(manifest['files']) or not runtime.items() <= result.items():
         raise ValueError('knowledge_exact_runtime_targets')
+    navigation = manifest.get('knowledgeRelease') == NAVIGATION_RELEASE + '-' + str(manifest.get('sourceCommit'))
     for name, target in result.items():
         if name in runtime:
             continue
+        if navigation and (not (name in {'artifact/index.json', 'artifact/originals/root/index.json',
+                                         'artifact/originals/policy.json'} or name.startswith('artifact/sources/'))
+                           or any(part in ('', '.', '..') or ':' in part for part in name.split('/'))):
+            raise ValueError('navigation_immutable_release_boundary')
         if not name.startswith('artifact/') or '..' in Path(name).parts or '\\' in name or target != prefix + name[len('artifact/'):]:
             raise ValueError('knowledge_immutable_release_boundary')
     if result.get('artifact/index.json') != prefix + 'index.json':
@@ -80,6 +170,8 @@ def load_base():
     spec.loader.exec_module(adapter)
     manifest = json.loads((HERE / 'approved-manifest.json').read_text(encoding='utf-8'))
     mapping = targets(manifest)
+    if manifest.get('knowledgeRelease') == NAVIGATION_RELEASE + '-' + str(manifest.get('sourceCommit')):
+        check_navigation(manifest, HERE / 'candidate')
     adapter.HERE, adapter.SCOPE, adapter.TARGETS = HERE, SCOPE, mapping
     adapter.NEW = frozenset(r['candidate'] for r in manifest['files'] if r['candidate'].startswith('artifact/')
                             or r['candidate'] == 'runtime/knowledge_catalog.py' and r['beforeSha256'] is None)
@@ -97,7 +189,7 @@ def load_base():
     restart = base.restart_for
 
     def restart_changed_code(value, admission_fence=None):
-        if not any(r['candidate'] in RUNTIME and r['sha256'] != r['beforeSha256'] for r in value['files']):
+        if not any((r['candidate'] in RUNTIME or r['candidate'] == READER_FILE) and r['sha256'] != r['beforeSha256'] for r in value['files']):
             return
         if admission_fence is None:
             raise ValueError('knowledge_existing_admission_fence_required')
@@ -106,7 +198,7 @@ def load_base():
         restart(dict(value, scope=base.DEEP_SCOPE), admission_fence)
 
     base.restart_for = restart_changed_code
-    if manifest.get('knowledgeOnly') is True:
+    if manifest.get('knowledgeOnly') is True and 'navigationReaderPatch' not in manifest:
         base.knowledge_original_fence = base.hermes_admission_fence
 
         @contextmanager
