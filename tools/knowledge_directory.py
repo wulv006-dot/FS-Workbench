@@ -46,7 +46,8 @@ def inventory(root, sources):
     # Include proposed additions locally as well as tracked files. Ignored private files stay out.
     paths = ['knowledge', 'FC知识库', *sorted(sources)]
     raw = subprocess.check_output(
-        ['git', '--literal-pathspecs', 'ls-files', '-z', '--eol', '--cached', '--others',
+        ['git', '-c', 'safe.directory=' + str(root.resolve()), '--literal-pathspecs',
+         'ls-files', '-z', '--eol', '--cached', '--others',
          '--exclude-standard', '--', *paths], cwd=root)
     files = {}
     for item in raw.decode('utf-8').split('\0'):
