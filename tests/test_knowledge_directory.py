@@ -4,6 +4,8 @@ import re
 import sys
 import tempfile
 import unittest
+from contextlib import redirect_stdout
+from io import StringIO
 from pathlib import Path
 from unittest.mock import patch
 from urllib.parse import unquote
@@ -55,7 +57,11 @@ class KnowledgeDirectoryTests(unittest.TestCase):
                   for state, identity, link in re.findall(r'^\| [^|\n]+ \| `([^`]+/[^`]+)` \| `([^`]+@[^`]+)` \| [^|\n]+ \| \[[^]]+\]\(([^)]+)\) \|$', doc, re.M)]
         self.assertCountEqual(expected, actual)
         history = (ROOT / directory.HISTORY).read_text(encoding='utf-8')
-        for p in (ROOT / directory.REVIEWED).glob('*/record.json'):
+        manifests = list((ROOT / directory.REVIEWED).glob('*/record.json'))
+        reviewed_hits = dict(directory.root_search_rows(ROOT, index['entries']))['审核历史记录']
+        self.assertCountEqual([line.rsplit(' | ', 1)[-1] for line in reviewed_hits],
+                              [p.relative_to(ROOT).as_posix() for p in manifests])
+        for p in manifests:
             self.assertEqual(1, history.count('(' + p.relative_to(ROOT / 'knowledge').as_posix() + ')'))
 
     def test_current_and_archive_same_id_link_to_different_passages_and_candidate_stays_separate(self):
@@ -68,6 +74,46 @@ class KnowledgeDirectoryTests(unittest.TestCase):
         self.assertNotIn('fc.pricing.constraints@old', ordinary)
         self.assertIn('candidate/pending', candidate)
         self.assertIn('../docs/rule.md#old)', candidate.split('## 归档 ·')[1])
+
+    def cli(self, *args):
+        output = StringIO()
+        with patch.object(sys, 'argv', ['knowledge_directory', *args]), redirect_stdout(output):
+            directory.main()
+        return output.getvalue()
+
+    def test_find_prefers_revisions_and_preserves_source_sections_and_inventory_scope(self):
+        self.index['entries'] = [self.old, dict(self.row, layer='candidate', status='pending', revision='draft'), self.row]
+        self.put(directory.INDEX, json.dumps(self.index).encode())
+        self.put(directory.HISTORY, b'# History\n')
+        self.put('knowledge/note.md', b'# Procurement notes\n')
+        manual = {'knowledge/note.md': ('采购', '方法', '取数说明', '核适用条件')}
+        with patch.object(directory, 'ROOT', self.root), patch.object(directory, 'MANUAL', manual), \
+                patch.object(directory.external, 'tracked_documents', return_value={'docs/rule.md': 'c' * 40}):
+            output = self.cli('--find', self.identity)
+            revisions, external = output.split('根外原件  1 / 1')
+            hits = [s for s in revisions.splitlines() if s.startswith(self.identity)]
+            self.assertEqual([s.split('（')[0] for s in hits], [
+                self.identity + '@new | current/effective', self.identity + '@draft | candidate/pending',
+                self.identity + '@old | archive/archived'])
+            self.assertIn('docs/rule.md | 选段 Current', hits[0])
+            self.assertIn('docs/rule.md | 选段 Old', hits[2])
+            self.assertIn('五层索引原文', external)
+            self.assertIn('五层索引修订  1 / 3', self.cli('--find', 'Rule 金币定价 @old'))
+            self.assertIn('无独立 ID | 取数说明', self.cli('--find', 'procurement NOTES'))
+            self.assertIn('两个知识根以外的在册资料共 1 份', self.cli('--inventory'))
+
+    def test_find_reviewed_method_and_request_return_the_historical_manifest(self):
+        manifest = next((ROOT / directory.REVIEWED).glob('*/skills/data-storytelling/SKILL.md')).parents[2] / 'record.json'
+        record = json.loads(manifest.read_bytes())
+        path = manifest.relative_to(ROOT).as_posix()
+        with patch.object(directory.external, 'tracked_documents', return_value={}):
+            for query in ['reviewed data-storytelling', record['request_id'], record['request_id'][:12], record['candidate_id']]:
+                with self.subTest(query=query):
+                    output = self.cli('--find', query)
+                    before, history = output.split('审核历史记录  ')
+                    self.assertNotIn(path, before)
+                    self.assertIn('历史 skill/reusable', history)
+                    self.assertIn(path, history)
 
     def test_all_layers_validate_their_hash_selector_and_layer_status(self):
         for field, value, error in [('sha256', '0' * 64, '哈希'), ('selector', {'start': 'absent'}, 'section_conflict')]:
