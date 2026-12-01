@@ -84,7 +84,7 @@ def validate_native_profile(config, profile):
 def validate_native_admission(item):
     value = item.get('native_chat')
     fields = {'owner','conversation_id','turn_id','request_id','session_id','lease','run_id'}
-    if (type(value) is not dict or set(value) - {'binding','environment','key','fingerprint','knowledge','pricing','report'}
+    if (type(value) is not dict or set(value) - {'binding','environment','key','fingerprint','knowledge','pricing','report','private_business_sol'}
             or not {'binding','environment','key','fingerprint'}.issubset(value)):
         raise PermissionError('native_admission_invalid')
     bound = value['binding']
@@ -107,6 +107,11 @@ def validate_native_admission(item):
         validate_pricing_context(value['pricing'], bound['conversation_id'])
         if item.get('reasoning_effort') != 'high':
             raise PermissionError('native_pricing_reasoning')
+    if 'private_business_sol' in value:
+        if (value['private_business_sol'] is not True or bound['owner'] != 'wulv'
+                or 'report' in value or 'pricing' in value or item.get('model') != 'gpt-6.2-sol'
+                or item.get('reasoning_effort') != 'high'):
+            raise PermissionError('native_private_business_admission')
     environment = value['environment']
     if 'knowledge' in value:
         from conversation_knowledge import validate_reference
@@ -735,12 +740,16 @@ class NativeConversation:
         self.workspace = NativeWorkspace(self.store, getattr(self.hermes, 'native_root', self.hermes.root / 'native'),
                                          runtime_owner=getattr(self.hermes, 'native_ownership', None))
         with self.store.db() as db:
+            db.execute('BEGIN IMMEDIATE')
             db.execute('CREATE TABLE IF NOT EXISTS native_conversation_runs ('
                        'turn_id TEXT PRIMARY KEY,binding TEXT NOT NULL,body TEXT NOT NULL,'
                        'idempotency_key TEXT NOT NULL UNIQUE,fingerprint TEXT NOT NULL,'
                        'schemas TEXT,stopped INTEGER NOT NULL DEFAULT 0)')
-            if 'pricing_context' not in {row[1] for row in db.execute('PRAGMA table_info(native_conversation_runs)')}:
+            columns = {row[1] for row in db.execute('PRAGMA table_info(native_conversation_runs)')}
+            if 'pricing_context' not in columns:
                 db.execute('ALTER TABLE native_conversation_runs ADD COLUMN pricing_context TEXT')
+            if 'private_business_sol' not in columns:
+                db.execute('ALTER TABLE native_conversation_runs ADD COLUMN private_business_sol INTEGER NOT NULL DEFAULT 0')
             db.execute('CREATE TABLE IF NOT EXISTS native_pending_sources ('
                        'owner TEXT NOT NULL,cid TEXT NOT NULL,turn_id TEXT NOT NULL,session_id TEXT NOT NULL,'
                        'run_id TEXT NOT NULL,profile_key TEXT NOT NULL,lease TEXT NOT NULL,subsystem TEXT NOT NULL,'
@@ -857,6 +866,8 @@ class NativeConversation:
             raise PermissionError('native_report_reasoning')
         if row['pricing_context'] is not None and value['reasoning_effort'] != 'high':
             raise PermissionError('native_pricing_reasoning')
+        if row['private_business_sol'] and value['reasoning_effort'] != 'high':
+            raise PermissionError('native_private_business_reasoning')
         if value['reasoning_effort'] not in ('none','minimal','low','medium','high','xhigh','max','ultra'):
             raise ValueError('native_reasoning_config')
         raw = canonical(value)
@@ -1066,10 +1077,12 @@ class NativeConversation:
                 return  # A persisted original request is looked up, never submitted again.
             if turn['state'] != 'preparing':
                 raise PermissionError('native_turn_state')
+            private_business_sol = (owner == 'wulv' and report is None and pricing_context is None
+                                    and not re.match(r'^\s*/快查\s+\S', turn['text']))
             files = FileBindings(self.store).bound(db, owner, cid, turn_id)['inputs']
-            db.execute('INSERT INTO native_conversation_runs(turn_id,binding,body,idempotency_key,fingerprint,pricing_context) '
-                       'VALUES(?,?,?,?,?,?)', (turn_id, canonical(bound), canonical(body), key, fingerprint,
-                                              canonical(pricing_context) if pricing_context is not None else None))
+            db.execute('INSERT INTO native_conversation_runs(turn_id,binding,body,idempotency_key,fingerprint,pricing_context,private_business_sol) '
+                       'VALUES(?,?,?,?,?,?,?)', (turn_id, canonical(bound), canonical(body), key, fingerprint,
+                                                canonical(pricing_context) if pricing_context is not None else None, private_business_sol))
         try:
             if self.hermes.authorizer(owner) is not True:
                 raise PermissionError('native_chat_revoked')
@@ -1077,9 +1090,9 @@ class NativeConversation:
             from conversation_knowledge import lock_knowledge
             knowledge = lock_knowledge(self, bound, environment)
             self.store.bind_task(owner, cid, turn_id, turn_id, bound['lease'])
-            effort=report['effort'] if report is not None else 'high' if pricing_context is not None else 'none'
+            effort=report['effort'] if report is not None else 'high' if pricing_context is not None or private_business_sol else 'none'
             token = self.hermes.grants.mint(owner, turn_id, bound['lease'], reasoning_effort=effort)
-            sol = report is not None or pricing_context is not None
+            sol = report is not None or pricing_context is not None or private_business_sol
             admission = {'session_id': session_id, 'token': token, 'model': 'gpt-6.2-sol' if sol else 'deepseek-flash',
                          'prompt': '', 'conversation': True, 'ready': False,
                          'native_chat': {'binding': bound, 'environment': environment,
@@ -1092,6 +1105,9 @@ class NativeConversation:
                 admission['reasoning_effort']='high'
                 if pricing_context != self.pricing_context(owner,cid):
                     raise PermissionError('native_pricing_context_changed')
+            if private_business_sol:
+                admission['native_chat']['private_business_sol'] = True
+                admission['reasoning_effort'] = effort
             self.write_admission(session_id, admission)
             # Exactly one POST. Loss of 202 leaves the original persisted key unknown.
             post_attempted = True

@@ -109,7 +109,9 @@ def admission(session_id):
     if 'ready' in item and type(item['ready']) is not bool:
         raise PermissionError('admission_invalid')
     if item.get('reasoning_effort','none') not in ('none','low','high','max'):raise PermissionError('admission_reasoning')
-    sol_admitted = (item['model']=='gpt-6.2-sol' and bool(item.get('native_chat',{}).get('report') or item.get('native_chat',{}).get('pricing')))
+    native = item.get('native_chat', {})
+    sol_admitted = (item['model']=='gpt-6.2-sol' and
+                    (native.get('report') or native.get('pricing') or native.get('private_business_sol') is True))
     if (item['model'] != 'deepseek-flash' and not sol_admitted) or not re.fullmatch(r'[A-Za-z0-9_-]{40,80}', item['token']):
         raise PermissionError('admission_invalid')
     if not isinstance(item['prompt'], str):
@@ -632,12 +634,17 @@ def make_adapter(api_key):
             fixed = item['native_chat']['binding']
             pricing = item['native_chat'].get('pricing')
             report = item['native_chat'].get('report')
+            private_sol = item['native_chat'].get('private_business_sol') is True
             def active():
                 current = admission(fixed['session_id'])
+                current_native = current.get('native_chat', {})
                 if not (current.get('ready') is True and current.get('run_id') == fixed['run_id'] and
-                        current.get('native_chat', {}).get('binding') == fixed and
-                        current.get('native_chat', {}).get('pricing') == pricing and
-                        current.get('native_chat', {}).get('report') == report):
+                        current_native.get('binding') == fixed and current_native.get('pricing') == pricing and
+                        current_native.get('report') == report and
+                        (current_native.get('private_business_sol') is True) == private_sol):
+                    return False
+                if private_sol and (current['token'] != item['token'] or
+                                    current_native.get('knowledge') != item['native_chat'].get('knowledge')):
                     return False
                 checked = json.loads(call_tool('fs.native.check', {'binding': fixed},session_id=fixed['session_id']))
                 return checked.get('authorized') is True
@@ -679,7 +686,8 @@ def make_adapter(api_key):
                     # name explicitly selected by our independent static set.
                     disabled = ['fs_materials','fs_native_pricing_unavailable','fs_native_reports']
                 else:
-                    reasoning = resolve_reasoning_config(config,item['model'])
+                    reasoning = ({'enabled':True,'effort':'high'} if private_sol
+                                 else resolve_reasoning_config(config,item['model']))
                     enabled = sorted((set(_get_platform_tools(config, 'api_server')) - {'fs_native_knowledge'}) | {'fs_readonly'})
                     disabled = ['fs_materials','fs_fc_readonly','fs_native_reports']
                 knowledge = None

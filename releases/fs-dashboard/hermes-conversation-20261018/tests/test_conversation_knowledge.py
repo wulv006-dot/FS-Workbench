@@ -210,7 +210,8 @@ class KnowledgeWiring(unittest.TestCase):
                 for key in ('profile','workspace'):
                     item['native_chat']['environment'][key] = Path(item['native_chat']['environment'][key]).as_posix()
                 self.atomic(worker.ADMISSIONS/(bound['session_id']+'.json'), item, mode=0o640)
-                adapter._ensure_session_db = lambda: types.SimpleNamespace(original_session=bound['session_id'])
+                adapter._ensure_session_db = lambda: types.SimpleNamespace(
+                    original_session=bound['session_id'], get_session=lambda sid:None)
                 with patch.object(native, 'Path', WirePath):
                     agent = adapter._create_agent(session_id=bound['session_id'])
                     yield worker, agent, rpc
