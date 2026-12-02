@@ -1632,6 +1632,8 @@ def hourly_accounting(rows, logs, start, now, cost_since, *, reuse_closed_days=F
     normalized=[] if archive is not None or background else channel.normalize(rows,[],coupons,[],deliveries,{},dict(entries=[]))
     data=dict(orders=normalized,period=dict(start=first,end=today),sources=dict(cost=cost_info))
     if not cache_reused:
+        if archive is not None or background:
+            deliveries = []
         progress('order_cost_native', 'start', native_refresh_start=first, requested_end=today,
                  closed_trade_days=len(historical_days))
         if archive is not None or background:
@@ -1649,6 +1651,7 @@ def hourly_accounting(rows, logs, start, now, cost_since, *, reuse_closed_days=F
             if wait_seconds is not None:
                 data['sources']['cost']['lock_wait_seconds'] = wait_seconds
             data.pop('cost_delivery_rows', None)
+            archived_deliveries = {}
             archive, first, missing_days = None, cohort_start, []
             if not background:
                 data['orders'] = channel.normalize(rows,[],coupons,[],deliveries,{},dict(entries=[]))
@@ -1685,7 +1688,13 @@ def hourly_accounting(rows, logs, start, now, cost_since, *, reuse_closed_days=F
         if archived_deliveries and (missing_days or not covers_requested_window(data['sources']['cost'])):
             data['sources']['cost']['status'] = 'partial'
     elif background:
-        deliveries = [row for row in data.pop('cost_delivery_rows', deliveries)
+        if 'cost_delivery_rows' in data:
+            source_deliveries = data.pop('cost_delivery_rows')
+        elif cache_reused or deliveries:
+            source_deliveries = deliveries
+        else:
+            source_deliveries, _ = channel.load_costs()
+        deliveries = [row for row in source_deliveries
                       if str(row.get('trade_at') or '') <= cutoff]
         data['orders'] = channel.normalize(rows,[],coupons,[],deliveries,{},dict(entries=[]))
     data['period']['start']=start.astimezone(TZ).date().isoformat()

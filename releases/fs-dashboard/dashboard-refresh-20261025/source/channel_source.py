@@ -230,6 +230,9 @@ def enrich(data, force=False, *, required_until=None, lock_deadline=None):
         wait_seconds = None if wait_started is None else round(time.monotonic() - wait_started, 3)
         if wait_seconds is not None:
             data['sources']['cost']['lock_wait_seconds'] = wait_seconds
+        proof = read_orders((),root=ROOT)
+        if proof['status'] != 'available' and path.is_file() and sync_after_publish(ROOT):
+            proof = read_orders((),root=ROOT)
         previous = json.loads(path.read_text('utf-8')) if path.is_file() else None
         if previous and (previous.get('contract') != 'channel-order-deliveries-v1' or previous.get('complete') is not True):
             raise ValueError('invalid_order_cost_cache')
@@ -246,9 +249,6 @@ def enrich(data, force=False, *, required_until=None, lock_deadline=None):
             cutoff, stop = requested_cutoff.replace(tzinfo=TZ), required_until
         if requested > stop:
             return data
-        proof = read_orders((),root=ROOT)
-        if proof['status'] != 'available' and previous and sync_after_publish(ROOT):
-            proof = read_orders((),root=ROOT)
         covered = covered_through(proof['windows'],MAIN_SITE,requested,as_of=now) if not force else None
         # The JSON fallback must keep the entire prefix it used to return.
         retained_through = None
@@ -270,13 +270,15 @@ def enrich(data, force=False, *, required_until=None, lock_deadline=None):
                          and age is not None and 0 <= age < 600):
             include_rows = data.get('include_cost_delivery_rows') is True
             if include_rows or required_until is not None:
+                previous = None
                 deliveries, observed_cost = load_costs()
                 if include_rows:
                     data['cost_delivery_rows'] = deliveries
                 if required_until is not None:
-                    by_order = delivery_index(deliveries)
-                    for row in data['orders']:
-                        row.update(by_order.get(row['orderNo'], EMPTY_COST))
+                    if data['orders']:
+                        by_order = delivery_index(deliveries)
+                        for row in data['orders']:
+                            row.update(by_order.get(row['orderNo'], EMPTY_COST))
                     data['sources']['cost'] = observed_cost
                     if wait_seconds is not None:
                         observed_cost['lock_wait_seconds'] = wait_seconds
@@ -305,8 +307,11 @@ def enrich(data, force=False, *, required_until=None, lock_deadline=None):
         # A complete window replaces its membership, including records no longer returned.
         by_id = {str(r['delivery_id']): r for r in (previous or {}).get('rows', [])
                  if not begin <= r['trade_at'] <= stop}
+        previous = None
         by_id.update({str(r['delivery_id']): r for r in fresh})
-        cache = dict(contract='channel-order-deliveries-v1', complete=True, generatedAt=datetime.now(TZ).isoformat(),
+        fresh = None
+        generated_at = datetime.now(TZ).isoformat()
+        cache = dict(contract='channel-order-deliveries-v1', complete=True, generatedAt=generated_at,
                      period=window, rows=list(by_id.values()), retainedFrom=requested)
         fd, temp = tempfile.mkstemp(dir=ROOT)
         try:
@@ -315,15 +320,30 @@ def enrich(data, force=False, *, required_until=None, lock_deadline=None):
             os.replace(temp, path)
         finally:
             if os.path.exists(temp): os.unlink(temp)
-        deliveries, cost_info = load_costs()
-        index = delivery_index(deliveries)
-        for row in data['orders']: row.update(index.get(row['orderNo'], EMPTY_COST))
-        cost_info['limitation'] = '已按固定发货截止 ' + cutoff.strftime('%Y-%m-%d %H:%M') + ' 完整分页读取；未匹配不补零，匹配不等于全部履约或最终结算。'
+        cache = None
+        sales_path = SALES / 'deliveries.json'
+        sales_rows = json.loads(sales_path.read_text('utf-8')) if sales_path.is_file() else []
+        has_sales = bool(sales_rows)
+        for row in sales_rows:
+            by_id.setdefault(str(row['delivery_id']), row)
+        sales_rows = None
+        deliveries = list(by_id.values())
+        by_id = None
+        cost_info = dict(status='partial' if has_sales else 'unavailable',
+                         source='Order 逐条订单发货记录 + Sales 已有缓存',
+                         generatedAt=generated_at,
+                         period=window,
+                         limitation='已按固定发货截止 ' + cutoff.strftime('%Y-%m-%d %H:%M') + ' 完整分页读取；未匹配不补零，匹配不等于全部履约或最终结算。')
+        if data['orders']:
+            index = delivery_index(deliveries)
+            for row in data['orders']: row.update(index.get(row['orderNo'], EMPTY_COST))
+            index = None
         data['sources']['cost'] = cost_info
         if wait_seconds is not None:
             cost_info['lock_wait_seconds'] = wait_seconds
         if data.get('include_cost_delivery_rows') is True:
             data['cost_delivery_rows'] = deliveries
+        deliveries = None
     sync_after_publish(ROOT)
     return data
 

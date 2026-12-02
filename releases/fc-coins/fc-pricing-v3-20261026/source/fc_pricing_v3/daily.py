@@ -494,6 +494,12 @@ def collect_hourly_outcomes(windows,previous,*,use_shared_customer_flags=False):
     finally:session.close()
 
 
+class HourlyOutcomeCollectionError(ValueError):
+    def __init__(self, message, returncode=None):
+        super().__init__(message)
+        self.returncode = returncode
+
+
 def run_hourly(body):
     from .runtime import ledger,clock
     from .smart import STRATEGY_VERSION,policy_suffix,strategy_start
@@ -511,17 +517,22 @@ def run_hourly(body):
         window['opened_at']=max(start,instant(window['opened_at'])).isoformat()
     if not windows:return dict(status='await_first_confirmed_exposure')
     key=('curve-outcome-source:' if curve else 'smart-outcome-source:')+policy_suffix(plan)
+    payload=json.dumps(dict(action='hourly_outcomes',windows=windows,previous=db.get('metadata',key) or {},
+        use_shared_customer_flags=curve))
+    del windows
     try:
         process=subprocess.run(['/opt/python39/bin/python3','-B','-m','fc_pricing_v3.daily'],
-            input=json.dumps(dict(action='hourly_outcomes',windows=windows,previous=db.get('metadata',key) or {},
-                use_shared_customer_flags=curve)),
-            text=True,capture_output=True,timeout=600,cwd='/opt/fc27-cloud-browser')
+            input=payload,text=True,capture_output=True,timeout=600,cwd='/opt/fc27-cloud-browser')
     except subprocess.TimeoutExpired as error:
         forward_hourly_timings(error.stderr)
         raise
+    finally:
+        del payload
     forward_hourly_timings(process.stderr if isinstance(process.stderr, (str, bytes)) else None)
-    if process.returncode:raise ValueError('pricing_hourly_outcome_collection_failed')
+    if process.returncode:
+        raise HourlyOutcomeCollectionError('pricing_hourly_outcome_collection_failed', returncode=process.returncode)
     result=json.loads(process.stdout)
+    del process
     online=result['online']
     if online.get('learning_coverage',{}).get('query_complete') is not True:
         raise ValueError('pricing_hourly_outcome_coverage_incomplete')
@@ -550,8 +561,11 @@ if __name__=='__main__':
                 'es_publication_changed','es_publication_timezone') else type(error).__name__
             result=marketing_unavailable('shared_order_facts_read_failed:'+reason)
     elif data.get('action')=='hourly_outcomes':
-        result=collect_hourly_outcomes(data['windows'],data.get('previous',{}),
-            use_shared_customer_flags=data.get('use_shared_customer_flags',False))
+        hourly_windows=data.pop('windows')
+        hourly_previous=data.pop('previous',{})
+        use_flags=data.get('use_shared_customer_flags',False)
+        del data
+        result=collect_hourly_outcomes(hourly_windows,hourly_previous,use_shared_customer_flags=use_flags)
     else:
         result=collect_outcomes(data['local_date'],data['windows'],shared_order_facts=data.get('shared_order_facts'),
             use_shared_customer_flags=data.get('use_shared_customer_flags',False))

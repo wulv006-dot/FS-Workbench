@@ -309,6 +309,40 @@ class DeliveryIndexTest(unittest.TestCase):
         time.sleep.assert_called_once_with(1)
         native.assert_not_called()
 
+    def test_enrich_refresh_reuses_written_rows_without_rereading_rolling_file_or_empty_index(self):
+        import channel_source
+
+        now = datetime.fromisoformat(NEXT + 'T02:16:00+08:00')
+        through = NEXT + ' 02:12:59'
+        old_sales = delivery('99', 'S1', DAY + ' 10:00:00', '5')
+        sales_override = delivery('1', 'A', NEXT + ' 02:08:00', '99')
+        fresh = delivery('1', 'A', NEXT + ' 02:08:00', '9')
+        sales_dir = self.root / 'sales'
+        sales_dir.mkdir()
+        (sales_dir / 'deliveries.json').write_text(json.dumps([old_sales, sales_override]), encoding='utf-8')
+        session = Mock()
+        modules = dict(
+            fcntl=SimpleNamespace(LOCK_EX=1, LOCK_NB=2, flock=Mock()),
+            p2pah_auth=SimpleNamespace(Session=Mock(return_value=session)),
+        )
+        data = dict(period=dict(start=NEXT, end=NEXT), orders=[], sources=dict(cost={'status': 'partial'}),
+                    include_cost_delivery_rows=True)
+        with patch.dict(sys.modules, modules), patch.object(channel_source, 'ROOT', self.root), \
+                patch.object(channel_source, 'SALES', sales_dir), \
+                patch.object(channel_source, 'datetime', wraps=datetime) as dates, \
+                patch.object(channel_source, 'load_costs', side_effect=AssertionError('must_not_reread_rolling')) as reload_costs, \
+                patch.object(channel_source, 'delivery_index', side_effect=AssertionError('must_not_index_empty_orders')), \
+                patch.object(request, 'urlopen', return_value=io.BytesIO(b'{"ready":true}')), \
+                patch('channel_cost_source.collect', return_value=[fresh]):
+            dates.now.return_value = now
+            result = channel_source.enrich(data, required_until=through, lock_deadline=5)
+        reload_costs.assert_not_called()
+        by_id = {str(r['delivery_id']): r for r in result['cost_delivery_rows']}
+        self.assertEqual(set(by_id), {'1', '99'})
+        self.assertEqual(by_id['1']['cost_total'], '9')
+        self.assertEqual(result['sources']['cost']['status'], 'partial')
+        self.assertEqual(result['sources']['cost']['period']['until'], NEXT + ' 02:12')
+
 
 if __name__ == '__main__':
     unittest.main()

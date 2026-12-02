@@ -259,6 +259,7 @@ def curve_arab_quote_targets(source):
 
 ORDER_COST_CHANNEL_REPOSITORY = 'releases/fs-dashboard/dashboard-refresh-20261025/source/channel_source.py'
 HOURLY_COST_CHANNEL_BASE = '807cfd5369eb2a2ccf7f06e8e4238dffa9e6251d'
+OUTCOMES_MEMORY_CHANNEL_BASE = '3d607b1689481ea15d79dbcd3e8014d2b7b1508e'
 ORDER_COST_CHANNEL_OVERLAY = {
     'candidate': 'source/channel_source.py',
     'target': '/opt/fs-hermes-fc/channel_source.py',
@@ -266,6 +267,8 @@ ORDER_COST_CHANNEL_OVERLAY = {
 }
 HOURLY_COST_CHANNEL_OVERLAY = dict(ORDER_COST_CHANNEL_OVERLAY,
     beforeSha256='d1263f5e74d5b9a845f1d98258025a9758865a362419dea7d969e76c9872981c')
+OUTCOMES_MEMORY_CHANNEL_OVERLAY = dict(ORDER_COST_CHANNEL_OVERLAY,
+    beforeSha256='f2193d627a3f08afd14f030e8c8a35d6899c0e9b65cf47f48c6d64abc5d80993')
 
 
 def _hourly_cost_refresh_parts(source):
@@ -277,9 +280,9 @@ def _hourly_cost_refresh_parts(source):
     return prefix, start + refresh, end + suffix
 
 
-def hourly_cost_channel_overlay(live, updated, *, repository_before=None):
+def hourly_cost_channel_overlay(live, updated, *, repository_before=None, overlay=HOURLY_COST_CHANNEL_OVERLAY):
     """Replace just the verified channel refresh function in the live source."""
-    if hashlib.sha256(live).hexdigest() != HOURLY_COST_CHANNEL_OVERLAY['beforeSha256']:
+    if hashlib.sha256(live).hexdigest() != overlay['beforeSha256']:
         raise ValueError('hourly_cost_channel_baseline_changed')
     prefix, refresh, suffix = _hourly_cost_refresh_parts(live)
     repo_prefix, new_refresh, repo_suffix = _hourly_cost_refresh_parts(updated)
@@ -459,6 +462,11 @@ CURVE_RECOVERY_TARGETS = {
         **module_targets(('api.py', 'average_discount_v6.py', 'curve_strategy_v6.py', 'price_curve.py', 'runtime.py')),
     },
     'outcomes': module_targets(('business_source.py', 'daily.py')),
+    'outcomes-memory': {
+        'channel_source.py': OUTCOMES_MEMORY_CHANNEL_OVERLAY['target'],
+        'systemd/fc-pricing-v3.service': '/etc/systemd/system/fc-pricing-v3.service',
+        **module_targets(('business_source.py', 'daily.py')),
+    },
     'cost-incidents': module_targets(('cost_inputs_v6.py', 'ledger.py', 'runtime.py', 'scheduler.py')),
     'shared-evidence': {
         **module_targets(('api.py', 'pricing_proof_v6.py', 'runtime.py')),
@@ -474,6 +482,7 @@ OWN_SUPPLY_COST_BASELINES = {
 }
 CURVE_RECOVERY_SCOPES = {name: 'fc-pricing-v6-recovery-' + name + '-20261119'
                          for name in CURVE_RECOVERY_TARGETS}
+CURVE_RECOVERY_SCOPES['outcomes-memory'] = 'fc-pricing-outcomes-memory-20261202'
 CURVE_RECOVERY_SCOPES['original-console'] = 'fc-pricing-original-console-recovery-20261202'
 CURVE_RECOVERY_SCOPES['weekly-supply'] = 'fc-pricing-weekly-supply-20261201'
 CURVE_RECOVERY_SCOPES['own-supply-cost'] = 'fc-pricing-v6-own-supply-cost-20261201'

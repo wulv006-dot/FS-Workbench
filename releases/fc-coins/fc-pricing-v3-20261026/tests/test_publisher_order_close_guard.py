@@ -242,12 +242,18 @@ class SupersededAllCodePublish(unittest.TestCase):
                 scope['restart']({'scope':kind}, 'fence')
                 restarts=[c.args[0] for c in process.run.call_args_list if c.args[0][:2]==['systemctl','restart']]
                 expected = ('fc27-cloud-api.service', 'fc27-cloud-worker.service', 'fc-pricing-v3.service')
-                if kind == CURVE_RECOVERY_SCOPES['observer-cache']:
+                if kind in (CURVE_RECOVERY_SCOPES['observer-cache'], CURVE_RECOVERY_SCOPES['outcomes-memory']):
                     expected = ('fc-pricing-v3.service',)
                 elif kind in (CURVE_RECOVERY_SCOPES['original-console'], CURVE_RECOVERY_SCOPES['order-http-cost'], CURVE_RECOVERY_SCOPES['own-supply-cost']):
                     expected = ()
                     process.run.assert_not_called()
                 self.assertEqual(restarts, [['systemctl', 'restart', name] for name in expected])
+                if kind == CURVE_RECOVERY_SCOPES['outcomes-memory']:
+                    self.assertEqual([c.args[0] for c in process.run.call_args_list], [
+                        ['systemctl', 'daemon-reload'],
+                        ['systemctl', 'restart', 'fc-pricing-v3.service'],
+                        ['systemctl', 'is-active', '--quiet', 'fc-pricing-v3.service'],
+                    ])
                 if kind in (CURVE_RECOVERY_SCOPES['market-packages'], CURVE_RECOVERY_SCOPES['observer-retirement']):
                     scope['restart_with_hermes_readiness'].assert_called_once_with(
                         scope['base'], scope['original_restart'], {'scope':kind}, 'fence')

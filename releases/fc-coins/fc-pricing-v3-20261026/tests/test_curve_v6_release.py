@@ -943,6 +943,98 @@ SimulationBridge(request=lambda *args: version).versions()
                 self.assertTrue(set(target_map.CURVE_V6_PROTECTED).issubset(protected))
                 self.assertIn('/opt/fc-ops-readonly-monitor/hooks.py', protected)
 
+    def test_outcomes_memory_recovery_stage_and_manifest(self):
+        key = 'outcomes-memory'
+        expected = {
+            'source/channel_source.py': '/opt/fs-hermes-fc/channel_source.py',
+            'source/systemd/fc-pricing-v3.service': '/etc/systemd/system/fc-pricing-v3.service',
+            'source/fc_pricing_v3/business_source.py': '/opt/fc27-cloud-browser/fc_pricing_v3/business_source.py',
+            'source/hermes-copy/fc_pricing_v3/business_source.py': '/opt/fs-hermes-fc/fc_pricing_v3/business_source.py',
+            'source/fc_pricing_v3/daily.py': '/opt/fc27-cloud-browser/fc_pricing_v3/daily.py',
+            'source/hermes-copy/fc_pricing_v3/daily.py': '/opt/fs-hermes-fc/fc_pricing_v3/daily.py',
+        }
+        commit = 'd' * 40
+        previous_refresh = b'\ndef enrich(data):\n    return data\n'
+        updated_refresh = b'\ndef enrich(data):\n    return dict(data, slim=True)\n'
+        original = b'def load_costs():\n    return [], {}\n' + previous_refresh + b'\ndef shared_view():\n    return None\n'
+        updated = original.replace(previous_refresh, updated_refresh)
+        live = b'# live archive_access header\n' + original
+        expected_content = b'# live archive_access header\n' + updated
+        service_text = (ROOT / 'releases/fc-coins/fc-pricing-v3-20261026/source/systemd/fc-pricing-v3.service').read_text('utf-8')
+        self.assertIn('MemoryLimit=2G', service_text)
+        self.assertNotIn('MemoryLimit=768M', service_text)
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            baseline = root / 'live-channel.py'
+            baseline.write_bytes(live)
+            output = root / 'outcomes-memory.tar.gz'
+
+            def git_blob(_, path, rev):
+                if path == ROOT / target_map.ORDER_COST_CHANNEL_REPOSITORY:
+                    self.assertIn(rev, (target_map.OUTCOMES_MEMORY_CHANNEL_BASE, commit))
+                    return original if rev == target_map.OUTCOMES_MEMORY_CHANNEL_BASE else updated
+                self.assertEqual(rev, commit)
+                return path.read_bytes()
+
+            with patch.dict(target_map.OUTCOMES_MEMORY_CHANNEL_OVERLAY, beforeSha256=hashlib.sha256(live).hexdigest()), \
+                 patch.object(build_stage.subprocess, 'check_output', side_effect=lambda cmd, **kwargs:
+                              commit if cmd[1:2] == ['rev-parse'] else ''), \
+                 patch.object(build_stage, 'git_blob', side_effect=git_blob):
+                built = build_stage.build(ROOT, output, curve_recovery=key, order_cost_channel_baseline=baseline)
+                self.assertEqual(built['targets'], 6)
+                with tarfile.open(output) as bundle:
+                    prefix = 'fc-pricing-v3-20261026/'
+                    provenance = json.load(bundle.extractfile(prefix + 'source-manifest.json'))
+                    files = {name: bundle.extractfile(prefix + 'candidate/' + name).read() for name in expected}
+                self.assertEqual(provenance['scope'], target_map.CURVE_RECOVERY_SCOPES[key])
+                self.assertEqual(provenance['sourceBaseCommit'], target_map.OUTCOMES_MEMORY_CHANNEL_BASE)
+                self.assertEqual(provenance['liveSourceOverlays'], [target_map.OUTCOMES_MEMORY_CHANNEL_OVERLAY])
+                self.assertEqual(files['source/channel_source.py'], expected_content)
+                self.assertIn(b'MemoryLimit=2G', files['source/systemd/fc-pricing-v3.service'])
+                self.assertEqual(adapter.SCOPED_TARGETS[provenance['scope']], expected)
+
+                stage = root / 'stage'
+                deployment = stage / 'deploy'
+                deployment.mkdir(parents=True)
+                for name, content in files.items():
+                    path = stage / 'candidate' / name
+                    path.parent.mkdir(parents=True, exist_ok=True)
+                    path.write_bytes(content)
+                (stage / 'source-manifest.json').write_text(json.dumps(provenance))
+                live_paths = {}
+                for name in files:
+                    current = root / 'targets' / name
+                    current.parent.mkdir(parents=True, exist_ok=True)
+                    current.write_bytes(live if name == 'source/channel_source.py' else b'old file')
+                    live_paths[name.removeprefix('source/')] = str(current)
+
+                def inspect(manifest, candidate_stage):
+                    self.assertEqual(candidate_stage, stage)
+                    rows = [dict(row, target=expected[row['candidate']]) for row in manifest['files']]
+                    value = dict(manifest, files=rows)
+                    self.assertIs(adapter.checked_manifest(value), value)
+                    drifted = [dict(row, beforeSha256='0' * 64) if row['candidate'] == 'source/channel_source.py' else row for row in rows]
+                    with self.assertRaisesRegex(ValueError, 'outcomes_memory_channel_baseline_drift'):
+                        adapter.checked_manifest(dict(value, files=drifted))
+                    return {'verified': True}
+
+                frozen = SimpleNamespace(HERMES_TARGETS={}, HERMES_CAPABILITY_TARGETS={},
+                                         CAP_PROTECTED_SESSION=set(), HERMES_DIRECT_TARGETS={})
+                regular, sha = prepare.regular, prepare.sha
+                with patch.object(prepare, 'STAGE', stage), patch.object(prepare, 'HERE', deployment), \
+                     patch.dict(prepare.CURVE_RECOVERY_TARGETS, {key: live_paths}), \
+                     patch.object(prepare, 'regular', side_effect=lambda path, **kw:
+                                  regular(path, **kw) if root in path.parents else None), \
+                     patch.object(prepare, 'sha', side_effect=lambda path:
+                                  sha(path) if root in path.parents else 'e' * 64), \
+                     patch.object(prepare, 'stat', SimpleNamespace(S_IMODE=lambda _: 0o644)), \
+                     patch.object(prepare, 'load_base', return_value=frozen), \
+                     patch.object(prepare.subprocess, 'check_output', return_value='ActiveState=active'), \
+                     patch.object(adapter, 'load_base', return_value=SimpleNamespace(inspect=inspect)):
+                    prepared = prepare.prepare(curve_recovery=key)
+                self.assertEqual(prepared['files'], 6)
+                self.assertEqual(prepared['new'], 0)
+
 
 if __name__ == '__main__':
     unittest.main()

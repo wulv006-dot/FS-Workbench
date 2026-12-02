@@ -517,5 +517,51 @@ class HourlyOutcomesTest(unittest.TestCase):
         self.assertEqual(result['online']['actual_outcomes'][0]['actual_contribution_usd'],'2.604')
         self.assertEqual(result['state']['pending_cost_days'],[])
 
+    def test_run_hourly_preserves_subprocess_returncode_for_scheduler_job_body(self):
+        import tempfile
+        from types import SimpleNamespace
+        from fc_pricing_v3 import ledger, runtime
+        now, _, window = self.fixture()
+        with tempfile.TemporaryDirectory() as folder:
+            db = ledger.Ledger(Path(folder) / 'control.sqlite3')
+            plan = dict(plan_id='p', revision=11, state='ACTIVE', write_protocol='fc27_curve_v6',
+                        smart_strategy_version='market-anchor-v1',
+                        smart_started_at=(now - timedelta(hours=2)).isoformat())
+            db.put('pricing_plans', 'p', plan)
+            db.put('actual_price_windows', 'w1', window)
+            killed = SimpleNamespace(returncode=-9, stdout='', stderr='')
+            with patch.object(runtime, 'ledger', return_value=db), \
+                 patch.object(runtime, 'clock', return_value=now), \
+                 patch.object(daily.subprocess, 'run', return_value=killed):
+                with self.assertRaises(ValueError) as raised:
+                    daily.run_hourly(dict(plan_id='p', revision=11))
+        self.assertEqual(str(raised.exception), 'pricing_hourly_outcome_collection_failed')
+        self.assertEqual(getattr(raised.exception, 'returncode', None), -9)
+
+    def test_hourly_accounting_background_early_return_reloads_costs_after_releasing_initial_rows(self):
+        from types import SimpleNamespace
+        now, order, _ = self.fixture()
+        start = now - timedelta(hours=2)
+        delivery = dict(delivery_id='901', source='www.mmoexp.com', sn=order['order_no'], genre=1,
+                        trade_at='2026-10-26 12:30:00', game='FC 27 ▶PS', qty='100', gift='0',
+                        cost_unit='0.40', cost_total='40.00', sale_total='60.00')
+        stale_cost = dict(status='partial', source='Order 逐条订单发货记录',
+                          generatedAt=(now - timedelta(hours=2)).isoformat(),
+                          period=dict(start='2026-10-26', end='2026-10-26', until='2026-10-26 12:00'))
+        channel = MagicMock()
+        channel.ROOT = Path('/nonexistent')
+        channel.load_costs.side_effect = [([delivery], dict(stale_cost)), ([delivery], dict(stale_cost))]
+        channel.enrich.side_effect = lambda data, **kw: data['sources']['cost'].update(status='unavailable') or data
+        channel.normalize.side_effect = lambda rows, *a: [dict(orderNo=r['order_no'], deliveries=a[3]) for r in rows]
+        channel.apply_cost_overrides.side_effect = lambda data: data.update(costOverrides={}, testOrders={})
+        effects = SimpleNamespace(accounting_row=lambda row, *a, **kw: dict(deliveries=len(row['deliveries'])))
+        cache = SimpleNamespace(delivery_bounds=lambda p: (p['start'] + ' 00:00:00', p['until'] + ':59'))
+        with patch.dict('sys.modules', {'channel_source': channel, 'channel_effects': effects,
+                                        'channel_cache': cache, 'order_delivery_index': None}):
+            result = source.hourly_accounting([order], {}, start, now, start,
+                                              reuse_closed_days=False, lock_deadline=999999999.0)
+        self.assertEqual(channel.load_costs.call_count, 2)
+        self.assertEqual(result['archived'][order['order_no']][0]['deliveries'], 1)
+
 
 if __name__=='__main__':unittest.main()
