@@ -275,6 +275,11 @@ def checked_manifest(value):
         raise ValueError('fc_v3_reconcile_script_must_be_executable')
     if scope==LOOTBAR_CALLER_SCOPE and next(r for r in rows if r['candidate']=='source/collect_lootbar.sh')['mode']!='0o755':
         raise ValueError('lootbar_collector_must_be_executable')
+    if scope == CURVE_RECOVERY_SCOPES['original-console']:
+        from original_console_release import validate_manifest
+        validate_manifest(value)
+    elif {'originalOperationId','originalReceiptSha256'}.intersection(value):
+        raise ValueError('original_operation_release_scope_mismatch')
     if scope == CURVE_RECOVERY_SCOPES['weekly-supply']:
         if {row['candidate']: row['beforeSha256'] for row in rows} != WEEKLY_SUPPLY_BASELINES:
             raise ValueError('weekly_supply_baseline_drift')
@@ -395,11 +400,11 @@ def load_base():
     bundle_release_state=dict(holding=False,admitted=False,phase='before')
 
     @contextmanager
-    def combined_locks(root):
+    def combined_locks(root, *, release_locked=False):
         nonlocal holding_fc_locks
         if root != Path('/'):
             raise ValueError('real_existing_release_locks_required')
-        with original_locks(root), ExitStack() as stack:
+        with (nullcontext() if release_locked else original_locks(root)), ExitStack() as stack:
             import fcntl, os, stat
             stack.enter_context(fc.api.queue_mutation())
             for name in fc.tick.RETRY_LOCKS:
@@ -410,7 +415,14 @@ def load_base():
                 info = os.fstat(fd)
                 if not stat.S_ISREG(info.st_mode) or info.st_uid != 0 or info.st_nlink != 1:
                     raise ValueError('unsafe_original_fc_lock')
-                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                if scope == 'fc-pricing-original-console-recovery-20261202' and name == 'price-writer.lock':
+                    from original_console_release import wait_for_writer
+                    wait_for_writer(fd)
+                else:
+                    fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            if scope == 'fc-pricing-original-console-recovery-20261202':
+                from original_console_release import original_lock
+                stack.enter_context(original_lock(fc.ROOT, approved['originalOperationId']))
             if scope == THREE_PLATFORM_SCOPE:
                 bundle_bootstrap_guard(approved,base,root)
                 stack.enter_context(bundle_release_admission(base, root, approved))
@@ -426,8 +438,21 @@ def load_base():
     original_guards = base.guards
 
     def guards(manifest, root, reader_stopped=False):
-        original_guards(manifest, root, reader_stopped)
-        if not fc_release_quiescent(fc.tick,fc.api,locks_held=holding_fc_locks):
+        protected = manifest
+        if scope == 'fc-pricing-original-console-recovery-20261202' and coordinator_stopped:
+            from original_console_release import UNIT, service_state
+            if service_state() != ('inactive', 0) or manifest['runtimeRequired'][UNIT] != {'ActiveState':'active'}:
+                raise ValueError('original_console_coordinator_fence_lost')
+            protected = dict(manifest, runtimeRequired={**manifest['runtimeRequired'], UNIT:{'ActiveState':'inactive'}})
+        original_guards(protected, root, reader_stopped)
+        if scope == 'fc-pricing-original-console-recovery-20261202':
+            from original_console_release import check_admission
+            if not holding_fc_locks:
+                with combined_locks(root):
+                    check_admission(fc, manifest['originalOperationId'])
+            else:
+                check_admission(fc, manifest['originalOperationId'])
+        elif not fc_release_quiescent(fc.tick,fc.api,locks_held=holding_fc_locks):
             raise ValueError('original_fc_execution_not_quiescent')
         if scope == THREE_PLATFORM_SCOPE:
             bundle_bootstrap_guard(manifest,base,root,locks_held=bundle_release_state['holding'],
@@ -440,9 +465,62 @@ def load_base():
                     raise ValueError('fc_v3_target_metadata_drift')
 
     base.guards = guards
+    if scope == CURVE_RECOVERY_SCOPES['original-console']:
+        from original_console_release import CoordinatorStartError, coordinator_window, check_admission
+        coordinator_stopped = False
+        authenticated_rollback = False
+        validate_rollback = base.rollback_credentials
+        model_lock = base.model_release_lock
+        base.locks = original_locks
+
+        def rollback_credentials(backup, journal, approved_sha):
+            nonlocal authenticated_rollback
+            validate_rollback(backup, journal, approved_sha)
+            if journal['manifest'] != approved:
+                raise ValueError('original_console_rollback_manifest_changed')
+            authenticated_rollback = True
+
+        def target_digest(path):
+            base.no_target_link(path)
+            return base.digest(path)
+
+        @contextmanager
+        def stopped_model_lock(manifest, root):
+            nonlocal coordinator_stopped, authenticated_rollback
+            if root != Path('/') or manifest != approved:
+                raise ValueError('original_console_release_manifest_changed')
+            try:
+                with model_lock(manifest, root), coordinator_window(
+                        manifest, fc.ROOT/'v3/control.sqlite3', target_digest, rollback=authenticated_rollback):
+                    coordinator_stopped = True
+                    with combined_locks(root, release_locked=True):
+                        if authenticated_rollback and not fc_release_quiescent(fc.tick, fc.api, locks_held=True):
+                            check_admission(fc, approved['originalOperationId'])
+                        yield
+            finally:
+                coordinator_stopped = authenticated_rollback = False
+
+        apply_files = base.apply
+
+        def apply_with_start_recovery(manifest, stage, approved_sha, manifest_bytes, release_id, root=Path('/')):
+            try:
+                return apply_files(manifest, stage, approved_sha, manifest_bytes, release_id, root)
+            except CoordinatorStartError:
+                # apply_files authenticated this ID and persisted the complete journal.
+                backup = base.rooted(root, '/var/backups/fs-navigation-20261006/' + release_id)
+                base.rollback(backup, approved_sha, root)
+                raise
+
+        base.apply = apply_with_start_recovery
+        base.model_release_lock = stopped_model_lock
+        base.rollback_credentials = rollback_credentials
     original_atomic = base.atomic
 
     def atomic(path, data, mode=0o644):
+        if scope == CURVE_RECOVERY_SCOPES['original-console'] and str(path) in active_targets.values():
+            from original_console_release import service_state
+            if not coordinator_stopped or not holding_fc_locks or service_state() != ('inactive', 0):
+                raise ValueError('original_console_coordinator_fence_lost')
         if str(path) == '/opt/fc27-cloud-browser/reconcile_price.sh':
             mode = 0o755
         return original_atomic(path, data, mode)
@@ -453,6 +531,9 @@ def load_base():
     def restart(manifest, admission_fence=None):
         if manifest.get('scope') in (CURVE_RECOVERY_SCOPES['order-http-cost'], CURVE_RECOVERY_SCOPES['own-supply-cost']):
             # Each collection runs the launcher and mounts the Python collector afresh.
+            return
+        if manifest.get('scope') == CURVE_RECOVERY_SCOPES['original-console']:
+            # The outer stopped-service window covers the journal and any rollback.
             return
         if manifest.get('scope') == CURVE_RECOVERY_SCOPES['observer-cache']:
             subprocess.run(['systemctl', 'restart', 'fc-pricing-v3.service'], check=True, timeout=30)

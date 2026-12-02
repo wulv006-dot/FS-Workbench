@@ -1084,6 +1084,83 @@ class Ledger:
             db.execute('DELETE FROM resource_leases WHERE operation_id=?', (operation_id,))
             return op
 
+    def finish_partial_curve(self, operation_id, receipt):
+        """Record only the confirmed console exposure; keep the unsent platform's existing window."""
+        from coin_all_sync_job import PRODUCTS, curve_receipt_matches, editable
+        from .price_curve import TWO_BAND_PRICE_EDIT
+
+        with self.transaction() as db:
+            op = self.get('operations', operation_id, db)
+            if op['status'] == 'KNOWN_PARTIAL_EXITED':
+                return op
+            bundle = op['bundle']
+            rows = receipt['curve_results']
+            platforms = {'PS', 'XBOX'}
+            resources = {'base:' + p for p in platforms}
+            if (op['status'] != 'PARTIALLY_APPLIED' or bundle.get('write_protocol') != CURVE_WRITE_PROTOCOL
+                    or receipt.get('write_protocol') != CURVE_WRITE_PROTOCOL or receipt.get('execution_id') != operation_id
+                    or set(rows) != platforms or set(op['dispatch_context']['selected']) != platforms
+                    or set(bundle['affected_platforms']) != platforms or set(op['resources']) != resources
+                    or set(bundle['mutable_resources']) != resources or bundle.get('curve_adoption')
+                    or len(op['steps']) != 1 or op['steps'][0].get('kind') != 'base'
+                    or not op['steps'][0].get('dispatched_at')):
+                return None
+            checked = receipt['unsent_readback']
+            unsent = checked['platform']
+            if unsent not in platforms:
+                return None
+            applied, = platforms - {unsent}
+            for platform, row in rows.items():
+                before = bundle['before_action']['curves'][platform]['native_payload']
+                target = bundle['action']['curves'][platform]
+                if (row['operation_id'] != operation_id or row['platform'] != platform
+                        or target['native_contract'].get('price_edit_policy') != TWO_BAND_PRICE_EDIT
+                        or row.get('before_hash') != fingerprint(editable(before))
+                        or row.get('target_hash') != fingerprint(editable(target['native_payload']))
+                        or row.get('projection') != {'status': 'not_required'}):
+                    return None
+            skipped, saved = rows[unsent], rows[applied]
+            primary_hash = (bundle.get('curve_primary_before_hashes') or {}).get(unsent)
+            if (skipped.get('catalog') != {'status': 'pending'} or not primary_hash
+                    or skipped.get('required_recipient_sites') != ['266']
+                    or checked['hashes'] != {'0': skipped['before_hash'], '266': primary_hash}):
+                return None
+            step, = op['steps']
+            for prior in [step, *step.get('receipt_history', [])]:
+                evidence = ((prior.get('receipt') or {}).get('curve_results') or {}).get(unsent)
+                if evidence and (evidence.get('catalog') != {'status': 'pending'}
+                                 or evidence.get('projection') != {'status': 'not_required'}):
+                    return None
+            intent = dict(operation_id=operation_id, before_hash=saved['before_hash'], target_hash=saved['target_hash'],
+                          path='/admin/goods.Goods/edit?id=' + str(PRODUCTS[applied][0]))
+            if (saved['catalog'].get('send_intent') != dict(intent, intent_hash=fingerprint(intent))
+                    or not curve_receipt_matches(saved['catalog'])):
+                return None
+            leases = {r[0] for r in db.execute('SELECT resource FROM resource_leases WHERE operation_id=?', (operation_id,))}
+            if leases != resources:
+                return None
+            selected = bundle.get('curve_selection') or {}
+            applied_bundle = dict(bundle, affected_platforms=[applied], mutable_resources=['base:' + applied],
+                                  action=dict(curves={applied: bundle['action']['curves'][applied]}),
+                                  curve_selection={applied: selected[applied]} if applied in selected else {})
+            # Validate the confirmed subset with the same full primary readback as a successful operation.
+            subset = dict(op, bundle=applied_bundle, readback=dict(receipt, status='CONFIRMED',
+                                                                    curve_results={applied: saved}))
+            action, metadata = confirmed_curve_window(subset)
+            opened = saved['propagation']['confirmed_at']
+            self._store_price_window(subset, db, action, metadata, opened, False)
+            self._save_curve_cost_protection(applied, selected.get(applied), operation_id, db)
+            completed = clock().isoformat()
+            step.setdefault('receipt_history', []).append(dict(state=step['state'], receipt=step.get('receipt'),
+                                                               recorded_at=completed))
+            step.update(state='KNOWN_PARTIAL_EXITED', receipt=receipt)
+            op.update(status='KNOWN_PARTIAL_EXITED', target_not_completed=True, readback=receipt,
+                      actual_action=action, completed_at=completed, exit_reason='curve_remaining_platform_not_sent')
+            self.put('readback_receipts', operation_id, receipt, db)
+            self.put('operations', operation_id, op, db)
+            db.execute('DELETE FROM resource_leases WHERE operation_id=?', (operation_id,))
+            return op
+
     def finish(self, operation_id, receipt, *, no_change=False):
         with self.transaction() as db:
             op = self.get('operations', operation_id, db)

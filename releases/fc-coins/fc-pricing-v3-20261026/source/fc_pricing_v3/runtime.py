@@ -3696,6 +3696,12 @@ def _reconcile_curve(op, *, retry_readback=True):
     prior = step.get('receipt') or {}
     original = _original_curve_audit(op, audit)
     results = audit.get('curve_results') if original else None
+    if (original and audit.get('status') == 'PARTIAL' and recovered and recovered.get('unsent_readback')
+            and recovered.get('status') == 'PARTIAL' and recovered.get('exit_code', 0) == 0
+            and recovered.get('execution_id') == ident and recovered.get('curve_results') == results):
+        closed = db.finish_partial_curve(ident, recovered)
+        if closed is not None:
+            return closed
     audited_not_sent = (original and proven_not_sent(audit) and isinstance(results, dict)
                         and set(results) == set(audit['selected']) and all(
         isinstance(row, dict) and row.get('operation_id') == ident and row.get('platform') == platform

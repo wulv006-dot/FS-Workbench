@@ -370,6 +370,11 @@ WEEKLY_SUPPLY_BASELINES = {
     'source/fc-pricing-v3.js': 'a83161115e3edb5f715329e13cd1097bf15a0278acbf9e772cec3896a0d89d83',
 }
 CURVE_RECOVERY_TARGETS = {
+    'original-console': {
+        **module_targets(('ledger.py', 'runtime.py')),
+        'coin_all_sync_job.py': '/opt/fc27-cloud-browser/coin_all_sync_job.py',
+        'automation_tick.py': '/opt/fc27-cloud-browser/automation_tick.py',
+    },
     'weekly-supply': {
         **module_targets(('weekly_ladder.py', 'weekly_daily.py')),
         'collect_p2pah_cost.py': '/opt/fc27-cloud-browser/collect_p2pah_cost.py',
@@ -469,6 +474,7 @@ OWN_SUPPLY_COST_BASELINES = {
 }
 CURVE_RECOVERY_SCOPES = {name: 'fc-pricing-v6-recovery-' + name + '-20261119'
                          for name in CURVE_RECOVERY_TARGETS}
+CURVE_RECOVERY_SCOPES['original-console'] = 'fc-pricing-original-console-recovery-20261202'
 CURVE_RECOVERY_SCOPES['weekly-supply'] = 'fc-pricing-weekly-supply-20261201'
 CURVE_RECOVERY_SCOPES['own-supply-cost'] = 'fc-pricing-v6-own-supply-cost-20261201'
 CURVE_RECOVERY_SCOPES['market-packages'] = 'fc-pricing-v6-market-packages-20261124'

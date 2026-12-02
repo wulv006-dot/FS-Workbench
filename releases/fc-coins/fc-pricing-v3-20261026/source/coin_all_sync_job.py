@@ -862,16 +862,39 @@ def reconcile_curve_catalog(manager, audit, save_audit, capabilities):
     def persist():
         save_audit(audit)
 
+    from fc_pricing_v3.financial import fingerprint
+
+    confirmed = set()
     for platform, item in audit['curve_results'].items():
         try:
             if curve_readback(manager, item):
                 capability = capabilities.get(platform, {})
                 curve_projection(item, capability.get('order_projection'), None, persist)
                 item.pop('last_error', None)
+                confirmed.add(platform)
         except (OSError, ValueError) as error:
             item['last_error'] = str(error) if isinstance(error, ValueError) else type(error).__name__
         persist()
-    return curve_result(audit, save_audit)
+    result = curve_result(audit, save_audit)
+    items = audit['curve_results']
+    if result['status'] != 'PARTIAL' or len(confirmed) != 1 or set(items) != {'PS', 'XBOX'}:
+        return result
+    unsent, = set(items) - confirmed
+    item = items[unsent]
+    # A catalog intent is persisted before every price POST. An unknown POST
+    # may never be classified by observing that the old price is still live.
+    if (item.get('catalog') != {'status': 'pending'} or item.get('projection') != {'status': 'not_required'}
+            or item.get('required_recipient_sites') != ['266'] or not item.get('primary_before_hash')):
+        return result
+    try:
+        live = {str(site): fingerprint(editable(read_row(manager, unsent, site))) for site in (0, 266)}
+    except (OSError, ValueError) as error:
+        result['unsent_readback_error'] = type(error).__name__ if isinstance(error, OSError) else str(error)
+        return result
+    if live == {'0': item['before_hash'], '266': item['primary_before_hash']}:
+        result['unsent_readback'] = dict(platform=unsent, hashes=live,
+                                        checked_at=datetime.now(timezone.utc).isoformat())
+    return result
 
 
 def wait_sources(manager, audit, policy, record, persist, read_policy,

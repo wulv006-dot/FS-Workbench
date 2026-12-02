@@ -63,11 +63,13 @@ def load_base():
     return base
 
 
-def prepare(delta=False, shadow=False, operating=False, collection=False, bidirectional=False, repair=False, quote_fragment=False, quote_preview=False, daily_repair=False, daily_summary=False, coupon_display=False, three_platform=False, bundle_bootstrap=None,lootbar=False,curve_v6=False,curve_average=False,curve_insurance=False, curve_stability=False, curve_market=False, curve_weekly=False, curve_review=False, curve_margin_band=False, curve_arab_quote=False, curve_recovery=None):
+def prepare(delta=False, shadow=False, operating=False, collection=False, bidirectional=False, repair=False, quote_fragment=False, quote_preview=False, daily_repair=False, daily_summary=False, coupon_display=False, three_platform=False, bundle_bootstrap=None,lootbar=False,curve_v6=False,curve_average=False,curve_insurance=False, curve_stability=False, curve_market=False, curve_weekly=False, curve_review=False, curve_margin_band=False, curve_arab_quote=False, curve_recovery=None, original_operation_id=None):
     curve_modes = (curve_v6, curve_average, curve_insurance, curve_stability, curve_market,
                    curve_weekly, curve_review, curve_margin_band, curve_arab_quote, curve_recovery)
     if sum(map(bool,(delta,shadow,operating,collection,bidirectional,repair,quote_fragment,quote_preview,daily_repair,daily_summary,coupon_display,three_platform,lootbar,*curve_modes)))>1:
         raise ValueError('exclusive_release_scope_required')
+    if (curve_recovery == 'original-console') != bool(original_operation_id):
+        raise ValueError('original_console_release_requires_exact_operation')
     if bundle_bootstrap is not None and not three_platform:raise ValueError('bundle_bootstrap_requires_three_platform_scope')
     provenance = json.loads((STAGE / 'source-manifest.json').read_text(encoding='utf-8'))
     source_commit = provenance.get('sourceCommit')
@@ -263,6 +265,9 @@ def prepare(delta=False, shadow=False, operating=False, collection=False, bidire
     if curve_weekly:manifest['scope']=CURVE_WEEKLY_SCOPE
     if curve_arab_quote:manifest['scope']=CURVE_ARAB_QUOTE_SCOPE
     if curve_recovery:manifest['scope']=CURVE_RECOVERY_SCOPES[curve_recovery]
+    if original_operation_id:
+        from original_console_release import RECEIPT_KEY
+        manifest.update(originalOperationId=original_operation_id, originalReceiptSha256=RECEIPT_KEY)
     if curve_margin_band:manifest['scope']=CURVE_MARGIN_BAND_SCOPE
     if curve_review:manifest['scope']=CURVE_REVIEW_SCOPE
     if curve_market:manifest['scope']=CURVE_MARKET_SCOPE
@@ -316,6 +321,7 @@ if __name__ == '__main__':
     kind.add_argument('--curve-margin-band', action='store_true')
     kind.add_argument('--curve-arab-quote', action='store_true')
     kind.add_argument('--curve-recovery', choices=CURVE_RECOVERY_SCOPES)
+    parser.add_argument('--original-operation-id')
     parser.add_argument('--bundle-bootstrap',help='Read-only proof metadata from capture-bundle-bootstrap; no private config')
     args = parser.parse_args()
-    print(json.dumps(prepare(args.delta,args.shadow,args.operating,args.collection,args.bidirectional,args.repair,args.quote_fragment,args.quote_preview,args.daily_repair,args.daily_summary,args.coupon_display,args.three_platform,args.bundle_bootstrap,args.lootbar,curve_v6=args.curve_v6,curve_average=args.curve_average,curve_insurance=args.curve_insurance, curve_stability=args.curve_stability, curve_market=args.curve_market, curve_weekly=args.curve_weekly, curve_review=args.curve_review, curve_margin_band=args.curve_margin_band, curve_arab_quote=args.curve_arab_quote, curve_recovery=args.curve_recovery), sort_keys=True))
+    print(json.dumps(prepare(args.delta,args.shadow,args.operating,args.collection,args.bidirectional,args.repair,args.quote_fragment,args.quote_preview,args.daily_repair,args.daily_summary,args.coupon_display,args.three_platform,args.bundle_bootstrap,args.lootbar,curve_v6=args.curve_v6,curve_average=args.curve_average,curve_insurance=args.curve_insurance, curve_stability=args.curve_stability, curve_market=args.curve_market, curve_weekly=args.curve_weekly, curve_review=args.curve_review, curve_margin_band=args.curve_margin_band, curve_arab_quote=args.curve_arab_quote, curve_recovery=args.curve_recovery, original_operation_id=args.original_operation_id), sort_keys=True))

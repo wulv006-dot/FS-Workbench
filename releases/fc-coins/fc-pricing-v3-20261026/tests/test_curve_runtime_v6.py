@@ -1077,6 +1077,84 @@ class CurveRuntime(unittest.TestCase):
         with closing(self.db.connect()) as conn:
             return conn.execute('SELECT operation_id FROM resource_leases').fetchall() != []
 
+    def test_reconcile_partial_with_unsent_console_preserves_its_previous_window(self):
+        from test_curve_writer_v6 import goods, saved, two_band
+        from fc_pricing_v3.price_curve import curve_key
+
+        self.prepare(propagate=False)
+        target = two_band(self.bundle['action']['curves']['PS'])
+        proof = self.bundle['curve_proofs']['PS']
+        proof['curve_key'] = curve_key(target)
+        proof['proof_hash'] = fingerprint({k: v for k, v in proof.items() if k != 'proof_hash'})
+        # Start with a dispatched base step and real persisted writer receipts.
+        original = self.execute()
+        self.assertEqual(original['status'], 'PARTIALLY_APPLIED')
+        self.transport.apply_recipient()
+        audit = json.loads(self.audit_path.read_text())
+        bundle = original['bundle']
+        bundle['action']['curves']['PS'] = target
+        all_id, primary_id, aid = writer.PRODUCTS['XBOX']
+        old = dict(goods(all_id, 0), aid=aid)
+        primary = dict(old, id=primary_id, site_id=266)
+        candidate = dict(goods(all_id, 0, large='105'), aid=aid)
+        for key, curve in [('before_action', saved(old)), ('action', two_band(saved(candidate, 'editor_candidate')))]:
+            bundle[key]['curves']['XBOX'] = curve
+            bundle[key].pop('base_prices', None)
+        before_hash = fingerprint(writer.editable(primary))
+        bundle['curve_primary_before_hashes'] = {'XBOX': before_hash}
+        bundle['affected_platforms'] = original['dispatch_context']['selected'] = ['PS', 'XBOX']
+        bundle['resources'] = bundle['mutable_resources'] = original['resources'] = ['base:PS', 'base:XBOX']
+        old_item = dict(operation_id=OPERATION, platform='XBOX', all_goods_id=all_id,
+                        before=old, target=candidate, before_hash=fingerprint(writer.editable(old)),
+                        target_hash=fingerprint(writer.editable(candidate)), primary_before_hash=before_hash,
+                        recipient_goods={'266': primary_id}, required_recipient_sites=['266'],
+                        recipients_before={'266': primary}, catalog={'status': 'pending'},
+                        native_contract=bundle['action']['curves']['XBOX']['native_contract'],
+                        propagation={'status': 'pending'}, projection={'status': 'not_required'},
+                        last_error='TimeoutError')
+        audit['curve_results']['XBOX'] = old_item
+        audit.update(selected=['PS', 'XBOX'], pricing_decision_receipt=bundle)
+        self.transport.rows.update({all_id: old, primary_id: primary})
+        self.db.put('operations', OPERATION, original)
+        with self.db.transaction() as conn:
+            conn.execute('INSERT INTO resource_leases VALUES (?,?)', ('base:XBOX', OPERATION))
+        self.save_audit(audit)
+        xbox_window = dict(resources=['base:XBOX'], closed_at=None, action={'curves': {'XBOX': saved(primary)}})
+        self.db.put('actual_price_windows', 'previous-xbox', xbox_window)
+        # A changed full table must keep both leases.
+        self.transport.rows[primary_id] = dict(primary, keywords='changed')
+        self.assertEqual(runtime.reconcile(OPERATION)['status'], 'PARTIALLY_APPLIED')
+        self.assertTrue(self.leased())
+        self.transport.rows[primary_id] = primary
+        # Even matching prices cannot resolve a missing original success receipt.
+        audit = json.loads(self.audit_path.read_text())
+        response = audit['curve_results']['PS']['catalog'].pop('post_response')
+        self.save_audit(audit)
+        self.assertEqual(runtime.reconcile(OPERATION)['status'], 'PARTIALLY_APPLIED')
+        self.assertTrue(self.leased())
+        audit['curve_results']['PS']['catalog']['post_response'] = response
+        self.save_audit(audit)
+        closed = runtime.reconcile(OPERATION)
+        self.assertEqual(closed['status'], 'KNOWN_PARTIAL_EXITED')
+        self.assertTrue(closed['target_not_completed'])
+        self.assertFalse(self.leased())
+        window = self.db.get('actual_price_windows', OPERATION)
+        self.assertEqual(window['resources'], ['base:PS'])
+        self.assertEqual(set(window['action']['curves']), {'PS'})
+        self.assertEqual(self.db.get('actual_price_windows', 'previous-xbox'), xbox_window)
+        with patch.dict(sys.modules, player_sync_policy=Mock()):
+            import automation_tick
+        audit = json.loads(self.audit_path.read_text())
+        with patch.object(automation_tick, 'ROOT', self.root):
+            self.assertFalse(automation_tick.resolved_execution(audit))
+        with patch.object(automation_tick, 'ROOT', self.root), patch.object(
+                automation_tick, 'ORIGINAL_CONSOLE_OPERATION_KEY', fingerprint(OPERATION)):
+            self.assertTrue(automation_tick.resolved_execution(audit))
+            audit['curve_results']['PS']['catalog']['post_response'] = {}
+            self.assertFalse(automation_tick.resolved_execution(audit))
+        self.assertEqual(runtime.reconcile(OPERATION), closed)
+        self.assertEqual(len(self.transport.posts), 1)
+
     def test_high_tier_only_dispatches_exact_platform_and_freezes_full_readback(self):
         self.prepare()
         result = self.execute()
