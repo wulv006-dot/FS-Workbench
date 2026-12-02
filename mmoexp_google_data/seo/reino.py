@@ -192,7 +192,12 @@ class Client:
 
 def timestamp(value):
     if value is None: return None
-    parsed=dt.datetime.fromisoformat(value.replace('Z','+00:00'))
+    # PostgREST can omit trailing fractional zeros. Python 3.9 accepts
+    # only three or six fractional digits in fromisoformat().
+    value = value.replace('Z', '+00:00')
+    value = re.sub(r'(\.[0-9]{1,5})(?=[+-][0-9]{2}:[0-9]{2}$)',
+                   lambda match: match[1].ljust(7, '0'), value)
+    parsed = dt.datetime.fromisoformat(value)
     if parsed.tzinfo is None: raise ValueError('REINO_TIMESTAMP')
     return parsed
 
