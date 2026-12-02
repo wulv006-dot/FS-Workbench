@@ -283,3 +283,24 @@ test('ARC Raiders offers PC, PS and Xbox, and prices the chosen platform listing
  await page.waitForFunction(()=>/^\$\d/.test(document.querySelector('#msPool .pprice')?.textContent||''),null,{timeout:10000});
  assert.deepEqual(errors,[]);
 });
+
+test('after the event ends the page sends visitors to the main site and is not indexed',async t=>{
+ const browser=await chromium.launch({headless:true});t.after(()=>browser.close());
+ for(const [clock,leaves] of [['2026-12-01T23:59:00-05:00',false],['2026-12-02T00:00:00-05:00',true]]){
+  const page=await browser.newPage();
+  await page.clock.setFixedTime(new Date(clock));
+  await page.route('**/*',route=>{
+   const url=new URL(route.request().url());
+   if(url.origin!=='https://www.mmoexp.com')return route.fulfill({status:204,body:''});
+   if(url.pathname==='/')return route.fulfill({contentType:'text/html',body:'<title>home</title>'});
+   if(url.pathname==='/events/Carnival.html')return route.fulfill({contentType:'text/html',body:fs.readFileSync(path.join(app,'Carnival.html'))});
+   return route.fulfill({status:204,body:''});
+  });
+  await page.goto('https://www.mmoexp.com/events/Carnival.html',{waitUntil:'commit'});
+  if(leaves)await page.waitForURL('https://www.mmoexp.com/');
+  else await page.waitForLoadState('domcontentloaded');
+  assert.equal(new URL(page.url()).pathname,leaves?'/':'/events/Carnival.html',clock);
+  if(!leaves)assert.equal(await page.locator('meta[name="robots"]').getAttribute('content'),'noindex');
+  await page.close();
+ }
+});
