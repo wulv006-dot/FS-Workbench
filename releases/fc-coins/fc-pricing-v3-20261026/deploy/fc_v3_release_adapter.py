@@ -275,6 +275,11 @@ def checked_manifest(value):
         raise ValueError('fc_v3_reconcile_script_must_be_executable')
     if scope==LOOTBAR_CALLER_SCOPE and next(r for r in rows if r['candidate']=='source/collect_lootbar.sh')['mode']!='0o755':
         raise ValueError('lootbar_collector_must_be_executable')
+    if scope == CURVE_RECOVERY_SCOPES['original-console']:
+        from original_console_release import validate_manifest
+        validate_manifest(value)
+    elif {'originalOperationId','originalReceiptSha256'}.intersection(value):
+        raise ValueError('original_operation_release_scope_mismatch')
     if scope == CURVE_RECOVERY_SCOPES['weekly-supply']:
         if {row['candidate']: row['beforeSha256'] for row in rows} != WEEKLY_SUPPLY_BASELINES:
             raise ValueError('weekly_supply_baseline_drift')
@@ -411,6 +416,9 @@ def load_base():
                 if not stat.S_ISREG(info.st_mode) or info.st_uid != 0 or info.st_nlink != 1:
                     raise ValueError('unsafe_original_fc_lock')
                 fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            if scope == 'fc-pricing-original-console-recovery-20261202':
+                from original_console_release import original_lock
+                stack.enter_context(original_lock(fc.ROOT, approved['originalOperationId']))
             if scope == THREE_PLATFORM_SCOPE:
                 bundle_bootstrap_guard(approved,base,root)
                 stack.enter_context(bundle_release_admission(base, root, approved))
@@ -427,7 +435,14 @@ def load_base():
 
     def guards(manifest, root, reader_stopped=False):
         original_guards(manifest, root, reader_stopped)
-        if not fc_release_quiescent(fc.tick,fc.api,locks_held=holding_fc_locks):
+        if scope == 'fc-pricing-original-console-recovery-20261202':
+            from original_console_release import check_admission
+            if not holding_fc_locks:
+                with combined_locks(root):
+                    check_admission(fc, manifest['originalOperationId'])
+            else:
+                check_admission(fc, manifest['originalOperationId'])
+        elif not fc_release_quiescent(fc.tick,fc.api,locks_held=holding_fc_locks):
             raise ValueError('original_fc_execution_not_quiescent')
         if scope == THREE_PLATFORM_SCOPE:
             bundle_bootstrap_guard(manifest,base,root,locks_held=bundle_release_state['holding'],
@@ -440,6 +455,20 @@ def load_base():
                     raise ValueError('fc_v3_target_metadata_drift')
 
     base.guards = guards
+    if scope == CURVE_RECOVERY_SCOPES['original-console']:
+        validate_rollback = base.rollback_credentials
+
+        def rollback_credentials(backup, journal, approved_sha):
+            validate_rollback(backup, journal, approved_sha)
+            if journal['manifest'] != approved or not holding_fc_locks:
+                raise ValueError('original_console_rollback_manifest_changed')
+            if not fc_release_quiescent(fc.tick, fc.api, locks_held=True):
+                from original_console_release import check_admission
+                check_admission(fc, approved['originalOperationId'])
+            from original_console_release import require_idle_coordinator
+            require_idle_coordinator(fc.ROOT)
+
+        base.rollback_credentials = rollback_credentials
     original_atomic = base.atomic
 
     def atomic(path, data, mode=0o644):
@@ -454,7 +483,10 @@ def load_base():
         if manifest.get('scope') in (CURVE_RECOVERY_SCOPES['order-http-cost'], CURVE_RECOVERY_SCOPES['own-supply-cost']):
             # Each collection runs the launcher and mounts the Python collector afresh.
             return
-        if manifest.get('scope') == CURVE_RECOVERY_SCOPES['observer-cache']:
+        if manifest.get('scope') in (CURVE_RECOVERY_SCOPES['observer-cache'], CURVE_RECOVERY_SCOPES['original-console']):
+            if manifest['scope'] == CURVE_RECOVERY_SCOPES['original-console']:
+                from original_console_release import require_idle_coordinator
+                require_idle_coordinator(Path('/var/lib/fc27-cloud'))
             subprocess.run(['systemctl', 'restart', 'fc-pricing-v3.service'], check=True, timeout=30)
             subprocess.run(['systemctl', 'is-active', '--quiet', 'fc-pricing-v3.service'], check=True, timeout=10)
             return

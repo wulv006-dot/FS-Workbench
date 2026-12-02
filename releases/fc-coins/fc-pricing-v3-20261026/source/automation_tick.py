@@ -329,7 +329,37 @@ def proven_prewrite_timeout(job, revision):
     return bool(parts)
 
 
+ORIGINAL_CONSOLE_OPERATION_KEY = 'e99a5143f65f49053e459ee65c4923396c9a45f325ed8a03c091750bb5d734eb'
+
+
+def resolved_console_partial(record, root):
+    """Match the F4 partial audit to its actual, transactionally archived terminal receipt."""
+    from contextlib import closing
+    import sqlite3
+    ident = record.get('execution_id')
+    from fc_pricing_v3.financial import fingerprint
+    if not valid_job_id(ident) or fingerprint(ident) != ORIGINAL_CONSOLE_OPERATION_KEY:
+        return False
+    with closing(sqlite3.connect((root/'v3/control.sqlite3').resolve().as_uri()+'?mode=ro', uri=True)) as db:
+        row = db.execute('SELECT o.body,r.body FROM operations o JOIN readback_receipts r ON r.id=o.id '
+                         'WHERE o.id=?', (ident,)).fetchone()
+        if not row:
+            return False
+        op, receipt = map(json.loads, row)
+        return (op.get('operation_id') == ident and op.get('status') == 'KNOWN_PARTIAL_EXITED'
+                and op.get('exit_reason') == 'curve_remaining_platform_not_sent'
+                and op.get('target_not_completed') is True and op.get('readback') == receipt
+                and op.get('bundle') == record.get('pricing_decision_receipt')
+                and receipt.get('execution_id') == ident and receipt.get('status') == 'PARTIAL'
+                and receipt.get('write_protocol') == 'fc27_curve_v6' and bool(receipt.get('unsent_readback'))
+                and set(receipt.get('curve_results') or {}) == {'PS', 'XBOX'}
+                and receipt['curve_results'] == record.get('curve_results')
+                and not db.execute('SELECT 1 FROM resource_leases WHERE operation_id=?', (ident,)).fetchone())
+
+
 def resolved_execution(record):
+    if record.get('status') == 'PARTIAL' and record.get('write_protocol') == 'fc27_curve_v6':
+        return resolved_console_partial(record, ROOT)
     if record.get("status") in {"CONFIRMED", "RESTORED", "CHECK_ONLY"}:
         return True
     from fc_pricing_v3.dispatch import CURVE_REJECTED

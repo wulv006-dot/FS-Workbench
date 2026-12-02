@@ -1142,6 +1142,16 @@ class CurveRuntime(unittest.TestCase):
         self.assertEqual(window['resources'], ['base:PS'])
         self.assertEqual(set(window['action']['curves']), {'PS'})
         self.assertEqual(self.db.get('actual_price_windows', 'previous-xbox'), xbox_window)
+        with patch.dict(sys.modules, player_sync_policy=Mock()):
+            import automation_tick
+        audit = json.loads(self.audit_path.read_text())
+        with patch.object(automation_tick, 'ROOT', self.root):
+            self.assertFalse(automation_tick.resolved_execution(audit))
+        with patch.object(automation_tick, 'ROOT', self.root), patch.object(
+                automation_tick, 'ORIGINAL_CONSOLE_OPERATION_KEY', fingerprint(OPERATION)):
+            self.assertTrue(automation_tick.resolved_execution(audit))
+            audit['curve_results']['PS']['catalog']['post_response'] = {}
+            self.assertFalse(automation_tick.resolved_execution(audit))
         self.assertEqual(runtime.reconcile(OPERATION), closed)
         self.assertEqual(len(self.transport.posts), 1)
 

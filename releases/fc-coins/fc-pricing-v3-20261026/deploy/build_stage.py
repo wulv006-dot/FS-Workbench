@@ -155,6 +155,8 @@ def build(checkout, output, coupon_display=False, three_platform=False, monitor_
         for name in ('target_map.py', 'release_navigation_base.py', 'fc_v3_release_adapter.py',
                      'prepare_manifest.py','release_readiness.py'):
             (deployment / name).write_bytes(read_blob(release / 'deploy' / name))
+        if curve_recovery == 'original-console':
+            (deployment / 'original_console_release.py').write_bytes(read_blob(release / 'deploy/original_console_release.py'))
         provenance = {'sourceCommit': commit,
                       'files': {'source/' + name: digest(candidate / name) for name in sorted(mapping)}}
         staged_names = set(provenance['files'])
