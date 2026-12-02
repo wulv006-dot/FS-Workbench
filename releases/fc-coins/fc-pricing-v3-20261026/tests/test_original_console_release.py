@@ -143,19 +143,21 @@ class CoordinatorReleaseFence(unittest.TestCase):
         self.unit = release.UNIT
 
     def test_inflight_writer_finishes_before_any_group_signal(self):
-        self.states.side_effect = [self.live, self.live, self.live, self.down]
-        self.descriptors.side_effect = [True, False, False]
+        self.states.side_effect = [self.live, self.live, self.down]
+        self.descriptors.side_effect = [False, False]
         self.jobs.return_value = False
-        release.stop_coordinator(self.db)
+        release.signal_coordinator()
+        release.await_coordinator_stop(self.db, 33)
         self.assertEqual([c.args[0] for c in self.commands.call_args_list],
                          [['systemctl','kill','--kill-who=main','--signal=SIGTERM',self.unit]])
         self.assertEqual(self.jobs.call_count, 2)
 
     def test_job_claim_during_shutdown_is_seen_before_interrupting_read_only_work(self):
-        self.states.side_effect = [self.live, self.live, self.live, self.live, self.down]
-        self.descriptors.side_effect = [True, True, False, False]
+        self.states.side_effect = [self.live, self.live, self.live, self.down]
+        self.descriptors.side_effect = [True, False, False]
         self.jobs.side_effect = [False, True]
-        release.stop_coordinator(self.db)
+        release.signal_coordinator()
+        release.await_coordinator_stop(self.db, 33)
         self.assertEqual([c.args[0][1] for c in self.commands.call_args_list], ['kill','stop'])
         self.assertEqual(self.jobs.call_count, 2)
 
@@ -164,7 +166,47 @@ class CoordinatorReleaseFence(unittest.TestCase):
         self.descriptors.return_value = True
         with patch.object(release.time, 'monotonic', side_effect=[0,181]):
             with self.assertRaisesRegex(TimeoutError, 'drain_exceeded'):
-                release.stop_coordinator(self.db)
+                release.signal_coordinator()
+                release.await_coordinator_stop(self.db, 33)
+        self.assertEqual(self.commands.call_count, 1)
+
+    def test_drain_timeout_restores_original_tree_after_writer_exits(self):
+        manifest = {'files':[dict(target='/file', beforeSha256='old', sha256='new')]}
+        new_pid = ('active', 34)
+        self.states.side_effect = [self.live, self.live, self.live, self.down, new_pid]
+        self.descriptors.return_value = True
+        with patch.object(release.time, 'monotonic', side_effect=[0,181]):
+            with self.assertRaisesRegex(TimeoutError, 'drain_exceeded'):
+                with release.coordinator_window(manifest, self.db, lambda p:'old', rollback=False):
+                    self.fail('failed drain reached file replacement')
+        self.assertEqual([c.args[0][1] for c in self.commands.call_args_list], ['kill','start'])
+
+    def test_final_stop_read_fails_then_start_is_retried_and_original_error_preserved(self):
+        import subprocess
+        manifest = {'files':[dict(target='/file', beforeSha256='old', sha256='new')]}
+        failed = OSError('lost final stop read')
+        self.states.side_effect = [self.live, self.down, failed, OSError('show unavailable'),
+                                   self.down, self.down, ('active', 82)]
+        self.descriptors.return_value = True
+        self.commands.side_effect = [None, subprocess.TimeoutExpired('start', 30), None]
+        with self.assertRaises(OSError) as caught:
+            with release.coordinator_window(manifest, self.db, lambda p:'new', rollback=True):
+                self.fail('rollback must preserve the version running at entry')
+        self.assertIs(caught.exception, failed)
+        self.assertEqual([c.args[0][1] for c in self.commands.call_args_list], ['kill','start','start'])
+
+    def test_ambiguous_term_recovers_without_interrupting_a_replacement_pid(self):
+        import subprocess
+        manifest = {'files':[dict(target='/file', beforeSha256='old', sha256='new')]}
+        self.states.side_effect = [self.live, self.live, self.live, ('active', 82)]
+        self.descriptors.return_value = True
+        failure = subprocess.TimeoutExpired('kill', 10)
+        self.commands.side_effect = [failure, None]
+        with patch.object(release.os,'kill') as resend, self.assertRaises(subprocess.TimeoutExpired) as caught:
+            with release.coordinator_window(manifest, self.db, lambda p:'old', rollback=False):
+                self.fail('delivery of initial TERM was unknown')
+        self.assertIs(caught.exception, failure)
+        resend.assert_called_once_with(33, release.signal.SIGTERM)
         self.assertEqual(self.commands.call_count, 1)
 
     def test_only_known_read_jobs_can_be_interrupted(self):
@@ -194,9 +236,9 @@ class CoordinatorReleaseFence(unittest.TestCase):
                     rows.append(dict(target=str(path), beforeSha256=sha256(old).hexdigest(), sha256=sha256(new).hexdigest()))
                 self.states.side_effect = [self.live, self.down, self.down]
                 self.commands.reset_mock()
-                with patch.object(release, 'stop_coordinator') as stop:
+                with patch.object(release, 'signal_coordinator'), patch.object(release, 'await_coordinator_stop') as stop:
                     with release.coordinator_window({'files':rows}, self.db, digest, rollback=rollback):
-                        stop.assert_called_once_with(self.db)
+                        stop.assert_called_once_with(self.db, 33)
                         for path in paths:
                             path.write_bytes(old if rollback else new)
                             self.commands.assert_not_called()
@@ -207,14 +249,14 @@ class CoordinatorReleaseFence(unittest.TestCase):
         manifest = {'files':[dict(target='/file', beforeSha256='old', sha256='new')]}
         self.states.side_effect = [self.live, self.down, self.down]
         self.commands.side_effect = subprocess.CalledProcessError(1, 'systemctl start')
-        with patch.object(release,'stop_coordinator'), self.assertRaises(release.CoordinatorStartError):
+        with patch.object(release,'signal_coordinator'), patch.object(release,'await_coordinator_stop'), self.assertRaises(release.CoordinatorStartError):
             with release.coordinator_window(manifest, self.db, Mock(side_effect=['old','new']), rollback=False):
                 pass
 
     def test_restored_files_resume_original_service_after_apply_error(self):
         manifest = {'files':[dict(target='/file', beforeSha256='old', sha256='new')]}
         self.states.side_effect = [self.live, self.down, self.down]
-        with patch.object(release,'stop_coordinator'), self.assertRaisesRegex(OSError, 'injected'):
+        with patch.object(release,'signal_coordinator'), patch.object(release,'await_coordinator_stop'), self.assertRaisesRegex(OSError, 'injected'):
             with release.coordinator_window(manifest, self.db, lambda p:'old', rollback=False):
                 raise OSError('injected after native rollback')
         self.assertEqual([c.args[0][1] for c in self.commands.call_args_list], ['start','is-active'])
@@ -224,7 +266,7 @@ class CoordinatorReleaseFence(unittest.TestCase):
         manifest = {'files':[dict(target='/first', beforeSha256='old', sha256='new'),
                              dict(target='/second', beforeSha256='old', sha256='new')]}
         seen = {'first':'old','second':'old'}
-        with patch.object(release,'stop_coordinator'), self.assertRaisesRegex(ValueError,'mixed_or_unverified'):
+        with patch.object(release,'signal_coordinator'), patch.object(release,'await_coordinator_stop'), self.assertRaisesRegex(ValueError,'mixed_or_unverified'):
             with release.coordinator_window(manifest,self.db,lambda path:seen[path.name],rollback=False):
                 seen['first'] = 'new'
                 raise OSError('injected rollback failure')

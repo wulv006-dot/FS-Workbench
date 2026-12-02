@@ -2,6 +2,8 @@
 from contextlib import closing, contextmanager
 from hashlib import sha256
 import json
+import os
+import signal
 from pathlib import Path
 import sqlite3
 import stat
@@ -37,7 +39,6 @@ def validate_manifest(manifest):
 @contextmanager
 def original_lock(root, ident):
     import fcntl
-    import os
     if fingerprint(ident) != OPERATION_KEY:
         raise ValueError('original_console_operation_changed')
     path = root/'v3/operation-locks'/(OPERATION_KEY+'.lock')
@@ -113,7 +114,6 @@ def service_state():
 def holds_ledger(pid, database):
     # The scheduler keeps a connection open from before its first claim until
     # after its last tick. Other jobs can only delay this proof of loop exit.
-    import os
     expected = database.stat()
     for fd in (Path('/proc')/str(pid)/'fd').iterdir():
         try:
@@ -143,16 +143,12 @@ def only_read_jobs(database):
             AND kind NOT IN ('outcomes','history','daily','observe') LIMIT 1""").fetchone()
 
 
-def stop_coordinator(database):
-    state, pid = service_state()
-    if state != 'active' or pid <= 0:
-        raise ValueError('original_console_coordinator_state_changed')
-    if not holds_ledger(pid, database):
-        raise ValueError('original_console_coordinator_not_initialized')
+def signal_coordinator():
     # KillMode=control-group would also signal an in-flight Admin transport.
-    # Ask only the scheduler to leave its claim loop. Its executors keep their
-    # current transport and receipt until they finish.
     subprocess.run(['systemctl','kill','--kill-who=main','--signal=SIGTERM',UNIT], check=True, timeout=10)
+
+
+def await_coordinator_stop(database, pid):
     deadline = time.monotonic() + WRITER_TIMEOUT
     while time.monotonic() < deadline:
         state, current = service_state()
@@ -178,8 +174,10 @@ def stop_coordinator(database):
 
 def check_tree(manifest, digest, fields):
     actual = [digest(Path(row['target'])) for row in manifest['files']]
-    if not any(actual == [row[field] for row in manifest['files']] for field in fields):
-        raise ValueError('original_console_mixed_or_unverified_release_files')
+    for field in fields:
+        if actual == [row[field] for row in manifest['files']]:
+            return field
+    raise ValueError('original_console_mixed_or_unverified_release_files')
 
 
 class CoordinatorStartError(RuntimeError):
@@ -194,6 +192,33 @@ def start_verified(manifest, digest, fields):
     subprocess.run(['systemctl','is-active','--quiet',UNIT], check=True, timeout=10)
 
 
+def restore_after_stop_failure(manifest, digest, entry_field, original_pid, signal_confirmed):
+    # A normal exit after our TERM will not trigger Restart=on-failure.
+    # Keep the release lock and ownership until a different active PID is read back.
+    while True:
+        try:
+            check_tree(manifest, digest, (entry_field,))
+        except OSError as exc:
+            print('original_console_coordinator_recovery_read_retry: '+str(exc), flush=True)
+            time.sleep(2)
+            continue
+        try:
+            state, pid = service_state()
+            if state == 'active' and pid > 0 and pid != original_pid:
+                print(json.dumps({'original_console_coordinator_restored': pid}), flush=True)
+                return
+            if state in ('inactive', 'failed') and pid == 0:
+                subprocess.run(['systemctl','start',UNIT], check=True, timeout=30)
+            elif state == 'active' and pid == original_pid and not signal_confirmed:
+                # Target the observed original PID. Looking up the unit's main
+                # process again during redelivery could signal its replacement.
+                os.kill(original_pid, signal.SIGTERM)
+                signal_confirmed = True
+        except (OSError, subprocess.SubprocessError, KeyError, ValueError) as exc:
+            print('original_console_coordinator_recovery_retry: '+str(exc), flush=True)
+        time.sleep(2)
+
+
 @contextmanager
 def coordinator_window(manifest, database, digest, *, rollback):
     # Only a credential-checked rollback may resume an interrupted release.
@@ -203,10 +228,23 @@ def coordinator_window(manifest, database, digest, *, rollback):
         state = service_state()
     stopped = state == ('inactive', 0)
     if not (stopped and rollback):
-        check_tree(manifest, digest, ('beforeSha256','sha256') if rollback else ('beforeSha256',))
-        stop_coordinator(database)
-    if service_state() != ('inactive', 0):
-        raise ValueError('original_console_coordinator_stop_unconfirmed')
+        entry_field = check_tree(manifest, digest, ('beforeSha256','sha256') if rollback else ('beforeSha256',))
+        active, pid = state
+        if active != 'active' or pid <= 0:
+            raise ValueError('original_console_coordinator_state_changed')
+        if not holds_ledger(pid, database):
+            raise ValueError('original_console_coordinator_not_initialized')
+        signal_confirmed = False
+        try:
+            signal_coordinator()
+            signal_confirmed = True
+            await_coordinator_stop(database, pid)
+            if service_state() != ('inactive', 0):
+                raise ValueError('original_console_coordinator_stop_unconfirmed')
+        except BaseException as exc:
+            print('original_console_release_aborted_restoring_coordinator: '+str(exc), flush=True)
+            restore_after_stop_failure(manifest, digest, entry_field, pid, signal_confirmed)
+            raise
     try:
         yield
     except BaseException:
