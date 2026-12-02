@@ -90,7 +90,7 @@ class OriginalConsoleAdmission(unittest.TestCase):
         with self.assertRaisesRegex(ValueError,'write_receipt_changed'):
             verify()
 
-    def test_another_unresolved_execution_or_running_job_blocks(self):
+    def test_another_unresolved_execution_blocks_but_scheduler_work_does_not(self):
         other = self.root/'executions/other.json'
         other.write_text('{}')
         with self.assertRaisesRegex(ValueError,'other_execution_unresolved'):
@@ -98,9 +98,7 @@ class OriginalConsoleAdmission(unittest.TestCase):
         other.unlink()
         self.db.execute("INSERT INTO durable_jobs VALUES ('running')")
         self.db.commit()
-        with self.assertRaisesRegex(ValueError,'coordinator_busy'):
-            release.check_admission(self.fc, OPERATION)
-        self.read.assert_not_called()
+        self.assertEqual(release.check_admission(self.fc, OPERATION)['pricePosts'], 0)
 
     def test_manifest_requires_original_identity_receipt_and_exact_baseline(self):
         row = dict(candidate='source/fc_pricing_v3/ledger.py', beforeSha256=release.BASELINES['fc_pricing_v3/ledger.py'])
@@ -128,3 +126,129 @@ class OriginalConsoleAdmission(unittest.TestCase):
         with release.original_lock(self.root, OPERATION):
             with self.assertRaises(BlockingIOError), release.original_lock(self.root, OPERATION):
                 self.fail('second lock unexpectedly admitted')
+
+
+class CoordinatorReleaseFence(unittest.TestCase):
+    def setUp(self):
+        self.stack = ExitStack()
+        self.addCleanup(self.stack.close)
+        self.states = self.stack.enter_context(patch.object(release, 'service_state'))
+        self.commands = self.stack.enter_context(patch.object(release.subprocess, 'run'))
+        self.descriptors = self.stack.enter_context(patch.object(release, 'holds_ledger'))
+        self.classifier = release.only_read_jobs
+        self.jobs = self.stack.enter_context(patch.object(release, 'only_read_jobs'))
+        self.stack.enter_context(patch.object(release.time, 'sleep'))
+        self.live, self.down = ('active', 33), ('inactive', 0)
+        self.db = Path('control.sqlite3')
+        self.unit = release.UNIT
+
+    def test_inflight_writer_finishes_before_any_group_signal(self):
+        self.states.side_effect = [self.live, self.live, self.live, self.down]
+        self.descriptors.side_effect = [True, False, False]
+        self.jobs.return_value = False
+        release.stop_coordinator(self.db)
+        self.assertEqual([c.args[0] for c in self.commands.call_args_list],
+                         [['systemctl','kill','--kill-who=main','--signal=SIGTERM',self.unit]])
+        self.assertEqual(self.jobs.call_count, 2)
+
+    def test_job_claim_during_shutdown_is_seen_before_interrupting_read_only_work(self):
+        self.states.side_effect = [self.live, self.live, self.live, self.live, self.down]
+        self.descriptors.side_effect = [True, True, False, False]
+        self.jobs.side_effect = [False, True]
+        release.stop_coordinator(self.db)
+        self.assertEqual([c.args[0][1] for c in self.commands.call_args_list], ['kill','stop'])
+        self.assertEqual(self.jobs.call_count, 2)
+
+    def test_writer_timeout_never_signals_children(self):
+        self.states.return_value = self.live
+        self.descriptors.return_value = True
+        with patch.object(release.time, 'monotonic', side_effect=[0,181]):
+            with self.assertRaisesRegex(TimeoutError, 'drain_exceeded'):
+                release.stop_coordinator(self.db)
+        self.assertEqual(self.commands.call_count, 1)
+
+    def test_only_known_read_jobs_can_be_interrupted(self):
+        root = Path(self.stack.enter_context(tempfile.TemporaryDirectory()))
+        db = root/'control.sqlite3'
+        conn = sqlite3.connect(db)
+        self.addCleanup(conn.close)
+        conn.executescript("CREATE TABLE durable_jobs(kind,state); INSERT INTO durable_jobs VALUES ('outcomes','running'),('cycle','queued');")
+        # Exercise the real read-only classifier with a running and queued job.
+        self.assertTrue(self.classifier(db))
+        for kind in ['cycle','uk_retirement','reconcile','unknown']:
+            conn.execute("UPDATE durable_jobs SET kind=? WHERE state='running'", (kind,))
+            conn.commit()
+            self.assertFalse(self.classifier(db))
+
+    def test_apply_and_explicit_rollback_restart_only_after_complete_matching_tree(self):
+        for rollback in [False, True]:
+            with self.subTest(rollback=rollback):
+                root = Path(self.stack.enter_context(tempfile.TemporaryDirectory()))
+                from hashlib import sha256
+                digest = lambda path: sha256(path.read_bytes()).hexdigest()
+                paths = [root/'first',root/'second']
+                old, new = b'old', b'new'
+                rows = []
+                for path in paths:
+                    path.write_bytes(new if rollback else old)
+                    rows.append(dict(target=str(path), beforeSha256=sha256(old).hexdigest(), sha256=sha256(new).hexdigest()))
+                self.states.side_effect = [self.live, self.down, self.down]
+                self.commands.reset_mock()
+                with patch.object(release, 'stop_coordinator') as stop:
+                    with release.coordinator_window({'files':rows}, self.db, digest, rollback=rollback):
+                        stop.assert_called_once_with(self.db)
+                        for path in paths:
+                            path.write_bytes(old if rollback else new)
+                            self.commands.assert_not_called()
+                self.assertEqual([c.args[0][1] for c in self.commands.call_args_list], ['start','is-active'])
+
+    def test_complete_apply_with_failed_start_enters_formal_recovery(self):
+        import subprocess
+        manifest = {'files':[dict(target='/file', beforeSha256='old', sha256='new')]}
+        self.states.side_effect = [self.live, self.down, self.down]
+        self.commands.side_effect = subprocess.CalledProcessError(1, 'systemctl start')
+        with patch.object(release,'stop_coordinator'), self.assertRaises(release.CoordinatorStartError):
+            with release.coordinator_window(manifest, self.db, Mock(side_effect=['old','new']), rollback=False):
+                pass
+
+    def test_restored_files_resume_original_service_after_apply_error(self):
+        manifest = {'files':[dict(target='/file', beforeSha256='old', sha256='new')]}
+        self.states.side_effect = [self.live, self.down, self.down]
+        with patch.object(release,'stop_coordinator'), self.assertRaisesRegex(OSError, 'injected'):
+            with release.coordinator_window(manifest, self.db, lambda p:'old', rollback=False):
+                raise OSError('injected after native rollback')
+        self.assertEqual([c.args[0][1] for c in self.commands.call_args_list], ['start','is-active'])
+
+    def test_mixed_files_after_failure_keep_coordinator_stopped(self):
+        self.states.side_effect = [self.live, self.down]
+        manifest = {'files':[dict(target='/first', beforeSha256='old', sha256='new'),
+                             dict(target='/second', beforeSha256='old', sha256='new')]}
+        seen = {'first':'old','second':'old'}
+        with patch.object(release,'stop_coordinator'), self.assertRaisesRegex(ValueError,'mixed_or_unverified'):
+            with release.coordinator_window(manifest,self.db,lambda path:seen[path.name],rollback=False):
+                seen['first'] = 'new'
+                raise OSError('injected rollback failure')
+        self.commands.assert_not_called()
+
+
+@unittest.skipUnless(sys.platform.startswith('linux'), 'requires Linux procfs and flock')
+class NativeCoordinatorFence(unittest.TestCase):
+    def test_open_ledger_inode_tracks_scheduler_keeper_and_writer_is_bounded(self):
+        import fcntl
+        with tempfile.TemporaryDirectory() as folder:
+            db = Path(folder)/'control.sqlite3'
+            conn = sqlite3.connect(db)
+            try:
+                conn.execute('CREATE TABLE durable_jobs(kind,state)')
+                self.assertTrue(release.holds_ledger(os.getpid(), db))
+            finally:
+                conn.close()
+            self.assertFalse(release.holds_ledger(os.getpid(), db))
+            lock = Path(folder)/'price-writer.lock'
+            with lock.open('wb') as owner, lock.open('rb') as publisher:
+                fcntl.flock(owner, fcntl.LOCK_EX)
+                with patch.object(release.time,'monotonic',side_effect=[0,181]):
+                    with self.assertRaisesRegex(TimeoutError,'admin_writer_exceeded'):
+                        release.wait_for_writer(publisher.fileno())
+                fcntl.flock(owner, fcntl.LOCK_UN)
+                release.wait_for_writer(publisher.fileno())

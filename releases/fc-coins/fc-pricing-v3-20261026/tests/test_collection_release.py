@@ -113,7 +113,7 @@ class CollectionRelease(unittest.TestCase):
             environment['quiescent'](Path('/'))
         guard=next(n for n in load.body if isinstance(n,ast.FunctionDef) and n.name=='guards')
         checked=Mock()
-        environment=dict(original_guards=checked,fc_release_quiescent=lambda *a,**kw:False,
+        environment=dict(scope='collection',original_guards=checked,fc_release_quiescent=lambda *a,**kw:False,
                          fc=SimpleNamespace(tick=None,api=None),holding_fc_locks=True)
         exec(compile(ast.Module(body=[guard],type_ignores=[]),'collection-fc-guard','exec'),environment)
         with self.assertRaisesRegex(ValueError,'original_fc_execution_not_quiescent'):

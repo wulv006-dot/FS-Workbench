@@ -227,9 +227,6 @@ class SupersededAllCodePublish(unittest.TestCase):
         scope['CURVE_MARGIN_BAND_SCOPE'] = CURVE_MARGIN_BAND_SCOPE
         scope['CURVE_ARAB_QUOTE_SCOPE'] = CURVE_ARAB_QUOTE_SCOPE
         scope['Path'] = Path
-        idle = patch('original_console_release.require_idle_coordinator')
-        idle.start()
-        self.addCleanup(idle.stop)
         scope['CURVE_RECOVERY_SCOPES'] = CURVE_RECOVERY_SCOPES
         for kind in ('full','delta','shadow','operating','bidirectional','repair','quote-fragment','quote-preview','daily-repair','daily-summary','coupon-display','three-platform',CURVE_V6_SCOPE):
             process.run.reset_mock();scope['restart_with_hermes_readiness'].reset_mock();scope['restart']({'scope':kind})
@@ -245,9 +242,9 @@ class SupersededAllCodePublish(unittest.TestCase):
                 scope['restart']({'scope':kind}, 'fence')
                 restarts=[c.args[0] for c in process.run.call_args_list if c.args[0][:2]==['systemctl','restart']]
                 expected = ('fc27-cloud-api.service', 'fc27-cloud-worker.service', 'fc-pricing-v3.service')
-                if kind in (CURVE_RECOVERY_SCOPES['observer-cache'], CURVE_RECOVERY_SCOPES['original-console']):
+                if kind == CURVE_RECOVERY_SCOPES['observer-cache']:
                     expected = ('fc-pricing-v3.service',)
-                elif kind in (CURVE_RECOVERY_SCOPES['order-http-cost'], CURVE_RECOVERY_SCOPES['own-supply-cost']):
+                elif kind in (CURVE_RECOVERY_SCOPES['original-console'], CURVE_RECOVERY_SCOPES['order-http-cost'], CURVE_RECOVERY_SCOPES['own-supply-cost']):
                     expected = ()
                     process.run.assert_not_called()
                 self.assertEqual(restarts, [['systemctl', 'restart', name] for name in expected])

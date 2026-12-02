@@ -5,6 +5,8 @@ import json
 from pathlib import Path
 import sqlite3
 import stat
+import subprocess
+import time
 
 
 OPERATION_KEY = 'e99a5143f65f49053e459ee65c4923396c9a45f325ed8a03c091750bb5d734eb'
@@ -97,10 +99,124 @@ def evidence(op, audit, leases, live):
     return dict(operationId=ident, receiptSha256=key, observedHashes=expected, pricePosts=0)
 
 
-def require_idle_coordinator(root):
-    with closing(sqlite3.connect((root/'v3/control.sqlite3').as_uri()+'?mode=ro', uri=True)) as db:
-        if db.execute("SELECT 1 FROM durable_jobs WHERE state='running' LIMIT 1").fetchone():
-            raise ValueError('original_console_coordinator_busy')
+UNIT = 'fc-pricing-v3.service'
+WRITER_TIMEOUT = 180
+
+
+def service_state():
+    result = subprocess.run(['systemctl', 'show', UNIT, '-p', 'ActiveState', '-p', 'MainPID'],
+                            check=True, capture_output=True, text=True, timeout=10)
+    fields = dict(line.split('=', 1) for line in result.stdout.splitlines())
+    return fields['ActiveState'], int(fields['MainPID'])
+
+
+def holds_ledger(pid, database):
+    # The scheduler keeps a connection open from before its first claim until
+    # after its last tick. Other jobs can only delay this proof of loop exit.
+    import os
+    expected = database.stat()
+    for fd in (Path('/proc')/str(pid)/'fd').iterdir():
+        try:
+            if os.path.samestat(expected, fd.stat()):
+                return True
+        except FileNotFoundError:
+            continue
+    return False
+
+
+def wait_for_writer(fd):
+    import fcntl
+    deadline = time.monotonic() + WRITER_TIMEOUT
+    while True:
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            return
+        except BlockingIOError:
+            if time.monotonic() >= deadline:
+                raise TimeoutError('original_console_admin_writer_exceeded_180s')
+            time.sleep(0.25)
+
+
+def only_read_jobs(database):
+    with closing(sqlite3.connect(database.as_uri()+'?mode=ro', uri=True)) as db:
+        return not db.execute("""SELECT 1 FROM durable_jobs WHERE state='running'
+            AND kind NOT IN ('outcomes','history','daily','observe') LIMIT 1""").fetchone()
+
+
+def stop_coordinator(database):
+    state, pid = service_state()
+    if state != 'active' or pid <= 0:
+        raise ValueError('original_console_coordinator_state_changed')
+    if not holds_ledger(pid, database):
+        raise ValueError('original_console_coordinator_not_initialized')
+    # KillMode=control-group would also signal an in-flight Admin transport.
+    # Ask only the scheduler to leave its claim loop. Its executors keep their
+    # current transport and receipt until they finish.
+    subprocess.run(['systemctl','kill','--kill-who=main','--signal=SIGTERM',UNIT], check=True, timeout=10)
+    deadline = time.monotonic() + WRITER_TIMEOUT
+    while time.monotonic() < deadline:
+        state, current = service_state()
+        if (state, current) == ('inactive', 0):
+            return
+        if current and current != pid:
+            raise ValueError('original_console_coordinator_pid_changed')
+        if current:
+            try:
+                claiming = holds_ledger(pid, database)
+            except FileNotFoundError:
+                continue
+            if not claiming and only_read_jobs(database):
+                # The keeper closed, so no new job can be claimed. Interrupt
+                # remaining read-only jobs using normal systemd stop/requeue.
+                subprocess.run(['systemctl','stop',UNIT], check=True, timeout=110)
+                if service_state() != ('inactive', 0):
+                    raise ValueError('original_console_coordinator_stop_unconfirmed')
+                return
+        time.sleep(0.25)
+    raise TimeoutError('original_console_coordinator_drain_exceeded_180s')
+
+
+def check_tree(manifest, digest, fields):
+    actual = [digest(Path(row['target'])) for row in manifest['files']]
+    if not any(actual == [row[field] for row in manifest['files']] for field in fields):
+        raise ValueError('original_console_mixed_or_unverified_release_files')
+
+
+class CoordinatorStartError(RuntimeError):
+    """The file transaction succeeded but the coordinator did not start."""
+
+
+def start_verified(manifest, digest, fields):
+    check_tree(manifest, digest, fields)
+    if service_state() != ('inactive', 0):
+        raise ValueError('original_console_coordinator_fence_lost')
+    subprocess.run(['systemctl','start',UNIT], check=True, timeout=30)
+    subprocess.run(['systemctl','is-active','--quiet',UNIT], check=True, timeout=10)
+
+
+@contextmanager
+def coordinator_window(manifest, database, digest, *, rollback):
+    # Only a credential-checked rollback may resume an interrupted release.
+    state = service_state()
+    if rollback and state == ('failed', 0):
+        subprocess.run(['systemctl','stop',UNIT], check=True, timeout=30)
+        state = service_state()
+    stopped = state == ('inactive', 0)
+    if not (stopped and rollback):
+        check_tree(manifest, digest, ('beforeSha256','sha256') if rollback else ('beforeSha256',))
+        stop_coordinator(database)
+    if service_state() != ('inactive', 0):
+        raise ValueError('original_console_coordinator_stop_unconfirmed')
+    try:
+        yield
+    except BaseException:
+        start_verified(manifest, digest, ('beforeSha256','sha256'))
+        raise
+    else:
+        try:
+            start_verified(manifest, digest, ('beforeSha256',) if rollback else ('sha256',))
+        except subprocess.SubprocessError as exc:
+            raise CoordinatorStartError('original_console_coordinator_start_failed') from exc
 
 
 def check_admission(fc, ident):
@@ -140,8 +256,6 @@ def check_admission(fc, ident):
             raise ValueError('original_console_other_all_unresolved')
     with closing(sqlite3.connect((root/'v3/control.sqlite3').as_uri()+'?mode=ro', uri=True)) as db:
         db.execute('BEGIN')
-        if db.execute("SELECT 1 FROM durable_jobs WHERE state='running' LIMIT 1").fetchone():
-            raise ValueError('original_console_coordinator_busy')
         leases = set(db.execute('SELECT resource,operation_id FROM resource_leases'))
         row = db.execute('SELECT body FROM operations WHERE id=?',(ident,)).fetchone()
         if not row:
