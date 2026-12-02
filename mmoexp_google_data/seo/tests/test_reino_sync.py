@@ -34,7 +34,8 @@ class Sync(unittest.TestCase):
                 return [dict(id='p', name='FC27')]
             self.assertTrue(path.startswith('/rest/v1/project_countries?'))
             self.assertEqual(query['project_id'], ['eq.p'])
-            return self.countries
+            return [country for country in self.countries
+                    if query.get('archived_at') != ['is.null'] or not country.get('archived_at')]
         self.assertEqual(path, '/functions/v1/serp-rank-check')
         self.assertEqual(headers['Authorization'], 'Bearer private-token')
         self.calls.append(json.loads(body))
@@ -71,6 +72,12 @@ class Sync(unittest.TestCase):
                                           groupId=None, device=None, force=False) for country in ('us','de')])
         self.assertTrue(all(179 < timeout <= 180 for timeout in self.timeouts))
         self.assertEqual([c['checked'] for c in receipt['countries']], [2, 2])
+
+    def test_archived_country_is_excluded_from_provider_calls(self):
+        self.countries.insert(1, dict(id='ro', code='RO', archived_at='2026-12-01T02:30:00+08:00'))
+        receipt = self.run_sync()
+        self.assertEqual(receipt['status'], 'ok')
+        self.assertEqual([call['countryId'] for call in self.calls], ['us', 'de'])
 
     def test_only_incomplete_countries_retry_up_to_three_times(self):
         self.responses = [dict(DONE, partial=True)] * 4 + [dict(DONE, remaining=1), DONE]

@@ -60,6 +60,27 @@ class Collection(unittest.TestCase):
         starts=[params['report_date'] for table,params in provider.calls if table=='rank_observations']
         self.assertEqual(starts,['gte.2026-10-30','gte.2026-11-26'])
 
+    def test_ingests_postgres_sampled_at_with_two_fractional_digits(self):
+        from mmoexp_google_data.seo.reino import ReinoSource
+
+        class TrimmedFraction(Fixture):
+            def rows(self, table, **filters):
+                for row in super().rows(table, **filters):
+                    if table == 'rank_observations' and row['report_date'] == DAY:
+                        row = dict(row, sampled_at='2026-11-29T18:33:38.36+00:00',
+                                   mobile_state='valid', mobile_serp_items=[])
+                    yield row
+
+        job = ReinoSource(CONFIG, {}, clock=lambda: NIGHT, client=TrimmedFraction())
+        job.collect(self.store, DAY, lambda: True)
+        with self.store.db() as db:
+            status, error = db.execute('SELECT status,error FROM coverage WHERE source_date=?', (DAY,)).fetchone()
+            self.assertEqual((status, error), ('available', None))
+            raw, = db.execute('SELECT payload FROM facts WHERE source_date=?', (DAY,)).fetchone()
+        row = json.loads(raw)
+        self.assertEqual(row['sampled_at'], '2026-11-29T18:33:38.360000+00:00')
+        self.assertEqual([row[d]['state'] for d in ('desktop', 'mobile')], ['valid', 'valid'])
+
     def test_partial_reread_updates_returned_word_without_erasing_the_other(self):
         from mmoexp_google_data.seo.reino import ReinoSource
         class Pair(Fixture):

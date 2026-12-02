@@ -42,7 +42,7 @@ class SyncClient(Client):
             if project['name'] != name or not project['id']:
                 raise ValueError('REINO_SCOPE')
             found = False
-            for country in self.rows('project_countries', project_id='eq.' + project['id'], order='id'):
+            for country in self.rows('project_countries', project_id='eq.' + project['id'], archived_at='is.null', order='id'):
                 if not country['id'] or not re.fullmatch(r'[A-Za-z]{2}', country['code']):
                     raise ValueError('REINO_SCOPE')
                 found = True
