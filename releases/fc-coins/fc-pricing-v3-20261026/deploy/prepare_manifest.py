@@ -27,7 +27,9 @@ from target_map import CURVE_RECOVERY_SCOPES, CURVE_RECOVERY_TARGETS
 from target_map import OBSERVER_CONTROL_FILES
 from target_map import ORDER_COST_CHANNEL_OVERLAY, order_cost_channel_overlay
 from target_map import ORDER_HTTP_COST_REPOSITORY_SOURCES
-from target_map import HOURLY_COST_CHANNEL_BASE, HOURLY_COST_CHANNEL_OVERLAY, hourly_cost_channel_overlay
+from target_map import (HOURLY_COST_CHANNEL_BASE, HOURLY_COST_CHANNEL_OVERLAY,
+                        OUTCOMES_MEMORY_CHANNEL_BASE, OUTCOMES_MEMORY_CHANNEL_OVERLAY,
+                        hourly_cost_channel_overlay)
 from target_map import ORDER_COST_CHANNEL_REPOSITORY
 from target_map import CURVE_MARGIN_BAND_SCOPE, CURVE_MARGIN_BAND_TARGET_COUNT, curve_margin_band_targets
 from target_map import CURVE_REVIEW_SCOPE, CURVE_REVIEW_TARGET_COUNT, curve_review_targets
@@ -111,12 +113,15 @@ def prepare(delta=False, shadow=False, operating=False, collection=False, bidire
             or 'liveSourceOverlays' in provenance):
         raise ValueError('order_http_cost_source_provenance_changed')
     channel_overlay = None
-    if curve_recovery in ('order-cost', 'hourly-order-cost'):
-        hourly = curve_recovery == 'hourly-order-cost'
-        channel_overlay = HOURLY_COST_CHANNEL_OVERLAY if hourly else ORDER_COST_CHANNEL_OVERLAY
+    if curve_recovery in ('order-cost', 'hourly-order-cost', 'outcomes-memory'):
+        hourly = curve_recovery in ('hourly-order-cost', 'outcomes-memory')
+        channel_overlay = (OUTCOMES_MEMORY_CHANNEL_OVERLAY if curve_recovery == 'outcomes-memory'
+                           else HOURLY_COST_CHANNEL_OVERLAY if curve_recovery == 'hourly-order-cost'
+                           else ORDER_COST_CHANNEL_OVERLAY)
+        channel_base = OUTCOMES_MEMORY_CHANNEL_BASE if curve_recovery == 'outcomes-memory' else HOURLY_COST_CHANNEL_BASE
         if provenance.get('liveSourceOverlays') != [channel_overlay]:
             raise ValueError('order_cost_channel_overlay_provenance_changed')
-        if hourly and (provenance.get('sourceBaseCommit') != HOURLY_COST_CHANNEL_BASE
+        if hourly and (provenance.get('sourceBaseCommit') != channel_base
                        or provenance.get('repositorySources') != {channel_overlay['candidate']: ORDER_COST_CHANNEL_REPOSITORY}):
             raise ValueError('hourly_cost_channel_overlay_provenance_changed')
     if curve_margin_band and provenance.get('scope') != CURVE_MARGIN_BAND_SCOPE:
@@ -220,7 +225,7 @@ def prepare(delta=False, shadow=False, operating=False, collection=False, bidire
             if channel_overlay and name == channel_overlay['candidate']:
                 live = current.read_bytes()
                 contents = (STAGE / 'candidate' / name).read_bytes()
-                expected_overlay = (hourly_cost_channel_overlay(live, contents) if hourly
+                expected_overlay = (hourly_cost_channel_overlay(live, contents, overlay=channel_overlay) if hourly
                                     else order_cost_channel_overlay(live))
                 if expected_overlay != contents:
                     raise ValueError('order_cost_channel_overlay_changed')
