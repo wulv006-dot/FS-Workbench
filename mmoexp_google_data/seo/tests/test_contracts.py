@@ -1,10 +1,29 @@
+import ast
 import datetime as dt
+from importlib.util import resolve_name
+from pathlib import Path
 import unittest
 
 from mmoexp_google_data.seo import contracts, metrics
 
 
 class Contracts(unittest.TestCase):
+    def test_metrics_and_action_effects_do_not_import_their_callers(self):
+        package = metrics.__package__
+        for module, callers in (('metrics', ('order_source', 'sources')), ('action_effects', ('snapshot',))):
+            path = Path(__file__).resolve().parents[1] / (module + '.py')
+            forbidden = {f'{package}.{caller}' for caller in callers}
+            with self.subTest(module=module):
+                for node in ast.walk(ast.parse(path.read_text(encoding='utf-8'))):
+                    if isinstance(node, ast.ImportFrom):
+                        source = resolve_name('.' * node.level + (node.module or ''), package)
+                        imports = {source} | {f'{source}.{item.name}' for item in node.names}
+                    elif isinstance(node, ast.Import):
+                        imports = {item.name for item in node.names}
+                    else:
+                        continue
+                    self.assertFalse(imports & forbidden, f'{path.name}:{node.lineno} imports {imports & forbidden}')
+
     def test_four_game_scope_and_unknown_rejected(self):
         self.assertEqual(contracts.GAMES, ('FC27', 'D4', 'AION2', 'WOW_FOREVER'))
         with self.assertRaises(ValueError):
