@@ -3,8 +3,8 @@
  'use strict';
  const $=s=>document.querySelector(s);
  const view=new URLSearchParams(location.search).get('view');
- const oldLink=new URLSearchParams(location.hash.slice(1));
- const fsDeepLink=['game','tab','watch','history','layout','month'].some(key=>oldLink.has(key));
+ const initialParams=new URLSearchParams(location.hash.slice(1));
+ const fsDeepLink=['game','tab','watch','history','layout','month'].some(key=>initialParams.has(key));
  if(view!=='fs' && (view==='radar' || !fsDeepLink)){
   document.title='游戏资讯雷达 | FS 工作台';
   $('.shell').hidden=true;
@@ -30,15 +30,23 @@
  const remember=(key,value)=>{try{localStorage.setItem(key,value);return true;}catch{return false;}};
  let watched;try{const a=JSON.parse(stored('fs-monitor-watch')||'[]');watched=new Set(Array.isArray(a)?a.filter(x=>typeof x==='string'):[]);}catch{watched=new Set();}
  const tabs=[['overview','行动清单'],['calendar','游戏日程'],['news','游戏资讯'],['prices','竞品行情'],['demand','需求信号'],['sources','来源与提醒']];
- const p=new URLSearchParams(location.hash.slice(1));
- const state={game:p.get('game')||'all',tab:p.get('tab')||'overview',selected:null,watch:p.get('watch')==='1',history:p.get('history')==='1',layout:p.get('layout')||'list',month:/^\d{4}-\d{2}$/.test(p.get('month')||'')?p.get('month'):day(Date.now()).slice(0,7),busy:false};
  const catalog=window.FS_MONITOR_CATALOG;
  const feedCache={};
  let data=FSMonitorSources.merge(catalog,{},[],window.FS_MONITOR_CALENDAR),events=[];
  const game=id=>data.games.find(g=>g.id===id);
  const name=id=>game(id)?.name||id;
- if(state.game!=='all'&&!game(state.game))state.game='all';
- if(!tabs.some(([id])=>id===state.tab))state.tab='overview';
+ function readRoute(params){
+  const gameId=params.get('game'),tab=params.get('tab'),month=params.get('month')||'';
+  return {
+   game:game(gameId)?gameId:'all',
+   tab:tabs.some(([id])=>id===tab)?tab:'overview',
+   watch:params.get('watch')==='1',
+   history:params.get('history')==='1',
+   layout:params.get('layout')||'list',
+   month:/^\d{4}-\d{2}$/.test(month)?month:day(Date.now()).slice(0,7)
+  };
+ }
+ const state={...readRoute(initialParams),selected:null,busy:false};
  const fresh=e=>!!e.expiresAt&&Date.parse(e.expiresAt)>Date.now();
  const status=e=>!e.observedAt?(e.verification||'原表记录，未重核'):fresh(e)?'来源有效期内':'来源已过期';
  const sortDate=e=>e.datePrecision==='instant'?day(e.startDate):e.startDate?.slice(0,10)||'9999';
@@ -71,6 +79,9 @@
  $('#design-button').onclick=()=>$('#design-dialog').showModal();
  function theme(){const mode=window.FSTheme?.resolve()||'light';$('#theme-button').innerHTML=icon(mode==='dark'?'sun':'moon');$('#theme-button').setAttribute('aria-label',mode==='dark'?'切换浅色主题':'切换暗色主题');}
  theme();document.addEventListener('fs-theme-change',theme);$('#theme-button').onclick=()=>window.FSTheme?.set(document.documentElement.dataset.fsTheme==='dark'?'light':'dark');
- window.addEventListener('hashchange',()=>{const q=new URLSearchParams(location.hash.slice(1));state.game=game(q.get('game'))?q.get('game'):'all';state.tab=tabs.some(([id])=>id===q.get('tab'))?q.get('tab'):'overview';state.watch=q.get('watch')==='1';state.history=q.get('history')==='1';state.layout=q.get('layout')||'list';state.month=/^\d{4}-\d{2}$/.test(q.get('month')||'')?q.get('month'):day(Date.now()).slice(0,7);render();});
+ window.addEventListener('hashchange',()=>{
+  Object.assign(state,readRoute(new URLSearchParams(location.hash.slice(1))));
+  render();
+ });
  render();refresh();setInterval(refresh,60000);
 })();
