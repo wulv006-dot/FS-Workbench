@@ -15,17 +15,8 @@ import threading
 import unittest
 import uuid
 
-HERE=Path(__file__).resolve().parent
-ROOT=next(p for p in HERE.parents if (p/'AGENTS.md').exists())
-sys.path.insert(0,str(HERE/'source'))
-if 'pilot' not in sys.modules:
- spec=importlib.util.spec_from_file_location('pilot',ROOT/'releases/fs-dashboard/hermes-fc-pilot-20261013/pilot.py')
- module=importlib.util.module_from_spec(spec);sys.modules['pilot']=module;spec.loader.exec_module(module)
-from pilot import TaskStore
-from campaign_recommendations import CampaignRecommendations, CampaignRecommendationScope, checked_input, output_schema, PROMPT
-
-@contextmanager
-def guard(*args):yield True
+from campaign_fixtures import HERE, ROOT, TaskStore, guard, pool_input, selection
+from campaign_recommendations import CampaignRecommendations, checked_input, output_schema, PROMPT
 
 def legacy_input():
  return dict(source_revision='7',sbc_update=dict(id='update-7',observed_at='2026-11-09T09:00:00+00:00',expires_at=None,context='Synthetic update',sources=[]),
@@ -33,12 +24,10 @@ def legacy_input():
   catalog=[dict(key='fc-player-ps',title='Synthetic player',product_ref=dict(site_id='266',game_id='1327',goods_id='12'),platform=dict(code='ps',attribute_id='21587'),available=False,binding_state='unknown')])
 
 def input_data():
- from test_campaign_weekly import pool_input
  value=pool_input();value['sbc_update']['id']='update-7'
  return value
 
 def current_selection(value):
- from test_campaign_weekly import selection
  result=selection(value)
  if not value['sbc_update']['sources']:
   for row in result['recommendations']:row['evidence_indices']=[]
@@ -107,7 +96,6 @@ class CampaignTests(unittest.TestCase):
   self.service.execute=execute;self.service.submit(self.body,'alice','private-session');self.finish();self.auth=True
   self.assertEqual(self.service.lookup(self.body['operation_id'],'alice','private-session')['status'],'unknown')
  def test_schema_cannot_assign_a_trio_only_item_to_an_sbc_core(self):
-  from test_campaign_weekly import pool_input
   value=pool_input(8)
   next(p for p in value['pages'] if p['page_id']=='fc27-sbc')['product_keys'].remove('fc-d-ps')
   schema=output_schema(checked_input(value))
@@ -129,7 +117,6 @@ class CampaignTests(unittest.TestCase):
   with self.assertRaises(ValueError):checked_input(value)
 
  def test_weekly_generation_contract_uses_verified_core_count_without_model_alternatives(self):
-  from test_campaign_weekly import pool_input,selection
   self.assertIn('2*N distinct',PROMPT);self.assertIn('exactly 2',PROMPT);self.assertIn('scout_top_keys',PROMPT);self.assertNotIn('2 alternatives',PROMPT)
   self.assertIn('complete Newest-tag pool',PROMPT);self.assertIn('External popularity is not our sales',PROMPT)
   from campaign_recommendations import checked_result
@@ -159,7 +146,6 @@ class CampaignTests(unittest.TestCase):
   self.assertEqual(checked_result(result,checked),result)
 
  def test_weekly_input_requires_one_to_nine_distinct_cores_and_enough_companions(self):
-  from test_campaign_weekly import pool_input
   for core_count in (0,10):
    value=pool_input();page=next(p for p in value['pages'] if p['page_id']=='fc27-sbc');page['core_product_keys']=page['product_keys'][:core_count]
    with self.assertRaisesRegex(ValueError,'campaign_sbc_core_count'):checked_input(value)
@@ -171,7 +157,6 @@ class CampaignTests(unittest.TestCase):
   with self.assertRaisesRegex(ValueError,'campaign_sbc_pool_unavailable'):checked_input(value)
 
  def test_weekly_companions_are_unique_across_core_assignments_and_exclude_core_aliases(self):
-  from test_campaign_weekly import pool_input,selection
   from campaign_recommendations import checked_result
   value=pool_input(8);result=current_selection(value)
   self.assertEqual(len(checked_result(result,value)['recommendations']),22)
@@ -183,7 +168,6 @@ class CampaignTests(unittest.TestCase):
   with self.assertRaisesRegex(ValueError,'campaign_weekly_selection'):checked_result(result,value)
 
  def test_paid_cardinality_and_page_pool_failures_retain_specific_safe_reason(self):
-  from test_campaign_weekly import pool_input
   for failure,code in [('cardinality','campaign_weekly_selection'),('pool_mismatch','campaign_page_pool_mismatch')]:
    with self.subTest(failure=failure):
     # A fresh isolated fixture per case; the prior paid result is never replayed.
@@ -368,7 +352,6 @@ class CampaignTests(unittest.TestCase):
      if failure=='http':return dict(status='http_rejected',http_status=400,curl_exit_code=0,provider_http_request_id='req_fixture',provider_error_code='invalid_json_schema')
      result=current_selection(json.loads(request['messages'][-1]['content']))
      if failure in ('cardinality','pool_mismatch'):
-      from test_campaign_weekly import selection
       result=selection(json.loads(request['messages'][-1]['content']))
       if failure=='cardinality':result['recommendations'].pop()
       else:result['recommendations'][3]['product_key']='fc-core-ps'

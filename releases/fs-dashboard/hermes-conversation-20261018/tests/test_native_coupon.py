@@ -14,7 +14,7 @@ import unittest
 from contextlib import contextmanager
 from unittest.mock import patch
 
-import test_native_user_data as native_user
+from native_user_fixture import NativeUserFixture
 
 HERE=Path(__file__).resolve().parent
 ROOT=HERE.parents[3]
@@ -24,14 +24,51 @@ spec=importlib.util.spec_from_file_location('coupon_original_fixture',BACKEND/'t
 fixture=importlib.util.module_from_spec(spec);spec.loader.exec_module(fixture)
 
 
-class NativeCouponIntentTests(unittest.TestCase):
-    make= native_user.NativeUserRelay.make
-    load= native_user.NativeUserRelay.load
-    bind= native_user.NativeUserRelay.bind
-    call= native_user.NativeUserRelay.call
-
+class NativeCouponFixture(NativeUserFixture):
     def setUp(self):
-        NativeCouponTests.setUp(self)
+        super().setUp()
+        from conversation_user_data import NativeUserData,NativeCouponActions
+        from campaign_backend.adapters import AdminRead
+        from campaign_backend.services import BackendServices
+        from conversation_user_data import authorize_campaign
+        spec=importlib.util.spec_from_file_location('rbac',ROOT/'opt/fs-access-policy/rbac.py')
+        self.rbac=importlib.util.module_from_spec(spec);spec.loader.exec_module(self.rbac)
+        self.module_patch=patch.dict(sys.modules,{'rbac':self.rbac});self.module_patch.start();self.addCleanup(self.module_patch.stop)
+        self.policy_path=Path(self.temp.name)/'iam.json'
+        self.iam=self.rbac.default_policy();self.iam['bindings']={'operator':{'roles':['PlatformAdmin']},'keeper':{'roles':['PlatformAdmin']}}
+        self.policy_path.write_text(json.dumps(self.iam));self.rbac.LIVE_POLICY=str(self.policy_path)
+        self.row=fixture.native_row();self.posts=[];self.reads=[];self.timeout=False;self.approval=None
+        test=self
+        class Session:
+            token='synthetic-not-a-real-key'
+            @property
+            def admin(self):return self
+            def get_adapter(self,url):return type('Retries',(),{'max_retries':type('Retry',(),{'total':0})()})()
+            def get_admin(self,route,**params):
+                test.reads.append((route,params))
+                data={'list':[deepcopy(test.row)],'total':1} if route.endswith('/index') else {'row':deepcopy(test.row)}
+                return 200,{'code':1,'data':data}
+            def post(self,url,**kwargs):
+                test.posts.append((url,kwargs))
+                if url.endswith('/market.CouponGrant/import'):
+                    payload=dict(code=1,data=dict(mode='sync',success=1,rows=[dict(
+                        email=kwargs['json']['emails'],status='opaque-native-status',member_id=321,member_coupon_id=456)]))
+                    return type('Response',(),{'status_code':200,'content':json.dumps(payload).encode()})()
+                test.row.update(kwargs['json'])
+                if test.timeout:raise TimeoutError('synthetic unknown')
+                return type('Response',(),{'status_code':200,'content':b'{"code":1,"msg":"ok"}'})()
+            def close(self):pass
+        self.now=datetime(2026,11,3,12,tzinfo=timezone.utc)
+        self.backend=BackendServices(Path(self.temp.name)/'campaign',fixture.policy())
+        self.data=NativeUserData(self.conversation.native,self.original)
+        self.data.campaign=NativeCouponActions(self.conversation.native,self.backend,lambda:AdminRead(Session()),
+            authorize=authorize_campaign,approval_source=lambda binding,ident:deepcopy(self.approval),clock=lambda:self.now)
+        self.conversation.native.user_data=self.data
+
+
+class NativeCouponIntentTests(NativeCouponFixture, unittest.TestCase):
+    def setUp(self):
+        super().setUp()
         self.now=datetime.now(timezone.utc)
         created=self.conversation.store.create('operator');self.cid,self.sid=created['conversation_id'],created['session_id']
         self.text='  Execute fs_grant_coupon with operation_id=synthetic-intent-operation only.  '
@@ -276,52 +313,7 @@ class NativeCouponIntentTests(unittest.TestCase):
             self.assertEqual(path.read_bytes(),before);self.assertNotIn(True,self.transitions)
 
 
-class NativeCouponTests(unittest.TestCase):
-    make=native_user.NativeUserRelay.make
-    load=native_user.NativeUserRelay.load
-    bind=native_user.NativeUserRelay.bind
-    call=native_user.NativeUserRelay.call
-
-    def setUp(self):
-        native_user.NativeUserRelay.setUp(self)
-        from conversation_user_data import NativeUserData,NativeCouponActions
-        from campaign_backend.adapters import AdminRead
-        from campaign_backend.services import BackendServices
-        from conversation_user_data import authorize_campaign
-        spec=importlib.util.spec_from_file_location('rbac',ROOT/'opt/fs-access-policy/rbac.py')
-        self.rbac=importlib.util.module_from_spec(spec);spec.loader.exec_module(self.rbac)
-        self.module_patch=patch.dict(sys.modules,{'rbac':self.rbac});self.module_patch.start();self.addCleanup(self.module_patch.stop)
-        self.policy_path=Path(self.temp.name)/'iam.json'
-        self.iam=self.rbac.default_policy();self.iam['bindings']={'operator':{'roles':['PlatformAdmin']},'keeper':{'roles':['PlatformAdmin']}}
-        self.policy_path.write_text(json.dumps(self.iam));self.rbac.LIVE_POLICY=str(self.policy_path)
-        self.row=fixture.native_row();self.posts=[];self.reads=[];self.timeout=False;self.approval=None
-        test=self
-        class Session:
-            token='synthetic-not-a-real-key'
-            @property
-            def admin(self):return self
-            def get_adapter(self,url):return type('Retries',(),{'max_retries':type('Retry',(),{'total':0})()})()
-            def get_admin(self,route,**params):
-                test.reads.append((route,params))
-                data={'list':[deepcopy(test.row)],'total':1} if route.endswith('/index') else {'row':deepcopy(test.row)}
-                return 200,{'code':1,'data':data}
-            def post(self,url,**kwargs):
-                test.posts.append((url,kwargs))
-                if url.endswith('/market.CouponGrant/import'):
-                    payload=dict(code=1,data=dict(mode='sync',success=1,rows=[dict(
-                        email=kwargs['json']['emails'],status='opaque-native-status',member_id=321,member_coupon_id=456)]))
-                    return type('Response',(),{'status_code':200,'content':json.dumps(payload).encode()})()
-                test.row.update(kwargs['json'])
-                if test.timeout:raise TimeoutError('synthetic unknown')
-                return type('Response',(),{'status_code':200,'content':b'{"code":1,"msg":"ok"}'})()
-            def close(self):pass
-        self.now=datetime(2026,11,3,12,tzinfo=timezone.utc)
-        self.backend=BackendServices(Path(self.temp.name)/'campaign',fixture.policy())
-        self.data=NativeUserData(self.conversation.native,self.original)
-        self.data.campaign=NativeCouponActions(self.conversation.native,self.backend,lambda:AdminRead(Session()),
-            authorize=authorize_campaign,approval_source=lambda binding,ident:deepcopy(self.approval),clock=lambda:self.now)
-        self.conversation.native.user_data=self.data
-
+class NativeCouponTests(NativeCouponFixture, unittest.TestCase):
     def grant(self):
         from campaign_backend.benefits import row_hash
         request=dict(action='benefit_edit',site_id='266',kind='coupon',native_id='123',

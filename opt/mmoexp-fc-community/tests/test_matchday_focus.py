@@ -61,6 +61,16 @@ def v2_card():
 
 
 class FocusTests(unittest.TestCase):
+    def test_source_observation_is_committed_and_its_connection_closed(self):
+        with tempfile.TemporaryDirectory() as directory:
+            store = FocusStore(Path(directory) / 'focus.sqlite3')
+            with closing(sqlite3.connect(store.path)) as db:
+                with patch('matchday_focus.sqlite3.connect', return_value=db):
+                    store.record_daily_source(GUILD, NOW.date())
+                with self.assertRaises(sqlite3.ProgrammingError):
+                    db.execute('SELECT 1')
+            self.assertFalse(store.claim_missing_source(GUILD, NOW.date()))
+
     def test_only_fresh_unify_no_match_card_in_source_is_empty(self):
         message = card()
         message.embeds = [SimpleNamespace(

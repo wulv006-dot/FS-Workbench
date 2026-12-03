@@ -1,14 +1,11 @@
-from datetime import datetime, timezone
+from datetime import datetime
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from types import SimpleNamespace
 import unittest
 import uuid
-import sys
 
-sys.path.insert(0,str(Path(__file__).resolve().parent/'source'))
-
-from test_campaign_recommendations import TaskStore
+from campaign_fixtures import TaskStore
 from campaign_public_sources import collect, PublicSources, validate_request
 
 

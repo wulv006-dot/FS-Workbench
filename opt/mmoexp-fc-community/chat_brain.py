@@ -62,16 +62,18 @@ def build_messages(user_name, text, history=()):
     return messages
 
 
-def _validate_provider(config, label):
-    """Validate one provider block. Both Ark and DeepSeek share this shape."""
+def _provider_settings(config, label):
+    """Resolve and validate a provider without reading its credentials."""
     if not isinstance(config, dict):
         raise ValueError('Invalid chat {} config.'.format(label))
-    if not isinstance(config.get('api_key_env', 'ARK_API_KEY'), str):
+    api_key_env = config.get('api_key_env', 'ARK_API_KEY')
+    if not isinstance(api_key_env, str):
         raise ValueError('Invalid chat {} api_key_env.'.format(label))
     model = config.get('model', DEFAULT_MODEL)
     if not isinstance(model, str) or not model.strip():
         raise ValueError('Invalid chat {} model.'.format(label))
-    if not isinstance(config.get('base_url', ARK_BASE_URL), str):
+    base_url = config.get('base_url', ARK_BASE_URL)
+    if not isinstance(base_url, str):
         raise ValueError('Invalid chat {} base_url.'.format(label))
     timeout = config.get('timeout_seconds', 12)
     if not isinstance(timeout, (int, float)) or not 1 <= timeout <= 60:
@@ -82,18 +84,25 @@ def _validate_provider(config, label):
     max_tokens = config.get('max_tokens', 120)
     if not isinstance(max_tokens, int) or not 16 <= max_tokens <= 512:
         raise ValueError('Invalid chat {} max_tokens.'.format(label))
-    return config
+    return {
+        'api_key_env': api_key_env, 'model': model, 'base_url': base_url,
+        'timeout_seconds': timeout, 'temperature': temperature, 'max_tokens': max_tokens,
+        'disable_thinking': config.get('disable_thinking', True),
+    }
 
 
-def validate_chat_config(config):
-    _validate_provider(config, 'primary')
+def _configured_providers(config):
+    primary = _provider_settings(config, 'primary')
     fallbacks = config.get('fallbacks', ())
     if not isinstance(fallbacks, (list, tuple)):
         raise ValueError('Invalid chat fallbacks.')
     if len(fallbacks) > MAX_FALLBACKS:
         raise ValueError('Too many chat fallbacks.')
-    for item in fallbacks:
-        _validate_provider(item, 'fallback')
+    return primary, [_provider_settings(item, 'fallback') for item in fallbacks]
+
+
+def validate_chat_config(config):
+    _configured_providers(config)
     return config
 
 
@@ -102,14 +111,14 @@ class _Provider:
 
     def __init__(self, config, label):
         self.label = label
-        self.api_key_env = config.get('api_key_env', 'ARK_API_KEY')
+        self.api_key_env = config['api_key_env']
         self.api_key = os.environ.get(self.api_key_env, '')
-        self.model = config.get('model', DEFAULT_MODEL)
-        self.base_url = config.get('base_url', ARK_BASE_URL).rstrip('/')
-        self.timeout = float(config.get('timeout_seconds', 12))
-        self.temperature = float(config.get('temperature', 0.8))
-        self.max_tokens = int(config.get('max_tokens', 120))
-        self.disable_thinking = bool(config.get('disable_thinking', True))
+        self.model = config['model']
+        self.base_url = config['base_url'].rstrip('/')
+        self.timeout = float(config['timeout_seconds'])
+        self.temperature = float(config['temperature'])
+        self.max_tokens = int(config['max_tokens'])
+        self.disable_thinking = bool(config['disable_thinking'])
 
     @property
     def ready(self):
@@ -132,10 +141,10 @@ class _Provider:
 
 class ChatBrain:
     def __init__(self, config):
-        validate_chat_config(config)
-        self.providers = [_Provider(config, 'primary')]
+        primary, fallbacks = _configured_providers(config)
+        self.providers = [_Provider(primary, 'primary')]
         self.lookup = fut_lookup.Lookup()
-        for index, item in enumerate(config.get('fallbacks', ()), start=1):
+        for index, item in enumerate(fallbacks, start=1):
             self.providers.append(_Provider(item, 'fallback{}'.format(index)))
 
     @property

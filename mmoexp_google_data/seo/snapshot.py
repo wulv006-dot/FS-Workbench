@@ -11,7 +11,7 @@ import uuid
 from pathlib import Path
 
 from .contracts import GAMES, SCHEMA, SNAPSHOT_ID, BUSINESS_TZ, RANK_CONTRACT, game
-from .metrics import compute_metrics
+from .metrics import RECORDED_ORDER_CONTRACT, compute_metrics, recorded_metrics
 from .store import encode
 
 
@@ -71,6 +71,17 @@ def current(root):
     return json.loads(path.read_text(encoding='utf-8')) if path.exists() else None
 
 
+def _previous_action_results(root):
+    meta = current(root)
+    if not meta:
+        return {}
+    db, _ = open_snapshot(root, meta['snapshot_id'])
+    with contextlib.closing(db):
+        if not db.execute("SELECT 1 FROM sqlite_master WHERE name='rank_views'").fetchone():
+            return {}
+        return {key:json.loads(raw) for key,raw in db.execute("SELECT row_key,payload FROM rank_views WHERE kind='action-effects'")}
+
+
 def daily_metrics(db, scope, day):
     measures, states = {}, {}
     for source in ('gsc', 'ga4', 'admin', 'orders'):
@@ -82,8 +93,7 @@ def daily_metrics(db, scope, day):
         first = next(values,None)
         zero = source == 'orders' and coverage and coverage[0] == 'available' and quality.get('expected_total') == 0
         measures[source] = compute_metrics(itertools.chain([first],values),source) if first is not None else compute_metrics([],source) if zero else None
-        if zero and quality.get('contract') == 'admin-recorded-order-attribution-v1':
-            from .order_source import recorded_metrics
+        if zero and quality.get('contract') == RECORDED_ORDER_CONTRACT:
             measures[source] = recorded_metrics([])
     from .estimates import calculate
     return dict(source_date=day,metrics=measures,source_status=states,estimate=calculate(measures['ga4'],measures['admin']))
@@ -141,7 +151,10 @@ def build(store, context, source_names=(), *, control_root=None):
             from .rank_snapshot import freeze
             freeze(connection,context.publication_date,'reino' in source_names)
             from . import action_effects
-            effects_status=action_effects.freeze(connection,store.root,control_root,context.publication_date)
+            effects_status = action_effects.freeze(
+                connection, control_root, context.publication_date,
+                read_previous=lambda: _previous_action_results(store.root),
+            )
             unknown = connection.execute('SELECT DISTINCT game FROM facts').fetchall()
             if any(row[0] not in GAMES for row in unknown):
                 raise ValueError('INVALID_SNAPSHOT_SCOPE')

@@ -5,6 +5,25 @@ import importlib.util
 from unittest.mock import patch
 
 class Release(unittest.TestCase):
+ def test_current_report_reader_requires_its_cache_in_an_incremental_release(self):
+  cache='app/analytics/report-cache.mjs'
+  for reader in ('coupon-usage','discount-revenue'):
+   with self.subTest(reader=reader),tempfile.TemporaryDirectory() as tmp:
+    stage=Path(tmp);rows=[];targets={}
+    def add(name):
+     target=stage/'candidate'/name
+     target.parent.mkdir(parents=True,exist_ok=True)
+     src=Path(__file__).parent/name
+     target.write_bytes(src.read_bytes() if name.startswith('app/') else b'fixture')
+     targets[name]=p.target(name)
+     rows.append(dict(candidate=name,target=targets[name],sha256=p.m.digest(target),beforeSha256=None))
+    for name in sorted(p.REQUIRED_SPECIAL|{'app/analytics/'+reader+'.mjs','app/analytics/statistics-retry.mjs'}):
+     add(name)
+    manifest=dict(schemaVersion=1,scope=p.SCOPE,targets=targets,files=rows)
+    with self.assertRaisesRegex(ValueError,'report cache'):p.validate(manifest,stage)
+    add(cache)
+    self.assertEqual(p.validate(manifest,stage),rows)
+
  def test_order_lines_exact_backend_target(self):
   self.assertEqual(p.target('backend/campaign_backend/order_lines.py'),'/opt/fs-campaign-dashboard/backend/campaign_backend/order_lines.py')
   with self.assertRaises(ValueError):p.target('backend/campaign_backend/order_lines_extra.py')

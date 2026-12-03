@@ -2,6 +2,7 @@ import tempfile
 import unittest
 import sqlite3
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import closing
 from pathlib import Path
 
 from match_rewards import RewardError, RewardStore, coupon_snapshot_fingerprint
@@ -140,7 +141,7 @@ class MatchRewardsTests(unittest.TestCase):
 
     def test_existing_ledger_gets_recipient_hash_column_without_losing_claims(self):
         path = Path(self.tmp.name) / "existing.sqlite3"
-        with sqlite3.connect(path) as db:
+        with closing(sqlite3.connect(path)) as db, db:
             db.execute("""CREATE TABLE reward_claims (
                 claim_id TEXT PRIMARY KEY, offer_id TEXT, site_member_id INTEGER,
                 batch_no TEXT, cost_points INTEGER, status TEXT, job_id TEXT,
@@ -148,7 +149,7 @@ class MatchRewardsTests(unittest.TestCase):
             db.execute("INSERT INTO reward_claims VALUES (?,?,?,?,?,?,?,?,?,?)",
                        ("claim-1", "pilot", 42, "batch-1", 3, "reserved", None, None, 1, 1))
         RewardStore(path)
-        with sqlite3.connect(path) as db:
+        with closing(sqlite3.connect(path)) as db:
             self.assertIn("recipient_email_hash",
                           {row[1] for row in db.execute("PRAGMA table_info(reward_claims)")})
             self.assertEqual(db.execute("SELECT status FROM reward_claims").fetchone()[0],

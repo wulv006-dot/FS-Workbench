@@ -3,9 +3,8 @@ from copy import deepcopy
 import math
 import re
 
-from .redaction import redact
-
-from .backend import BackendError
+from . import BackendError
+from .redaction import redact, redact_data
 
 
 SAFE_EVENT = re.compile(
@@ -15,16 +14,6 @@ SAFE_EVENT = re.compile(
     r'抓本店 G2G 货架 …|货架 \d+ 条，其中 Aion2 金币 \d+ 条|'
     r'执行完成：\d+ 条，回读校验通过 \d+ 条（回读等待 \d+s）)')
 WITHHELD = '[原错误正文未转发：上游内容可能含凭据]'
-
-
-def _redact(value):
-    if isinstance(value, str):
-        return redact(value)
-    if isinstance(value, dict):
-        return {key: _redact(child) for key, child in value.items()}
-    if isinstance(value, list):
-        return [_redact(child) for child in value]
-    return value
 
 
 def project(value):
@@ -60,4 +49,4 @@ def project(value):
         for row in value['writes']:
             if row.get('detail'):
                 row.update(detail=WITHHELD, detail_withheld=True)
-    return _redact(value)
+    return redact_data(value)

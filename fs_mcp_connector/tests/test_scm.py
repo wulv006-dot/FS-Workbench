@@ -32,6 +32,15 @@ class SCMTests(unittest.TestCase):
     def query(self, name, args):
         return self.backend.query(self.p, name, args)['data']
 
+    def test_unconfigured_catalog_does_not_register_procurement_reads(self):
+        catalog = Catalog(lambda *_: 200)
+        with self.assertRaises(ValidationError) as error:
+            catalog.operation('scm.candidates')
+        self.assertEqual(error.exception.code, 'unknown_operation')
+        self.assertNotIn('fc27_scm_procurement', {
+            guide['id'] for guide in catalog.list(self.p)['data_methods']['guides']
+        })
+
     def test_denied_and_hidden(self):
         guide = self.catalog.list(self.p, module='scm-procurement')['data_methods']
         self.assertEqual(guide['guides'][0]['operations'], ['scm.comparisons', 'scm.candidates', 'scm.shipments'])

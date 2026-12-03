@@ -3,6 +3,7 @@ import sqlite3
 import tempfile
 import unittest
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import closing
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import Mock
@@ -82,7 +83,7 @@ class CampaignFlow(unittest.TestCase):
 
     def test_old_claims_table_keeps_its_existing_delivery(self):
         receipt = self.campaign.claim(52, self.addresses[1])
-        with sqlite3.connect(self.campaign.path) as db:
+        with closing(sqlite3.connect(self.campaign.path)) as db, db:
             db.execute('''CREATE TABLE old_claims (
                 discord_id INTEGER PRIMARY KEY, member_id INTEGER NOT NULL UNIQUE,
                 email_hash TEXT NOT NULL UNIQUE, tier TEXT NOT NULL)''')
@@ -137,7 +138,7 @@ class CampaignFlow(unittest.TestCase):
         digest = hashlib.sha256(self.addresses[1].encode()).hexdigest()
         legacy = dict(discord_id=51, member_id=42, recipient_sha256=digest, coupon_id=91)
         legacy_batch = 'FC27R_' + hashlib.sha256(('BF26-D4-single:' + digest).encode()).hexdigest()[:32].upper()
-        with sqlite3.connect(self.state / 'real-grant.sqlite3') as db:
+        with closing(sqlite3.connect(self.state / 'real-grant.sqlite3')) as db, db:
             db.execute('CREATE TABLE grants (batch, coupon, status, job, receipt)')
             db.execute('INSERT INTO grants VALUES (?,91,\'confirmed\',NULL,\'98765\')', (legacy_batch,))
         campaign = Campaign(self.state, self.coupons, self.lookup, self.bridge, legacy=legacy)

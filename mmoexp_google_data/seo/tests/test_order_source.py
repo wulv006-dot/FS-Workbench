@@ -58,6 +58,15 @@ class OrderSourceTests(unittest.TestCase):
         value['orders'][1]=dict(value['orders'][0],admin_paid_usd='51')
         with self.assertRaisesRegex(ValueError,'REVISION_CONFLICT'):page(value)
 
+    def test_recorded_channel_coverage_agrees_with_parent_order_counts(self):
+        for channel in ('SEO', 'Direct', 'PPC', 'Referral', 'Campaign', 'unknown'):
+            with self.subTest(channel=channel):
+                result = page(facts(channel=channel))
+                aggregate = metrics.compute_metrics([row['metrics'] for row in result['rows']], 'orders')
+                expected = channel != 'unknown'
+                self.assertEqual(result['quality']['attribution_complete'], expected)
+                self.assertEqual(aggregate['attributed_orders'], int(expected))
+
     def test_unknown_channel_and_missing_income_are_not_zero(self):
         unknown=metrics.compute_metrics([r['metrics'] for r in page(facts(channel='unknown'))['rows']],'orders')
         self.assertIsNone(unknown['seo_orders']);self.assertIsNone(unknown['seo_revenue_usd'])

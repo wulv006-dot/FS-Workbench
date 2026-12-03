@@ -378,6 +378,16 @@ def rename_source_selfcheck():
     print("rename source selfcheck: actual workflow reports both paths; frontend removal/runtime coverage reject; docs rename and ordinary edit retain scope")
 
 def selfcheck():
+    # A release directory owns future files as well as current ones. Narrower rules still win.
+    routing_cases = {
+        "releases/fs-dashboard/ai-advisor-20261013/future.config": ["ai-advisor"],
+        "releases/fs-dashboard/ai-advisor-20261013/homefix/future.config": ["ai-advisor-home"],
+        "releases/fs-dashboard/ai-advisor-20261013-next/future.md": [],
+    }
+    for path, expected in routing_cases.items():
+        actual = select([path])
+        if actual != expected:
+            raise AssertionError(f"release routing for {path}: {actual} != {expected}")
     check_agent_docs(ROOT)
     print("agent documentation checks: size and shared rules passed")
     subprocess.run([sys.executable, "-I", "-B", str(ROOT / "tools/sync_agent_skills.py"), "--check"],
@@ -662,6 +672,135 @@ def selfcheck():
                    cwd=ROOT/"tools", check=True, timeout=45)
     print("selfcheck: PASS and FAIL/error/skip/zero propagate correctly")
 
+# Default check group for a complete release directory. File-specific and additive
+# rules in select() take precedence over these package-wide defaults.
+RELEASE_CHECK_GROUPS = {
+    "releases/auth/admin-entry-20261009": "admin-entry",
+    "releases/fc-coins/browser-readiness-20261016": "fc-browser-readiness",
+    "releases/fc-coins/coin-all-readback-retry-20261014": "fc-coin-all-readback-retry",
+    "releases/fc-coins/cost-timeout-20261025": "fc-cost-timeout",
+    "releases/fc-coins/coupon-consistency-20261009": "fc-coupon-consistency",
+    "releases/fc-coins/coupon-parity-doc-20261009": "fc-coupon-parity-doc",
+    "releases/fc-coins/fc-cost-live-recovery-20261025": "fc-cost-live-recovery",
+    "releases/fc-coins/fc-eld-monitor-20261026": "fc-eld-monitor",
+    "releases/fc-coins/fc-itemd2r-parity-20261026": "fc-itemd2r-parity",
+    "releases/fc-coins/fc-owner-pricing-20261026": "fc-owner-pricing",
+    "releases/fc-coins/fc-pricing-v3-20261026": "fc-pricing-v3",
+    "releases/fc-coins/fc-request-rejection-recovery-20261026": "fc-request-rejection-recovery",
+    "releases/fc-coins/fc-review-channel-20261026": "fc-review-channel",
+    "releases/fc-coins/fc-review-u4gm-recovery-20261025": "fc-review-u4gm-recovery",
+    "releases/fc-coins/gate-cycle-20261014": "fc-cycle-gate",
+    "releases/fc-coins/lock-gate-hardening-20261013": "fc-lock-gate-hardening",
+    "releases/fc-coins/lootbar-spec-repair-20261009": "fc-lootbar",
+    "releases/fc-coins/noncore-emergency-20261009": "fc-noncore",
+    "releases/fc-coins/order-public-acceptance-20261013": "fc-order-public",
+    "releases/fc-coins/prewrite-recovery-20261012": "fc-prewrite",
+    "releases/fc-coins/public-readback-retry-20261009": "fc-public-readback",
+    "releases/fc-coins/result-read-20261016": "fc-result-read",
+    "releases/fc-evolutions/admin-session-20261110": "fc-evo-admin-session",
+    "releases/fc-ops/active-frontend-20261017": "deployed-source-backfill",
+    "releases/fc-players/admin-api-repair-20261031": "fc-players-api-repair",
+    "releases/fc-players/empty-market-recovery-20261031": "fc-players-empty-market",
+    "releases/fc-players/history-five-20261024": "fc-players-history-five",
+    "releases/fc-players/media-signer-20261107": "fc-players-media-signer",
+    "releases/fc-players/mixed-plan-20261031": "fc-players-mixed-plan",
+    "releases/fc-players/single-card-normal-20261107": "fc-players-single-card",
+    "releases/fc-sbc/security-20261015": "fc-sbc-security",
+    "releases/fs-dashboard/actual-profit-20261024": "business-actual-profit",
+    "releases/fs-dashboard/admin-data-tools-20261018": "admin-data-tools",
+    "releases/fs-dashboard/admin-main-20261009": "fs-admin-view",
+    "releases/fs-dashboard/ai-advisor-20261013": "ai-advisor",
+    "releases/fs-dashboard/boss-workspaces-20261013": "fs-boss-workspaces",
+    "releases/fs-dashboard/business-live-20261010": "fs-business-live",
+    "releases/fs-dashboard/business-period-cache-20261010": "fs-business-period-cache",
+    "releases/fs-dashboard/business-procurement-20261022": "business-procurement",
+    "releases/fs-dashboard/business-refresh-20261016": "fs-business-refresh",
+    "releases/fs-dashboard/channel-effects-20261021": "channel-effects",
+    "releases/fs-dashboard/customer-segments-20261124": "customer-segments",
+    "releases/fs-dashboard/daily-archive-20261021": "daily-archive",
+    "releases/fs-dashboard/dashboard-refresh-20261025": "business-dashboard-refresh",
+    "releases/fs-dashboard/deployed-source-backfill-20261017": "deployed-source-backfill",
+    "releases/fs-dashboard/desktop-learning-20261016": "desktop-learning",
+    "releases/fs-dashboard/email-channels-20261103": "email-channels",
+    "releases/fs-dashboard/fc-coins-evidence-20261021": "fc-coins-evidence",
+    "releases/fs-dashboard/fc-coins-workflow-20261022": "fc-coins-workflow",
+    "releases/fs-dashboard/fc-daily-20261013": "fc-daily",
+    "releases/fs-dashboard/fc-detail-analytics-20261012": "fc-detail-analytics",
+    "releases/fs-dashboard/fc-project-review": "fc-project-review",
+    "releases/fs-dashboard/fs-revision-20261015": "fs-revision-20261015",
+    "releases/fs-dashboard/game-boards-all-20261012": "fs-game-boards-all",
+    "releases/fs-dashboard/game-monitor-autopublish-20261022": "game-monitor-auto",
+    "releases/fs-dashboard/game-monitor-fc-calendar-20261103": "game-monitor-fc-calendar",
+    "releases/fs-dashboard/game-monitor-news-cards-20261016": "game-monitor-news-cards",
+    "releases/fs-dashboard/game-monitor-sop-20261022": "game-monitor-sop",
+    "releases/fs-dashboard/gravitec-webpush-20261103": "gravitec-webpush",
+    "releases/fs-dashboard/hermes-admin-recovery-20261020": "hermes-admin-recovery",
+    "releases/fs-dashboard/hermes-conversation-20261018": "hermes-conversation",
+    "releases/fs-dashboard/hermes-customer-tracking-20261018": "hermes-customer-tracking",
+    "releases/fs-dashboard/hermes-data-workspace-20261018": "hermes-data-workspace",
+    "releases/fs-dashboard/hermes-desktop-20261015": "hermes-desktop",
+    "releases/fs-dashboard/hermes-fc-pilot-20261013": "hermes-fc-pilot",
+    "releases/fs-dashboard/hermes-fs-config-isolation-20261015": "hermes-fs-config-isolation",
+    "releases/fs-dashboard/hermes-fs-research-integration-20261015": "hermes-fs-research-integration",
+    "releases/fs-dashboard/hermes-full-html-task-20261017": "hermes-full-html",
+    "releases/fs-dashboard/hermes-generic-data-20261018": "hermes-generic-data",
+    "releases/fs-dashboard/hermes-learning-loop-20261016": "hermes-learning-loop",
+    "releases/fs-dashboard/hermes-market-sources-20261015": "hermes-market-sources",
+    "releases/fs-dashboard/hermes-ops-20261020": "hermes-ops",
+    "releases/fs-dashboard/hermes-report-actions-20261015": "hermes-report-actions",
+    "releases/fs-dashboard/hermes-report-filter-race-20261015": "hermes-report-filter-race",
+    "releases/fs-dashboard/hermes-report-import-20261015": "hermes-report-import",
+    "releases/fs-dashboard/hermes-report-method-20261017": "hermes-report-method",
+    "releases/fs-dashboard/hermes-report-quality-20261015": "hermes-report-quality",
+    "releases/fs-dashboard/hermes-report-repair-20261019": "hermes-report-repair",
+    "releases/fs-dashboard/hermes-report-theme-20261017": "hermes-report-theme",
+    "releases/fs-dashboard/hermes-report-tracks-20261015": "hermes-report-tracks",
+    "releases/fs-dashboard/hermes-server-unify-20261022": "hermes-server-unify",
+    "releases/fs-dashboard/hermes-shared-reports-20261015": "hermes-shared-reports",
+    "releases/fs-dashboard/hermes-v2-core-20261020": "hermes-v2-core",
+    "releases/fs-dashboard/hermes-v2-learning-evidence-20261021": "hermes-v2-learning-evidence",
+    "releases/fs-dashboard/hermes-v2-review-repair-20261021": "hermes-v2-review-repair",
+    "releases/fs-dashboard/hermes-v2-simulation-learning-20261021": "hermes-v2-simulation-learning",
+    "releases/fs-dashboard/hermes-v2-strategy-20261021": "hermes-v2-strategy",
+    "releases/fs-dashboard/hermes-v2-strategy-permissions-20261021": "hermes-v2-strategy-permissions",
+    "releases/fs-dashboard/hermes-v2-ui-fit-20261021": "hermes-v2-ui-fit",
+    "releases/fs-dashboard/hermes-weekly-upgrade-20261015": "hermes-weekly-upgrade",
+    "releases/fs-dashboard/login-traffic-ui-20261011": "fs-login-traffic-ui",
+    "releases/fs-dashboard/management-all-sites-20261025": "management-all-sites",
+    "releases/fs-dashboard/management-november-20261103": "management-november",
+    "releases/fs-dashboard/management-quality-20261016": "management-quality",
+    "releases/fs-dashboard/management-v2-20261015": "fs-management-v2",
+    "releases/fs-dashboard/menu-cache-20261015": "fs-menu-cache",
+    "releases/fs-dashboard/metrics-fix-20261009": "fs-metrics-fix",
+    "releases/fs-dashboard/mmoexp-news-integration-20261016": "mmoexp-news",
+    "releases/fs-dashboard/navigation-recovery-20261015": "navigation-recovery",
+    "releases/fs-dashboard/news-weekly-schedule-20261016": "news-weekly-schedule",
+    "releases/fs-dashboard/nightly-pipeline-20261023": "nightly-pipeline",
+    "releases/fs-dashboard/nightly-reschedule-20261025": "nightly-reschedule",
+    "releases/fs-dashboard/on-demand-20261012": "fs-on-demand",
+    "releases/fs-dashboard/order-email-export-20261111": "order-email-deployment",
+    "releases/fs-dashboard/order-latency-20261010": "fs-order-latency",
+    "releases/fs-dashboard/rs-adapter-20261024": "rs-business-adapter",
+    "releases/fs-dashboard/shipping-profit-20261024": "business-shipping-profit",
+    "releases/fs-dashboard/tiered-data-access-20261101": "tiered-data-access",
+    "releases/fs-dashboard/traffic-content-details-20261017": "traffic-content-details",
+    "releases/fs-dashboard/traffic-member-20261009": "fs-traffic-member",
+    "releases/fs-dashboard/traffic-yesterday-20261009": "fs-period-ui",
+    "releases/fs-dashboard/user-analytics-20261022": "user-analytics",
+    "releases/green-plan/20261009": "green-plan",
+    "releases/green-plan/20261009-review-fix": "green-plan-review-fix",
+    "releases/ops/fc-itemd2r-shadow-20261023": "fc-price-shadow",
+    "releases/ops/fc-reference-observer-ui-20261023": "fc-reference-observer-ui",
+    "releases/ops/madden-browser-isolation-20261023": "madden-browser-isolation",
+    "releases/ops/pricing-followup-20261023": "pricing-followup",
+    "releases/ops/pricing-recovery-20261023": "pricing-recovery",
+    "releases/ops/shared-admin-direct-20261028": "shared-admin-direct",
+    "releases/registration/account-management-20261009": "registration-management",
+    "releases/rpg-console/console-v2-20261112": "rpg-console",
+    "releases/sales/system-20261105": "sales-system",
+}
+
+
 def select(paths):
     groups=set();unmapped=[]
     for name in paths:
@@ -670,12 +809,8 @@ def select(paths):
             groups.add('knowledge-directory');continue
         if name == "docs/planning/fs-query-perf-20261119/release_archive_timers.py":
             groups.add("user-analytics");continue
-        if name.startswith('releases/fs-dashboard/fc-project-review/'):
-            groups.add('fc-project-review');continue
         if name.startswith('opt/mmoexp-lucky-loot/') or name == 'opt/bot-console/lucky_proxy.py':
             groups.add('lucky-loot');continue
-        if name.startswith('releases/rpg-console/console-v2-20261112/'):
-            groups.add('rpg-console');continue
         if name in ('opt/d4follow/app.py', 'opt/d4follow/console_web.py',
                     'opt/d4follow/console_config.py', 'opt/d4follow/game_parameters.py',
                     'opt/d4follow/engine.py', 'opt/d4follow/core_gold.py',
@@ -685,8 +820,6 @@ def select(paths):
                     'opt/d4follow/core_wow_gold.py', 'opt/d4follow/wow_gold_apply.py',
                     'opt/d4follow/templates/console.html', 'tools/release_d4follow.py'):
             groups.add('rpg-console')
-        if name.startswith('releases/fs-dashboard/order-email-export-20261111/'):
-            groups.add('order-email-deployment');continue
         if name in ('tools/release_channel.py', 'tools/test_release_channel.py'):
             groups.add('release-channel');continue
         if name.startswith('docs/planning/fc27-weekly-console-20261109/deploy/') or name in ('tools/campaign_weekly_readonly_acceptance.mjs', 'tools/campaign_weekly_model_receipt_readonly.py', 'tools/test_campaign_weekly_acceptance.py'):
@@ -706,25 +839,11 @@ def select(paths):
             if Path(name).suffix in ('.html', '.css'):
                 groups.add('frontend')
             continue
-        if name.startswith('releases/fs-dashboard/gravitec-webpush-20261103/'):
-            groups.add('gravitec-webpush');continue
-        if name.startswith('releases/fs-dashboard/email-channels-20261103/'):
-            groups.add('email-channels');continue
         # Retired local tool: validate its removal, never invoke the deleted CLI.
         if name == "tools/fs_graphify.py" and not (ROOT/name).exists():
             groups.add("self");continue
         if name.startswith("releases/registration/iam-modules-20261031/") or name == "tests/test_fs_iam_module_access.py":
             groups.add("iam"); continue
-        if name.startswith('releases/fc-players/single-card-normal-20261107/'):
-            groups.add('fc-players-single-card');continue
-        if name.startswith('releases/fc-players/media-signer-20261107/'):
-            groups.add('fc-players-media-signer');continue
-        if name.startswith('releases/fc-players/empty-market-recovery-20261031/'):
-            groups.add('fc-players-empty-market');continue
-        if name.startswith('releases/fc-players/mixed-plan-20261031/'):
-            groups.add('fc-players-mixed-plan');continue
-        if name.startswith('releases/fc-players/admin-api-repair-20261031/'):
-            groups.add('fc-players-api-repair');continue
         if name.startswith(('releases/fc-players/direct-json-20261029/', 'releases/fc-sbc/tag-index-20261108/')) or name in ('fc27_players_cloud/player_web/model_service.py', 'fc27_players_cloud/球员维护工具/admin_client.py'):
             groups.add('fc-players-direct-json');continue
         if name in ('releases/fs-dashboard/dashboard-refresh-20261025/source/daily_archive.py',
@@ -732,48 +851,18 @@ def select(paths):
             groups.add('fs-maintenance-cleanup')
         if name == 'docs/planning/business-dashboard-refresh-20261025/CONTRACT.md':
             groups.update(('knowledge-layering','fc-pricing-v3'));continue
-        if name.startswith('releases/ops/shared-admin-direct-20261028/'):
-            groups.add('shared-admin-direct');continue
-        if name.startswith("releases/fc-coins/cost-timeout-20261025/"):
-            groups.add("fc-cost-timeout");continue
-        if name.startswith("releases/fc-coins/fc-cost-live-recovery-20261025/"):
-            groups.add("fc-cost-live-recovery");continue
-        if name.startswith("releases/fc-coins/fc-request-rejection-recovery-20261026/"):
-            groups.add("fc-request-rejection-recovery");continue
-        if name.startswith("releases/fc-coins/fc-itemd2r-parity-20261026/"):
-            groups.add("fc-itemd2r-parity");continue
-        if name.startswith("releases/fc-coins/fc-eld-monitor-20261026/"):
-            groups.add("fc-eld-monitor");continue
-        if name.startswith("releases/fc-coins/fc-owner-pricing-20261026/"):
-            groups.add("fc-owner-pricing");continue
-        if name.startswith("releases/fc-coins/fc-review-channel-20261026/"):
-            groups.add("fc-review-channel");continue
-        if name.startswith("releases/fc-coins/fc-review-u4gm-recovery-20261025/"):
-            groups.add("fc-review-u4gm-recovery");continue
-        if name.startswith("releases/fc-players/history-five-20261024/"):
-            groups.add("fc-players-history-five");continue
         if name == 'tools/hermes_review_archive.py' or name.startswith(('releases/fs-dashboard/hermes-review-archive-20261024/', 'knowledge/reviewed/')):
             groups.add('hermes-review-archive');continue
-        if name.startswith("releases/ops/madden-browser-isolation-20261023/"):
-            groups.add("madden-browser-isolation");continue
         if name.startswith('releases/fs-dashboard/hermes-memory-approval-20261022/'):
             groups.add('hermes-memory-approval')
             if name.endswith('/reviewed_skills.py'):groups.update(('knowledge-layering','hermes-server-unify'))
             continue
         if name.startswith('releases/fs-dashboard/hermes-learning-closure-20261023/') or name in ('tools/prepare_learning_native_release.py','tools/prepare_learning_release.py'):
             groups.add('hermes-learning-closure');continue
-        if name.startswith("releases/ops/fc-reference-observer-ui-20261023/"):
-            groups.add("fc-reference-observer-ui");continue
-        if name.startswith("releases/ops/fc-itemd2r-shadow-20261023/"):
-            groups.add("fc-price-shadow");continue
         if name.startswith("releases/fs-dashboard/campaign-analytics-20261023/") or name in (
                 "tools/campaign_catalog_mapping.py", "tools/campaign_catalog_probe.py", "tools/campaign_catalog_seed.py",
                 "docs/planning/halloween-runtime-capacity-20261029/retention_dry_run.py"):
             groups.add("campaign-analytics");continue
-        if name.startswith('releases/ops/pricing-followup-20261023/'):
-            groups.add('pricing-followup');continue
-        if name.startswith('releases/ops/pricing-recovery-20261023/'):
-            groups.add('pricing-recovery');continue
         if name in ('tools/test_fc_dashboard_rules.py', 'docs/planning/fc-dashboard-category-20261106/CONTRACT.md',
                     'tools/prepare_owner_history_knowledge.py', 'tests/test_owner_history_knowledge.py',
                     'tests/test_owner_history_fence.py'):
@@ -782,46 +871,16 @@ def select(paths):
             groups.add('knowledge-layering')
             if name=='releases/fs-dashboard/knowledge-layering-20261023/source/controller.py':groups.add('nightly-reschedule')
             continue
-        if name.startswith("releases/fs-dashboard/game-monitor-fc-calendar-20261103/"):
-            groups.add("game-monitor-fc-calendar");continue
-        if name.startswith("releases/fs-dashboard/game-monitor-autopublish-20261022/"):
-            groups.add("game-monitor-auto");continue
-        if name.startswith("releases/fs-dashboard/game-monitor-sop-20261022/"):
-            groups.add("game-monitor-sop");continue
         if name.startswith("rea_admin_contract_20261021/"):
             groups.add("admin-monthly-paid");continue
         if name.startswith("releases/fc-coins/fc-pricing-v2-20261022/"):
             groups.add("fc-pricing-v2")
             if name=='releases/fc-coins/fc-pricing-v2-20261022/source/conversation_service.py':groups.add('hermes-conversation')
             continue
-        if name.startswith("releases/fs-dashboard/fc-coins-workflow-20261022/"):
-            groups.add("fc-coins-workflow");continue
         if name.startswith("releases/fs-dashboard/cache-archive-retention-20261025/"):
             groups.add("cache-archive-retention")
             if name.endswith('/source/cache_retention.py'):groups.update(('business-dashboard-refresh','hermes-server-unify','knowledge-layering'))
             continue
-        if name.startswith("releases/fs-dashboard/fc-coins-evidence-20261021/"):
-            groups.add("fc-coins-evidence");continue
-        if name.startswith("releases/fs-dashboard/daily-archive-20261021/"):
-            groups.add("daily-archive");continue
-        if name.startswith("releases/fs-dashboard/dashboard-refresh-20261025/"):
-            groups.add("business-dashboard-refresh");continue
-        if name.startswith("releases/fs-dashboard/actual-profit-20261024/"):
-            groups.add("business-actual-profit");continue
-        if name.startswith("releases/fs-dashboard/shipping-profit-20261024/"):
-            groups.add("business-shipping-profit");continue
-        if name.startswith("releases/fs-dashboard/rs-adapter-20261024/"):
-            groups.add("rs-business-adapter");continue
-        if name.startswith("releases/fs-dashboard/business-procurement-20261022/"):
-            groups.add("business-procurement");continue
-        if name.startswith("releases/fs-dashboard/customer-segments-20261124/"):
-            groups.add("customer-segments");continue
-        if name.startswith("releases/fs-dashboard/user-analytics-20261022/"):
-            groups.add("user-analytics");continue
-        if name.startswith("releases/fs-dashboard/tiered-data-access-20261101/"):
-            groups.add("tiered-data-access");continue
-        if name.startswith("releases/fs-dashboard/channel-effects-20261021/"):
-            groups.add("channel-effects");continue
         if name.startswith("admin_session_continuity_20261021/"):
             groups.add("admin-session-continuity");continue
         if name.startswith("order_global_session_20261021/") or name in (
@@ -836,118 +895,18 @@ def select(paths):
         if (name.startswith("releases/fs-dashboard/fs-business-baseline-20261021/")
                 or name == "docs/planning/fs-business-baseline-20261021/BUSINESS-BASELINE.md"):
             groups.add("fs-business-baseline");continue
-        if name.startswith("releases/fs-dashboard/hermes-v2-simulation-learning-20261021/"):
-            groups.add("hermes-v2-simulation-learning");continue
-        if name.startswith("releases/fs-dashboard/hermes-v2-ui-fit-20261021/"):
-            groups.add("hermes-v2-ui-fit");continue
-        if name.startswith("releases/fs-dashboard/hermes-v2-learning-evidence-20261021/"):
-            groups.add("hermes-v2-learning-evidence");continue
-        if name.startswith("releases/fs-dashboard/hermes-v2-strategy-permissions-20261021/"):
-            groups.add("hermes-v2-strategy-permissions");continue
-        if name.startswith("releases/fs-dashboard/hermes-v2-strategy-20261021/"):
-            groups.add("hermes-v2-strategy");continue
-        if name.startswith("releases/fs-dashboard/hermes-v2-review-repair-20261021/"):
-            groups.add("hermes-v2-review-repair");continue
-        if name.startswith("releases/fs-dashboard/hermes-v2-core-20261020/"):
-            groups.add("hermes-v2-core");continue
-        if name.startswith("releases/fs-dashboard/hermes-server-unify-20261022/"):
-            groups.add("hermes-server-unify");continue
-        if name.startswith("releases/fs-dashboard/hermes-ops-20261020/"):
-            groups.add("hermes-ops");continue
-        if name.startswith("releases/fs-dashboard/hermes-admin-recovery-20261020/"):
-            groups.add("hermes-admin-recovery");continue
         if name.startswith("releases/fc-players/shared-login-20261018/") or name in ("fc27_players_cloud/player_web/shared_session.py","fc27_players_cloud/tests_cloud/test_shared_session.py"):
             groups.add("fc-players-shared-login");continue
-        if name.startswith("releases/fs-dashboard/hermes-data-workspace-20261018/"):
-            groups.add("hermes-data-workspace");continue
-        if name.startswith("releases/fs-dashboard/hermes-conversation-20261018/"):
-            groups.add("hermes-conversation");continue
-        if name.startswith("releases/fs-dashboard/hermes-report-repair-20261019/"):
-            groups.add("hermes-report-repair");continue
-        if name.startswith("releases/fs-dashboard/hermes-customer-tracking-20261018/"):
-            groups.add("hermes-customer-tracking");continue
-        if name.startswith("releases/fs-dashboard/hermes-generic-data-20261018/"):
-            groups.add("hermes-generic-data");continue
-        if name.startswith("releases/fs-dashboard/admin-data-tools-20261018/"):
-            groups.add("admin-data-tools");continue
-        if name.startswith("releases/fs-dashboard/hermes-report-method-20261017/"):
-            groups.add("hermes-report-method");continue
-        if name.startswith("releases/fs-dashboard/hermes-full-html-task-20261017/"):
-            groups.add("hermes-full-html");continue
         if name.startswith(("releases/fs-dashboard/hermes-followup-evidence-20261017/","releases/fs-dashboard/hermes-report-kind-actions-20261017/")):
             groups.add("hermes-report-compat");continue
-        if name.startswith("releases/fs-dashboard/traffic-content-details-20261017/"):
-            groups.add("traffic-content-details");continue
-        if name.startswith("releases/fs-dashboard/hermes-report-theme-20261017/"):
-            groups.add("hermes-report-theme");continue
         if name.startswith(("releases/fs-dashboard/traffic-hermes-20261017/","mmoexp_google_data/details/")) or name in ("mmoexp_google_data/dashboard_module/marketing-module.js","mmoexp_google_data/dashboard_module/build_module.py"):
             groups.add("traffic-hermes");continue
         if name=="ui-system/modules/native/google.js":groups.add("traffic-hermes")
-        if name.startswith("releases/fc-sbc/security-20261015/"):
-            groups.add("fc-sbc-security");continue
         suffix=Path(name).suffix
-        if name.startswith("releases/fs-dashboard/management-quality-20261016/"):
-            groups.add("management-quality");continue
-        if name.startswith("releases/fs-dashboard/hermes-learning-loop-20261016/"):
-            groups.add("hermes-learning-loop");continue
-        if name.startswith("releases/fs-dashboard/desktop-learning-20261016/"):
-            groups.add("desktop-learning");continue
-        if name.startswith("releases/fs-dashboard/management-november-20261103/"):
-            groups.add("management-november");continue
-        if name.startswith("releases/fs-dashboard/management-all-sites-20261025/"):
-            groups.add("management-all-sites");continue
-        if name.startswith("releases/fs-dashboard/management-v2-20261015/"):
-            groups.add("fs-management-v2");continue
         if name.startswith("ui-system/modules/game-monitor/"):
             groups.add("fs-game-monitor");continue
-        if name.startswith("releases/sales/system-20261105/"):
-            groups.add("sales-system");continue
         if name.startswith(("ui-system/", "releases/fs-dashboard/ui-system-20261015/")):
             groups.add("fs-ui-system");continue
-        if name.startswith("releases/fs-dashboard/hermes-weekly-upgrade-20261015/"):
-            groups.add("hermes-weekly-upgrade");continue
-        if name.startswith("releases/fs-dashboard/news-weekly-schedule-20261016/"):
-            groups.add("news-weekly-schedule");continue
-        if name.startswith("releases/fs-dashboard/game-monitor-news-cards-20261016/"):
-            groups.add("game-monitor-news-cards");continue
-        if name.startswith("releases/fs-dashboard/mmoexp-news-integration-20261016/"):
-            groups.add("mmoexp-news");continue
-        if name.startswith("releases/fs-dashboard/hermes-report-import-20261015/"):
-            groups.add("hermes-report-import");continue
-        if name.startswith("releases/fs-dashboard/hermes-report-tracks-20261015/"):
-            groups.add("hermes-report-tracks");continue
-        if name.startswith("releases/fs-dashboard/hermes-fs-research-integration-20261015/"):
-            groups.add("hermes-fs-research-integration");continue
-        if name.startswith("releases/fs-dashboard/hermes-market-sources-20261015/"):
-            groups.add("hermes-market-sources");continue
-        if name.startswith("releases/fs-dashboard/hermes-report-filter-race-20261015/"):
-            groups.add("hermes-report-filter-race");continue
-        if name.startswith("releases/fs-dashboard/hermes-shared-reports-20261015/"):
-            groups.add("hermes-shared-reports");continue
-        if name.startswith("releases/fs-dashboard/hermes-fs-config-isolation-20261015/"):
-            groups.add("hermes-fs-config-isolation");continue
-        if name.startswith("releases/fs-dashboard/hermes-report-actions-20261015/"):
-            groups.add("hermes-report-actions");continue
-        if name.startswith("releases/fs-dashboard/hermes-desktop-20261015/"):
-            groups.add("hermes-desktop");continue
-        if name.startswith("releases/fs-dashboard/hermes-report-quality-20261015/"):
-            groups.add("hermes-report-quality");continue
-        if name.startswith("releases/fs-dashboard/menu-cache-20261015/"):
-            groups.add("fs-menu-cache");continue
-        if name.startswith("releases/fs-dashboard/navigation-recovery-20261015/"):
-            groups.add("navigation-recovery");continue
-        if name.startswith("releases/fs-dashboard/fs-revision-20261015/"):
-            groups.add("fs-revision-20261015");continue
-        if name.startswith("releases/fs-dashboard/deployed-source-backfill-20261017/"):
-            groups.add("deployed-source-backfill");continue
-        if name.startswith("releases/fc-coins/browser-readiness-20261016/"):
-            groups.add("fc-browser-readiness");continue
-        if name.startswith("releases/fc-coins/result-read-20261016/"):
-            groups.add("fc-result-read");continue
-        if name.startswith("releases/fs-dashboard/business-refresh-20261016/"):
-            groups.add("fs-business-refresh");continue
-        if name.startswith("releases/fc-ops/active-frontend-20261017/"):
-            groups.add("deployed-source-backfill");continue
         if name in ("fc27_players_cloud/player_web/existing_action_service.py","fc27_players_cloud/player_web/main.py","fc27_players_cloud/player_web/settings.py","fc27_players_cloud/player_web/static/app.js","fc27_players_cloud/player_web/media_client.py","fc27_players_cloud/player_web/model_image_service.py","fc27_players_cloud/VERSION","fc27_players_cloud/source_manifest.json") or name.startswith(("fc27_players_cloud/tests_cloud/","releases/fc-players/manual-recommend-cloud10-20261017/")):
             groups.add("fc-players-cloud10");continue
         if name in ("releases/fs-dashboard/hermes-fc-pilot-20261013/shared_candidate/release_navigation.py","releases/fs-dashboard/hermes-fc-pilot-20261013/test_nightly_release.py"):
@@ -956,8 +915,6 @@ def select(paths):
             groups.add("hermes-fc-pilot");continue
         if name == "releases/fs-dashboard/hermes-fc-pilot-20261013/admin_order_capabilities_20261014/shared_candidate/fc_order_diagnostics.py":
             groups.update(("hermes-fc-pilot","fc-deep-advisor"));continue
-        if name.startswith("releases/fs-dashboard/hermes-fc-pilot-20261013/"):
-            groups.add("hermes-fc-pilot");continue
         if name.startswith("releases/fs-dashboard/ai-advisor-20261013/deep/"):
             groups.add("fc-deep-advisor");continue
         if name.startswith("releases/fs-dashboard/ai-advisor-20261013/homefix/"):
@@ -966,32 +923,9 @@ def select(paths):
             groups.add("ai-advisor-route");continue
         if name.startswith("releases/fs-dashboard/ai-advisor-20261013/activation/"):
             groups.add("ai-advisor-live");continue
-        if name.startswith("releases/fs-dashboard/ai-advisor-20261013/"):
-            groups.add("ai-advisor");continue
-        if name.startswith("releases/fs-dashboard/boss-workspaces-20261013/"):
-            groups.add("fs-boss-workspaces");continue
-        if name.startswith("releases/fs-dashboard/fc-daily-20261013/"):
-            groups.add("fc-daily");continue
-        if name.startswith("releases/fs-dashboard/fc-detail-analytics-20261012/"):
-            groups.add("fc-detail-analytics");continue
-        if name.startswith("releases/fs-dashboard/on-demand-20261012/"):
-            groups.add("fs-on-demand");continue
-        if name.startswith("releases/fc-coins/lock-gate-hardening-20261013/"):
-            groups.add("fc-lock-gate-hardening");continue
         if name in ("docs/planning/fs-fc-admin-es-20261112/evidence/check-native-editor.cjs",
                     "docs/planning/fs-fc-admin-es-20261112/evidence/check-native-quantity.cjs"):
             groups.update(("fc-native-evidence", "fc-pricing-v3"));continue
-        if name.startswith("releases/fc-coins/fc-pricing-v3-20261026/"):
-            groups.add("fc-pricing-v3");continue
-        if name.startswith("releases/fc-evolutions/admin-session-20261110/"):
-            groups.add("fc-evo-admin-session");continue
-        if name.startswith("releases/fc-coins/gate-cycle-20261014/"):
-            groups.add("fc-cycle-gate");continue
-        if name.startswith("releases/fc-coins/order-public-acceptance-20261013/"):
-            groups.add("fc-order-public");continue
-        # FC 金币 ALL 镜像写后回读（2026-10-14）：把单次回读换成有界只读重试。
-        if name.startswith("releases/fc-coins/coin-all-readback-retry-20261014/"):
-            groups.add("fc-coin-all-readback-retry");continue
         # FC27 金币工作台竞品卡片栅格（2026-10-15）：列=竞品、行=区服，
         # 缺来源必须补「暂未获取」占位卡（否则第 4 列被下一区服首卡顶掉）；
         # 同批把成本口径说明段按 2026-09-26 原文补回页面。
@@ -1009,48 +943,12 @@ def select(paths):
         # MLB 新卡上架工作台（2026-10-05 故障修复归档）。
         if name.startswith("共享资源/MLB新卡上架/"):
             groups.add("mlb-shelf-tool");continue
-        if name.startswith("releases/fs-dashboard/game-boards-all-20261012/"):
-            groups.add("fs-game-boards-all");continue
-        if name.startswith("releases/fs-dashboard/login-traffic-ui-20261011/"):
-            groups.add("fs-login-traffic-ui");continue
-        if name.startswith("releases/fs-dashboard/traffic-member-20261009/"):
-            groups.add("fs-traffic-member");continue
-        if name.startswith("releases/fs-dashboard/traffic-yesterday-20261009/"):
-            groups.add("fs-period-ui");continue
-        if name.startswith("releases/fs-dashboard/metrics-fix-20261009/"):
-            groups.add("fs-metrics-fix");continue
-        if name.startswith("releases/fs-dashboard/admin-main-20261009/"):
-            groups.add("fs-admin-view");continue
-        if name.startswith("releases/auth/admin-entry-20261009/"):
-            groups.add("admin-entry");continue
-        if name.startswith("releases/registration/account-management-20261009/"):
-            groups.add("registration-management");continue
-        if name.startswith("releases/fc-coins/lootbar-spec-repair-20261009/"):
-            groups.add("fc-lootbar");continue
-        if name.startswith("releases/fs-dashboard/business-period-cache-20261010/"):
-            groups.add("fs-business-period-cache");continue
-        if name.startswith("releases/fs-dashboard/order-latency-20261010/"):
-            groups.add("fs-order-latency");continue
-        if name.startswith("releases/fs-dashboard/business-live-20261010/"):
-            groups.add("fs-business-live");continue
-        if name.startswith("releases/fc-coins/prewrite-recovery-20261012/"):
-            groups.add("fc-prewrite");continue
-        if name.startswith("releases/fs-dashboard/nightly-pipeline-20261023/"):
-            groups.add("nightly-pipeline");continue
-        if name.startswith("releases/fs-dashboard/nightly-reschedule-20261025/"):
-            groups.add("nightly-reschedule");continue
-        if name.startswith("releases/fc-coins/noncore-emergency-20261009/"):
-            groups.add("fc-noncore");continue
-        if name.startswith("releases/fc-coins/public-readback-retry-20261009/"):
-            groups.add("fc-public-readback");continue
-        if name.startswith("releases/fc-coins/coupon-consistency-20261009/"):
-            groups.add("fc-coupon-consistency");continue
-        if name.startswith("releases/fc-coins/coupon-parity-doc-20261009/"):
-            groups.add("fc-coupon-parity-doc");continue
-        if name.startswith("releases/green-plan/20261009-review-fix/"):
-            groups.add("green-plan-review-fix");continue
-        if name.startswith("releases/green-plan/20261009/"):
-            groups.add("green-plan");continue
+        parts = name.split("/", 3)
+        if len(parts) == 4 and parts[0] == "releases":
+            group = RELEASE_CHECK_GROUPS.get("/".join(parts[:3]))
+            if group is not None:
+                groups.add(group)
+                continue
         if name in (
             "tests/registration-release-delta-qa-20261007/linux_delta_entry.py",
             "tests/registration-release-delta-qa-20261007/overlay-manifest.json",
@@ -1252,7 +1150,7 @@ def main():
             python = os.environ.get('FS_CONNECTOR_PYTHON')
             if not python:
                 raise RuntimeError('connector_python_312_required')
-            units('fs_mcp_connector/tests', ['test_auth', 'test_portal', 'test_backend', 'test_server', 'test_catalog_extended', 'test_knowledge', 'test_documents', 'test_g2g', 'test_players', 'test_gallery', 'test_accounts', 'test_consent', 'test_sales', 'test_evolutions', 'test_tracking', 'test_redaction', 'test_data_methods', 'test_response_view'], python=python)
+            units('fs_mcp_connector/tests', ['test_auth', 'test_portal', 'test_backend', 'test_server', 'test_catalog_extended', 'test_knowledge', 'test_documents', 'test_g2g', 'test_players', 'test_gallery', 'test_accounts', 'test_consent', 'test_sales', 'test_evolutions', 'test_tracking', 'test_redaction', 'test_data_methods', 'test_response_view', 'test_scm'], python=python)
             continue
         if group=='seo-daily':
             units('mmoexp_google_data/seo/tests', ['test_contracts','test_sources','test_pages','test_store','test_daily_snapshot','test_ai_policy','test_resources','test_api','test_rules','test_runtime','test_order_source','test_order_reader','test_estimate','test_web','test_prepare','test_reino','test_reino_sync','test_rank_gsc','test_rank_snapshot','test_rank_notify','test_rank_actions'])
@@ -1317,8 +1215,9 @@ def main():
             units("releases/fs-dashboard/campaign-analytics-20261023/backend",["test_backend_suite"])
             subprocess.run([sys.executable,"-I","-B",str(folder.parent/"backend/runtime_tests/test_statistics_refresh.py")],check=True,timeout=15,cwd=ROOT)
             node("releases/fs-dashboard/campaign-analytics-20261023/app/tests/center-browser.cjs")
-            node("releases/fs-dashboard/campaign-analytics-20261023/app/tests/carnival-mystery-browser.mjs",timeout=60)
-            node("releases/fs-dashboard/campaign-analytics-20261023/app/tests/carnival-page-browser.mjs")
+            # Each file runs a full series of browser scenarios in one Node process.
+            node("releases/fs-dashboard/campaign-analytics-20261023/app/tests/carnival-mystery-browser.mjs",timeout=120)
+            node("releases/fs-dashboard/campaign-analytics-20261023/app/tests/carnival-page-browser.mjs",timeout=60)
             node("releases/fs-dashboard/campaign-analytics-20261023/app/tests/operator-dashboard-browser.cjs")
             node("releases/fs-dashboard/campaign-analytics-20261023/app/tests/draft-compat-browser.cjs")
             node("releases/fs-dashboard/campaign-analytics-20261023/app/tests/products-model-media-browser.cjs")
@@ -1892,7 +1791,7 @@ def main():
             units("releases/fs-dashboard/hermes-v2-review-repair-20261021",["test_review_repair"])
             units("releases/fs-dashboard/hermes-v2-core-20261020",["test_core"])
         elif group=="hermes-v2-core":
-            units("releases/fs-dashboard/hermes-v2-core-20261020",["test_core","test_b2_customer_followup"])
+            units("releases/fs-dashboard/hermes-v2-core-20261020",["test_core","test_campaign_public_sources"])
         elif group=="hermes-admin-recovery":
             units("releases/fs-dashboard/hermes-admin-recovery-20261020",["test_admin_recovery"])
         elif group=="hermes-report-method":

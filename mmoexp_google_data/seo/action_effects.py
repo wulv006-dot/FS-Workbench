@@ -2,25 +2,12 @@
 import json
 import sqlite3
 from collections import defaultdict
-from contextlib import closing
 from statistics import median
 
 from .contracts import normalize_keyword
 from .rank_actions import ActionStore, action_day
 from .rank_snapshot import median_bounds, shift
 from .store import encode
-
-
-def previous_results(root):
-    from .snapshot import current, open_snapshot
-    meta = current(root)
-    if not meta:
-        return {}
-    db, _ = open_snapshot(root, meta['snapshot_id'])
-    with closing(db):
-        if not db.execute("SELECT 1 FROM sqlite_master WHERE name='rank_views'").fetchone():
-            return {}
-        return {key:json.loads(raw) for key,raw in db.execute("SELECT row_key,payload FROM rank_views WHERE kind='action-effects'")}
 
 
 def word_changes(records, action, actions, device, end):
@@ -108,12 +95,12 @@ def put(db,key,row):
                ('action-effects',row['source_date'],row['country'],'',row['device'],'',key,encode(row)))
 
 
-def freeze(db,root,control_root,today):
+def freeze(db, control_root, today, *, read_previous):
     if not control_root: return 'not_configured'
     db.execute('SAVEPOINT action_projection')
     old={}
     try:
-        old=previous_results(root)
+        old=read_previous()
         actions=ActionStore(control_root).rows(for_evaluation=True)
         if old and not actions: raise ValueError('ACTION_LEDGER_MISSING')
         return calculate(db,today,actions,old) if actions else 'available'

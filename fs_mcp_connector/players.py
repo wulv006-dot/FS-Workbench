@@ -11,6 +11,7 @@ from urllib.parse import urlsplit
 import httpx
 
 from .catalog import ValidationError, permit, validate
+from .redaction import has_credential_fields, redact_data
 
 
 ROOT = '/tools/fc27-players'
@@ -211,12 +212,10 @@ class PlayersService:
                 if not 200 <= status < 300:
                     self._raise(status, value)
                 break
-            from .backend import _secret_fields
             projected = _project(value)
-            if _secret_fields(projected):
+            if has_credential_fields(projected):
                 raise PlayersError('players_sensitive_response_rejected', 502)
             permit(self.authorize, principal, ROOT+path, 'GET')
-            from .redaction import redact_data
             return {'status_code': status, 'data': redact_data(projected), 'provenance': {
                 'source': 'fc27_players_cloud/player_web/main.py', 'path': ROOT+path, 'method': 'GET',
                 'session_preparation': 'bootstrap and optional auth/shared prepare an original FS-authorized read session; no business write'}}

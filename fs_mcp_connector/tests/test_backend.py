@@ -1,4 +1,6 @@
+import ast
 from datetime import datetime, timedelta
+from graphlib import TopologicalSorter
 import json
 from pathlib import Path
 import unittest
@@ -10,6 +12,33 @@ from fs_mcp_connector.portal import Principal
 
 
 class BackendTests(unittest.TestCase):
+    def test_connector_modules_have_no_circular_imports(self):
+        package = Path(__file__).resolve().parents[1]
+        modules = {path.stem for path in package.glob('*.py')}
+
+        def sibling_imports(module):
+            names = set()
+            for node in ast.walk(ast.parse((package / (module + '.py')).read_text('utf-8'))):
+                if isinstance(node, ast.Import):
+                    targets = [alias.name for alias in node.names]
+                elif isinstance(node, ast.ImportFrom):
+                    source = (package.name + '.' if node.level == 1 else '') + (node.module or '')
+                    targets = [source.rstrip('.') + '.' + alias.name for alias in node.names]
+                else:
+                    continue
+                for target in targets:
+                    parts = target.split('.')
+                    if parts[0] != package.name:
+                        continue
+                    if len(parts) >= 2 and parts[1] in modules:
+                        names.add(parts[1])
+                    elif len(parts) <= 2:
+                        names.add('__init__')
+            return names
+
+        dependencies = {name: sibling_imports(name) for name in modules}
+        TopologicalSorter(dependencies).prepare()
+
     def setUp(self):
         self.allowed = 200
         self.calls = []
@@ -200,11 +229,17 @@ class BackendTests(unittest.TestCase):
                 self.catalog.list(self.principal, module=module)
 
     def test_sensitive_structured_fields_and_invalid_json_rejected(self):
-        for raw in (b'{"csrf":"private"}', b'{"rows":[{"access_token":"private"}]}',
-                    b'{"email":"fixture@example.test","password_hash":"private"}', b'<html>login</html>'):
+        for raw, code in (
+            (b'{"csrf":"private"}', 'credential_material_in_response'),
+            (b'{"rows":[{"access_token":"private"}]}', 'credential_material_in_response'),
+            (b'{"rows":[{"Access-Token":null}]}', 'credential_material_in_response'),
+            (b'{"email":"fixture@example.test","password_hash":"private"}', 'credential_material_in_response'),
+            (b'<html>login</html>', 'invalid_upstream_json'),
+        ):
             self.response = (200, raw)
-            with self.subTest(raw=raw), self.assertRaises(BackendError):
+            with self.subTest(raw=raw), self.assertRaises(BackendError) as raised:
                 self.backend.query(self.principal, 'orders.live', self.query)
+            self.assertEqual((raised.exception.code, raised.exception.status_code), (code, 502))
 
     def test_rechecks_permission_after_read(self):
         def revoke_during_read(*args):

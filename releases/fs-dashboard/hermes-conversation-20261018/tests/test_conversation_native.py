@@ -12,8 +12,7 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
-SOURCE = Path(__file__).resolve().parents[1] / 'source'
-sys.path.insert(0, str(SOURCE))
+from native_host_fixture import NativeHost, SOURCE
 from conversation_store import ConversationStore
 from conversation_files import ConversationFiles
 
@@ -202,59 +201,19 @@ class NativeFilesTests(unittest.TestCase):
 class NativeDispatchTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        @contextmanager
-        def guard(_):
-            yield True
-        controller=types.ModuleType('controller');controller.NoRedirect=object;controller.admission_guard=guard
-        def atomic(path, value, **kwargs):
-            if set(value) == {'reference'}:
-                # New knowledge references are real persistent IO; admission observation stays unchanged.
-                path.parent.mkdir(parents=True, exist_ok=True)
-                path.write_text(json.dumps(value), encoding='utf-8')
-            else:
-                cls.admissions.append(json.loads(json.dumps(value)))
-        controller.atomic=atomic
-        evidence=types.ModuleType('fs_evidence');evidence.build_book=lambda *a,**k: (_ for _ in ()).throw(AssertionError('native must not build FC book'))
-        inprocess=types.ModuleType('fs_inprocess');inprocess.gateway=lambda *a,**k: (_ for _ in ()).throw(AssertionError('FC gateway'))
-        inprocess.spending_hold=lambda *a,**kw:False;inprocess.active_model_tasks=lambda tasks:[]
-        inprocess.native_gateway=lambda daily,scope,**kw:types.SimpleNamespace(scope=scope)
-        pilot=types.ModuleType('pilot');pilot.encoded=json.dumps;pilot.digest=lambda value:hashlib.sha256(json.dumps(value).encode()).hexdigest();pilot.SHANGHAI=None
-        cls.modules={'controller':controller,'fs_evidence':evidence,'fs_inprocess':inprocess,'pilot':pilot}
-        core=SOURCE.parents[1]/'hermes-v2-core-20261020/source'
-        sys.path.insert(0,str(core))
-        path=SOURCE.parents[2]/'fc-coins/fc-pricing-v3-20261026/source/conversation_service.py'
-        with patch.dict(sys.modules,cls.modules):
-            spec=importlib.util.spec_from_file_location('native_active_service',path)
-            cls.active=importlib.util.module_from_spec(spec);spec.loader.exec_module(cls.active)
-
-    def fixture(self,root,real_tasks=None):
-        self.__class__.admissions=[]
-        class Grants:
-            def mint(self,*a,**k):return 's'*43
-            def revoke(self,*a):pass
-        tasks=real_tasks or types.SimpleNamespace(create=lambda *a: (_ for _ in ()).throw(AssertionError('FC task created')))
-        h=types.SimpleNamespace(root=Path(root)/'host',authorizer=lambda u:u=='alice',tasks=tasks,daily=None,
-            grants=Grants(),lock=threading.RLock(),tokens={},books={},gateways={})
-        service=self.active.ConversationService(h,Path(root)/'store',Path(root)/'run',pricing_only=False)
-        service.pool.shutdown(wait=True);service.pricing_pool.shutdown(wait=True)
-        if service.pricing is not None:service.pricing.pool.shutdown(wait=True)
-        if real_tasks is None:service.hermes.tasks.db=service.store.db
-        service.pool=types.SimpleNamespace(submit=lambda *a:None)
-        service._monitor=lambda *a:None
-        cid=service.store.create('alice')['conversation_id']
-        return service,cid
+        cls.host = NativeHost()
 
     @contextmanager
     def private_monitor(self, owner='wulv', text='synthetic private business request'):
         core = SOURCE.parents[1] / 'hermes-v2-core-20261020'
         knowledge = SOURCE.parents[1] / 'knowledge-layering-20261023/source'
         with tempfile.TemporaryDirectory() as root, patch.object(sys, 'path', [str(core), str(knowledge), *sys.path]), \
-                patch.dict(sys.modules, self.modules):
+                patch.dict(sys.modules, self.host.modules):
             from test_material_transport import MaterialTransport
             clock = types.SimpleNamespace(now=0)
             with MaterialTransport().fixture() as transport:
                 grants = transport.transport.Grants(clock=lambda: clock.now)
-            service, _ = self.fixture(root)
+            service, _ = self.host.fixture(root)
             service.hermes.authorizer = lambda user: user == owner
             service.hermes.grants = grants
             cid = service.create(owner)['conversation_id']
@@ -270,7 +229,7 @@ class NativeDispatchTests(unittest.TestCase):
             service.run_root.mkdir(exist_ok=True)
             (service.run_root / 'api-key').write_text('synthetic-worker', encoding='ascii')
             timer = types.SimpleNamespace(monotonic=lambda: clock.now, sleep=lambda seconds: None)
-            with patch.object(self.active, 'time', timer):
+            with patch.object(self.host.active, 'time', timer):
                 yield service, (owner, cid, turn, run, service.live[turn]), clock
 
     def test_single_sse_renews_original_private_grant_and_resumes_at_last_seq(self):
@@ -294,14 +253,14 @@ class NativeDispatchTests(unittest.TestCase):
                 raise OSError('synthetic stream disconnect')
             replay = iter([b'id: 7\n', b'data: {"event":"message.delta","delta":"one"}\n', b'\n',
                            b'id: 8\n', b'data: {"event":"message.delta","delta":"two"}\n', b'\n'])
-            with patch.object(self.active, 'build_opener') as opener, patch.object(service, '_request',
+            with patch.object(self.host.active, 'build_opener') as opener, patch.object(service, '_request',
                     side_effect=[(200, {'status':'running'}), (200, {'status':'completed','output':'done'})]) as status:
                 opens = opener.return_value.open
                 opens.side_effect = [closing(long_stream()), nullcontext(replay)]
                 service._monitor(*args)
             path = '/v1/runs/' + run
             self.assertEqual([c.args[0].full_url for c in opens.call_args_list],
-                             [self.active.RUNNER + path + '/events', self.active.RUNNER + path + '/events?last_seq=7'])
+                             [self.host.active.RUNNER + path + '/events', self.host.active.RUNNER + path + '/events?last_seq=7'])
             self.assertEqual([c.args for c in status.call_args_list], [('GET', path), ('GET', path)])
             events = service.store.events(owner, cid)
             self.assertEqual([e['payload'].get('delta') for e in events if e['type']=='message.delta'], ['one','two'])
@@ -343,7 +302,7 @@ class NativeDispatchTests(unittest.TestCase):
                     else:
                         self.assertEqual(grants.resolve(token).expires, 600)
                     yield b': heartbeat\n'
-                with patch.object(self.active, 'build_opener') as opener, patch.object(service, '_request',
+                with patch.object(self.host.active, 'build_opener') as opener, patch.object(service, '_request',
                         side_effect=[(200, {'status':'running'}), (200, {'status':'cancelled'})]):
                     opener.return_value.open.side_effect = [closing(first_stream()), closing(second_stream())]
                     service._monitor(*args)
@@ -369,7 +328,7 @@ class NativeDispatchTests(unittest.TestCase):
                     with self.assertRaises(PermissionError):
                         grants.resolve(token)
 
-                with patch.object(self.active, 'build_opener') as opener, patch.object(service, '_request',
+                with patch.object(self.host.active, 'build_opener') as opener, patch.object(service, '_request',
                         side_effect=[(200, {'status':'running'}), (200, {'status':'cancelled'})]), \
                         patch.object(service.native, 'authorized', wraps=service.native.authorized) as authorized, \
                         patch.object(grants, 'renew', wraps=grants.renew) as renew:
@@ -383,7 +342,7 @@ class NativeDispatchTests(unittest.TestCase):
         for error in (PermissionError, LookupError):
             with self.subTest(error=error), self.private_monitor('alice') as (service, args, _):
                 owner, cid, _, run, _ = args
-                with patch.object(self.active, 'build_opener') as opener, patch.object(service, '_request',
+                with patch.object(self.host.active, 'build_opener') as opener, patch.object(service, '_request',
                         side_effect=[(200, {'status':'running'}), (200, {'status':'cancelled'})]), \
                         patch.object(service.hermes.grants, 'renew', side_effect=error('synthetic grant error')):
                     opener.return_value.open.side_effect = [nullcontext(()), nullcontext(())]
@@ -432,8 +391,8 @@ class NativeDispatchTests(unittest.TestCase):
             ('alice', '核对两段采购成本', False),
         )
         for owner, message, sol in cases:
-            with self.subTest(owner=owner, message=message), tempfile.TemporaryDirectory() as root, patch.dict(sys.modules,self.modules):
-                service, _ = self.fixture(root)
+            with self.subTest(owner=owner, message=message), tempfile.TemporaryDirectory() as root, patch.dict(sys.modules,self.host.modules):
+                service, _ = self.host.fixture(root)
                 service.hermes.authorizer = lambda user: user == owner
                 cid = service.store.create(owner)['conversation_id']
                 request = 'private_model_request_01'
@@ -443,7 +402,7 @@ class NativeDispatchTests(unittest.TestCase):
                 run = 'run_' + 'a' * 32
                 with patch.object(service, '_request', return_value=(202, {'run_id':run})) as post, \
                         patch.object(service.hermes.grants, 'mint', wraps=service.hermes.grants.mint) as mint, \
-                        patch.object(self.modules['fs_inprocess'], 'native_gateway', wraps=self.modules['fs_inprocess'].native_gateway) as gateway:
+                        patch.object(self.host.modules['fs_inprocess'], 'native_gateway', wraps=self.host.modules['fs_inprocess'].native_gateway) as gateway:
                     service._dispatch(owner, cid, turn['turn_id'], session, message, request)
                     reused = service.submit(owner, cid, message, request)
                     self.assertTrue(reused['reused'])
@@ -458,7 +417,7 @@ class NativeDispatchTests(unittest.TestCase):
                 row = service.native.row(owner, cid, turn['turn_id'])
                 self.assertEqual(json.loads(row['body'])['input'], message)
                 self.assertEqual(row['private_business_sol'], int(sol))
-                admission = self.admissions[-1]
+                admission = self.host.admissions[-1]
                 self.assertEqual(admission['model'], 'gpt-6.2-sol' if sol else 'deepseek-flash')
                 self.assertEqual(admission['native_chat'].get('private_business_sol'), True if sol else None)
                 self.assertNotIn('pricing', admission['native_chat'])
@@ -483,8 +442,8 @@ class NativeDispatchTests(unittest.TestCase):
                             native.validate_native_admission(dict(admission, native_chat=dict(admission['native_chat'], **invalid)))
 
     def test_private_compaction_relay_checks_real_binding_admission_and_gateway(self):
-        with tempfile.TemporaryDirectory() as root,patch.dict(sys.modules,self.modules):
-            service,cid=self.fixture(root)
+        with tempfile.TemporaryDirectory() as root,patch.dict(sys.modules,self.host.modules):
+            service,cid=self.host.fixture(root)
             turn=service.submit('alice',cid,'synthetic context','compaction_binding_01')
             with service.store.db() as db:session=service.store._owned(db,'alice',cid)['session_id']
             service._request=lambda *a,**kw:(202,{'run_id':'run_'+'a'*32})
@@ -495,7 +454,7 @@ class NativeDispatchTests(unittest.TestCase):
                 calls.append((binding,count,digest));return {'registered':True,'compression_count':count}
             service.hermes.gateways[turn['turn_id']].confirm_native_compaction=confirm
             path=service.run_root/'admissions'/(session+'.json');path.parent.mkdir(parents=True)
-            admission=json.loads(json.dumps(self.admissions[-1]));path.write_text(json.dumps(admission),encoding='utf-8')
+            admission=json.loads(json.dumps(self.host.admissions[-1]));path.write_text(json.dumps(admission),encoding='utf-8')
             value=dict(binding=bound,compression_count=1,messages_sha256='b'*64)
             call=lambda data:service.native.host_tool(bound,'fs.native.compacted_request',data)
             self.assertEqual(call(value),{'registered':True,'compression_count':1})
@@ -610,8 +569,8 @@ class NativeDispatchTests(unittest.TestCase):
 
     def test_stopped_writer_cannot_publish_through_the_next_turn(self):
         """A real old workspace write races the next real host completion."""
-        with tempfile.TemporaryDirectory() as root,patch.dict(sys.modules,self.modules):
-            service,cid=self.fixture(root)
+        with tempfile.TemporaryDirectory() as root,patch.dict(sys.modules,self.host.modules):
+            service,cid=self.host.fixture(root)
             bridge=service.native.workspace;files=ConversationFiles(service.store)
             original=files.save('alice',cid,'input.csv',b'x\n1\n','stop_handoff_input')
             initial=bridge.prepare('alice',cid,[original['file_id']])
@@ -624,7 +583,7 @@ class NativeDispatchTests(unittest.TestCase):
                 turn=service.submit('alice',cid,text,key)
                 service._dispatch('alice',cid,turn['turn_id'],session,text,key)
                 binding=service.native.row('alice',cid,turn['turn_id'])['binding']
-                return turn,binding,Path(self.admissions[-1]['native_chat']['environment']['workspace'])
+                return turn,binding,Path(self.host.admissions[-1]['native_chat']['environment']['workspace'])
             old,bound,old_workspace=dispatch('wait then write','stop_handoff_old')
             service.native.fence('alice',cid,old['turn_id'])
             service.store.set_state('alice',cid,old['turn_id'],'cancelled')
@@ -689,8 +648,8 @@ class NativeDispatchTests(unittest.TestCase):
         class WirePath(type(Path())):
             def __str__(self):return super().__str__().replace('\\','/')
 
-        with tempfile.TemporaryDirectory() as root,patch.dict(sys.modules,self.modules):
-            service,cid=self.fixture(root,pilot.TaskStore(Path(root)/'tasks.sqlite3'))
+        with tempfile.TemporaryDirectory() as root,patch.dict(sys.modules,self.host.modules):
+            service,cid=self.host.fixture(root,pilot.TaskStore(Path(root)/'tasks.sqlite3'))
             service.hermes.grants=transport['Grants']()
             service.run_root.mkdir();(service.run_root/'admissions').mkdir()
             (service.run_root/'api-key').write_text('synthetic-listener-key','ascii')
@@ -723,14 +682,14 @@ class NativeDispatchTests(unittest.TestCase):
                 self.assertIs(item['ready'],False)
                 observed['worker_read']=True
                 raise OSError('synthetic executor boundary; no official run created')
-            original_build_opener=self.active.build_opener
+            original_build_opener=self.host.active.build_opener
             def build_opener(*handlers):
                 opener=original_build_opener(*handlers)
                 opener.open=types.MethodType(final_http_edge,opener)
                 return opener
             turn=service.submit('alice',cid,'Read the synthetic CSV.','native_post_permissions_01')
             with service.store.db() as db:session=service.store._owned(db,'alice',cid)['session_id']
-            with patch.object(self.modules['controller'],'atomic',atomic),patch.object(self.active,'NoRedirect',controller['NoRedirect']),patch.object(self.active,'encoded',pilot.encoded),patch.object(self.active,'build_opener',build_opener),patch.object(socket.socket,'connect',side_effect=AssertionError('real network disabled')),patch.object(socket,'getaddrinfo',side_effect=AssertionError('real DNS disabled')),patch.object(native,'Path',WirePath),patch.object(native,'NATIVE_ROOT',str(service.native.workspace.root)):
+            with patch.object(self.host.modules['controller'],'atomic',atomic),patch.object(self.host.active,'NoRedirect',controller['NoRedirect']),patch.object(self.host.active,'encoded',pilot.encoded),patch.object(self.host.active,'build_opener',build_opener),patch.object(socket.socket,'connect',side_effect=AssertionError('real network disabled')),patch.object(socket,'getaddrinfo',side_effect=AssertionError('real DNS disabled')),patch.object(native,'Path',WirePath),patch.object(native,'NATIVE_ROOT',str(service.native.workspace.root)):
                 try:service._dispatch('alice',cid,turn['turn_id'],session,'Read the synthetic CSV.','native_post_permissions_01')
                 except OSError as error:
                     observed['exception_type']=type(error).__name__
@@ -746,10 +705,10 @@ class NativeDispatchTests(unittest.TestCase):
         path=SOURCE.parents[1]/'hermes-fc-pilot-20261013/pilot.py'
         spec=importlib.util.spec_from_file_location('native_real_pilot',path)
         pilot=importlib.util.module_from_spec(spec);spec.loader.exec_module(pilot)
-        with tempfile.TemporaryDirectory() as root,patch.dict(sys.modules,self.modules):
+        with tempfile.TemporaryDirectory() as root,patch.dict(sys.modules,self.host.modules):
             tasks=pilot.TaskStore(Path(root)/'tasks.sqlite3')
             before=Path(tasks.path).read_bytes()
-            service,cid=self.fixture(root,tasks)
+            service,cid=self.host.fixture(root,tasks)
             turn=service.submit('alice',cid,'hello','native_liveness_01')
             with service.store.db() as db:session=service.store._owned(db,'alice',cid)['session_id']
             run='run_'+'a'*32;service._request=lambda *a,**kw:(202,{'run_id':run})
@@ -769,8 +728,8 @@ class NativeDispatchTests(unittest.TestCase):
             self.assertEqual(Path(tasks.path).read_bytes(),before)
 
     def test_plain_turn_raw_input_single_runs_post_and_trusted_schema_relay(self):
-        with tempfile.TemporaryDirectory() as root,patch.dict(sys.modules,self.modules):
-            service,cid=self.fixture(root); calls=[]
+        with tempfile.TemporaryDirectory() as root,patch.dict(sys.modules,self.host.modules):
+            service,cid=self.host.fixture(root); calls=[]
             raw='  Read this file as requested.\nKeep my original wording.  '
             file=ConversationFiles(service.store).save('alice',cid,'notes.txt',b'original bytes','native_file_01')
             turn=service.submit('alice',cid,raw,'native_request_01',[file['file_id']])
@@ -780,7 +739,7 @@ class NativeDispatchTests(unittest.TestCase):
             service._dispatch('alice',cid,turn['turn_id'],session,raw,'native_request_01')
             self.assertEqual(len(calls),1);self.assertEqual(calls[0][0][:2],('POST','/v1/runs'))
             self.assertEqual(calls[0][0][2],{'input':raw,'session_id':session})
-            self.assertNotIn('materials',self.admissions[-1]);self.assertIn('native_chat',self.admissions[-1])
+            self.assertNotIn('materials',self.host.admissions[-1]);self.assertIn('native_chat',self.host.admissions[-1])
             scope=service.hermes.gateways[turn['turn_id']].scope
             with self.assertRaises(PermissionError):scope.schemas()
             binding=scope.context('alice',turn['turn_id'],service.store.task_binding('alice',cid,turn['turn_id'])[1])
@@ -889,8 +848,8 @@ class NativeDispatchTests(unittest.TestCase):
             with self.assertRaises(PermissionError):scope.schemas()
 
     def test_lost_202_never_reposts_original_request(self):
-        with tempfile.TemporaryDirectory() as root,patch.dict(sys.modules,self.modules):
-            service,cid=self.fixture(root);calls=[]
+        with tempfile.TemporaryDirectory() as root,patch.dict(sys.modules,self.host.modules):
+            service,cid=self.host.fixture(root);calls=[]
             turn=service.submit('alice',cid,'hello','native_unknown_01')
             with service.store.db() as db:session=service.store._owned(db,'alice',cid)['session_id']
             def request(*a,**kw):calls.append(a);raise OSError('synthetic lost 202')
@@ -1190,10 +1149,10 @@ class NativeArchiveTests(unittest.TestCase):
                 self.assertEqual(native.complete(owner,cid,turn['turn_id'],'run_'+'d'*32),[])
                 native.fence(owner,cid,turn['turn_id'])
                 self.assertFalse(native.authorized(binding))
-                NativeDispatchTests.setUpClass()
+                host = NativeHost()
                 service=types.SimpleNamespace(store=store)
-                self.assertIsNone(NativeDispatchTests.active.ConversationService._recover(service,owner,cid,turn['turn_id'],'run_'+'d'*32))
-                self.assertIsNone(NativeDispatchTests.active.ConversationService._monitor(service,owner,cid,turn['turn_id'],'run_'+'d'*32,None))
+                self.assertIsNone(host.active.ConversationService._recover(service,owner,cid,turn['turn_id'],'run_'+'d'*32))
+                self.assertIsNone(host.active.ConversationService._monitor(service,owner,cid,turn['turn_id'],'run_'+'d'*32,None))
                 forged=dict(receipt,turn_id='f'*32)
                 raw=json.dumps(forged,sort_keys=True,separators=(',',':'),ensure_ascii=False)
                 with store.db() as db:db.execute('UPDATE synthetic_turn_archives SET receipt=?,receipt_sha256=?',(raw,hashlib.sha256(raw.encode()).hexdigest()))

@@ -108,6 +108,17 @@ test('only the transiently failed window/source retries; successful traffic and 
 });
 
 const fcPublished={...published,pages:[...published.pages,...['fc27-trio','fc27-weekly','fc27-sbc'].map(page_id=>({page_id,activity_id:'fc27-season2',starts_at:'2026-10-28T00:00:00Z'}))]};
+test('FC campaign start accepts each reporting alias and ignores unrelated registry records', () => {
+ const input = structuredClone(fcPublished);
+ for (const page of input.pages) delete page.starts_at;
+ for (const id of ['fc27-season2','fc27-weekly','fc27-sbc','fc27-trio']) {
+  input.registry = [
+   {id:'mmoexp-seasonal',startAt:'2026-10-01T00:00:00Z'},
+   {id,startAt:'2026-10-29T00:00:00Z'}
+  ];
+  assert.equal(refreshPlan(input, {}, at, 'fc27-season2').campaignStartsAt, '2026-10-29T00:00:00.000Z', id);
+ }
+});
 function fcValues(){const d=values();d.behavior.body.report={template:'commerce',windowHours:24,visits:5,visitors:3,clickers:2,activeSeconds:20,reviews:1,sbcSelections:2,orders:0,revenueMinor:0,steps:[{event:'activity_page_view',label:'View',count:5,rate:1}],products:[{id:'admin-1',exposures:3,selections:2,private:'not-retained'}],sources:[{name:'direct',visits:5,paid:0}],daily:[{date:'2026-10-30',visits:5,paid:0}]};d.revenue.body={status:'available',activity_id:'fc27-season2',generated_at:stamp,coverage:{complete:true},totals:{paid_orders:2,paid_usd_minor:300,refunded_orders:1},codes:[{code:'FCSCOUT10',native_id:'6049',game_id:'1327',off_percent:10,paid_orders:2,paid_usd_minor:300}],paid_currencies:[{currency:'USD',amount:'3.00'}]};return d;}
 test('FC uses own start and existing three slots, never Halloween campaign window',()=>{const p=refreshPlan(fcPublished,{},at,'fc27-season2');assert.equal(p.campaignStartsAt,'2026-10-28T00:00:00.000Z');assert.deepEqual(p.scheduleHours,[0,8,16]);assert.equal(p.windows.find(w=>w.kind==='campaign').from,'2026-10-28');assert.throws(()=>refreshPlan(published,{},at,'fc27-season2'),/CAMPAIGN_CONTEXT_REQUIRED/);});
 test('FC and seasonal snapshots isolated; one shared code retained once with gross and refunds',async t=>{const dir=folder(t);await runStatisticsRefresh({directory:dir,published:fcPublished,readers:readers(),now:()=>at});const original=fs.readFileSync(path.join(dir,'today.json'));const calls={};const opts={directory:dir,published:fcPublished,activity:'fc27-season2',readers:readers(fcValues(),calls),now:()=>at};assert.equal((await runStatisticsRefresh(opts)).status,'success');assert.deepEqual(fs.readFileSync(path.join(dir,'today.json')),original);assert.equal((await runStatisticsRefresh(opts)).status,'already_completed');assert.deepEqual(calls,{traffic:3,behavior:3,revenue:3});const fc=readStatisticsSnapshot({...opts,kind:'today',at});assert.equal(fc.activityId,'fc27-season2');const revenue=fc.sources.revenue.lastSuccess.summary;assert.equal(revenue.paidOrders,2);assert.equal(revenue.paidUsdMinor,300);assert.equal(revenue.refundedOrders,1);assert.equal(revenue.codes.length,1);assert.equal(revenue.refundsNotDeducted,true);const behavior=fc.sources.behavior.lastSuccess.summary;assert.equal(behavior.report.reviews,1);assert.equal(behavior.report.products[0].private,undefined);assert.deepEqual(behavior.report.sources,[{name:'direct',visits:5,paid:0}]);assert.equal(behavior.report.seasonalTotals,undefined);assert.equal(readStatisticsSnapshot({directory:dir,published:fcPublished,kind:'today',at}).activityId,'mmoexp-seasonal');});

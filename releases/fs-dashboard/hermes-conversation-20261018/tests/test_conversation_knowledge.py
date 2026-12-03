@@ -17,17 +17,14 @@ from unittest.mock import patch
 from dataclasses import dataclass
 from urllib.parse import urlsplit
 
-import test_conversation_native as native_fixture
-SOURCE = native_fixture.SOURCE
+from native_host_fixture import NativeHost, SOURCE
 
 
 class KnowledgeWiring(unittest.TestCase):
-    fixture = native_fixture.NativeDispatchTests.fixture
-
     @classmethod
     def setUpClass(cls):
-        native_fixture.NativeDispatchTests.setUpClass.__func__(cls)
-        cls.original_atomic = cls.modules['controller'].atomic
+        cls.host = NativeHost()
+        cls.original_atomic = cls.host.modules['controller'].atomic
         path = SOURCE.parents[1] / 'hermes-v2-core-20261020/source/controller.py'
         node = next(n for n in ast.parse(path.read_text('utf-8')).body
                     if isinstance(n, ast.FunctionDef) and n.name == 'atomic')
@@ -50,8 +47,8 @@ class KnowledgeWiring(unittest.TestCase):
 
     @contextmanager
     def runtime(self, *, configured=True, lost=False):
-        with tempfile.TemporaryDirectory() as directory, patch.dict(sys.modules, self.modules):
-            service, cid = self.fixture(directory)
+        with tempfile.TemporaryDirectory() as directory, patch.dict(sys.modules, self.host.modules):
+            service, cid = self.host.fixture(directory)
             service.hermes.grants = self.transport['Grants']()
             (service.run_root / 'admissions').mkdir(parents=True, exist_ok=True)
             root = service.hermes.root
@@ -91,7 +88,7 @@ class KnowledgeWiring(unittest.TestCase):
             turn = service.submit('alice', cid, 'ordinary question', 'knowledge_request_1')
             with service.store.db() as db:
                 sid = service.store._owned(db, 'alice', cid)['session_id']
-            with patch.object(self.modules['controller'], 'atomic', self.atomic), patch.dict(
+            with patch.object(self.host.modules['controller'], 'atomic', self.atomic), patch.dict(
                     sys.modules, {'hermes_constants': constants, 'fs_native_knowledge': self.knowledge_module}):
                 yield service, cid, turn['turn_id'], sid, calls
 
