@@ -35,6 +35,10 @@ const server=http.createServer((req,res)=>{
  const file=name==='fs-tokens.css'?path.resolve(root,'../../tokens/fs-tokens.css'):name==='fs-theme.js'?path.resolve(root,'../../adapters/fs-theme.js'):path.resolve(root,name);
  if(!file.startsWith(root)&&!['fs-tokens.css','fs-theme.js'].includes(name)){res.statusCode=403;return res.end();}
  if(!fs.existsSync(file)){res.statusCode=404;return res.end();}
+ if(name==='index.html'){
+  res.setHeader('Content-Type','text/html;charset=utf-8');
+  return res.end(fs.readFileSync(file,'utf8').replace('value="D4"', 'value="D4" label="Diablo IV fixture"'));
+ }
  res.setHeader('Content-Type',name.endsWith('.css')?'text/css':/\.(mjs|js)$/.test(name)?'text/javascript':'text/html');res.end(fs.readFileSync(file));
 });
 (async()=>{
@@ -58,6 +62,9 @@ const server=http.createServer((req,res)=>{
    await page.getByLabel('监控游戏').selectOption(game);
    await page.waitForFunction(expected=>new URL(location.href).searchParams.get('game')===expected&&document.querySelector('#panel[aria-busy=false] .journey-card'),game);
    assert((await page.getByRole('link',{name:'导出当前版本'}).getAttribute('href')).includes('game='+game));
+   const label=await page.locator('#scope option:checked').evaluate(option=>option.label);
+   if(game==='D4')assert.equal(label,'Diablo IV fixture');
+   assert((await page.locator('.market-title h3').first().innerText()).endsWith(' / '+label));
    if(game==='WOW_FOREVER')assert((await page.locator('.sales .primary-metric').innerText()).includes('$0'));
   }
   assert(apiCalls.filter(p=>p.includes('/history')).every(p=>p.includes('/seo-2026-11-05/')));

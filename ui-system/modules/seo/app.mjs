@@ -1,7 +1,7 @@
 import {SnapshotClient, value, latestRow, chartSegments} from './model.mjs';
 import {rankView} from './rank-ui.mjs';
 const client = new SnapshotClient(), select = document.querySelector('#scope'), panel = document.querySelector('#panel'), status = document.querySelector('#status');
-const names = {FC27:'FC27', D4:'Diablo 4', AION2:'Aion2', WOW_FOREVER:'WowForever'};
+const names = Object.fromEntries(Array.from(select.options, option => [option.value, option.label]));
 const views = {overview:['经营全景','history'], timeline:['游戏日程',null], sources:['数据来源','sources'], rankings:['关键词/竞品','rankings'], pages:['页面健康','pages'], orders:['自然搜索成交','history'], ai:['行动与AI分析',null], history:['每日明细','history']};
 Object.assign(views,{competition:['竞品格局'],trends:['趋势与归因'],actions:['行动与来源']});
 const primary = ['overview','competition','trends','actions'];
