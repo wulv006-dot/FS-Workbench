@@ -2,7 +2,7 @@
 import hashlib
 
 from .backend import BackendError
-from .redaction import redact
+from .redaction import redact_data
 
 
 FIELDS = {
@@ -17,16 +17,6 @@ FIELDS = {
 }
 META = ('start', 'end', 'fetched_at', 'generated_at', 'game', 'admin_gid', 'order_gid',
         'counts', 'date_range', 'orphan_sn')
-
-
-def _clean(value):
-    if isinstance(value, str):
-        return redact(value)
-    if isinstance(value, list):
-        return [_clean(item) for item in value]
-    if isinstance(value, dict):
-        return {key: _clean(item) for key, item in value.items()}
-    return value
 
 
 def project(value, raw, arguments):
@@ -46,6 +36,6 @@ def project(value, raw, arguments):
     selected = [{key: row[key] for key in FIELDS[dataset] if key in row}
                 for row in rows[offset:offset+limit]]
     next_offset = offset+len(selected) if offset+len(selected) < len(rows) else None
-    return _clean(dict(meta={key: value['meta'][key] for key in META if key in value['meta']},
+    return redact_data(dict(meta={key: value['meta'][key] for key in META if key in value['meta']},
         dataset=dataset, rows=selected, total=len(rows), offset=offset, next_offset=next_offset,
         snapshot_sha256=digest, complete=next_offset is None, coverage='published_snapshot'))

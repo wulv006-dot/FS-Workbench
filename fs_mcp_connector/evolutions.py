@@ -1,9 +1,8 @@
 """Read the known Evolutions business state, excluding backend payload/error bodies."""
 from copy import deepcopy
 
-from .redaction import redact
-
 from .backend import BackendError
+from .redaction import redact_data
 
 
 MODEL_FIELDS = ('id', 'gid', 'cid', 'title', 'unit', 'status', 'sku_switch', 'attr_switch')
@@ -49,16 +48,6 @@ def _job(value):
     return result
 
 
-def _redact(value):
-    if isinstance(value, str):
-        return redact(value)
-    if isinstance(value, dict):
-        return {key: _redact(child) for key, child in value.items()}
-    if isinstance(value, list):
-        return [_redact(child) for child in value]
-    return value
-
-
 def project(value):
     result = _pick(value, ('version', 'stale', 'writable', 'blocked', 'cache_pending', 'next_auto_at'))
     result['config'] = _pick(value.get('config'), ('revision', 'automatic', 'premium', 'interval_minutes'))
@@ -89,4 +78,4 @@ def project(value):
         raise BackendError('unexpected_evolutions_shape', 502)
     result['history'] = [_job(job) for job in value['history']]
     result['projection'] = dict(snapshot_fields='known_business_fields', raw_backend_payload=False, raw_error_details=False)
-    return _redact(result)
+    return redact_data(result)
