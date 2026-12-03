@@ -1,4 +1,3 @@
-import asyncio
 import os
 import unittest
 from unittest.mock import patch
@@ -7,7 +6,7 @@ import chat_brain
 import chat_service
 
 
-class ChatProviderConfigTests(unittest.TestCase):
+class ChatProviderConfigTests(unittest.IsolatedAsyncioTestCase):
     def test_offline_validation_does_not_read_provider_credentials(self):
         config = {'fallbacks': [{}]}
         with patch.object(os, 'environ') as environment:
@@ -15,7 +14,7 @@ class ChatProviderConfigTests(unittest.TestCase):
             environment.get.assert_not_called()
         self.assertEqual(config, {'fallbacks': [{}]})
 
-    def test_service_uses_defaults_and_fallback_overrides(self):
+    async def test_service_uses_defaults_and_fallback_overrides(self):
         config = {'chat_bot': {
             'enabled': True,
             'allow_message_content': True,
@@ -30,7 +29,7 @@ class ChatProviderConfigTests(unittest.TestCase):
             self.assertIs(chat_service.validate_config(config), config['chat_bot'])
             os.environ['LOCAL_FALLBACK'] = 'fixture'
             client = chat_service.build_client(config)
-        self.addCleanup(asyncio.run, client.close())
+        self.addAsyncCleanup(client.close)
         primary, fallback = client.brain.providers
         self.assertEqual((primary.label, primary.model, primary.base_url, primary.api_key_env, primary.timeout),
                          ('primary', chat_brain.DEFAULT_MODEL, chat_brain.ARK_BASE_URL, 'ARK_API_KEY', 12.0))
