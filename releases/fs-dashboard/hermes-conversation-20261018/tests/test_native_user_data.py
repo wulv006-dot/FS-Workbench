@@ -8,55 +8,13 @@ import types
 import unittest
 from unittest.mock import patch
 
-HERE=Path(__file__).resolve().parent
-USERS=HERE.parents[1]/'user-analytics-20261022'
-LIVE=HERE.parents[1]/'tiered-data-access-20261101'
-CORE = HERE.parents[1] / 'hermes-v2-core-20261020' / 'source'
-KNOWLEDGE = HERE.parents[1] / 'knowledge-layering-20261023' / 'source'
-SEGMENTS = HERE.parents[1] / 'customer-segments-20261124' / 'source'
-sys.path[:0] = [str(HERE), str(HERE.parent / 'source'), str(USERS / 'source'), str(LIVE / 'source'),
-                str(CORE), str(KNOWLEDGE), str(SEGMENTS)]
-spec=importlib.util.spec_from_file_location('native_user_real_a2_fixture',USERS/'tests/test_a2_query_context.py')
-fixtures=importlib.util.module_from_spec(spec);spec.loader.exec_module(fixtures)
-import test_conversation_native as native_tests
+from native_user_fixture import HERE, NativeUserFixture, fixtures
 
 
-class NativeUserRelay(unittest.TestCase):
-    make=fixtures.A2Context.make
-    load=fixtures.A2Context.load
+class NativeUserRelay(NativeUserFixture, unittest.TestCase):
     summary=fixtures.A2Context.summary
     snapshot=fixtures.A2Context.snapshot
     cid=fixtures.A2Context.cid
-
-    def setUp(self):
-        fixtures.A2Context.setUp(self)
-        self.addCleanup(fixtures.A2Context.tearDown,self)
-        native_tests.NativeDispatchTests.setUpClass()
-        self.host_fixture=native_tests.NativeDispatchTests()
-        self.modules=patch.dict(sys.modules,native_tests.NativeDispatchTests.modules);self.modules.start();self.addCleanup(self.modules.stop)
-        self.conversation,self.conversation_id=self.host_fixture.fixture(Path(self.temp.name)/'chat')
-        self.conversation.hermes.authorizer=lambda owner:owner=='operator' and self.host_allowed
-        self.conversation_id=self.conversation.store.create('operator')['conversation_id']
-        self.binding=self.bind('operator',self.conversation_id,'native_actor_request')
-        self.original.authorizer=lambda owner,query,private:self.source_allowed and owner=='operator'
-        pilot_path=HERE.parents[1]/'hermes-fc-pilot-20261013/pilot.py'
-        spec=importlib.util.spec_from_file_location('pilot',pilot_path)
-        module=importlib.util.module_from_spec(spec);spec.loader.exec_module(module)
-        sys.modules['pilot']=module
-
-    def bind(self,owner,cid,request):
-        from conversation_native import canonical
-        turn=self.conversation.store.reserve_turn(owner,cid,'Synthetic customer question',request,native=True)
-        binding=dict(owner=owner,conversation_id=cid,turn_id=turn['turn_id'],request_id=request,
-                     session_id=turn['session_id'],lease='a'*32,run_id='run_'+'b'*32)
-        store=self.conversation.store
-        store.bind_task(owner,cid,turn['turn_id'],turn['turn_id'],binding['lease'])
-        store.bind_run(owner,cid,turn['turn_id'],binding['run_id'])
-        body={'input':'Synthetic customer question','session_id':turn['session_id']}
-        with store.db() as db:
-            db.execute('INSERT INTO native_conversation_runs(turn_id,binding,body,idempotency_key,fingerprint,schemas,stopped) VALUES(?,?,?,?,?,NULL,0)',
-                       (turn['turn_id'],canonical(binding),canonical(body),request,'c'*64))
-        return binding
 
     def data(self,live_get=None,run_source=None):
         native=self.conversation.native
@@ -70,11 +28,6 @@ class NativeUserRelay(unittest.TestCase):
     def current_snapshot(self):
         args = dict(fixtures.SCOPE, start="2026-10-01", end_exclusive="2026-10-25")
         return self.call("fs_query_user_analytics", args)["snapshot_id"]
-
-    def call(self,name,args,binding=None):
-        bound=self.binding if binding is None else binding
-        return self.conversation.native.host_tool(bound,'fs.native.user_data',
-            {'binding':bound,'name':name,'arguments':args})
 
     def test_structure_read_uses_hermes_route_and_rechecks_actor(self):
         data=self.data();calls=[]

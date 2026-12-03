@@ -19,7 +19,7 @@ from urllib.request import Request,HTTPRedirectHandler
 
 class NativeCompactionCombination(unittest.TestCase):
     def test_official_facade_worker_grant_host_and_same_gateway_continue(self):
-        from test_conversation_native import NativeDispatchTests,SOURCE
+        from native_host_fixture import NativeHost, SOURCE
         core=SOURCE.parents[1]/'hermes-v2-core-20261020'
         sys.path.insert(0,str(core))
         def load(name,path):
@@ -29,7 +29,7 @@ class NativeCompactionCombination(unittest.TestCase):
         tests=load('compaction_core_combination',core/'test_native_chat.py')
         facade=load('compaction_official_facade',Path(__file__).parent/'fixtures/native_compaction_facade_71d34bad.py')
         sdk=load('compaction_official_assembly',core/'fixtures/native_compaction_sdk_71d34bad.py')
-        host=NativeDispatchTests('runTest');host.setUpClass()
+        host = NativeHost()
         with tempfile.TemporaryDirectory() as root,patch.dict(sys.modules,host.modules):
             service,cid=host.fixture(root)
             turn=service.submit('alice',cid,'synthetic compaction integration','compaction_integration_01')

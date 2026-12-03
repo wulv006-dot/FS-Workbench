@@ -8,6 +8,8 @@ import tempfile
 import threading
 import unittest
 import sys
+from native_host_fixture import NativeHost
+
 HERE=Path(__file__).resolve().parents[1]
 RELEASES=HERE.parents[1]
 sys.path[:0]=[str(RELEASES/'fc-coins/fc-pricing-v3-20261026/source'),
@@ -153,11 +155,9 @@ class NativePricingBoundaries(unittest.TestCase):
 class NativePricingService(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        from test_conversation_native import NativeDispatchTests
         from test_conversation_file_loop import load
-        cls.fixtures=NativeDispatchTests
         paths=list(sys.path)
-        cls.fixtures.setUpClass()
+        cls.host = NativeHost()
         sys.path[:]=paths
         # Use the exact current installed-source roles, regardless of legacy
         # test module import order. P1 transport requires the matching proxy.
@@ -173,9 +173,9 @@ class NativePricingService(unittest.TestCase):
         Grants=self.transport.Grants
         with tempfile.TemporaryDirectory() as temp:
             root=Path(temp);tasks=TaskStore(root/'tasks.sqlite3')
-            modules=dict(self.fixtures.modules,fs_inprocess=self.inprocess,proxy_gateway=self.proxy,transport=self.transport,fc_daily=self.daily_reports)
+            modules=dict(self.host.modules,fs_inprocess=self.inprocess,proxy_gateway=self.proxy,transport=self.transport,fc_daily=self.daily_reports)
             with patch.dict(__import__('sys').modules,modules):
-                fixture=self.fixtures();service,_=fixture.fixture(root,tasks)
+                service,_=self.host.fixture(root,tasks)
                 service.hermes.clock=lambda:datetime.now(timezone.utc)
                 service.hermes.grants=Grants();service.hermes.daily=DailyReports(None,root/'daily')
                 pricing=service.pricing
@@ -199,7 +199,7 @@ class NativePricingService(unittest.TestCase):
                 self.assertEqual(bound['turn_id'],pricing.store.task_binding('alice',cid,bound['turn_id'])[0])
                 self.assertEqual(row['pricing_context']['runs'],[daily])
                 self.assertEqual(len(posts),1);self.assertEqual(posts[0][:2],('POST','/v1/runs'))
-                admission=self.fixtures.admissions[-1]
+                admission=self.host.admissions[-1]
                 self.assertEqual(admission['model'],'gpt-6.2-sol')
                 self.assertEqual(admission['native_chat']['pricing'],row['pricing_context'])
                 self.assertEqual(admission['reasoning_effort'],'high')
@@ -231,9 +231,9 @@ class NativePricingService(unittest.TestCase):
         for expire_on in (1,2,3):
             with self.subTest(expire_on=expire_on),tempfile.TemporaryDirectory() as temp:
                 root=Path(temp);tasks=TaskStore(root/'tasks.sqlite3')
-                modules=dict(self.fixtures.modules,fs_inprocess=self.inprocess,proxy_gateway=self.proxy,transport=self.transport,fc_daily=self.daily_reports)
+                modules=dict(self.host.modules,fs_inprocess=self.inprocess,proxy_gateway=self.proxy,transport=self.transport,fc_daily=self.daily_reports)
                 with patch.dict(sys.modules,modules):
-                    fixture=self.fixtures();service,_=fixture.fixture(root,tasks)
+                    service,_=self.host.fixture(root,tasks)
                     service.hermes.clock=lambda:datetime.now(timezone.utc)
                     service.hermes.grants=self.transport.Grants()
                     service.hermes.daily=self.daily_reports.DailyReports(None,root/'daily')
@@ -287,9 +287,9 @@ class NativePricingService(unittest.TestCase):
         Grants=self.transport.Grants
         with tempfile.TemporaryDirectory() as temp:
             root=Path(temp);tasks=TaskStore(root/'tasks.sqlite3')
-            modules=dict(self.fixtures.modules,fs_inprocess=self.inprocess,proxy_gateway=self.proxy,transport=self.transport,fc_daily=self.daily_reports)
+            modules=dict(self.host.modules,fs_inprocess=self.inprocess,proxy_gateway=self.proxy,transport=self.transport,fc_daily=self.daily_reports)
             with patch.dict(sys.modules,modules):
-                service,_=self.fixtures().fixture(root,tasks)
+                service,_=self.host.fixture(root,tasks)
                 service.hermes.clock=lambda:datetime.now(timezone.utc)
                 service.hermes.grants=Grants();service.hermes.daily=DailyReports(None,root/'daily')
                 pricing=service.pricing;pending=[]
@@ -332,9 +332,9 @@ class NativePricingService(unittest.TestCase):
             def request(self,method,path,body=None,**kwargs):
                 self.assertion=tasks._native_active_model_tasks()
                 calls.append((method,path));return 200,dict(status='failed',error='original legacy failure')
-            modules=dict(self.fixtures.modules,fs_inprocess=self.inprocess,proxy_gateway=self.proxy,transport=self.transport,fc_daily=self.daily_reports)
-            with patch.dict(sys.modules,modules),patch.object(self.fixtures.active.ConversationService,'_request',request):
-                service=self.fixtures.active.ConversationService(h,root/'conversations',root/'run')
+            modules=dict(self.host.modules,fs_inprocess=self.inprocess,proxy_gateway=self.proxy,transport=self.transport,fc_daily=self.daily_reports)
+            with patch.dict(sys.modules,modules),patch.object(self.host.active.ConversationService,'_request',request):
+                service=self.host.active.ConversationService(h,root/'conversations',root/'run')
                 service.pool.shutdown(wait=True);service.pricing_pool.shutdown(wait=True);service.pricing.pool.shutdown(wait=True)
                 self.assertEqual(calls,[('GET','/v1/runs/'+run)])
                 self.assertIsNotNone(service.native);self.assertIsNotNone(service.pricing.native)
