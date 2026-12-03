@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {makeCouponUsage} from '../analytics/coupon-usage.mjs';
+import {makeDiscountRevenue} from '../analytics/discount-revenue.mjs';
 
 const params=(extra={})=>new URLSearchParams({activity:'fc27-trio',mode:'live',from:'2026-11-16',to:'2026-11-16',...extra});
 const body=(changes={})=>({status:'available',activity_id:'fc27-season2',basis:'activity_coupon_use_log',coupon:{coupon_id:'1395',issued_total:16,used_total:4},
@@ -44,4 +45,25 @@ test('the same window shares one read and a different window waits instead of qu
  const first=usage(params()),second=usage(params());
  const other=await usage(params({from:'2026-11-15'}));assert.equal(other.status,503);
  release(body());assert.equal((await first).status,200);assert.equal((await second).status,200);assert.equal(calls,1);
+});
+
+test('an in-flight coupon refresh preserves the previous result and permits an independent revenue read', async () => {
+ let calls = 0;
+ let rejectRefresh;
+ const usage = makeCouponUsage(() => {
+  if (++calls === 1) return body();
+  return new Promise((_, reject) => { rejectRefresh = reject; });
+ });
+ await usage(params());
+ const refresh = usage(params({refresh:'1'}));
+ const joined = usage(params({refresh:'1'}));
+ assert.deepEqual((await usage(params())).body, body());
+ assert.equal((await usage(params({from:'2026-11-15'}))).status, 503);
+ const revenue = makeDiscountRevenue(() => ({status:'available', coverage:{complete:true}}));
+ assert.equal((await revenue(params())).status, 200);
+ rejectRefresh(Error('BACKEND_UNAVAILABLE'));
+ assert.equal((await refresh).status, 502);
+ assert.deepEqual(await joined, await refresh);
+ assert.deepEqual((await usage(params())).body, body());
+ assert.equal(calls, 2);
 });

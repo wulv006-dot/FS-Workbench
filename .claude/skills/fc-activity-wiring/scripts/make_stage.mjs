@@ -23,6 +23,7 @@ if (!scratch || !rel || !/^[0-9a-f]{40}$/.test(commit || '') || !requestId || !g
 const repo = process.env.FS_REPO || cp.execFileSync('git', ['rev-parse', '--show-toplevel'], { encoding: 'utf8' }).trim();
 const MODULE = 'releases/fs-dashboard/campaign-analytics-20261023';
 const dir = `${scratch}/rel${rel}`;
+const show = path => cp.execFileSync('git', ['-C', repo, 'show', `${commit}:${MODULE}/${path}`], { maxBuffer: 64 * 1024 * 1024 });
 
 // 发布器的依赖校验（publish.py validate）：缺了会被拒绝。
 const files = [...given];
@@ -31,11 +32,14 @@ const need = (trigger, extra) => {
 };
 need(['app/analytics/statistics-refresh.mjs', 'app/analytics/server.mjs', 'app/analytics/discount-revenue.mjs'], ['app/analytics/statistics-retry.mjs']);
 need(['app/analytics/production-server.mjs'], ['app/analytics/google-traffic.mjs', 'backend/google_traffic.py']);
+const reportReaders = ['app/analytics/coupon-usage.mjs', 'app/analytics/discount-revenue.mjs'];
+if (reportReaders.some(file => files.includes(file) && show(file).includes('./report-cache.mjs'))) {
+  need(reportReaders, ['app/analytics/report-cache.mjs']);
+}
 
 fs.rmSync(dir, { recursive: true, force: true });
 fs.mkdirSync(dir, { recursive: true });
 const flat = f => f.replace(/\//g, '__');
-const show = path => cp.execFileSync('git', ['-C', repo, 'show', `${commit}:${MODULE}/${path}`], { maxBuffer: 64 * 1024 * 1024 });
 for (const f of files) fs.writeFileSync(`${dir}/${flat(f)}`, show(f));
 fs.writeFileSync(`${dir}/publish.py`, show('publish.py'));
 

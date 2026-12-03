@@ -41,3 +41,24 @@ test('carnival requests select their own dedicated coupon revenue',async()=>{
  const p=params();p.set('activity','mmoexp-carnival');
  assert.equal((await query(p)).status,200);
 });
+
+test('the 33rd successful report clears previously cached windows', async () => {
+ let calls = 0;
+ const report = makeDiscountRevenue(() => {
+  calls++;
+  return {status:'available', coverage:{complete:true}};
+ });
+ const window = day => {
+  const date = new Date(Date.UTC(2026, 0, day)).toISOString().slice(0, 10);
+  const filter = params();
+  filter.set('from', date);
+  filter.set('to', date);
+  return filter;
+ };
+ for (let day = 1; day <= 32; day++) await report(window(day));
+ await report(window(1));
+ assert.equal(calls, 32);
+ await report(window(33));
+ await report(window(1));
+ assert.equal(calls, 34);
+});

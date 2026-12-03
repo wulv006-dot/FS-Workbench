@@ -47,6 +47,10 @@ def validate(manifest,stage):
   if not m.HASH.fullmatch(r['sha256']) or r['beforeSha256'] is not None and not m.HASH.fullmatch(r['beforeSha256']):raise ValueError('invalid hash')
   p=stage/'candidate'/r['candidate'];m.no_target_link(p)
   if m.digest(p)!=r['sha256']:raise ValueError('candidate changed')
+ report_readers=names.intersection({'app/analytics/coupon-usage.mjs','app/analytics/discount-revenue.mjs'})
+ if 'app/analytics/report-cache.mjs' not in names and any(
+      b'./report-cache.mjs' in (stage/'candidate'/name).read_bytes() for name in report_readers):
+  raise ValueError('report cache must be staged with its reader')
  return files
 
 def guards(manifest,root):
