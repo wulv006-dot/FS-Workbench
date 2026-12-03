@@ -9,6 +9,7 @@ import unittest
 from unittest.mock import patch
 
 import test_conversation_file_loop as fixture
+from native_report_sources import SEARCH_PATH
 
 
 class NativePricingWorkerTests(unittest.TestCase):
@@ -115,8 +116,9 @@ class NativePricingWorkerTests(unittest.TestCase):
 class NativeReportWorkerTests(unittest.TestCase):
     def test_report_keeps_native_memory_context_and_original_measured_schemas(self):
         import conversation_native as native
-        from native_reports import tool_schemas
-        schemas=tool_schemas()
+        with patch.object(sys, 'path', [*SEARCH_PATH, *sys.path]):
+            from native_reports import tool_schemas
+            schemas = tool_schemas()
         bound=dict(owner='alice',conversation_id='b'*32,turn_id='c'*32,request_id='report_native_01',
                    session_id='hc_'+'a'*64,lease='d'*32,run_id='run_'+'e'*32)
         item=dict(session_id=bound['session_id'],model='gpt-6.2-sol',token='f'*43,conversation=True,

@@ -5,7 +5,6 @@ from pathlib import Path
 from types import SimpleNamespace, MethodType
 from unittest.mock import patch
 import ast
-import os
 import hashlib
 import importlib.util
 import json
@@ -17,32 +16,9 @@ import unittest
 import types
 import re
 
-HERE=Path(__file__).resolve().parents[4]
-REF=Path(os.environ.get('FS_NATIVE_TEST_REFERENCE_ROOT',str(HERE)))
-C='releases/fs-dashboard/hermes-conversation-20261018/source'
-K='releases/fs-dashboard/knowledge-layering-20261023/source'
-F='releases/fs-dashboard/fc-coins-workflow-20261022/source'
-P='releases/fc-coins/fc-pricing-v3-20261026/source'
-R='releases/fc-coins/fc-review-channel-20261026/source'
-V='releases/fs-dashboard/hermes-v2-core-20261020/source'
-W='releases/fs-dashboard/hermes-data-workspace-20261018/source'
-RP='releases/fs-dashboard/hermes-report-repair-20261019/source'
-PILOT='releases/fs-dashboard/hermes-fc-pilot-20261013'
-paths=[K,P,R,F,V,C,W,PILOT,'releases/fs-dashboard/nightly-reschedule-20261025/source',
-       'releases/fs-dashboard/hermes-admin-recovery-20261020/source','releases/fs-dashboard/fc-daily-20261013/source',
-       'releases/fs-dashboard/traffic-hermes-20261017/source','releases/fs-dashboard/management-all-sites-20261025/source',
-       'mmoexp_google_data/details','releases/fs-dashboard/cache-archive-retention-20261025/source',
-       'releases/fs-dashboard/fc-coins-evidence-20261021/source',
-       'releases/fs-dashboard/hermes-report-import-20261015/source',
-       'releases/fs-dashboard/hermes-generic-data-20261018/source',
-       'releases/fs-dashboard/user-analytics-20261022/source',
-       'releases/fs-dashboard/hermes-report-repair-20261019/source',
-       'releases/fs-dashboard/hermes-market-sources-20261015/source',
-       'releases/fs-dashboard/hermes-fs-research-integration-20261015/source',
-       'releases/fs-dashboard/management-november-20261103/source',
-       'releases/fs-dashboard/dashboard-refresh-20261025/source']
-sys.path[:0]=[str(HERE/p) for p in paths]+[str(REF/p) for p in paths]
-sys.path.insert(len(paths)*2,str(REF))
+import native_report_sources as sources
+
+sys.path[:0] = sources.SEARCH_PATH
 sys.dont_write_bytecode=True
 
 from pilot import TaskStore, encoded
@@ -51,14 +27,14 @@ from conversation_native import NativeConversation, canonical
 NOW=datetime(2026,11,6,tzinfo=timezone.utc)
 
 def load(name,rel):
-    path=HERE/rel
-    if not path.exists():path=REF/rel
+    path=sources.CHECKOUT/rel
+    if not path.exists():path=sources.REFERENCE/rel
     spec=importlib.util.spec_from_file_location(name,path)
     value=importlib.util.module_from_spec(spec);spec.loader.exec_module(value);return value
 
 def original_function(rel,name):
-    path=HERE/rel
-    if not path.exists():path=REF/rel
+    path=sources.CHECKOUT/rel
+    if not path.exists():path=sources.REFERENCE/rel
     tree=ast.parse(path.read_text('utf-8'))
     node=next(n for n in ast.walk(tree) if isinstance(n,ast.FunctionDef) and n.name==name)
     namespace={};exec(compile(ast.Module(body=[node],type_ignores=[]),str(path),'exec'),namespace)
@@ -98,7 +74,7 @@ class ReportRoute(unittest.TestCase):
         self.store=ConversationStore(self.root/'conversations')
         self.service=SimpleNamespace(store=self.store,hermes=self.h,lock=threading.RLock(),run_root=self.root/'run')
         self.native=NativeConversation(self.service)
-        update=original_function(K+'/controller.py','update')
+        update=original_function(sources.KNOWLEDGE+'/controller.py','update')
         update.__globals__['encoded']=encoded
         self.h.update=MethodType(update,self.h)
         self.spec=dict(period=dict(start='2026-11-04',end_exclusive='2026-11-05',timezone='Asia/Shanghai'),
@@ -106,10 +82,10 @@ class ReportRoute(unittest.TestCase):
         self.task=self.tasks.create('alice',self.spec)
         self.cid=self.store.create('alice')['conversation_id'];self.lease='c'*32
     def helper(self):
-        path=HERE/K/'native_reports.py'
-        if not path.exists():path=REF/K/'native_reports.py'
+        path=sources.CHECKOUT/sources.KNOWLEDGE/'native_reports.py'
+        if not path.exists():path=sources.REFERENCE/sources.KNOWLEDGE/'native_reports.py'
         self.assertTrue(path.exists(),'native report host bridge is missing')
-        return load('native_reports',K+'/native_reports.py')
+        return load('native_reports',sources.KNOWLEDGE+'/native_reports.py')
     def prepare(self):
         bridge=self.helper()
         with self.tasks.db() as db:
@@ -152,10 +128,10 @@ class ReportRoute(unittest.TestCase):
                 with self.tasks.db() as db:db.execute('UPDATE tasks SET '+col+'=?',(old,))
     def test_same_id_active_union_and_original_usage_identity(self):
         bridge,bound=self.admit()
-        active=original_function(R+'/fs_inprocess.py','active_model_tasks')(self.tasks)
+        active=original_function(sources.REVIEW_CHANNEL+'/fs_inprocess.py','active_model_tasks')(self.tasks)
         self.assertEqual(active,{('alice',self.task['id'])})
         self.tasks.fence(self.task['id'],'alice');self.native.fence('alice',self.cid,bound['turn_id'])
-        self.assertEqual(original_function(R+'/fs_inprocess.py','active_model_tasks')(self.tasks),set())
+        self.assertEqual(original_function(sources.REVIEW_CHANNEL+'/fs_inprocess.py','active_model_tasks')(self.tasks),set())
     def test_report_deadline_and_iam_revoke_actual_authority(self):
         bridge,bound=self.admit();self.h.nightly=SimpleNamespace(deadline=lambda key:NOW-timedelta(seconds=1))
         self.assertFalse(self.native.authorized(bound))
@@ -267,20 +243,20 @@ class ReportRoute(unittest.TestCase):
         self.assertEqual(result['error'],'source_read_failed')
         self.assertNotIn('do-not-leak',json.dumps(result))
     def archive_host(self):
-        artifacts=load('report_artifacts',W+'/report_artifacts.py');sys.modules['report_artifacts']=artifacts
+        artifacts=load('report_artifacts',sources.DATA_WORKSPACE+'/report_artifacts.py');sys.modules['report_artifacts']=artifacts
         # This is the original module with only its Linux OS import substituted.
         with patch.dict(sys.modules,{'fcntl':types.SimpleNamespace()}):
             management=load('report_management','releases/fs-dashboard/management-all-sites-20261025/source/management_context.py')
-        publish=original_function(K+'/controller.py','publish_report')
+        publish=original_function(sources.KNOWLEDGE+'/controller.py','publish_report')
         publish.__globals__.update(json=json,re=re,encoded=encoded,directory=artifacts.directory,read_file=artifacts.read_file,
             save_result=artifacts.save_result,management_context=management,request_report_kind=lambda body:'daily',
             decode_output=lambda text:(_ for _ in ()).throw(ValueError()),
             deliver_output=lambda *a,**k:(_ for _ in ()).throw(AssertionError('legacy presentation coercion')),
             render_report=lambda *a,**k:(_ for _ in ()).throw(AssertionError('legacy renderer')))
         self.h.publish_report=MethodType(publish,self.h)
-        get=original_function(K+'/controller.py','get_job');get.__globals__['json']=json
+        get=original_function(sources.KNOWLEDGE+'/controller.py','get_job');get.__globals__['json']=json
         self.h.get_job=MethodType(get,self.h);self.h.usage=lambda *a:{}
-        recover=original_function(K+'/controller.py','recover_reports');recover.__globals__.update(json=json,time=__import__('time'),read_file=artifacts.read_file)
+        recover=original_function(sources.KNOWLEDGE+'/controller.py','recover_reports');recover.__globals__.update(json=json,time=__import__('time'),read_file=artifacts.read_file)
         self.h.recover_reports=MethodType(recover,self.h);self.h.delivery_retries={}
         with self.tasks.db() as db:db.execute('CREATE TABLE IF NOT EXISTS evidence(task_id TEXT,evidence_id TEXT,content TEXT,PRIMARY KEY(task_id,evidence_id))')
         # Enqueue is a downstream optional external consumer; no model/provider is installed.
@@ -293,7 +269,7 @@ class ReportRoute(unittest.TestCase):
         # Other existing tests load the old Core reference under the same module
         # names. Resolve this actual maintained chain independently, then restore
         # the caller's module cache and path after this case.
-        path_patch=patch.object(sys,'path',[str(HERE/p) for p in paths]+list(sys.path))
+        path_patch=patch.object(sys,'path',[*sources.CHECKOUT_PATHS, *sys.path])
         path_patch.start();self.addCleanup(path_patch.stop)
         module_patch=patch.dict(sys.modules)
         module_patch.start();self.addCleanup(module_patch.stop)
@@ -304,7 +280,7 @@ class ReportRoute(unittest.TestCase):
         self.os_patch=patch.dict(sys.modules,{'fcntl':types.SimpleNamespace(LOCK_EX=2,LOCK_NB=4,LOCK_UN=8,LOCK_SH=1,flock=lambda *a:None)})
         self.os_patch.start();self.addCleanup(self.os_patch.stop)
         # Resolve the verified runtime continuation source, independently of sys.path.
-        sys.modules['continuation']=load('continuation',RP+'/continuation.py')
+        sys.modules['continuation']=load('continuation',sources.REPORT_REPAIR+'/continuation.py')
         import controller,conversation_service
         from fc_daily import DailyReports
         from transport import Grants
@@ -574,11 +550,11 @@ class ReportRoute(unittest.TestCase):
         self.assertEqual(artifacts.read_file(self.root,self.task['id'],'raw')['content'],'An ordinary short answer.')
 
     def active_continuation(self):
-        research=load('runtime_research',F+'/research.py')
+        research=load('runtime_research',sources.FC_WORKFLOW+'/research.py')
         with patch.dict(sys.modules,{'research':research}):
-            module=load('runtime_continuation',RP+'/continuation.py')
-        expected=HERE/RP/'continuation.py'
-        if not expected.exists():expected=REF/RP/'continuation.py'
+            module=load('runtime_continuation',sources.REPORT_REPAIR+'/continuation.py')
+        expected=sources.CHECKOUT/sources.REPORT_REPAIR/'continuation.py'
+        if not expected.exists():expected=sources.REFERENCE/sources.REPORT_REPAIR/'continuation.py'
         self.assertEqual(Path(module.__file__),expected)
         self.assertEqual(module.ResearchBook,research.ResearchBook)
         return module
@@ -598,7 +574,7 @@ class ReportRoute(unittest.TestCase):
             for ref,value in book.evidence.items():db.execute('INSERT INTO evidence VALUES(?,?,?)',(self.task['id'],ref,encoded(value)))
             if legacy:db.execute('DELETE FROM request_knowledge')
         if completed:
-            artifacts=load('report_artifacts',W+'/report_artifacts.py')
+            artifacts=load('report_artifacts',sources.DATA_WORKSPACE+'/report_artifacts.py')
             artifacts.save_raw(self.root,self.task['id'],'Original answer.',book.evidence,dict(native_report=True))
             artifacts.save_result(self.root,self.task['id'],dict(native_report=True,output_format='text',research_text='Original answer.'),'')
             module_patch=patch.dict(sys.modules,{'report_artifacts':artifacts})
@@ -669,7 +645,7 @@ class ReportRoute(unittest.TestCase):
     def test_active_continuation_preserves_management_nonfc_and_connected_purchase_evidence(self):
         module=self.active_continuation()
         with patch.dict(sys.modules,{'fcntl':types.SimpleNamespace()}):
-            management=load('runtime_management',RP+'/management_context.py')
+            management=load('runtime_management',sources.REPORT_REPAIR+'/management_context.py')
         anchor='management-'+'d'*24
         facts=dict(snapshotId=anchor,generatedAt=NOW.isoformat(),projects=[])
         context=self.frozen_record('FS 经营管理台已冻结的全项目汇总；Admin 主站 + 显式 Order 参考',{},facts,'ALL_MANAGEMENT_PROJECTS',anchor)

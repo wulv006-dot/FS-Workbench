@@ -6,7 +6,9 @@ from unittest.mock import patch
 
 ROOT=Path(__file__).resolve().parents[3]
 sys.path.insert(0,str(ROOT/'releases/fs-dashboard/hermes-conversation-20261018/tests'))
-import test_native_reports  # Existing production dependency paths.
+from native_report_sources import SEARCH_PATH
+
+sys.path[:0] = SEARCH_PATH
 import openai_provider as provider
 
 
