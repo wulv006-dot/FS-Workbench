@@ -11,7 +11,7 @@ import uuid
 from pathlib import Path
 
 from .contracts import GAMES, SCHEMA, SNAPSHOT_ID, BUSINESS_TZ, RANK_CONTRACT, game
-from .metrics import compute_metrics
+from .metrics import RECORDED_ORDER_CONTRACT, compute_metrics, recorded_metrics
 from .store import encode
 
 
@@ -82,8 +82,7 @@ def daily_metrics(db, scope, day):
         first = next(values,None)
         zero = source == 'orders' and coverage and coverage[0] == 'available' and quality.get('expected_total') == 0
         measures[source] = compute_metrics(itertools.chain([first],values),source) if first is not None else compute_metrics([],source) if zero else None
-        if zero and quality.get('contract') == 'admin-recorded-order-attribution-v1':
-            from .order_source import recorded_metrics
+        if zero and quality.get('contract') == RECORDED_ORDER_CONTRACT:
             measures[source] = recorded_metrics([])
     from .estimates import calculate
     return dict(source_date=day,metrics=measures,source_status=states,estimate=calculate(measures['ga4'],measures['admin']))
