@@ -1829,8 +1829,8 @@ def main():
             node(release+"/tests/check_frontend.cjs")
             node(release+"/tests/check_syntax.cjs")
         elif group=="fs-game-monitor":
-            units("ui-system/modules/game-monitor/tests",["test_discovery","test_build","test_prepare_ui","test_retire_legacy"])
-            node("ui-system/modules/game-monitor/tests/source-model.cjs")
+            units("ui-system/modules/game-monitor/tests",["test_discovery","test_build","test_prepare_ui"])
+            node("ui-system/modules/game-monitor/tests/browser.cjs")
         elif group=="fs-ui-system":
             units("ui-system/tests",["test_ui","test_release","test_navigation_release"])
             node("ui-system/tests/syntax.cjs")

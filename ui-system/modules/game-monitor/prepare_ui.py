@@ -24,8 +24,20 @@ def current_assets(identities):
         if not name.startswith('game-monitor/') or name in ('game-monitor/index.html','game-monitor/operations.html')}
 
 
+def ensure_news_status_route(fragment, blocks):
+    path='/dashboard/game-monitor/seo-news.status.json'
+    template='/dashboard/game-monitor/intelligence.status.json'
+    for required in ('/dashboard/game-monitor/intelligence.json',template):
+        if required not in blocks:
+            raise ValueError('json_route_template_unavailable:'+required)
+    if path in blocks:
+        return fragment
+    return fragment+'\n'+route(blocks[template],template,path,'/var/lib/fs-boss-workspaces/public/seo-news.status.json')+'\n'
+
+
 def retire_routes(fragment, version):
-    keep={'index.html','operations.html','intelligence.json','intelligence.status.json','seo-news.json','seo-news.status.json'}
+    # The member connector reads these feeds through the existing authenticated routes.
+    keep={'','index.html','operations.html','intelligence.json','intelligence.status.json','seo-news.json','seo-news.status.json'}
     pattern=r'^location = (\S+) \{\r?\n.*?^\}'
     for match in list(re.finditer(pattern,fragment,re.M|re.S)):
         path=match[1]
@@ -86,19 +98,12 @@ def prepare(asset, stage, module=Path('/opt/fs-hermes-ops/game_monitor/publicati
             fragment=fragment.replace(blocks[path],block,1)
         else:
             fragment+='\n'+block+'\n'
-    # The supplementary JSON routes inherit the existing authenticated JSON route.
-    current=pub.blocks(original_fragment.decode())
-    for old,new,target in [('/dashboard/game-monitor/intelligence.json','/dashboard/game-monitor/intelligence.json','/var/lib/fs-boss-workspaces/public/intelligence.json'),('/dashboard/game-monitor/intelligence.status.json','/dashboard/game-monitor/intelligence.status.json','/var/lib/fs-boss-workspaces/public/intelligence.status.json'),('/dashboard/game-monitor/intelligence.status.json','/dashboard/game-monitor/seo-news.status.json','/var/lib/fs-boss-workspaces/public/seo-news.status.json')]:
-        if old not in current:
-            raise ValueError('json_route_template_unavailable:'+old)
-        block=route(current[old],old,new,target)
-        if new in pub.blocks(fragment):fragment=fragment.replace(pub.blocks(fragment)[new],block,1)
-        else:fragment+='\n'+block+'\n'
+    fragment=ensure_news_status_route(fragment,pub.blocks(fragment))
     fragment=retire_routes(fragment,version)
     pub.blocks(fragment)
     fragment_bytes=fragment.encode();(stage/fragment_row['candidate']).write_bytes(fragment_bytes)
     fragment_row['sha256']=pub.sha(fragment_bytes)
-    manifest.update(scope='Game intelligence replaces retired workspace and legacy collectors',releaseId=version,releaseReady=False)
+    manifest.update(scope='Game radar workspace',releaseId=version,releaseReady=False)
     contract=(json.dumps(manifest,indent=2)+'\n').encode();(stage/'release-contract.json').write_bytes(contract)
     manifest['releaseReady']=True;(stage/'release-manifest.json').write_text(json.dumps(manifest,indent=2)+'\n')
     source=(stage/'release_workspace.py').read_text()

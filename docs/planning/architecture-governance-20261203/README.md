@@ -12,7 +12,7 @@
 | 订单、履约、客户与经营指标 | [经营看板合同](../../../docs/agents/dashboards.md)、[历史增量](../../../shared_backend_session/history_db.py)、[客户分析](../../../releases/fs-dashboard/user-analytics-20261022/source)、[范围和刷新](../../../releases/fs-dashboard/dashboard-refresh-20261025/source) | 上游订单/发货为事实，增量库持有同步水位，客户分析持有自己的快照版本，页面展示对应范围的派生缓存 | 修订、水位、退款覆盖和同单口径须随数据传递；冻结回放使用相应版本算法 |
 | FC 活动配置、经营指标、页面 | [活动包](../../../releases/fs-dashboard/campaign-analytics-20261023)、[活动接线入口](../../../.agents/skills/fc-activity-wiring/SKILL.md) | 浏览器发筛选条件；Node HTTP 入口读后台订单、活动券和外部统计桥；定时刷新另行保存统计快照。日期窗口和活动身份参与缓存键 | 订单营收与活动券分别校验完整性，各持有缓存和在途请求；增量发布读指定提交和 manifest |
 | 搜索排名、SEO 工作台 | [采集与快照](../../../mmoexp_google_data/seo)、[界面](../../../ui-system/modules/seo) | 来源读取器取 GSC、排名、订单等事实；存储层发布快照，界面按快照 ID 与事实哈希续页。策略编辑提交 expected_revision | 计划任务是否跑完、人工补录和自然结果分别取证 |
-| 工作台主题、导航和游戏监控 | [设计系统](../../../ui-system/README.md)、[导航](../../../ui-system/modules/navigation-experience/README.md)、[情报页](../../../ui-system/modules/game-monitor) | CSS 令牌和组件定义主题；导航构建器读正式清单，门户判权限；游戏筛选属 URL，关注与主题属浏览器，采集状态属 feed | 静态/动态页面有不同首屏入口；活动和历史产物可携带独立样式副本 |
+| 工作台主题、导航和游戏监控 | [设计系统](../../../ui-system/README.md)、[导航](../../../ui-system/modules/navigation-experience/README.md)、[游戏雷达](../../../ui-system/modules/game-monitor) | 工作台定义主题与导航，门户检查权限。游戏菜单及旧书签打开同事维护的雷达。SEO、Hermes 和成员连接器继续读取各自获准的共享快照 | 雷达地址来自发布环境。历史产物可携带独立样式副本。 |
 | 成员只读接口与数据目录 | [连接器](../../../fs_mcp_connector)、[容器构建](../fs-data-connector-20261109/deploy/connector/Dockerfile) | Catalog 定义可见操作和参数，Backend 执行受限读取，project 选择业务字段，redaction 处理返回文本 | 完整镜像和部分单文件覆盖均有消费者；包入口改动必须核两个部署路径 |
 | 知识目录与 Hermes | [业务知识入口](../../../knowledge/navigation.md)、[系统 ADR](../../adr/0001-business-knowledge-navigation.md)、[发布包](../../../releases/fs-dashboard/knowledge-layering-20261023) | Markdown 保存出处与条件，index 记录修订，发布器核哈希，Hermes 在授权范围内读指定修订 | 当前、历史、候选和 owner 私聊各有边界，`knowledge/reviewed` 含冻结证据 |
 | 多游戏运营、执行器 | [归属表](../../collaboration/OWNERS.json)、[来源映射](../../collaboration/SOURCE-MAP.json)、[运行服务](../../../opt)、[发布目录](../../../releases) | 各游戏拥有自己的商品、执行器和业务状态。共用主机或桥接程序时仍使用原身份、限额与操作账本 | 吴律负责 FC/NBA/MLB，陈超负责 D4/PoE2/Aion2。其余按归属表及模块合同核实，未列明的人不自动取得权限 |
@@ -100,7 +100,7 @@ flowchart LR
 | 187 发布范围 | 版本或回退编号 | 发布后验证 |
 | --- | --- | --- |
 | SEO 后台和工作台 | `nav-20261203T143746Z` | 52 份文件逐项匹配。旧首页返回 403，新版八份静态资源均返回 200。登录后切换四个游戏成功，同一快照的订单、行动效果与 CSV 内容一致。三个定时器均已就绪。 |
-| 游戏监控 | `workspace-native-20261006-14e5aac05004` | 三个页面地址均返回新版。可在雷达和 FS 情报之间切换，原日历书签能恢复游戏、月份和筛选项。 |
+| 游戏监控 | `workspace-native-20261006-14e5aac05004` | 该版本验收了三个入口、雷达切换与旧日历书签。此后的雷达单一入口见[模块说明](../../../ui-system/modules/game-monitor/README.md)。 |
 | 活动报表 | `nav-20261203T143949Z` | 两份报表从已登录入口按同一日期复验。现网已有的统计字段得到保留，公众活动页价格在有效期内。[活动交付记录](../../../releases/fs-dashboard/campaign-analytics-20261023/DELIVERY.md) |
 | 同单利润 | `nav-20261203T144041Z` | 一份程序文件更新。固定日期的真实接口返回相同版本、覆盖、成本和毛利。缺失与明确零成本的合成订单回归结果一致。 |
 | 成员连接器 | `architecture-44954122cb58` | 候选容器通过 49 项离线测试。切换后读回镜像和授权目录，公开入口的认证挑战及静态资源通过。 |

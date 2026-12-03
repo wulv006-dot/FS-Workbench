@@ -9,7 +9,7 @@ module=importlib.util.module_from_spec(spec);spec.loader.exec_module(module)
 
 
 class PrepareTests(unittest.TestCase):
-    def test_default_entry_targets_new_ui_without_replacing_legacy_data_route(self):
+    def test_default_entry_targets_radar_and_accepts_an_already_migrated_route(self):
         old='location = /dashboard/game-monitor/ { rewrite ^ /dashboard/game-monitor/index.html last; }'
         result=module.default_entry(old)
         self.assertIn('/dashboard/game-monitor/operations.html last;',result)
@@ -29,19 +29,35 @@ class PrepareTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError,'ambiguous_existing_route'):
             module.route('location = /x {\n alias /a;\n alias /b;\n}','/x','/new','/c')
 
+    def test_older_install_acquires_the_authenticated_news_status_route_once(self):
+        template='/dashboard/game-monitor/intelligence.status.json'
+        status='/dashboard/game-monitor/seo-news.status.json'
+        source=f'location = {template} {{\n auth_request /__auth;\n alias /data/intelligence.status.json;\n}}'
+        required={template:source,'/dashboard/game-monitor/intelligence.json':'existing data route'}
+        result=module.ensure_news_status_route(source,required)
+        self.assertIn(f'location = {status} {{\n auth_request /__auth;',result)
+        self.assertIn('alias /var/lib/fs-boss-workspaces/public/seo-news.status.json;',result)
+        self.assertEqual(module.ensure_news_status_route(result,{**required,status:result}),result)
+        with self.assertRaisesRegex(ValueError,'json_route_template_unavailable'):
+            module.ensure_news_status_route(source,{})
+
     def test_legacy_assets_are_not_in_new_release_inventory(self):
         rows=module.current_assets({'game-monitor/index.html':'a','game-monitor/daily.js':'b','game-monitor/assets/tool.jpg':'c','management/index.html':'d'})
         self.assertEqual(rows,{'game-monitor/index.html':'a','management/index.html':'d'})
 
     def test_retired_routes_removed_without_touching_new_or_shared_routes(self):
         block=lambda path:'location = '+path+' {\n alias /a;\n}'
-        paths=['/dashboard/game-monitor/daily.json','/dashboard/game-monitor/fs-integration.js','/dashboard/game-monitor/assets/tool.jpg','/dashboard/game-monitor/intelligence.json','/dashboard/management/index.html']
-        result=module.retire_routes('\n'.join(map(block,paths)),'new')
-        self.assertNotIn('daily.json',result)
-        self.assertNotIn('fs-integration.js',result)
-        self.assertNotIn('assets/tool.jpg',result)
-        self.assertIn('intelligence.json',result)
-        self.assertIn('management/index.html',result)
+        retired=['daily.json','fs-integration.js','assets/tool.jpg']
+        paths=['/dashboard/game-monitor/'+name for name in retired]
+        shared=['intelligence.json','intelligence.status.json','seo-news.json','seo-news.status.json']
+        retained=['/dashboard/game-monitor/',module.OLD_ROUTE,module.NEW_ROUTE,'/dashboard/management/index.html',
+                  *['/dashboard/game-monitor/'+name for name in shared]]
+        result=module.retire_routes('\n'.join(map(block,paths+retained)),'new')
+        for path in paths:
+            self.assertNotIn(block(path),result)
+        for path in retained:
+            self.assertIn(block(path),result)
+        self.assertEqual(module.retire_routes(result,'new'),result)
         old=block('/dashboard/workspace-assets/old/game-monitor/daily.js')
         current=block('/dashboard/workspace-assets/new/game-monitor/assets/index.html')
         self.assertEqual(module.retire_routes(old+'\n'+current,'new'),old+'\n')
