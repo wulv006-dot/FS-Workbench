@@ -25,6 +25,20 @@ class ActionConsole(unittest.TestCase):
     def register(self, action=None, revision=0, **headers):
         return self.app.handle('PATCH', PREFIX+'actions',dict(self.headers,**headers),json.dumps(dict(action=action or self.action, expected_revision=revision)).encode())
 
+    def test_broken_previous_snapshot_is_isolated_to_configured_action_effects(self):
+        import datetime as dt
+        from mmoexp_google_data.seo import snapshot
+        from mmoexp_google_data.seo.contracts import make_daily_context
+        from mmoexp_google_data.seo.store import Store
+
+        work = Store(self.root / 'data')
+        (work.root / 'current.json').write_text('{broken', encoding='utf-8')
+        context = make_daily_context(dt.datetime.fromisoformat('2026-11-16T03:30:00+08:00'))
+        for control, expected in ((self.control, 'unavailable'), (None, 'not_configured')):
+            with self.subTest(control=control):
+                _, manifest = snapshot.build(work, context, control_root=control)
+                self.assertEqual(manifest['action_effects_status'], expected)
+
     def test_milestones_use_matched_words_exclude_other_actions_and_freeze_clicks(self):
         import datetime as dt
         from mmoexp_google_data.seo import snapshot

@@ -71,6 +71,17 @@ def current(root):
     return json.loads(path.read_text(encoding='utf-8')) if path.exists() else None
 
 
+def _previous_action_results(root):
+    meta = current(root)
+    if not meta:
+        return {}
+    db, _ = open_snapshot(root, meta['snapshot_id'])
+    with contextlib.closing(db):
+        if not db.execute("SELECT 1 FROM sqlite_master WHERE name='rank_views'").fetchone():
+            return {}
+        return {key:json.loads(raw) for key,raw in db.execute("SELECT row_key,payload FROM rank_views WHERE kind='action-effects'")}
+
+
 def daily_metrics(db, scope, day):
     measures, states = {}, {}
     for source in ('gsc', 'ga4', 'admin', 'orders'):
@@ -140,7 +151,10 @@ def build(store, context, source_names=(), *, control_root=None):
             from .rank_snapshot import freeze
             freeze(connection,context.publication_date,'reino' in source_names)
             from . import action_effects
-            effects_status=action_effects.freeze(connection,store.root,control_root,context.publication_date)
+            effects_status = action_effects.freeze(
+                connection, control_root, context.publication_date,
+                read_previous=lambda: _previous_action_results(store.root),
+            )
             unknown = connection.execute('SELECT DISTINCT game FROM facts').fetchall()
             if any(row[0] not in GAMES for row in unknown):
                 raise ValueError('INVALID_SNAPSHOT_SCOPE')
