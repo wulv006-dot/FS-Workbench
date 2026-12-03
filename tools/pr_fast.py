@@ -299,18 +299,20 @@ def frontend_structure(name,text):
     if any(tag not in tags.optional for tag in tags.stack):raise RuntimeError("html_unclosed_tag")
     for style in tags.styles:css_structure(style)
 
-# Exact retired UI paths only; the campaign group executes this consumer test.
+# Each retired asset names the group and test that exercise its replacement.
 RETIRED_UI_CONSUMERS = {
     "releases/fs-dashboard/campaign-analytics-20261023/app/analytics/center.html":
-        "releases/fs-dashboard/campaign-analytics-20261023/app/analytics/tests/canonical-editor.test.mjs",
+        ("campaign-analytics", "releases/fs-dashboard/campaign-analytics-20261023/app/analytics/tests/canonical-editor.test.mjs"),
     "releases/fs-dashboard/campaign-analytics-20261023/app/analytics/center.js":
-        "releases/fs-dashboard/campaign-analytics-20261023/app/analytics/tests/canonical-editor.test.mjs",
+        ("campaign-analytics", "releases/fs-dashboard/campaign-analytics-20261023/app/analytics/tests/canonical-editor.test.mjs"),
+    "ui-system/modules/game-monitor/web/tokens.css":
+        ("fs-game-monitor", "ui-system/modules/game-monitor/tests/browser.cjs"),
 }
 
 def require_changed_file(name,exists):
     if not exists and name in RETIRED_UI_CONSUMERS:
-        consumer = ROOT / RETIRED_UI_CONSUMERS[name]
-        if not consumer.is_file() or select([name]) != ["campaign-analytics"]:
+        group, consumer = RETIRED_UI_CONSUMERS[name]
+        if not (ROOT / consumer).is_file() or select([name]) != [group]:
             raise RuntimeError("retired_ui_consumer_missing:"+name)
         return
     if not exists and Path(name).suffix in (".html",".css"):
