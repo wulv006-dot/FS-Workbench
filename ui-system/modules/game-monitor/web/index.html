@@ -8,11 +8,19 @@
  <link rel="stylesheet" href="styles.css">
 </head>
 <body>
-<a class="skip" href="#main">跳到主要内容</a>
+<a class="skip" id="skip-content" href="#main">跳到主要内容</a>
+<section id="release-radar" aria-label="游戏资讯雷达" hidden>
+ <nav class="radar-bar" aria-label="游戏监控台导航">
+  <a href="/dashboard/">工作台</a>
+  <strong>游戏资讯雷达</strong>
+  <a href="?view=fs">FS 情报</a>
+  <a id="radar-source" href="__RADAR_URL__" target="_blank" rel="noopener noreferrer">打开原页 ↗</a>
+ </nav>
+</section>
 <div class="shell">
  <div class="workspace">
   <header class="topbar">
-   <div class="breadcrumb"><a href="/dashboard/">运营工作台</a><span class="muted" aria-hidden="true">/</span><strong>游戏情报台</strong></div>
+   <div class="breadcrumb"><a href="/dashboard/">运营工作台</a><span class="muted" aria-hidden="true">/</span><a href="?view=radar">游戏资讯雷达</a><span aria-hidden="true">/</span><strong>FS 情报</strong></div>
    <div class="top-actions"><span class="top-date small muted">UTC+8</span><button class="button quiet" id="design-button">使用说明</button><button class="icon-button" id="theme-button" aria-label="切换暗色主题"></button></div>
   </header>
   <main class="content" id="main" tabindex="-1">

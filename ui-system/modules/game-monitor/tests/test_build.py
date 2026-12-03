@@ -13,8 +13,16 @@ class BuildTests(unittest.TestCase):
         service=(MODULE/'deploy/fs-game-intelligence.service').read_text(encoding='utf-8')
         self.assertIn('/opt/fs-exact-range-20261001',service)
 
+    def test_radar_requires_exact_shared_page(self):
+        for url in ('https://game-radar-gta6.app.workbuddy.host/新游数据.html',
+                    'https://other.example/新游数据.html?sharecode=TEST'):
+            with self.subTest(url=url), self.assertRaises(ValueError):
+                build.build(url)
+
     def test_standalone_bundle_has_no_retired_workspace_or_daily_reader(self):
-        raw=build.build().decode('utf-8')
+        raw=build.build('https://game-radar-gta6.app.workbuddy.host/新游数据.html?sharecode=TEST').decode('utf-8')
+        self.assertIn('id="radar-source"', raw)
+        self.assertNotIn('__RADAR_URL__', raw)
         self.assertNotIn('<script src=',raw)
         self.assertNotIn('@import',raw)
         self.assertNotIn('src="index.html"',raw)

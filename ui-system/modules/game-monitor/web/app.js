@@ -2,6 +2,24 @@
 (() => {
  'use strict';
  const $=s=>document.querySelector(s);
+ const view=new URLSearchParams(location.search).get('view');
+ const oldLink=new URLSearchParams(location.hash.slice(1));
+ const fsDeepLink=['game','tab','watch','history','layout','month'].some(key=>oldLink.has(key));
+ if(view!=='fs' && (view==='radar' || !fsDeepLink)){
+  document.title='游戏资讯雷达 | FS 工作台';
+  $('.shell').hidden=true;
+  const radar=$('#release-radar');
+  radar.hidden=false;
+  const frame=document.createElement('iframe');
+  frame.id='radar-content';
+  frame.title='游戏资讯雷达';
+  frame.referrerPolicy='no-referrer';
+  frame.setAttribute('sandbox','allow-scripts allow-same-origin allow-popups allow-popups-to-escape-sandbox allow-downloads');
+  frame.src=$('#radar-source').href;
+  radar.append(frame);
+  $('#skip-content').href='#radar-content';
+  return;
+ }
  const esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
  const safeUrl=value=>{try{const u=new URL(value);return u.protocol==='https:'&&!u.username&&!u.password?esc(u.href):'#';}catch{return '#';}};
  const icon=name=>`<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true">${({arrow:'<path d="m9 5 7 7-7 7"/>',link:'<path d="M14 3h7v7M21 3 11 13M10 5H5v14h14v-5"/>',moon:'<path d="M21 13A9 9 0 0 1 11 3a9 9 0 1 0 10 10Z"/>',sun:'<circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M2 12h2M20 12h2"/>'})[name]||''}</svg>`;
