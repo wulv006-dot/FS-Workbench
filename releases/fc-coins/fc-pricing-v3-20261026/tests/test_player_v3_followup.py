@@ -4,7 +4,7 @@ from tempfile import TemporaryDirectory
 from types import ModuleType,SimpleNamespace
 from unittest.mock import ANY,Mock,patch
 from contextlib import redirect_stdout
-import ast,importlib.util,io,json,os,sys,unittest,uuid
+import ast,hashlib,importlib.util,io,json,os,sys,unittest,uuid
 
 RELEASE=Path(__file__).resolve().parents[1]
 sys.path.insert(0,str(RELEASE/'source'))
@@ -28,6 +28,48 @@ def execution():
 
 
 class PlayerV3Followup(unittest.TestCase):
+    def test_nochange_parent_receipt_survives_independent_worker_and_player_updates(self):
+        config = {'enabled': True, 'revision': 8}
+        policy = {'system_enabled': True, 'mode': 'auto', 'revision': 7}
+        completed = '2026-10-07T10:00:00+00:00'
+        now = players.datetime.fromisoformat(completed)
+        audit = dict(execution_id=COIN, status='CONFIRMED', sync_confirmed=True,
+                     all_baseline={'status': 'confirmed'})
+        audit_raw = json.dumps(audit, separators=(',', ':')).encode()
+        ledger_raw = b'{"status":"confirmed"}'
+        sources = {'runs/'+JOB+'.json': b'{}', 'quotes/'+JOB+'.json': b'{}',
+                   'previews/prior-preview.json': b'{}'}
+        basis = dict(coin_execution_id=COIN, coin_revision=7, player_revision=8,
+                     old_player_job_id='previous-player-job', preview_id='prior-preview',
+                     coin_execution_sha256=hashlib.sha256(audit_raw).hexdigest(),
+                     all_ledger_sha256=hashlib.sha256(ledger_raw).hexdigest(),
+                     source_sha256={key: hashlib.sha256(raw).hexdigest() for key,raw in sources.items()})
+        parent = dict(job_id=JOB, run_id=JOB, kind='auto_cycle', actor='system-automation', status='ready',
+                      request={'policy_revision': 7, 'note': '原请求'}, result={'status': 'no_price_change'},
+                      completed_at=completed, player_sync_basis=basis, player_sync_intent=config)
+        files = {**sources, 'jobs/previous-player-job.json': b'{}', 'all-coin-sync/'+COIN+'.json': ledger_raw}
+        # Run the host's receipt issuer with the clock, source files and upstream checks fixed.
+        source = RELEASE/'source/fc27_cloud_worker.py'
+        tree = ast.parse(source.read_text(encoding='utf-8'))
+        methods = [n for n in tree.body if isinstance(n, ast.FunctionDef)
+                   and n.name in {'validate_nochange_parent', 'parent_fields_hash'}]
+        host = dict(datetime=SimpleNamespace(now=lambda tz: now), timezone=players.timezone,
+                    utc=players.datetime.fromisoformat, json=json, hashlib=hashlib, load_policy=lambda: policy,
+                    supersession_bytes=files.__getitem__, superseded_basis=lambda old: {'coin_execution_id': COIN},
+                    validate_nochange_sources=Mock())
+        exec(compile(ast.Module(body=methods, type_ignores=[]), str(source), 'exec'), host)
+        receipt = host['validate_nochange_parent'](parent, config)
+        # Persisted wire value. Changes on both sides must still admit a previous worker's receipt.
+        self.assertEqual(receipt['parent_fields_sha256'], '521618c1e11de2dd35f1414407dad094569e9a32afaccd5a13a5b82a2a8a55a5')
+        request = dict(automatic_basis=receipt, coin_execution_id=COIN, config_revision=8,
+                       job_id=str(uuid.uuid5(uuid.NAMESPACE_URL, 'fc27-player-sync:'+COIN)))
+        parent['player_sync'] = {'status': 'queued'}
+        args = (request, audit, config, parent, policy, audit_raw, ledger_raw)
+        self.assertEqual(players.validate_automatic_basis(*args, at=now), {'status': 'confirmed'})
+        parent['request']['note'] = '已更改'
+        with self.assertRaisesRegex(ValueError, 'player_automatic_basis_parent_changed'):
+            players.validate_automatic_basis(*args, at=now)
+
     def test_confirmed_v6_queues_once_and_category_sync_uses_original_admin_receipt(self):
         from fc_pricing_v3 import runtime
         from fc_pricing_v3.dispatch import CURVE_WRITE_PROTOCOL
