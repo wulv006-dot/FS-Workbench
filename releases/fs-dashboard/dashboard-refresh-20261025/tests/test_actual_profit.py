@@ -101,6 +101,22 @@ class ActualProfit(unittest.TestCase):
         d=data([raw(),raw('pending',status_format='待发货'),raw('missing',amount_rmb_format=None)],[])
         m=profit_view(d,{})['denominator'];self.assertEqual((m['orders'],m['completedOrders'],m['pendingOrders'],m['coveredOrders'],m['missingCostOrders']),(3,2,1,0,2))
         self.assertIsNone(m['profitCny']);self.assertIsNone(m['margin']);self.assertEqual(m['coverageStatus'],'partial')
+
+    def test_covered_and_missing_orders_partition_completed_paid_orders(self):
+        facts = data(
+            [raw('complete'), raw('free'), raw('no-cost'), raw('no-income', amount_rmb_format=None),
+             raw('cancelled', status_format='已取消'), raw('refunded', pay_status=2)],
+            [delivery('complete'), delivery('no-income', delivery_id='two')],
+        )
+        facts['costOverrides']['free'] = dict(gid='506', salesUsd=10, saleCny=70, productTitle='fixture')
+        report = profit_view(facts, {})
+        for totals in (report['denominator'], report['trend'][0]):
+            self.assertEqual((totals['orders'], totals['completedOrders'], totals['pendingOrders']), (5, 4, 1))
+            self.assertEqual((totals['coveredOrders'], totals['missingCostOrders'], totals['missingRevenueOrders']),
+                             (2, 2, 1))
+            self.assertEqual((totals['zeroCostOrders'], totals['saleCny'], totals['costCny'], totals['profitCny']),
+                             (1, 140, 35, 105))
+
     def test_zero_empty_zero_income_and_loss(self):
         m=profit_view(data([],[]),{})['denominator'];self.assertEqual(m['profitCny'],0);self.assertIsNone(m['margin'])
         m=profit_view(data([raw(amount_rmb_format='0')]),{})['denominator'];self.assertEqual(m['profitCny'],-35);self.assertIsNone(m['margin'])

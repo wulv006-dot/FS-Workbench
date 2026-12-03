@@ -228,18 +228,19 @@ def metrics(rows):
     rows = [r for r in rows if not r.get('testOrder')]
     fraud_rows = [r for r in rows if fraud(r)]
     rows = [r for r in rows if not fraud(r)]
-    covered = [r for r in rows if completed(r) and r['costCny'] is not None and r['saleCny'] is not None]
+    completed_rows = [r for r in rows if completed(r)]
+    covered = [r for r in completed_rows if r['costCny'] is not None and r['saleCny'] is not None]
     total = lambda key, items: sum((Decimal(str(r[key])) for r in items if r[key] is not None), Decimal(0))
     usd, sale, cost = total('salesUsd', rows), total('saleCny', covered), total('costCny', covered)
     priced_orders=sum(r['salesUsd'] is not None for r in rows)
     return dict(orders=len(rows), testOrders=test_count, salesUsd=number(usd) if priced_orders or not rows else None,
                 missingUsdOrders=len(rows)-priced_orders,coveredOrders=len(covered),
-                completedOrders=sum(completed(r) for r in rows), pendingOrders=sum(not completed(r) and not r['refunded'] for r in rows),
+                completedOrders=len(completed_rows), pendingOrders=sum(not completed(r) and not r['refunded'] for r in rows),
                 refundedOrders=sum(r['refunded'] for r in rows),
                 fraudOrders=len(fraud_rows), excludedFraudUsd=number(total('salesUsd', fraud_rows)),
                 legacyRevenueOrders=sum(r.get('revenueBasis') == 'legacy_delivery' for r in covered),
-                missingRevenueOrders=sum(completed(r) and r.get('revenueBasis') == 'admin_order_cny' and r['saleCny'] is None for r in rows),
-                missingCostOrders=sum(completed(r) and (r['costCny'] is None or r['saleCny'] is None) for r in rows),
+                missingRevenueOrders=sum(r.get('revenueBasis') == 'admin_order_cny' and r['saleCny'] is None for r in completed_rows),
+                missingCostOrders=len(completed_rows) - len(covered),
                 scmOrders=sum('SCM发货' in r.get('costStatus','') for r in rows),
                 zeroCostOrders=sum(r.get('zeroCost',False) for r in covered),
                 deliveryRows=sum(r['deliveryRows'] for r in covered),
