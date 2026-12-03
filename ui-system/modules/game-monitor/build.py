@@ -5,7 +5,6 @@ from html import escape
 import os
 from urllib.parse import parse_qs, unquote, urlsplit
 from pathlib import Path
-import sys
 
 MODULE = Path(__file__).resolve().parent
 REPO = MODULE.parents[2]
@@ -24,18 +23,14 @@ def build(radar_url):
     web = MODULE / 'web'
     html = (web / 'index.html').read_text(encoding='utf-8')
     html = html.replace('href="__RADAR_URL__"', 'href="' + escape(radar_url, quote=True) + '"')
-    css = '\n'.join((web / name).read_text(encoding='utf-8-sig') for name in ['tokens.css', 'styles.css'])
-    css = '\n'.join(line for line in css.splitlines() if not line.startswith('@import'))
-    html = html.replace('<link rel="stylesheet" href="styles.css">', '<style>\n' + css + '\n</style>')
-    for name in ['catalog.js', 'source-model.js', 'app.js']:
-        script = (web / name).read_text(encoding='utf-8')
-        if '</script' in script.lower():
-            raise ValueError('script_termination_in_source')
-        if name == 'app.js':
-            theme = (REPO / 'ui-system/adapters/fs-theme.js').read_text(encoding='utf-8')
-            script = theme + '\n' + script
-        html = html.replace('<script src="' + name + '"></script>', '<script>\n' + script + '\n</script>')
-    if 'src="catalog.js"' in html or '@import' in html:
+    for name in ('../../../tokens/fs-tokens.css', 'styles.css'):
+        css = (web / name).read_text(encoding='utf-8-sig')
+        html = html.replace(f'<link rel="stylesheet" href="{name}">', '<style>\n' + css + '\n</style>')
+    theme = (REPO / 'ui-system/adapters/fs-theme.js').read_text(encoding='utf-8')
+    if '</script' in theme.lower():
+        raise ValueError('script_termination_in_source')
+    html = html.replace('<script src="../../../adapters/fs-theme.js"></script>', '<script>\n' + theme + '\n</script>')
+    if '__RADAR_URL__' in html or '<script src=' in html or '<link rel="stylesheet"' in html or '@import' in html:
         raise ValueError('incomplete_asset_build')
     return html.encode('utf-8')
 

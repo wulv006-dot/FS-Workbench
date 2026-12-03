@@ -1,41 +1,45 @@
 import importlib.util
 from pathlib import Path
 import unittest
+from urllib.parse import quote
 
-MODULE=Path(__file__).resolve().parents[1]
-spec=importlib.util.spec_from_file_location('game_monitor_build',MODULE/'build.py')
-build=importlib.util.module_from_spec(spec)
+MODULE = Path(__file__).resolve().parents[1]
+spec = importlib.util.spec_from_file_location('game_monitor_build', MODULE / 'build.py')
+build = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(build)
+
+RADAR = 'https://game-radar-gta6.app.workbuddy.host/新游数据.html'
 
 
 class BuildTests(unittest.TestCase):
-    def test_service_preserves_news_translation_ledger_dependency(self):
-        service=(MODULE/'deploy/fs-game-intelligence.service').read_text(encoding='utf-8')
-        self.assertIn('/opt/fs-exact-range-20261001',service)
-
-    def test_radar_requires_exact_shared_page(self):
-        for url in ('https://game-radar-gta6.app.workbuddy.host/新游数据.html',
-                    'https://other.example/新游数据.html?sharecode=TEST'):
+    def test_only_the_approved_https_share_is_accepted(self):
+        invalid = (
+            '', RADAR, RADAR + '?sharecode=', RADAR + '?sharecode=A&sharecode=B',
+            RADAR + '?sharecode=A&next=B', RADAR + '?sharecode=A#other',
+            RADAR + '?sharecode=A%22B', RADAR + '?sharecode=测试',
+            RADAR.replace('https:', 'http:') + '?sharecode=TEST',
+            RADAR.replace('workbuddy.host', 'workbuddy.host.example') + '?sharecode=TEST',
+            RADAR.replace('https://', 'https://other@') + '?sharecode=TEST',
+            RADAR.replace('新游数据', '其他页面') + '?sharecode=TEST',
+        )
+        for url in invalid:
             with self.subTest(url=url), self.assertRaises(ValueError):
                 build.build(url)
 
-    def test_standalone_bundle_has_no_retired_workspace_or_daily_reader(self):
-        raw=build.build('https://game-radar-gta6.app.workbuddy.host/新游数据.html?sharecode=TEST').decode('utf-8')
-        self.assertIn('id="radar-source"', raw)
-        self.assertNotIn('__RADAR_URL__', raw)
-        self.assertNotIn('<script src=',raw)
-        self.assertNotIn('@import',raw)
-        self.assertNotIn('src="index.html"',raw)
-        self.assertNotIn('legacy-frame',raw)
-        self.assertNotIn('资料与工具',raw)
-        self.assertNotIn("daily:'daily.json'",raw)
-        self.assertIn("intelligence:'intelligence.json'",raw)
-        self.assertNotIn('window.MONITOR_DATA',raw)
-        self.assertNotIn('fs-monitor-preview',raw)
-        self.assertIn('id="game-filter"',raw)
-        self.assertNotIn('id="sidebar"',raw)
-        self.assertNotIn('id="game-list"',raw)
+    def test_plain_and_encoded_paths_build_one_standalone_radar(self):
+        for page in (RADAR, quote(RADAR, safe=':/')):
+            url = page + '?sharecode=TEST'
+            with self.subTest(page=page):
+                html = build.build(url).decode('utf-8')
+                self.assertEqual(html.count(url), 1)
+                self.assertIn('id="radar-source" href="' + url + '"', html)
+                self.assertIn('id="radar-content"', html)
+                for retired in ('FS 情报', 'intelligence.json', 'seo-news.json', 'daily.json', '?view=fs',
+                                'FSMonitorSources', 'FS_MONITOR_CATALOG'):
+                    self.assertNotIn(retired, html)
+                for dependency in ('__RADAR_URL__', '<script src=', '<link rel="stylesheet"', '@import'):
+                    self.assertNotIn(dependency, html)
 
 
-if __name__=='__main__':
+if __name__ == '__main__':
     unittest.main()

@@ -1,116 +1,127 @@
-const assert=require('node:assert/strict');
-const fs=require('node:fs');
-const path=require('node:path');
-const http=require('node:http');
-const {chromium}=require('playwright');
-const output=process.argv[2];
-if(!output)throw Error('Pass candidate directory containing operations.html and daily.json');
-let browser,server;
-(async()=>{
- let sourceFails=false,failedAttempt=false,retiredRequests=0;
- const supplemental=JSON.parse(fs.readFileSync(path.join(output,'intelligence.json'),'utf8').replace(/^\uFEFF/,''));
- server=http.createServer((req,res)=>{
-  if(req.url.split('?')[0]==='/operations.html'){res.setHeader('Content-Type','text/html;charset=utf-8');return res.end(fs.readFileSync(path.join(output,'operations.html')));}
-  if(req.url==='/daily.json'){retiredRequests++;res.statusCode=410;return res.end('{}');}
-  if(req.url==='/intelligence.json'){res.setHeader('Content-Type','application/json');if(sourceFails){res.statusCode=503;return res.end('{}');}return res.end(JSON.stringify(supplemental));}
-  if(failedAttempt&&req.url==='/intelligence.status.json'){res.setHeader('Content-Type','application/json');return res.end(JSON.stringify({schema_version:1,status:'failed',reason:'test_source_failure',attempted_at:new Date(Date.parse(supplemental.collected_at)+1000).toISOString()}));}
-  if(req.url==='/index.html'){res.setHeader('Content-Type','text/html');return res.end('<!doctype html><html lang="zh-CN"><title>原工作区路由检查</title><body>原页面在生产仍由原发布器维护。</body></html>');}
-  res.statusCode=404;res.end('{}');
- });
- await new Promise(resolve=>server.listen(0,'127.0.0.1',resolve));
- browser=await chromium.launch({channel:'chrome',headless:true});
- const page=await browser.newPage({viewport:{width:1440,height:1000}});
- const errors=[],checks=[];page.on('pageerror',e=>errors.push(e.message));
- const check=(name,ok)=>{assert.ok(ok,name);checks.push(name);};
- const entry='http://127.0.0.1:'+server.address().port+'/operations.html';
- await page.route('https://game-radar-gta6.app.workbuddy.host/**',route=>route.fulfill({contentType:'text/html',body:'<title>Radar fixture</title><main>Radar fixture</main>'}));
- await page.goto(entry);
- const radar=page.frameLocator('#radar-content');
- check('default entry displays the upstream radar',await radar.getByText('Radar fixture').isVisible());
- check('source link opens the same radar',await page.locator('#radar-content').evaluate(frame=>frame.src)===await page.locator('#radar-source').evaluate(link=>link.href));
- const bookmark=await browser.newPage();
- bookmark.on('pageerror',e=>errors.push(e.message));
- const calendarLink=entry+'#game=poe2&tab=calendar&watch=1&history=1&layout=month&month=2024-02';
- const unknownLink=entry+'#game=missing&tab=unknown&watch=yes&history=no';
- const checkCalendar=async label=>{
-  await bookmark.locator('#tab-calendar[aria-selected="true"]').waitFor();
-  check(label+' game filter',await bookmark.locator('#game-filter').inputValue()==='poe2');
-  check(label+' watch and history',await bookmark.locator('#only-watch').isChecked()&&await bookmark.locator('#include-history').isChecked());
-  check(label+' calendar month and layout',await bookmark.locator('#calendar-month').inputValue()==='2024-02'&&await bookmark.locator('.calendar-day>span').count()===29);
- };
- const checkDefault=async label=>{
-  await bookmark.locator('#tab-overview[aria-selected="true"]').waitFor();
-  check(label+' default game',await bookmark.locator('#game-filter').inputValue()==='all');
-  check(label+' default flags',!await bookmark.locator('#only-watch').isChecked()&&!await bookmark.locator('#include-history').isChecked());
- };
- await bookmark.goto(calendarLink);
- await checkCalendar('fresh calendar bookmark');
- await bookmark.goto(unknownLink);
- await checkDefault('unknown values after hash change');
- await bookmark.goBack();
- await checkCalendar('restored calendar bookmark');
- await bookmark.goForward();
- await checkDefault('restored unknown values');
- await bookmark.reload();
- await checkDefault('fresh unknown values');
- await bookmark.close();
- await page.getByRole('link',{name:'FS 情报',exact:true}).click();
- await page.waitForFunction(()=>!document.querySelector('#refresh-button').disabled);
- check('new feed accepted despite missing optional source endpoints',!(await page.locator('#snapshot-time').textContent()).includes('尚无'));
- check('all 29 games available in page dropdown',await page.locator('#game-filter option').count()===30);
- check('game dropdown stays inside main content',await page.locator('main #game-filter').count()===1);
- check('no game navigation sidebar replaces the shared workbench nav',await page.locator('#sidebar,#game-list').count()===0);
- check('partial source reads explicit',(await page.locator('#source-state').textContent()).includes('intelligence'));
- check('retired data endpoint never requested',retiredRequests===0);
- check('retired workspace tab and frame absent',await page.getByRole('tab',{name:'资料与工具',exact:true}).count()===0&&await page.locator('iframe').count()===0);
- const count=await page.locator('.queue-open').count();check('source-backed action rows exist',count>0);
- const option=await page.locator('#game-filter option').nth(1).getAttribute('value');
- await page.locator('#game-filter').selectOption(option);
- check('dropdown filters game without navigating away',new URLSearchParams(new URL(page.url()).hash.slice(1)).get('game')===option);
- await page.reload();await page.waitForFunction(()=>!document.querySelector('#refresh-button').disabled);
- check('game dropdown selection survives refresh',await page.locator('#game-filter').inputValue()===option);
- await page.locator('#game-filter').selectOption('all');
- await page.screenshot({path:path.join(output,'operations-desktop.png')});
- await page.getByRole('button',{name:'切换暗色主题',exact:true}).click();
- check('shared FS theme adapter',await page.evaluate(()=>localStorage.getItem('fs-navigation-theme'))==='dark');
- await page.screenshot({path:path.join(output,'operations-dark.png')});
- await page.getByRole('button',{name:'切换浅色主题',exact:true}).click();
- sourceFails=true;await page.getByRole('button',{name:'刷新数据',exact:true}).click();
- await page.waitForFunction(()=>!document.querySelector('#refresh-button').disabled);
- check('failed refresh preserves prior action rows',await page.locator('.queue-open').count()===count);
- check('failed refresh explicitly marks new intelligence source',(await page.locator('#source-state').textContent()).includes('intelligence'));
- sourceFails=false;
- failedAttempt=true;await page.getByRole('button',{name:'刷新数据',exact:true}).click();
- await page.waitForFunction(()=>!document.querySelector('#refresh-button').disabled);
- check('latest collector failure visible with old 200 snapshot',(await page.locator('#source-state').textContent()).includes('intelligence采集失败'));
- await page.getByRole('tab',{name:'来源与提醒',exact:true}).click();
- check('old source values marked as retained after failure',await page.getByText('本轮失败，保留旧值',{exact:true}).count()>0);
- await page.getByRole('tab',{name:'游戏日程',exact:true}).click();
- await page.getByRole('button',{name:'月历',exact:true}).click();
- await page.locator('#calendar-month').fill('2026-11');
- check('month grid renders actual month',await page.locator('.calendar-day>span').count()===30);
- await page.getByRole('tab',{name:'竞品行情',exact:true}).click();
- check('no fake live price',await page.getByRole('heading',{name:'当前页面尚未接回可比报价接口'}).isVisible());
- check('existing price control entry retained',await page.getByRole('link',{name:'打开 FC 金币控制台'}).getAttribute('href')==='/dashboard/fc27-coins.html');
- await page.getByRole('tab',{name:'行动清单',exact:true}).click();
- await page.locator('.queue-open').first().click();
- await page.getByRole('button',{name:'关注此变化',exact:true}).click();
- await page.locator('#only-watch').check();check('local watch filter',await page.locator('.queue-open').count()===1);
- await page.getByRole('button',{name:'提醒文案预览',exact:true}).click();
- check('preview does not claim delivery',(await page.locator('#detail-body').textContent()).includes('没有发送消息'));
- await page.keyboard.press('Escape');check('native dialog dismisses',await page.locator('#detail-dialog').evaluate(e=>!e.open));
- await page.locator('#only-watch').uncheck();
- for(const width of [320,375,768,1280,1920]){
-  await page.setViewportSize({width,height:900});
-  for(const tab of ['行动清单','游戏日程','游戏资讯','竞品行情','需求信号','来源与提醒']){
-   await page.getByRole('tab',{name:tab,exact:true}).click();
-   check('no overflow '+width+' '+tab,await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
+const assert = require('node:assert/strict');
+const {execFileSync} = require('node:child_process');
+const fs = require('node:fs');
+const http = require('node:http');
+const os = require('node:os');
+const path = require('node:path');
+const {chromium} = require('playwright');
+
+const dashboard = '/dashboard/game-monitor/';
+const entries = [dashboard, dashboard + 'index.html', dashboard + 'operations.html'];
+const fixture = new URL('https://game-radar-gta6.app.workbuddy.host/新游数据.html?sharecode=TEST').href;
+const artifacts = process.argv[2];
+
+async function verify() {
+  const temp = fs.mkdtempSync(path.join(os.tmpdir(), 'game-radar-browser-'));
+  let server, browser;
+  try {
+    const file = path.join(temp, 'operations.html');
+    const python = process.env.PYTHON || (process.platform === 'win32' ? 'python' : 'python3');
+    execFileSync(python, ['-B', path.join(__dirname, '../build.py'), '--output', file], {
+      env: {...process.env, FS_GAME_RADAR_URL: fixture},
+    });
+    const candidate = fs.readFileSync(file);
+    server = http.createServer((req, res) => {
+      const pathname = new URL(req.url, 'http://localhost').pathname;
+      if (!entries.includes(pathname)) {
+        res.writeHead(404).end();
+        return;
+      }
+      res.writeHead(200, {'Content-Type': 'text/html; charset=utf-8'}).end(candidate);
+    });
+    await new Promise((resolve, reject) => {
+      server.once('error', reject);
+      server.listen(0, '127.0.0.1', resolve);
+    });
+    const origin = 'http://127.0.0.1:' + server.address().port;
+    browser = await chromium.launch({headless: true});
+    const context = await browser.newContext({viewport: {width: 1440, height: 1000}});
+    const unexpected = [];
+    const referrers = [];
+    const errors = [];
+    await context.route('**/*', route => {
+      const request = route.request();
+      if (request.url() === fixture) {
+        referrers.push(request.headers().referer);
+        return route.fulfill({contentType: 'text/html', body: '<main>Radar fixture</main>'});
+      }
+      const url = new URL(request.url());
+      if (url.origin === origin && entries.includes(url.pathname)) return route.continue();
+      unexpected.push(url.origin + url.pathname);
+      return route.abort();
+    });
+    const page = await context.newPage();
+    page.on('pageerror', error => errors.push(error.message));
+    const radar = page.frameLocator('#radar-content').getByText('Radar fixture', {exact: true});
+    const bookmarks = [
+      ['', ''],
+      ['index.html', '?view=fs#game=poe2&tab=calendar&watch=1&history=1&layout=month&month=2024-02'],
+      ['operations.html', '?view=fs'],
+      ['operations.html', '#query'],
+      ['operations.html', '#game=missing&tab=unknown'],
+      ['', '?view=radar#query=FC27'],
+      ['index.html', '?view=fs&sharecode=OTHER#query=old'],
+    ];
+    for (const [entry, bookmark] of bookmarks) {
+      await page.goto(origin + dashboard + entry + bookmark);
+      await radar.waitFor();
+      assert.equal(await page.locator('iframe').count(), 1);
+      assert.equal(await page.getByRole('link', {name: '工作台', exact: true}).getAttribute('href'), '/dashboard/');
+      assert.equal(await page.getByRole('link', {name: 'FS 情报', exact: true}).count(), 0);
+      assert.equal(await page.title(), '游戏资讯雷达 | FS 工作台');
+    }
+    await page.goBack();
+    await radar.waitFor();
+    await page.goForward();
+    await radar.waitFor();
+    await page.reload();
+    await radar.waitFor();
+    const frame = page.locator('#radar-content');
+    assert.equal(await frame.getAttribute('src'), fixture);
+    assert.equal(await frame.getAttribute('title'), '游戏资讯雷达');
+    assert.equal(await frame.getAttribute('referrerpolicy'), 'no-referrer');
+    assert.deepEqual((await frame.getAttribute('sandbox')).split(' ').sort(),
+      ['allow-downloads', 'allow-popups', 'allow-popups-to-escape-sandbox', 'allow-same-origin', 'allow-scripts']);
+    const source = page.getByRole('link', {name: '打开原页'});
+    assert.equal(await source.getAttribute('href'), fixture);
+    assert.equal(await source.getAttribute('target'), '_blank');
+    assert.deepEqual((await source.getAttribute('rel')).split(' ').sort(), ['noopener', 'noreferrer']);
+    const popupPromise = context.waitForEvent('page');
+    await source.click();
+    const popup = await popupPromise;
+    await popup.getByText('Radar fixture').waitFor();
+    assert.equal(popup.url(), fixture);
+    assert.equal(await popup.evaluate(() => window.opener === null), true);
+    await popup.close();
+    assert.ok(referrers.length >= 2);
+    assert.ok(referrers.every(value => value === undefined));
+    if (artifacts) fs.mkdirSync(artifacts, {recursive: true});
+    for (const [name, width, height, theme] of [
+      ['desktop', 1440, 1000, 'light'], ['dark', 1440, 1000, 'dark'], ['mobile', 390, 844, 'light'],
+      ['narrow', 320, 640, 'light'],
+    ]) {
+      await page.setViewportSize({width, height});
+      await page.goto(origin + dashboard + '?view=fs&theme=' + theme);
+      await radar.waitFor();
+      assert.equal(await page.locator('html').getAttribute('data-fs-theme'), theme);
+      assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+      const bounds = await frame.boundingBox();
+      assert.equal(bounds.width, width);
+      assert.ok(bounds.height > height * 0.75);
+      if (artifacts && name !== 'narrow') {
+        await page.screenshot({path: path.join(artifacts, 'operations-' + name + '.png')});
+      }
+    }
+    assert.deepEqual(errors, []);
+    assert.deepEqual(unexpected, []);
+    const result = {entryPaths: entries.length, bookmarks: bookmarks.length, layouts: 4, unexpectedRequests: 0};
+    if (artifacts) fs.writeFileSync(path.join(artifacts, 'browser-verification.json'), JSON.stringify(result));
+    console.log(JSON.stringify(result));
+  } finally {
+    if (browser) await browser.close();
+    if (server?.listening) await new Promise(resolve => server.close(resolve));
+    fs.rmSync(temp, {recursive: true, force: true});
   }
- }
- await page.setViewportSize({width:390,height:844});await page.getByRole('tab',{name:'行动清单',exact:true}).click();
- await page.screenshot({path:path.join(output,'operations-mobile.png'),fullPage:true});
- check('no browser errors',errors.length===0);
- fs.writeFileSync(path.join(output,'browser-verification.json'),JSON.stringify({passed:checks.length,checks,errors,scope:'new intelligence feed; no legacy tab or retired endpoint reads; latest failure and responsive layouts tested'},null,2));
- console.log(JSON.stringify({passed:checks.length,errors}));
- await browser.close();await new Promise(resolve=>server.close(resolve));
-})().catch(async error=>{console.error(error);if(browser)await browser.close();if(server)server.close();process.exitCode=1;});
+}
+
+verify().catch(error => { console.error(error); process.exitCode = 1; });
