@@ -1,8 +1,10 @@
 from datetime import datetime,timezone
+from io import BytesIO
 from pathlib import Path
 import importlib.util
 import tempfile
 import sys
+import time
 from hashlib import sha256
 import unittest
 from unittest.mock import Mock,patch
@@ -10,6 +12,54 @@ from unittest.mock import Mock,patch
 ROOT=Path(__file__).resolve().parents[1]
 spec=importlib.util.spec_from_file_location('weekly_news',ROOT/'source/mmoexp_news.py')
 news=importlib.util.module_from_spec(spec);spec.loader.exec_module(news)
+
+
+class NewsResponseLimits(unittest.TestCase):
+    article_url = 'https://www.mmoexp.com/News/fc-27-test.html'
+
+    def opener(self, payloads):
+        def open_response(request, timeout):
+            response = BytesIO(payloads[request.full_url])
+            response.url = request.full_url
+            response.headers = {}
+            return response
+        return Mock(open=Mock(side_effect=open_response))
+
+    def test_large_article_keeps_its_full_hash_and_bounded_text(self):
+        sitemap = f'''<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9"
+                xmlns:news="http://www.google.com/schemas/sitemap-news/0.9">
+            <url><loc>{self.article_url}</loc><news:news>
+              <news:publication_date>2026-12-03T08:00:00Z</news:publication_date>
+              <news:title>FC 27 team news</news:title>
+            </news:news></url></urlset>'''.encode()
+        text = 'EA Sports FC 27 match report. ' * 200
+        body = ('<h1>FC 27 team news</h1><div class="article-body">' + text + '</div>').encode()
+        raw = b'<!--' + b'x' * (1048576 - 7 - len(body)) + b'-->' + body
+        with patch.object(news.urllib.request, 'build_opener', return_value=self.opener(
+                {news.INDEX: sitemap, self.article_url: raw})):
+            result = news.collect(datetime(2026, 12, 3, 12, tzinfo=timezone.utc))
+        self.assertEqual(result['status'], 'available')
+        document, = result['documents']
+        self.assertEqual(document['content_sha256'], sha256(raw).hexdigest())
+        self.assertEqual(document['text'], text[:5000])
+        self.assertTrue(document['text_truncated'])
+
+    def test_sitemap_and_article_keep_separate_stream_limits(self):
+        for url, limit in ((news.INDEX, 750000), (self.article_url, 1048576)):
+            for size in (limit, limit + 1):
+                raw = b'x' * size
+                with self.subTest(url=url, size=size), patch.object(
+                        news.urllib.request, 'build_opener', return_value=self.opener({url: raw})):
+                    if size == limit:
+                        self.assertEqual(news.fetch(url, time.monotonic() + 10), raw)
+                    else:
+                        with self.assertRaisesRegex(ValueError, 'news_response_too_large'):
+                            news.fetch(url, time.monotonic() + 10)
+
+    def test_article_parser_rejects_oversize_from_an_injected_reader(self):
+        with self.assertRaisesRegex(ValueError, 'news_response_too_large'):
+            news.article({}, b'x' * 1048577, '2026-12-03T12:00:00Z')
+
 
 class Weekly(unittest.TestCase):
     def test_weekdays_skip_network_model_and_writes(self):
