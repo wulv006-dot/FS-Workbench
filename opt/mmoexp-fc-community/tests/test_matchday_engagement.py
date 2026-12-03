@@ -44,6 +44,22 @@ UNIFY_CONFIG = {'enabled': True, 'routes': {str(TEST_GUILD): dict(
 
 
 class MatchdayEngagementTests(unittest.TestCase):
+    def test_claim_rolls_back_and_closes_after_a_delivery_error(self):
+        with tempfile.TemporaryDirectory() as directory:
+            store = MatchPulseStore(Path(directory) / 'pulse.sqlite3')
+            with closing(sqlite3.connect(store.path)) as db:
+                db.execute("""CREATE TRIGGER reject_delivery BEFORE INSERT ON match_pulse_delivery
+                              BEGIN SELECT RAISE(ABORT, 'test delivery failure'); END""")
+                pulse = MatchPulse(TEST_GUILD, 'one|two', 'One', 'Two', '1-0', 'goal',
+                                   'https://example.test/card', SOURCE, SOURCE, SOURCE)
+                with patch('matchday_engagement.sqlite3.connect', return_value=db):
+                    with self.assertRaisesRegex(sqlite3.IntegrityError, 'test delivery failure'):
+                        store.claim(1571184986541789366, pulse, 100)
+                with self.assertRaises(sqlite3.ProgrammingError):
+                    db.execute('SELECT 1')
+            with closing(sqlite3.connect(store.path)) as reader:
+                self.assertEqual(reader.execute('SELECT COUNT(*) FROM match_pulse').fetchone(), (0,))
+
     def test_unify_real_card_shapes_and_source_isolation(self):
         validate_matchday_config(UNIFY_CONFIG)
         private_route = dict(UNIFY_CONFIG['routes'][str(TEST_GUILD)],
