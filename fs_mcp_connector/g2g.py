@@ -3,7 +3,7 @@ from copy import deepcopy
 import math
 import re
 
-from .backend import BackendError
+from . import BackendError
 from .redaction import redact, redact_data
 
 

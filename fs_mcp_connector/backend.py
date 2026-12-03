@@ -8,15 +8,9 @@ from time import monotonic
 from urllib.parse import urlencode, urlsplit
 from zoneinfo import ZoneInfo
 
-from .catalog import ValidationError, permit
+from . import BackendError, accounts, documents, evolutions, g2g, gallery, sales, tracking
+from .catalog import ValidationError, permit, validate
 from .redaction import redact_data
-
-
-class BackendError(RuntimeError):
-    def __init__(self, code, status_code=503, retry_after=None):
-        self.code, self.status_code = code, status_code
-        self.retry_after = retry_after
-        super().__init__(code)
 
 
 def _secret_fields(value):
@@ -80,7 +74,6 @@ class Backend:
 
     def query(self, principal, operation, arguments):
         row = self.catalog.operation(operation)
-        from .catalog import validate
         validate(arguments, row['input_schema'])
         if row.get('adapter') == 'scm':
             self.catalog.permit_scm(principal)
@@ -168,8 +161,7 @@ class Backend:
             raise BackendError(code, status if 400 <= status <= 599 else 502, retry)
         try:
             if row.get('response_format') == 'html_text':
-                from .documents import parse_handbook
-                value = parse_handbook(raw)
+                value = documents.parse_handbook(raw)
             else:
                 value = json.loads(raw)
         except (ValueError, UnicodeError):
@@ -181,23 +173,17 @@ class Backend:
                 raise BackendError('unexpected_upstream_shape', 502)
             value = {key: value[key] for key in fields if key in value}
         if row.get('response_adapter') == 'g2g':
-            from .g2g import project
-            value = project(value)
+            value = g2g.project(value)
         if row.get('response_adapter') == 'accounts':
-            from .accounts import project
-            value = project(value, row.get('response_view', 'overview'))
+            value = accounts.project(value, row.get('response_view', 'overview'))
         if row.get('response_adapter') == 'gallery':
-            from .gallery import project_gallery_state
-            value = project_gallery_state(value)
+            value = gallery.project_gallery_state(value)
         if row.get('response_adapter') == 'sales':
-            from .sales import project
-            value = project(value, raw, arguments)
+            value = sales.project(value, raw, arguments)
         if row.get('response_adapter') == 'evolutions':
-            from .evolutions import project
-            value = project(value)
+            value = evolutions.project(value)
         if row.get('response_adapter') == 'tracking':
-            from .tracking import project
-            value = project(value, row['fixed']['view'])
+            value = tracking.project(value, row['fixed']['view'])
         if _secret_fields(value):
             raise BackendError('credential_material_in_response', 502)
         permit(self.authorize, principal, path, row['method'])

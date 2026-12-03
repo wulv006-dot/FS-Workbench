@@ -1,7 +1,7 @@
 """Read the known Evolutions business state, excluding backend payload/error bodies."""
 from copy import deepcopy
 
-from .backend import BackendError
+from . import BackendError
 from .redaction import redact_data
 
 

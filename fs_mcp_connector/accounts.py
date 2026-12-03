@@ -1,9 +1,8 @@
 """Public IAM read projection; the original portal remains the authority for access."""
 from copy import deepcopy
 
+from . import BackendError
 from .redaction import redact
-
-from .backend import BackendError
 
 
 def _fields(value, names):

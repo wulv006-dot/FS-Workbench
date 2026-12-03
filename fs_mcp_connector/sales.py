@@ -1,7 +1,7 @@
 """Page the existing sales snapshot without recomputing its business figures."""
 import hashlib
 
-from .backend import BackendError
+from . import BackendError
 from .redaction import redact_data
 
 

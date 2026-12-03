@@ -1,3 +1,4 @@
+import ast
 from datetime import datetime, timedelta
 import json
 from pathlib import Path
@@ -10,6 +11,30 @@ from fs_mcp_connector.portal import Principal
 
 
 class BackendTests(unittest.TestCase):
+    def test_backend_and_its_dependencies_do_not_import_each_other(self):
+        package = Path(__file__).resolve().parents[1]
+
+        def sibling_imports(module):
+            names = set()
+            for node in ast.walk(ast.parse((package / (module + '.py')).read_text('utf-8'))):
+                if isinstance(node, ast.Import):
+                    targets = [alias.name for alias in node.names]
+                elif isinstance(node, ast.ImportFrom):
+                    source = (package.name + '.' if node.level == 1 else '') + (node.module or '')
+                    targets = [source.rstrip('.') + '.' + alias.name for alias in node.names]
+                else:
+                    continue
+                for target in targets:
+                    parts = target.split('.')
+                    if len(parts) >= 2 and parts[0] == package.name:
+                        names.add(parts[1])
+            return names
+
+        for dependency in sibling_imports('backend'):
+            if (package / (dependency + '.py')).is_file():
+                with self.subTest(dependency=dependency):
+                    self.assertNotIn('backend', sibling_imports(dependency))
+
     def setUp(self):
         self.allowed = 200
         self.calls = []
