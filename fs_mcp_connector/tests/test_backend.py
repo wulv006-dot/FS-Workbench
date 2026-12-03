@@ -1,5 +1,6 @@
 import ast
 from datetime import datetime, timedelta
+from graphlib import TopologicalSorter
 import json
 from pathlib import Path
 import unittest
@@ -11,8 +12,9 @@ from fs_mcp_connector.portal import Principal
 
 
 class BackendTests(unittest.TestCase):
-    def test_backend_and_its_dependencies_do_not_import_each_other(self):
+    def test_connector_modules_have_no_circular_imports(self):
         package = Path(__file__).resolve().parents[1]
+        modules = {path.stem for path in package.glob('*.py')}
 
         def sibling_imports(module):
             names = set()
@@ -26,14 +28,16 @@ class BackendTests(unittest.TestCase):
                     continue
                 for target in targets:
                     parts = target.split('.')
-                    if len(parts) >= 2 and parts[0] == package.name:
+                    if parts[0] != package.name:
+                        continue
+                    if len(parts) >= 2 and parts[1] in modules:
                         names.add(parts[1])
+                    elif len(parts) <= 2:
+                        names.add('__init__')
             return names
 
-        for dependency in sibling_imports('backend'):
-            if (package / (dependency + '.py')).is_file():
-                with self.subTest(dependency=dependency):
-                    self.assertNotIn('backend', sibling_imports(dependency))
+        dependencies = {name: sibling_imports(name) for name in modules}
+        TopologicalSorter(dependencies).prepare()
 
     def setUp(self):
         self.allowed = 200

@@ -4,6 +4,8 @@ import json
 from pathlib import Path
 import re
 
+from . import scm_catalog
+
 
 class ValidationError(ValueError):
     code = 'invalid_arguments'
@@ -78,17 +80,7 @@ class Catalog:
         self.document = json.loads(Path(catalog_path or Path(__file__).with_name('catalog.json')).read_text('utf-8'))
         self.scm_subjects = frozenset(scm_subjects)
         if self.scm_subjects:
-            from .scm import operations
-            self.document['operations'].extend(operations())
-            self.document['data_methods']['guides'].append({
-                'id': 'fc27_scm_procurement',
-                'operations': ['scm.comparisons', 'scm.candidates', 'scm.shipments'],
-                'sources': ['scm_procurement'],
-                'guidance': '按北京时间比价创建日取 comparisons（含首尾、最多31天）。用 id 查 candidates，'
-                            '按 eligible、is_awarded 和币种判断同场选标；遍历 purchase_order_nos 查 shipments。'
-                            'FS 展示数组沿 next_offset 读完，再沿 next_page 读业务页，空页也续读。'
-                            '发货按 ship_time，补以前创建、本期发货的采购单。实际成本和来单、人工接手时间回 Order 核实。'
-            })
+            scm_catalog.register(self.document)
         self.operations = {row['name']: row for row in self.document['operations']}
         if len(self.operations) != len(self.document['operations']):
             raise ValueError('duplicate_operation')
@@ -97,10 +89,9 @@ class Catalog:
                 raise ValueError('unknown_method_operation')
 
     def permit_scm(self, principal):
-        from .scm import PERMISSION
         if getattr(principal, 'subject', None) not in self.scm_subjects:
             raise CatalogPermissionError()
-        permit(self.authorize, principal, PERMISSION, 'GET')
+        permit(self.authorize, principal, scm_catalog.PERMISSION, 'GET')
 
     def operation(self, name):
         if not isinstance(name, str) or name not in self.operations:

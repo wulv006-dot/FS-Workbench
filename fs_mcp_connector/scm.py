@@ -11,32 +11,11 @@ from urllib.parse import urlencode
 
 from .backend import Backend, BackendError
 from .catalog import ValidationError
+# Existing imports from scm keep using the same catalog declarations.
+from .scm_catalog import DAY, LIMITS, OPS, PERMISSION, operations
 
 
-PERMISSION = '/api/fc27/cloud/monitor'
 ROOT = '/open-api/v1/buyer/'
-LIMITS = {'timeout_seconds': 25, 'response_bytes': 4194304, 'request_bytes': 16384}
-DAY = {'type': 'string', 'pattern': '[0-9]{4}-[0-9]{2}-[0-9]{2}'}
-OPS = {
-    'scm.comparisons': ('按比价单创建日分页查询 MMOEXP FC27 Coins 中标及落选报价；空页也需按 next_page 续读。',
-                        {'start': DAY, 'end': DAY, 'page': {'type': 'integer', 'minimum': 1, 'maximum': 100000}}),
-    'scm.candidates': ('按比价 ID 查询候选资格、原因、报价币种与中标状态。',
-                       {'id': {'type': 'integer', 'minimum': 1}}),
-    'scm.shipments': ('按采购单号查询发货与调整批次、实际数量、金额、币种和终批状态；含跨周批次。',
-                      {'purchase_order_no': {'type': 'string', 'pattern': 'PO[0-9]{1,40}'}}),
-}
-
-
-def operations():
-    for name, (description, properties) in OPS.items():
-        yield {'name': name, 'module': 'scm-procurement', 'adapter': 'scm',
-               'path': PERMISSION, 'method': 'GET', 'permission_path': PERMISSION,
-               'input_schema': {'type': 'object', 'properties': properties, 'required': list(properties),
-                                'additionalProperties': False},
-               'description': description, 'limits': LIMITS, 'fixed': {}, 'path_parameters': [],
-               'provenance': {'source': 'fs_mcp_connector/scm.py', 'upstream': 'GameSCM buyer OpenAPI',
-                              'scope': 'mmoexp / FC 27 Coins', 'timezone': 'Asia/Shanghai',
-                              'mapping_status': 'upstream_week_reconciled_FS_production_not_verified'}}
 
 
 def configured_scm(path):
