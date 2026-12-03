@@ -18,7 +18,7 @@ function windowFor(from,to,kind,at){return {kind,timezone:'UTC',from,to,start:fr
 export function refreshPlan(published,status={},at=Date.now(),activity='mmoexp-seasonal'){
  if(!activities.includes(activity))throw Error('ACTIVITY_SCOPE_REQUIRED');
  const carnival=activity===carnivalContext.activityId,fc=activity==='fc27-season2',fcPages=(published?.pages||[]).filter(p=>p.activity_id===activity&&['fc27-weekly','fc27-sbc','fc27-trio'].includes(p.page_id));
- const pageStarts=fcPages.map(p=>Date.parse(p.starts_at)).filter(Number.isFinite),registryStarts=(published?.registry||[]).filter(p=>['fc27-season2','fc27-weekly','fc27-sbc','fc27-trio'].includes(p.id)).map(p=>Date.parse(p.startAt)).filter(Number.isFinite);
+ const pageStarts=fcPages.map(p=>Date.parse(p.starts_at)).filter(Number.isFinite),registryStarts=(published?.registry||[]).filter(p=>core.canonicalActivity(p.id)==='fc27-season2').map(p=>Date.parse(p.startAt)).filter(Number.isFinite);
  const start=carnival?Date.parse(carnivalContext.startsAt):fc?Math.min(...(pageStarts.length?pageStarts:registryStarts)):Date.parse(published?.halloween?.starts_at);
  if(!carnival&&((!fc&&(!Number.isFinite(start)||start>at))||!(fc?fcPages.length===3:published?.pages?.some(p=>p.page_id==='seasonal-vault'&&p.activity_id==='mmoexp-seasonal'))))throw Error('CAMPAIGN_CONTEXT_REQUIRED');
  const knownStart=Number.isFinite(start)&&start<=at;

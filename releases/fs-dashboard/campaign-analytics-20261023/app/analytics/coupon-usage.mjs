@@ -2,10 +2,10 @@ import {backendRead} from './backend-client.mjs';
 import {carnivalContext} from './report-context.mjs';
 import {transientFailure} from './statistics-retry.mjs';
 import {cacheReportWindows} from './report-cache.mjs';
+import core from './funnel-core.cjs';
 
 // Use and conversion of the unified FC27 activity coupon, read from the Admin coupon record and
 // its use log. It sits next to the dedicated-code revenue and never replaces or adds into it.
-const PAGES=['fc27-weekly','fc27-trio','fc27-sbc','fc27-season2'];
 const CARNIVAL=carnivalContext.activityId,MODULES=['home','mystery','blackFriday','capsule'];
 const ORDER_COUNTS=['used_orders','paid_orders','refunded_orders','unpaid_orders','paid_usd_minor','discount_usd_minor'];
 const COUNTS=[...ORDER_COUNTS,'repurchase_orders','repurchase_usd_minor','unique_buyers'];
@@ -32,12 +32,13 @@ export function makeCouponUsage(read=backendRead,clock=Date.now){
  }, clock, '活动券使用正在查询，请稍后更新');
  return async function(params){
   const filter=Object.fromEntries(params),allowed=new Set(['activity','mode','from','to','refresh']);
+  const activity = core.canonicalActivity(filter.activity);
   const validDate=v=>/^\d{4}-\d{2}-\d{2}$/.test(v||'')&&Number.isFinite(Date.parse(v))&&new Date(v).toISOString().slice(0,10)===v;
-  if(Object.keys(filter).some(k=>!allowed.has(k))||(filter.activity!==CARNIVAL&&!PAGES.includes(filter.activity))||filter.mode!=='live'||!validDate(filter.from)||!validDate(filter.to)||filter.from>filter.to||Date.parse(filter.to)-Date.parse(filter.from)>30*86400000||filter.refresh&&!['0','1'].includes(filter.refresh))return {status:400,body:{status:'invalid',message:'活动券筛选无效'}};
+  if(Object.keys(filter).some(k=>!allowed.has(k))||(activity!==CARNIVAL&&activity!=='fc27-season2')||filter.mode!=='live'||!validDate(filter.from)||!validDate(filter.to)||filter.from>filter.to||Date.parse(filter.to)-Date.parse(filter.from)>30*86400000||filter.refresh&&!['0','1'].includes(filter.refresh))return {status:400,body:{status:'invalid',message:'活动券筛选无效'}};
   const start=Date.parse(carnivalContext.startsAt);
-  if(filter.activity===CARNIVAL&&(clock()<start||Date.parse(filter.to)+86400000<=start))
+  if(activity===CARNIVAL&&(clock()<start||Date.parse(filter.to)+86400000<=start))
    return {status:200,body:{status:'not_started',message:'所选区间尚未开始统计。'}};
-  const request={action:'coupon_usage',site_id:'266',from:filter.from,to:filter.to,activity:filter.activity===CARNIVAL?CARNIVAL:'fc27-season2'};
+  const request={action:'coupon_usage',site_id:'266',from:filter.from,to:filter.to,activity};
   return query(request, filter.refresh === '1');
  };
 }
