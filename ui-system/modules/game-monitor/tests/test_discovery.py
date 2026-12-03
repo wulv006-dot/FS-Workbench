@@ -1,4 +1,6 @@
+from contextlib import redirect_stderr, redirect_stdout
 from datetime import datetime, timezone
+from io import StringIO
 import json
 from pathlib import Path
 import sys
@@ -8,73 +10,81 @@ from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[4]
 sys.path[:0] = [str(ROOT / 'ui-system/modules/game-monitor/backend'),
- str(ROOT / 'releases/fs-dashboard/news-weekly-schedule-20261016/source'),
- str(ROOT / 'releases/fs-dashboard/fs-revision-20261015/ai/candidate')]
+                str(ROOT / 'releases/fs-dashboard/news-weekly-schedule-20261016/source')]
 import discovery
 
 AT = datetime(2026, 11, 5, 8, tzinfo=timezone.utc)
-TEXT = 'Path of Exile 2 update announced for November 7, 2026. The official livestream will explain the new systems and trading changes. This announcement is not a launch date.'
-URL = 'https://www.pathofexile.com/forum/view-thread/123'
+RETIRED_FILES = ('intelligence.json', 'intelligence.status.json', 'game-monitor.json', 'game-monitor.status.json')
 
 
-class Source:
-    def __init__(self, url=URL, text=TEXT, fail=False):
-        self.url, self.text, self.fail, self.calls = url, text, fail, []
-    def search(self, query):
-        self.calls.append(('search', query))
-        if self.fail:
-            raise discovery.SourceError('search_http_402')
-        return {'results': [{'url': self.url, 'title': 'Path of Exile 2 official update', 'date': '2026-11-05T00:00:00Z'}]}
-    def fetch(self, url):
-        self.calls.append(('fetch', url))
-        return {'title': 'Announcements - Path of Exile 2 official update', 'content': self.text}
-
-
-def grounded_model(messages):
-    batch = json.loads(messages[1]['content'])
-    doc = batch['documents'][0]
-    event = dict(game_key='poe2', game_name='Path of Exile 2', source_id=doc['source_id'],
-        document_id=doc['document_id'], title='POE2 更新情报', kind='update', summary='官方预告更新情报。',
-        evidence=TEXT, event_date='2026-11-07', date_evidence='November 7, 2026',
-        event_time=None, time_evidence=None, timezone=None, timezone_evidence=None)
-    return dict(id='test-receipt-123', model='deepseek-flash',
-        choices=[dict(finish_reason='stop', message=dict(content=json.dumps({'events':[event]})))],
-        usage=dict(prompt_tokens=100, completion_tokens=20, total_tokens=120))
-
-
-
-class DiscoveryTests(unittest.TestCase):
-    def test_report_snapshot_io_failure_is_visible_in_both_statuses(self):
-        original=discovery.atomic
-        def write(path,raw,mode):
-            if path.name=='game-monitor.json':raise OSError('simulated storage failure')
-            return original(path,raw,mode)
-        with tempfile.TemporaryDirectory() as directory, patch.object(discovery,'atomic',side_effect=write):
-            root=Path(directory)
-            result=discovery.run_once(root,['poe2'],Source(),grounded_model,AT)
-            self.assertEqual(result['status'],'failed')
-            self.assertEqual(result['reason'],'snapshot_io_failed')
-            self.assertEqual(json.loads((root/'game-monitor.status.json').read_bytes())['status'],'failed')
-
-    def test_news_uses_new_schedule_instead_of_old_saturday_guard(self):
-        import mmoexp_news as news
-        value=dict(contract=news.CONTRACT,status='available',collected_at=AT.isoformat(),
-            stale_after='old',documents=[dict(document_id='article',title='News',summary='Source text')],coverage={})
-        enrich=news.enrich_zh
-        with tempfile.TemporaryDirectory() as directory, patch.object(news,'collect',return_value=value) as collect, patch.object(news,'enrich_zh',side_effect=lambda value,**kw:enrich(value,translator=lambda *a,**k:{'status':'failed'},**kw)):
-            result=discovery.refresh_news(Path(directory),AT)
-            self.assertEqual(result['status'],'available')
+class NewsJobTests(unittest.TestCase):
+    def test_publish_writes_only_news_snapshot_and_receipt(self):
+        news = discovery.news
+        value = dict(contract=news.CONTRACT, status='available', collected_at=AT.isoformat(),
+                     stale_after='old', documents=[dict(document_id='article', title='News', summary='Original')], coverage={})
+        enrich = news.enrich_zh
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            for name in RETIRED_FILES:
+                (root / name).write_bytes(b'previous')
+            args = ['discovery.py', '--publish', '--root', directory]
+            with patch.object(sys, 'argv', args), patch.object(discovery, 'datetime', wraps=datetime) as clock, \
+                    patch.object(discovery, 'DeepSeek', side_effect=AssertionError('game discovery invoked')), \
+                    patch.object(news, 'collect', return_value=value) as collect, \
+                    patch.object(news, 'enrich_zh', side_effect=lambda value, **kw: enrich(
+                        value, translator=lambda *args: {'status': 'failed'}, **kw)) as translate, \
+                    redirect_stdout(StringIO()) as output:
+                clock.now.return_value = AT
+                self.assertEqual(discovery.main(), 0)
             collect.assert_called_once_with(AT)
-            saved=json.loads((Path(directory)/'seo-news.json').read_bytes())
-            self.assertEqual(saved['stale_after'],'2026-11-06T02:10:00+00:00')
+            translate.assert_called_once()
+            snapshot = json.loads((root / 'seo-news.json').read_bytes())
+            self.assertEqual(snapshot['stale_after'], '2026-11-06T02:10:00+00:00')
+            self.assertEqual(snapshot['translation']['status'], 'failed')
+            status = json.loads((root / 'seo-news.status.json').read_bytes())
+            self.assertEqual(status, dict(status='available', collected_at=AT.isoformat(),
+                                          version=snapshot['version'], schema_version=1))
+            self.assertEqual(json.loads(output.getvalue())['seo_news'], status)
+            self.assertEqual({p.name for p in root.iterdir()}, set(RETIRED_FILES) | {'seo-news.json', 'seo-news.status.json'})
+            for name in RETIRED_FILES:
+                self.assertEqual((root / name).read_bytes(), b'previous')
+
+    def test_manual_game_and_unqualified_cli_do_not_collect_or_write(self):
+        with tempfile.TemporaryDirectory() as directory, patch.object(discovery, 'DeepSeek') as search, \
+                patch.object(discovery.news, 'collect') as news:
+            for options in ([], ['--game', 'poe2'], ['--publish', '--game', 'poe2']):
+                with self.subTest(options=options), patch.object(sys, 'argv', ['discovery.py', '--root', directory] + options), \
+                        redirect_stderr(StringIO()), self.assertRaises(SystemExit) as error:
+                    discovery.main()
+                self.assertEqual(error.exception.code, 2)
+            search.assert_not_called()
+            news.assert_not_called()
+            self.assertEqual(list(Path(directory).iterdir()), [])
 
     def test_news_failure_preserves_previous_success(self):
-        import mmoexp_news as news
-        with tempfile.TemporaryDirectory() as directory, patch.object(news,'collect',side_effect=OSError('source failed')):
-            root=Path(directory);(root/'seo-news.json').write_bytes(b'previous')
-            result=discovery.refresh_news(root,AT)
-            self.assertEqual(result['status'],'unavailable')
-            self.assertEqual((root/'seo-news.json').read_bytes(),b'previous')
+        with tempfile.TemporaryDirectory() as directory, patch.object(discovery.news, 'collect', side_effect=OSError('source failed')):
+            root = Path(directory)
+            (root / 'seo-news.json').write_bytes(b'previous')
+            with patch.object(sys, 'argv', ['discovery.py', '--publish', '--root', directory]), redirect_stdout(StringIO()) as output:
+                self.assertEqual(discovery.main(), 1)
+            status = json.loads((root / 'seo-news.status.json').read_bytes())
+            self.assertEqual(status, json.loads(output.getvalue())['seo_news'])
+            self.assertEqual(status['reason'], 'news_fetch_or_parse_failed')
+            self.assertTrue(status['last_success_preserved'])
+            self.assertEqual((root / 'seo-news.json').read_bytes(), b'previous')
+            self.assertEqual({p.name for p in root.iterdir()}, {'seo-news.json', 'seo-news.status.json'})
+
+    def test_empty_collection_preserves_news_and_skips_translation(self):
+        for status in ('empty', 'partial'):
+            value = dict(status=status, version='receipt', documents=[], collected_at=AT.isoformat())
+            with self.subTest(status=status), tempfile.TemporaryDirectory() as directory, \
+                    patch.object(discovery.news, 'collect', return_value=value), patch.object(discovery.news, 'enrich_zh') as translate:
+                root = Path(directory)
+                (root / 'seo-news.json').write_bytes(b'previous')
+                receipt = discovery.refresh_news(root, AT)
+                self.assertEqual(receipt['status'], status)
+                self.assertEqual((root / 'seo-news.json').read_bytes(), b'previous')
+                translate.assert_not_called()
 
     def test_next_refresh_follows_tuesday_friday_beijing_schedule(self):
         cases = {
@@ -86,138 +96,22 @@ class DiscoveryTests(unittest.TestCase):
             with self.subTest(at=at):
                 self.assertEqual(discovery.next_refresh(at).isoformat(), expected)
 
-    def test_unknown_game_never_calls_paid_api(self):
-        source = Source()
-        with self.assertRaisesRegex(ValueError, 'unregistered_game'):
-            discovery.collect(['invented-game'], source, AT)
-        self.assertEqual(source.calls, [])
 
-    def test_private_and_credential_urls_rejected_before_fetch(self):
-        for url in ['https://127.0.0.1/x', 'https://localhost/x', 'https://user:pass@www.pathofexile.com/x', 'http://www.pathofexile.com/x']:
-            with self.subTest(url=url):
-                source = Source(url)
-                result = discovery.collect(['poe2'], source, AT)
-                self.assertEqual(result['documents'], [])
-                self.assertEqual(len(source.calls), 1)
+class CampaignEvidenceClientTests(unittest.TestCase):
+    def test_search_and_fetch_keep_their_public_contract(self):
+        client = discovery.DeepSeek(key_reader=lambda: self.fail('unexpected credential read'))
+        with patch.object(client, 'post', side_effect=[{'results': []}, {'content': 'verified'}]) as post:
+            self.assertEqual(client.search('fixture'), {'results': []})
+            self.assertEqual(client.fetch('https://www.example.com/news#item'), {'content': 'verified'})
+            self.assertEqual(post.call_args_list[0].args, ('/v1/tools/search', {'query': 'fixture', 'count': 5}, 'search'))
+            self.assertEqual(post.call_args_list[1].args, ('/v1/tools/fetch', {'url': 'https://www.example.com/news'}, 'fetch'))
 
-    def test_unregistered_domain_cannot_pose_as_official(self):
-        source = Source('https://www.pathofexile.com.attacker.example/patch')
-        result = discovery.collect(['poe2'], source, AT)
-        self.assertEqual(result['documents'], [])
-        self.assertEqual(len(source.calls), 1)
-
-    def test_full_original_content_becomes_hashed_document(self):
-        result = discovery.collect(['poe2'], Source(), AT)
-        self.assertEqual(len(result['documents']), 1)
-        doc = result['documents'][0]
-        self.assertEqual(doc['game_keys'], ['poe1','poe2'])
-        self.assertIn(TEXT, doc['text'])
-        self.assertEqual(doc['source_url'], URL)
-        self.assertEqual(result['collected_at'], '2026-11-05T08:00:00+00:00')
-        self.assertEqual(len(doc['sha256']), 64)
-
-    def test_sequel_is_not_assigned_to_base_game(self):
-        result = discovery.collect(['poe1'], Source(), AT)
-        self.assertEqual(result['documents'], [])
-
-    def test_search_snippet_never_substitutes_failed_fetch(self):
-        source = Source()
-        def fail(url):
-            raise discovery.SourceError('fetch_http_404')
-        source.fetch = fail
-        result = discovery.collect(['poe2'], source, AT)
-        self.assertEqual(result['documents'], [])
-        self.assertEqual(result['source_status'][0]['status'], 'failed')
-
-    def test_partial_game_failure_does_not_erase_success(self):
-        source = Source()
-        original = source.search
-        source.search = lambda query: original(query) if 'Path of Exile 2' in query else (_ for _ in ()).throw(discovery.SourceError('search_http_402'))
-        result = discovery.collect(['poe2', 'runescape'], source, AT)
-        self.assertEqual(len(result['documents']), 1)
-        self.assertTrue(result['coverage']['partial'])
-        self.assertEqual(result['coverage']['missing_games'], ['runescape'])
-
-    def test_empty_search_is_reported_as_no_matches(self):
-        source = Source()
-        source.search = lambda query: {'results': []}
-        result = discovery.collect(['poe2'], source, AT)
-        self.assertEqual(result['source_status'][0]['reason'], 'no_search_matches')
-
-    def test_failed_collection_preserves_published_snapshot(self):
-        with tempfile.TemporaryDirectory() as directory:
-            root = Path(directory)
-            old = b'{"version":"previous","events":[{"title":"preserve"}]}'
-            (root / 'intelligence.json').write_bytes(old)
-            result = discovery.run_once(root, ['poe2'], Source(fail=True), lambda messages: self.fail('model should not run'), AT)
-            self.assertEqual(result['status'], 'failed')
-            self.assertEqual((root / 'intelligence.json').read_bytes(), old)
-            self.assertEqual(json.loads((root / 'intelligence.status.json').read_text())['reason'], 'no_verified_documents')
-
-    def test_model_error_preserves_published_snapshot(self):
-        with tempfile.TemporaryDirectory() as directory:
-            root = Path(directory)
-            (root / 'intelligence.json').write_bytes(b'{"events":[]}')
-            def fail(messages):
-                raise discovery.SourceError('model_http_429')
-            result = discovery.run_once(root, ['poe2'], Source(), fail, AT)
-            self.assertEqual(result['status'], 'failed')
-            self.assertEqual((root / 'intelligence.json').read_bytes(), b'{"events":[]}')
-
-    def test_successful_grounded_events_publish_with_receipt_and_ttl(self):
-        with tempfile.TemporaryDirectory() as directory:
-            root=Path(directory)
-            result=discovery.run_once(root,['poe2'],Source(),grounded_model,AT)
-            self.assertEqual(result['status'],'succeeded')
-            published=json.loads((root/'intelligence.json').read_bytes())
-            self.assertEqual(published['events'][0]['event_date'],'2026-11-07')
-            self.assertEqual(published['receipt'],'test-receipt-123')
-            self.assertEqual(published['stale_after'],'2026-11-06T02:10:00+00:00')
-            self.assertEqual(published['events'][0]['expires_at'],published['stale_after'])
-            self.assertEqual((root/'game-monitor.json').read_bytes(),(root/'intelligence.json').read_bytes())
-            compatibility=json.loads((root/'game-monitor.status.json').read_bytes())
-            self.assertEqual(compatibility['phase'],'completed')
-            self.assertEqual(compatibility['public_sha256'],discovery.sha256((root/'intelligence.json').read_bytes()).hexdigest())
-
-    def test_no_game_query_exceeds_provider_contract(self):
-        source=Source()
-        def search(query):
-            self.assertLessEqual(len(query),128)
-            return {'results':[]}
-        source.search=search
-        result=discovery.collect(list(discovery.official.GAMES),source,AT)
-        self.assertEqual(len(result['source_status']),29)
-
-    def test_official_domain_player_post_is_not_an_announcement(self):
-        source=Source()
-        source.fetch=lambda url:{'title':'General Discussion - Next league - Forum - Path of Exile','content':TEXT}
-        result=discovery.collect(['poe2'],source,AT)
-        self.assertEqual(result['documents'],[])
-        self.assertEqual(result['source_status'][0]['candidate_checks'][0]['reason'],'community_forum_not_official_announcement')
-
-    def test_bound_steam_announcement_does_not_require_game_name_in_each_body(self):
-        source=Source('https://steamcommunity.com/games/2694490/announcements/detail/123',text='The developer announces the next major update and explains its systems. '+('Official update details. '*8))
-        result=discovery.collect(['poe2'],source,AT)
-        self.assertEqual(len(result['documents']),1)
-        self.assertEqual(result['documents'][0]['game_keys'],['poe2'])
-
-    def test_search_gap_uses_existing_reader_and_keeps_search_gap_visible(self):
-        source=Source()
-        source.search=lambda query:{'results':[]}
-        spec=next(s for s in discovery.official.SOURCES if s['kind']=='steam' and s['games']==['poe2'])
-        doc=discovery.official.document(spec,spec['url'],'Official announcement',TEXT)
-        source.direct=lambda source_spec:[doc]
-        result=discovery.collect(['poe2'],source,AT)
-        self.assertEqual(len(result['documents']),1)
-        self.assertEqual(result['source_status'][0]['method'],'existing_official_reader')
-        self.assertEqual(result['source_status'][0]['search_reason'],'no_search_matches')
-
-    def test_raven_player_board_is_not_official_news(self):
-        source=Source('https://forum.netmarble.com/raven2_gb/view/19/2714',text='RAVEN2 player discussion. '+('A player predicts a new server launch. '*8))
-        result=discovery.collect(['raven-2'],source,AT)
-        self.assertEqual(result['documents'],[])
-        self.assertEqual(result['source_status'][0]['candidate_checks'][0]['reason'],'community_board_not_official_announcement')
-
-
-if __name__ == '__main__':
-    unittest.main()
+    def test_invalid_queries_and_urls_are_rejected_before_a_provider_call(self):
+        client = discovery.DeepSeek(key_reader=lambda: self.fail('unexpected credential read'))
+        with patch.object(client, 'post') as post:
+            with self.assertRaisesRegex(ValueError, 'invalid_search_query'):
+                client.search('x' * 129)
+            for url in ('https://127.0.0.1/x', 'https://localhost/x', 'https://fixture@www.example.com/x', 'http://www.example.com/x'):
+                with self.subTest(url=url), self.assertRaises(ValueError):
+                    client.fetch(url)
+            post.assert_not_called()

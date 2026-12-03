@@ -6,11 +6,11 @@
 
 [网页构建器](build.py)把当前的雷达分享地址、[样式](web/styles.css)和工作台主题编入同一份 HTML。生产分享地址由发布环境提供，构建产物沿原工作台鉴权入口交付。更新分享地址时，由原发布者提供新的可用地址。
 
-游戏监控页面只加载雷达。原数据采集仍有三个独立使用方。
+游戏监控页面只加载雷达。2026-12-03 决定停采 FS 旧游戏情报，保留历史文件和获准读取它们的入口。两类资料分别维护。
 
-- [成员连接器](../../../fs_mcp_connector/catalog.json)通过既有鉴权路由读取 `intelligence.json`、`intelligence.status.json`、`seo-news.json`、`seo-news.status.json`。
-- [SEO 日历](../../../mmoexp_google_data/seo/calendar.py)读取已发布的 `game-monitor.json`。Hermes 日报核对快照对应的 `game-monitor.status.json`、有效期及内容摘要。
-- Hermes 的资讯查询复用 MMOEXP 新闻快照。[共享采集任务](backend/discovery.py)按[原定时器](deploy/fs-game-intelligence.timer)运行。
+- **历史游戏情报。** [SEO 日历](../../../mmoexp_google_data/seo/calendar.py)、Hermes 日报和[获准的成员查询](../../../fs_mcp_connector/catalog.json)都不再从 FS 获得新的游戏情报。历史数据保留原采集时间和有效期。`intelligence.status.json` 记录最后一次尝试，判断时效须看快照的 `stale_after`。
+- **MMOEXP 官网新闻。** [新闻任务](backend/discovery.py)每周二、周五北京时间 10:10 依[原定时器](deploy/fs-game-intelligence.timer)读取官网文章，更新 `seo-news.json` 和 `seo-news.status.json`。Hermes 可按 FC27 查询文章，有权限的成员可读新闻和采集状态。没有取得可用文章时保留上次成功的新闻，当前状态单独记录。雷达中的媒体标题由雷达维护方提供。
+- Hermes 活动资料查询按需调用同文件的 Search/Fetch 客户端；它有独立用途，不发布旧游戏情报。
 
 ## 构建和验证
 
