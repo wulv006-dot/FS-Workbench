@@ -21,7 +21,8 @@ CONTRACT = 'mmoexp-seo-news-v1'
 LABEL = 'MMOEXP News／主站SEO资讯'
 SHANGHAI = timezone(timedelta(hours=8))
 MAX_ARTICLES = 12
-MAX_BYTES = 750000
+MAX_BYTES = 750000  # Sitemap XML
+MAX_ARTICLE_BYTES = 1024 * 1024
 MAX_SNAPSHOT_BYTES = 160000
 ALIASES = {
  'ea-sports-fc': r'\b(?:ea\s*)?(?:sports\s*)?(?:fc|fifa)[ -]?(?:26|27)\b',
@@ -66,25 +67,27 @@ class Redirects(urllib.request.HTTPRedirectHandler):
 
 
 def fetch(url, deadline):
-    checked_url(url, index=url == INDEX)
+    is_index = url == INDEX
+    checked_url(url, index=is_index)
+    limit = MAX_BYTES if is_index else MAX_ARTICLE_BYTES
     remaining = deadline-time.monotonic()
     if remaining <= 0:
         raise TimeoutError('news_deadline')
     opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), Redirects())
     request = urllib.request.Request(url, headers={'User-Agent':'FS-GameMonitor/1.0', 'Accept-Encoding':'identity'})
     with opener.open(request, timeout=min(10, remaining)) as response:
-        checked_url(response.url, index=url == INDEX)
+        checked_url(response.url, index=is_index)
         if response.headers.get('Content-Encoding','identity') != 'identity':
             raise ValueError('news_encoding')
         data = bytearray()
         while True:
             if time.monotonic() >= deadline:
                 raise TimeoutError('news_deadline')
-            block = response.read(min(16384, MAX_BYTES+1-len(data)))
+            block = response.read(min(16384, limit + 1 - len(data)))
             if not block:
                 break
             data.extend(block)
-            if len(data) > MAX_BYTES:
+            if len(data) > limit:
                 raise ValueError('news_response_too_large')
         return bytes(data)
 
@@ -156,6 +159,8 @@ class Article(HTMLParser):
 
 
 def article(row, raw, captured):
+    if len(raw) > MAX_ARTICLE_BYTES:
+        raise ValueError('news_response_too_large')
     page = Article();page.feed(raw.decode('utf-8-sig'))
     text = re.sub(r'\s+', ' ', ' '.join(page.parts)).strip()
     title = re.sub(r'\s+', ' ', ' '.join(page.title)).strip()
