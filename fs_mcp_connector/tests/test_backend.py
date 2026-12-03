@@ -229,11 +229,17 @@ class BackendTests(unittest.TestCase):
                 self.catalog.list(self.principal, module=module)
 
     def test_sensitive_structured_fields_and_invalid_json_rejected(self):
-        for raw in (b'{"csrf":"private"}', b'{"rows":[{"access_token":"private"}]}',
-                    b'{"email":"fixture@example.test","password_hash":"private"}', b'<html>login</html>'):
+        for raw, code in (
+            (b'{"csrf":"private"}', 'credential_material_in_response'),
+            (b'{"rows":[{"access_token":"private"}]}', 'credential_material_in_response'),
+            (b'{"rows":[{"Access-Token":null}]}', 'credential_material_in_response'),
+            (b'{"email":"fixture@example.test","password_hash":"private"}', 'credential_material_in_response'),
+            (b'<html>login</html>', 'invalid_upstream_json'),
+        ):
             self.response = (200, raw)
-            with self.subTest(raw=raw), self.assertRaises(BackendError):
+            with self.subTest(raw=raw), self.assertRaises(BackendError) as raised:
                 self.backend.query(self.principal, 'orders.live', self.query)
+            self.assertEqual((raised.exception.code, raised.exception.status_code), (code, 502))
 
     def test_rechecks_permission_after_read(self):
         def revoke_during_read(*args):

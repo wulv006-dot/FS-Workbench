@@ -10,14 +10,7 @@ from zoneinfo import ZoneInfo
 
 from . import BackendError, accounts, documents, evolutions, g2g, gallery, sales, tracking
 from .catalog import ValidationError, permit, validate
-from .redaction import redact_data
-
-
-def _secret_fields(value):
-    if isinstance(value, dict):
-        forbidden = {'token', 'access_token', 'refresh_token', 'id_token', 'api_key', 'apikey', 'secret', 'client_secret', 'password', 'password_hash', 'passwordhash', 'passwd', 'cookie', 'session_cookie', 'authorization', 'private_key', 'csrf', 'csrf_token'}
-        return any(key.lower().replace('-', '_') in forbidden or _secret_fields(child) for key, child in value.items())
-    return isinstance(value, list) and any(_secret_fields(child) for child in value)
+from .redaction import has_credential_fields, redact_data
 
 
 class Backend:
@@ -103,7 +96,7 @@ class Backend:
                 value = self.knowledge.read(principal, **arguments)
             else:
                 raise BackendError('unknown_knowledge_operation', 503)
-            if _secret_fields(value):
+            if has_credential_fields(value):
                 raise BackendError('credential_material_in_response', 502)
             return {'operation': operation, 'status_code': 200, 'data': redact_data(value),
                     'provenance': row['provenance']}
@@ -184,7 +177,7 @@ class Backend:
             value = evolutions.project(value)
         if row.get('response_adapter') == 'tracking':
             value = tracking.project(value, row['fixed']['view'])
-        if _secret_fields(value):
+        if has_credential_fields(value):
             raise BackendError('credential_material_in_response', 502)
         permit(self.authorize, principal, path, row['method'])
         return {'operation': operation, 'status_code': status, 'data': redact_data(value),

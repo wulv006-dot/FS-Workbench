@@ -235,9 +235,12 @@ class PlayersTests(unittest.TestCase):
         self.assertEqual(self.auth_count, 0)
 
     def test_secret_payload_rejected_and_job_artifact_paths_are_not_exposed(self):
-        self.override = lambda r: httpx.Response(200, json={'csrf': 'private'}) if r.url.path.endswith('/api/status') else None
-        with self.assertRaises(PlayersError):
-            self.service.query(self.principal, 'players.status', {})
+        for payload in ({'csrf': 'private'}, {'rows': [{'Access-Token': None}]}):
+            self.override = lambda r: httpx.Response(200, json=payload) if r.url.path.endswith('/api/status') else None
+            with self.subTest(payload=payload), self.assertRaises(PlayersError) as raised:
+                self.service.query(self.principal, 'players.status', {})
+            self.assertEqual((raised.exception.code, raised.exception.status_code),
+                             ('players_sensitive_response_rejected', 502))
         self.override = lambda r: httpx.Response(200, json={'items': [{'planned_json': '{"artifact_path":"/private/path"}',
             'planned': {'artifact_path': '/private/path', 'model_id': 1}}]}) if '/api/jobs/' in r.url.path else None
         out = self.service.query(self.principal, 'players.job', {'job_id': 'a'*32})
