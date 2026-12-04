@@ -1,0 +1,124 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>FC27 收藏馆调价</title>
+  <link rel="stylesheet" href="/dashboard/workspace-assets/fs-shared-sha256-c88351ce12f9ab3e3ada169bb5e9ee6fe8d82bb53f93b2073050be93f3569df6/fs-tokens.css">
+  <script src="/dashboard/workspace-assets/fs-shared-sha256-b9fa6f6a30fafab089db7a9b7d3f5190c08ca05b8232b57064cd5171cbe54910/fs-theme.js"></script>
+  <style>
+    * { box-sizing: border-box; }
+    body { margin: 0; background: var(--fs-bg, #e9edf2); color: var(--fs-text, #1b2632); font: 14px/1.55 var(--fs-font, system-ui, sans-serif); }
+    main { max-width: 1260px; margin: auto; padding: 24px clamp(12px, 4vw, 36px) 56px; }
+    a, summary { color: var(--fs-brand, #1f6f73); }
+    h1 { margin: .15em 0; font-size: clamp(1.6rem, 4vw, 2.4rem); }
+    h2, h3, p { margin: 0; }
+    h2 { font-size: 1.1rem; }
+    h3 { font-size: .92rem; }
+    .muted, small { color: var(--fs-muted, #596980); }
+    .hero, .actions { display: flex; align-items: center; flex-wrap: wrap; gap: 10px; }
+    .hero { justify-content: space-between; gap: 16px; margin-block: 14px; }
+    .panel, .card { background: var(--fs-surface, white); border: 1px solid var(--fs-line, #dce3eb); border-radius: var(--fs-radius, 16px); padding: 16px; }
+    .panel { margin-block: 14px; display: grid; gap: 12px; }
+    .cards, .fields { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 190px), 1fr)); gap: 12px; }
+    .field { display: grid; gap: 4px; }
+    .field input { width: 100%; }
+    .value { margin-block: 3px; font-size: 1.65rem; font-weight: 700; font-variant-numeric: tabular-nums; }
+    .value small { font-size: .75rem; font-weight: 500; }
+    .notice { padding: 10px 14px; border-radius: 9px; background: var(--fs-info-soft, #e7eef7); color: var(--fs-info, #2f5a86); }
+    .notice.error { background: var(--fs-danger-soft, #fbeae5); color: var(--fs-danger, #a8412c); }
+    .notice.good { background: var(--fs-ok-soft, #e2f3ec); color: var(--fs-ok, #1f7d61); }
+    button, input, select { font: inherit; }
+    button { border: 1px solid var(--fs-brand, #1f6f73); background: var(--fs-brand, #1f6f73); color: var(--fs-brand-on, white); border-radius: 9px; padding: 8px 13px; font-weight: 650; cursor: pointer; }
+    button.secondary, input, select { background: var(--fs-surface, white); color: var(--fs-text, #1b2632); }
+    button:disabled { opacity: .58; cursor: not-allowed; }
+    input:not([type="checkbox"]), select { border: 1px solid var(--fs-line, #dce3eb); padding: 6px 9px; border-radius: 7px; }
+    :focus-visible { outline: 2px solid var(--fs-focus, #147a80); outline-offset: 2px; }
+    .scroll { max-inline-size: 100%; max-block-size: 35rem; overflow: auto; border: 1px solid var(--fs-line, #dce3eb); border-radius: 8px; }
+    table { width: 100%; border-collapse: separate; border-spacing: 0; min-inline-size: 32rem; }
+    th, td { padding: 8px 11px; border-block-end: 1px solid var(--fs-line-soft, #e8edf3); text-align: left; font-variant-numeric: tabular-nums; }
+    thead { position: sticky; inset-block-start: 0; z-index: 2; background: var(--fs-surface-2, #f7f9fb); }
+    tbody th { position: sticky; inset-inline-start: 0; background: var(--fs-surface, white); white-space: nowrap; }
+    details p { margin-block-start: 6px; }
+    [hidden] { display: none !important; }
+  </style>
+  <script src="app.js" defer></script>
+</head>
+<body>
+<main>
+  <a href="/dashboard/">← 返回经营数据看板</a>
+  <header class="hero">
+    <div>
+      <h1>FC27 收藏馆调价</h1>
+      <p class="muted" id="schedule">正在读取自动运行状态</p>
+    </div>
+    <div class="actions">
+      <button id="preview" disabled>预览</button>
+      <button id="apply" class="secondary" disabled>立即运行</button>
+      <button id="reconcile" class="secondary" hidden>只读核对中断任务</button>
+    </div>
+  </header>
+  <p id="message" class="notice" role="status">正在连接服务器…</p>
+
+  <section class="panel" aria-labelledby="params">
+    <h2 id="params">代币参数</h2>
+    <form id="config" class="fields">
+      <label class="field">每代币人民币 <input id="cny_per_token" type="number" min="0.000001" max="1000000" step="any" required disabled></label>
+      <label class="field">美元 / 人民币 <input id="usd_per_cny" type="number" min="0.000001" max="1000000" step="any" required disabled></label>
+      <label class="field">售价倍率 <input id="multiplier" type="number" min="0.000001" max="1000000" step="any" required disabled></label>
+      <div class="actions">
+        <label><input id="enabled" type="checkbox" disabled> 每小时自动运行</label>
+        <button id="save" type="submit" disabled>保存并同步</button>
+      </div>
+    </form>
+  </section>
+
+  <section class="panel" aria-labelledby="rate-title">
+    <h2 id="rate-title">金币单价</h2>
+    <div id="rates" class="cards"><p class="muted">等待本次取价</p></div>
+    <details><summary>这块怎么读</summary><p>每个平台都读取 Admin FC27 Coins 的 ALL 商品每 1K 美元价。任何一个平台取价失败，本次任务中止。</p></details>
+  </section>
+
+  <section class="panel" aria-labelledby="tier-title">
+    <div class="hero" style="margin:0">
+      <h2 id="tier-title">21 档售价（USD）</h2>
+      <label>平台 <select id="platform"><option value="PS">PS</option><option value="XBOX">Xbox</option><option value="PC">PC</option></select></label>
+    </div>
+    <p id="conclusion">等待首次预览。</p>
+    <div class="scroll" tabindex="0" role="region" aria-labelledby="tier-title">
+      <table>
+        <thead><tr><th scope="col">代币</th><th scope="col">代币售价</th><th scope="col">金币金额</th><th scope="col">Coins Provided</th><th scope="col">Your Coins</th></tr></thead>
+        <tbody id="prices"><tr><td colspan="5">暂无报价</td></tr></tbody>
+      </table>
+    </div>
+    <details><summary>这块怎么读</summary><p>本表显示从 0 档买到目标档的前台合计。每增加 100 代币，Coins Provided 加入 100K 金币金额。后端每档写两档合计的差额，前台再把区间内的档位相加。</p></details>
+  </section>
+
+  <section class="panel" aria-labelledby="plan-title">
+    <h2 id="plan-title">本次计划改动</h2>
+    <div class="actions">
+      <label>商品 <select id="package"><option value="provided">Coins Provided</option><option value="your">Your Coins</option></select></label>
+      <label>价格口径 <select id="price-mode"><option value="total">0 档起购合计</option><option value="increment">每档增量价</option></select></label>
+    </div>
+    <p id="plan-context" class="muted">等待本次报价和主站读回。</p>
+    <div class="scroll" tabindex="0" role="region" aria-labelledby="plan-title">
+      <table>
+        <thead><tr><th scope="col">代币</th><th scope="col">改前 ALL</th><th scope="col">计划改后</th><th scope="col">主站读回</th></tr></thead>
+        <tbody id="plan"><tr><td colspan="4">暂无计划</td></tr></tbody>
+      </table>
+    </div>
+    <details><summary>这块怎么读</summary><p>预览显示当前主站售价和计划改后价。真实运行完成后，主站读回须与 Admin 一致，任务才确认成功。</p></details>
+  </section>
+
+  <section class="panel" aria-labelledby="history-title">
+    <h2 id="history-title">历史任务</h2>
+    <div class="scroll" tabindex="0" role="region" aria-labelledby="history-title">
+      <table>
+        <thead><tr><th scope="col">北京时间</th><th scope="col">运行方式</th><th scope="col">状态</th><th scope="col">结果</th></tr></thead>
+        <tbody id="history"><tr><td colspan="4">暂无任务</td></tr></tbody>
+      </table>
+    </div>
+  </section>
+</main>
+</body>
+</html>

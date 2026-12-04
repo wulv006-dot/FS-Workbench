@@ -2173,7 +2173,7 @@
         "timeout_seconds": 25
       },
       "provenance": {
-        "source": "ui-system/modules/game-monitor/web/app.js; ui-system/modules/game-monitor/prepare_ui.py",
+        "source": "ui-system/modules/game-monitor/README.md; ui-system/modules/game-monitor/prepare_ui.py",
         "mapping_status": "current_FS_nginx_route_and_repository_source; backend_release_and_business_read_not_verified",
         "route_config": "/etc/nginx/fs-navigation-formal-analytics-20261006.locations.conf",
         "route_prefix": "/dashboard/game-monitor/intelligence.json",
@@ -2201,7 +2201,7 @@
         "timeout_seconds": 25
       },
       "provenance": {
-        "source": "ui-system/modules/game-monitor/web/app.js; ui-system/modules/game-monitor/prepare_ui.py",
+        "source": "ui-system/modules/game-monitor/README.md; ui-system/modules/game-monitor/prepare_ui.py",
         "mapping_status": "current_FS_nginx_route_and_repository_source; backend_release_and_business_read_not_verified",
         "route_config": "/etc/nginx/fs-navigation-formal-analytics-20261006.locations.conf",
         "route_prefix": "/dashboard/game-monitor/intelligence.status.json",
@@ -2229,7 +2229,7 @@
         "timeout_seconds": 25
       },
       "provenance": {
-        "source": "ui-system/modules/game-monitor/web/app.js; ui-system/modules/game-monitor/prepare_ui.py",
+        "source": "ui-system/modules/game-monitor/README.md; ui-system/modules/game-monitor/backend/discovery.py",
         "mapping_status": "current_FS_nginx_route_and_repository_source; backend_release_and_business_read_not_verified",
         "route_config": "/etc/nginx/fs-navigation-formal-analytics-20261006.locations.conf",
         "route_prefix": "/dashboard/game-monitor/seo-news.json",
@@ -2257,7 +2257,7 @@
         "timeout_seconds": 25
       },
       "provenance": {
-        "source": "ui-system/modules/game-monitor/web/app.js; ui-system/modules/game-monitor/prepare_ui.py",
+        "source": "ui-system/modules/game-monitor/README.md; ui-system/modules/game-monitor/backend/discovery.py",
         "mapping_status": "current_FS_nginx_route_and_repository_source; backend_release_and_business_read_not_verified",
         "route_config": "/etc/nginx/fs-navigation-formal-analytics-20261006.locations.conf",
         "route_prefix": "/dashboard/game-monitor/seo-news.status.json",

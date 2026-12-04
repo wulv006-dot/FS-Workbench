@@ -1,0 +1,13 @@
+{
+  "source": {
+    "file_name": "收藏馆代币（包金币）定价逻辑",
+    "scope": "2026-12-04 确认的代币参数和前台区间求和口径"
+  },
+  "settings": {
+    "enabled": false,
+    "interval_minutes": 60,
+    "cny_per_token": "0.1",
+    "usd_per_cny": "0.138",
+    "multiplier": "1.4"
+  }
+}
