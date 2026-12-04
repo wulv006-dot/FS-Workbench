@@ -1,15 +1,16 @@
 """Local-only HTTP API and persistent scheduler for the cloud Gallery tool."""
+from datetime import datetime, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import fcntl
 import json
-import os
 from pathlib import Path
 import subprocess
 import threading
 import time
 from urllib.parse import urlparse
 import uuid
-from domain import validate, business_hash
+from coin_schedule import ready_coin_slot
+from domain import validate, business_hash, TOKEN_SETTINGS
 from storage import ROOT, atomic, read, now
 
 APP = Path(__file__).resolve().parent
@@ -22,8 +23,16 @@ def jobs():
     return sorted([read(p) for p in (ROOT/'jobs').glob('*.json')], key=lambda j:j['created_at'], reverse=True)
 def blocked():
     return any(j['status'] in ('uncertain','dispatching','running') for j in jobs())
-def queue(kind, actor, request_id, revision, scope='auto'):
-    uuid.UUID(request_id)
+
+
+def outstanding_settings_request(cfg, tasks):
+    request = cfg.get('settings_request', {})
+    return (request.get('scope') and request.get('revision') == cfg['revision']
+            and not any(job['id'] == request['id'] for job in tasks))
+
+
+def queue(kind, actor, request_id, revision, scope='auto', coin_slot=None):
+    request_id = str(uuid.UUID(request_id))
     path = ROOT/'jobs'/(request_id+'.json')
     previous = read(path)
     if previous:
@@ -31,12 +40,17 @@ def queue(kind, actor, request_id, revision, scope='auto'):
             raise ValueError('request_id_conflict')
         return previous
     cfg = config()
-    if cfg['revision'] != revision:
+    if type(revision) is not int or cfg['revision'] != revision:
         raise ValueError('settings_changed_refresh')
-    if (blocked() and kind!='reconcile') or any(j['status'] in ('queued','running') for j in jobs()):
+    tasks = jobs()
+    if outstanding_settings_request(cfg, tasks) and request_id != cfg['settings_request']['id'] and kind != 'reconcile':
+        raise ValueError('settings_request_pending')
+    if (blocked() and kind!='reconcile') or any(j['status'] in ('queued','running') for j in tasks):
         raise ValueError('task_busy_or_needs_reconcile')
     job = {'id':request_id,'kind':kind,'actor':actor,'revision':revision,'settings':cfg['settings'],
            'scope':scope,'created_at':now(),'status':'queued'}
+    if coin_slot:
+        job['coin_slot'] = coin_slot
     atomic(path, job)
     return job
 
@@ -48,15 +62,30 @@ def schedule():
                 cfg = config()
                 tasks = jobs()
                 pending = [j for j in reversed(tasks) if j['status']=='queued']
-                if not pending and cfg['settings']['enabled'] and not blocked():
-                    last = read(ROOT/'schedule.json', {}).get('last_start_epoch', 0)
-                    if time.time()-last >= cfg['settings']['interval_minutes']*60:
-                        pending = [queue('apply','scheduler',str(uuid.uuid4()),cfg['revision'])]
+                if not pending and not blocked():
+                    if outstanding_settings_request(cfg, tasks):
+                        request = cfg['settings_request']
+                        pending = [queue('apply', cfg['actor'], request['id'], cfg['revision'], request['scope'])]
+                    elif cfg['settings']['enabled']:
+                        last = next((j['coin_slot'] for j in tasks if 'coin_slot' in j), None)
+                        slot = ready_coin_slot(datetime.now(timezone.utc), last)
+                        if slot:
+                            pending = [queue('apply', 'scheduler', str(uuid.uuid4()), cfg['revision'], coin_slot=slot)]
                 job = pending[0] if pending and (not blocked() or pending[0]['kind']=='reconcile') else None
                 if job:
+                    if job.get('coin_slot') and (not cfg['settings']['enabled']
+                            or ready_coin_slot(datetime.now(timezone.utc), None) != job['coin_slot']):
+                        job.update(status='failed', error='coin_schedule_slot_expired', finished_at=now())
+                        atomic(ROOT/'jobs'/(job['id']+'.json'), job)
+                        job = None
+                        continue
                     job['status'] = 'running'
                     atomic(ROOT/'jobs'/(job['id']+'.json'), job)
-                    atomic(ROOT/'schedule.json', {'last_start_epoch':time.time(),'last_start_at':now()})
+                    state = read(ROOT/'schedule.json', {})
+                    state.update(last_start_epoch=time.time(), last_start_at=now())
+                    if job.get('coin_slot'):
+                        state['last_coin_slot'] = job['coin_slot']
+                    atomic(ROOT/'schedule.json', state)
             if job:
                 # Serialize with the existing Coins/Players writer on the host.
                 with open('/var/lib/fc27-cloud/state/price-writer.lock','a') as lock:
@@ -151,17 +180,27 @@ class Handler(BaseHTTPRequestHandler):
                     if set(data) != {'settings','expected_revision','request_id'}:
                         raise ValueError('settings_request_invalid')
                     # Idempotency must precede revision validation.
-                    existing = read(ROOT/'jobs'/(str(uuid.UUID(data['request_id']))+'.json'))
+                    request_id = str(uuid.UUID(data['request_id']))
+                    settings = validate(data['settings'])
+                    existing = read(ROOT/'jobs'/(request_id+'.json'))
                     if existing:
-                        if existing['actor'] != self.actor() or existing['kind'] != 'apply' or existing['settings'] != validate(data['settings']):
+                        if existing['actor'] != self.actor() or existing['kind'] != 'apply' or existing['settings'] != settings:
                             raise ValueError('request_id_conflict')
                         self.respond(200, {'config':config(),'job':existing})
                         return
                     cfg = config()
+                    previous = cfg.get('settings_request', {})
+                    if previous.get('id') == request_id:
+                        if (cfg['actor'] != self.actor() or cfg['settings'] != settings
+                                or cfg['revision'] != previous['revision']):
+                            raise ValueError('request_id_conflict')
+                        job = queue('apply', self.actor(), request_id, cfg['revision'], previous['scope']) if previous['scope'] else None
+                        self.respond(200, {'config': cfg, 'job': job})
+                        return
                     if type(data['expected_revision']) is not int or data['expected_revision'] != cfg['revision']:
                         raise ValueError('settings_changed_refresh')
-                    settings = validate(data['settings'])
-                    busy = blocked() or any(j['status']=='queued' for j in jobs())
+                    tasks = jobs()
+                    busy = blocked() or any(j['status']=='queued' for j in tasks) or outstanding_settings_request(cfg, tasks)
                     # Emergency stop is permitted during an in-flight job, finishes current task.
                     only_stop = settings=={**cfg['settings'],'enabled':False}
                     if busy and not only_stop:
@@ -169,10 +208,12 @@ class Handler(BaseHTTPRequestHandler):
                     if blocked() and settings['enabled']:
                         raise ValueError('needs_reconcile')
                     changed = business_hash(settings) != business_hash(cfg['settings'])
+                    scope = None if busy or only_stop else ('full' if changed else 'auto')
                     cfg.update(settings=settings,revision=cfg['revision']+1,updated_at=now(),actor=self.actor(),pause_reason=None)
+                    cfg['settings_request'] = {'id': request_id, 'revision': cfg['revision'], 'scope': scope}
                     atomic(ROOT/'settings.json',cfg)
                     # Saving business parameters automatically applies both packages.
-                    job = None if busy or only_stop else queue('apply',self.actor(),data['request_id'],cfg['revision'],'full' if changed else 'auto')
+                    job = queue('apply', self.actor(), request_id, cfg['revision'], scope) if scope else None
                     self.respond(200, {'config':cfg,'job':job})
                     return
                 if path in ('/api/preview','/api/apply','/api/reconcile'):
@@ -189,12 +230,22 @@ class Handler(BaseHTTPRequestHandler):
 
 def main():
     (ROOT/'jobs').mkdir(parents=True,exist_ok=True)
-    if not config():
-        seed = json.loads((APP/'seed.json').read_text(encoding='utf-8'))
+    seed = json.loads((APP/'seed.json').read_text(encoding='utf-8'))
+    cfg = config()
+    if not cfg:
         atomic(ROOT/'settings.json', {'revision':1,'settings':validate(seed['settings']),
                                       'source':seed['source'],'updated_at':now(),'actor':'installation'})
+    elif set(cfg['settings']) == {'enabled', 'interval_minutes', 'margin_percent', 'cny_per_usd', 'tiers'}:
+        cfg.update(revision=cfg['revision'] + 1, settings=validate(seed['settings']), source=seed['source'],
+                   updated_at=now(), actor='gallery_token_migration', pause_reason=None)
+        atomic(ROOT/'settings.json', cfg)
+    else:
+        validate(cfg['settings'])
     # A host/API restart cannot silently replay any in-flight writes.
     for job in jobs():
+        if job['status'] == 'queued' and not TOKEN_SETTINGS.keys() <= job.get('settings', {}).keys():
+            job.update(status='failed', error='legacy_gallery_scope_retired', finished_at=now())
+            atomic(ROOT/'jobs'/(job['id']+'.json'), job)
         if job['status']=='running':
             job.update(status='uncertain',error='service_restarted_reconcile_required')
             atomic(ROOT/'jobs'/(job['id']+'.json'),job)

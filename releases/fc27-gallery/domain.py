@@ -1,17 +1,27 @@
-"""Grade Gallery formula and the fixed, verified ALL product scope."""
+"""Gallery token pricing and the fixed, verified ALL product scope."""
 from copy import deepcopy
 from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
 import hashlib
+from itertools import accumulate
 import json
 
 PLATFORMS = ('PS', 'XBOX', 'PC')
-LABELS = ('500 Tokens', '750 Tokens', '1000 Tokens', '1250 Tokens', 'Lv10')
-LEVELS = '0,' + ','.join(LABELS)
-MODELS = {'your': 43939543, 'provided': 43937727}
-TITLES = {'your': 'Your Coins | Losses At Your Own Risk', 'provided': 'Coins Provided | Losses Included'}
+TOKENS = range(0, 2001, 100)
+TOKEN_SETTINGS = {'cny_per_token': '0.1', 'usd_per_cny': '0.138', 'multiplier': '1.4'}
+LABELS = tuple(f'{tokens} tokens' for tokens in TOKENS)
+LEVELS = ','.join(LABELS)
+MODELS = {'your': 45770631, 'provided': 45771463}
+CATEGORIES = {'your': 10967, 'provided': 10969}
+TITLES = {'your': 'Gallery | Your Coins', 'provided': 'Gallery | Coins Provided'}
 AREAS = {'PS': 21587, 'XBOX': 21585, 'PC': 21589}
-PRODUCTS = {'your': {'PS': 178875815, 'XBOX': 178875851, 'PC': 178875887},
-            'provided': {'PS': 178871951, 'XBOX': 178871987, 'PC': 178872023}}
+PRODUCTS = {
+    'your': {'PS': 188199497, 'XBOX': 188199535, 'PC': 188199573},
+    'provided': {'PS': 188201267, 'XBOX': 188201305, 'PC': 188201343},
+}
+STOREFRONT_PRODUCTS = {
+    'your': {'PS': 188199499, 'XBOX': 188199537, 'PC': 188199575},
+    'provided': {'PS': 188201269, 'XBOX': 188201307, 'PC': 188201345},
+}
 
 def number(value, name, minimum=0, maximum=None):
     if isinstance(value, bool):
@@ -25,30 +35,19 @@ def number(value, name, minimum=0, maximum=None):
     return result
 
 def validate(settings):
-    if not isinstance(settings, dict) or set(settings) != {'enabled','interval_minutes','margin_percent','cny_per_usd','tiers'}:
+    if not isinstance(settings, dict) or set(settings) != {'enabled', 'interval_minutes', *TOKEN_SETTINGS}:
         raise ValueError('settings_invalid')
     if type(settings['enabled']) is not bool:
         raise ValueError('enabled_invalid')
-    if type(settings['interval_minutes']) is not int or not 1 <= settings['interval_minutes'] <= 1440:
+    if type(settings['interval_minutes']) is not int or settings['interval_minutes'] != 60:
         raise ValueError('interval_invalid')
-    result = deepcopy(settings)
-    result['margin_percent'] = str(number(settings['margin_percent'], 'margin', 0, 95))
-    result['cny_per_usd'] = str(number(settings['cny_per_usd'], 'fx', Decimal('0.1'), 100))
-    tiers = settings['tiers']
-    if not isinstance(tiers, list) or len(tiers) != len(LABELS):
-        raise ValueError('tiers_invalid')
-    for index, row in enumerate(tiers):
-        if not isinstance(row, dict) or set(row) != {'label','cost_cny','coins_k','bonus_min_k','bonus_max_k'} or row['label'] != LABELS[index]:
-            raise ValueError('tier_mapping_invalid')
-        for key in ('cost_cny','coins_k','bonus_min_k','bonus_max_k'):
-            result['tiers'][index][key] = str(number(row[key], key, Decimal('0.01') if key == 'cost_cny' else 0, 1000000))
-        if number(row['bonus_min_k'], 'bonus') > number(row['bonus_max_k'], 'bonus'):
-            raise ValueError('bonus_range_invalid')
-    # The backend calculates a range price from cumulative tier prices.
-    for key in ('cost_cny','coins_k'):
-        values = [number(row[key], key) for row in tiers]
-        if values != sorted(values):
-            raise ValueError('cumulative_tiers_must_increase')
+    result = settings.copy()
+    for key in TOKEN_SETTINGS:
+        decimal = number(settings[key], key, Decimal('0.000001'), 1000000)
+        result[key] = format(decimal.normalize(), 'f')
+    if cents(TOKENS[-1] * Decimal(result['cny_per_token']) * Decimal(result['usd_per_cny'])
+             * Decimal(result['multiplier'])) == 0:
+        raise ValueError('max_token_total_rounds_to_zero')
     return result
 
 def business_hash(settings):
@@ -63,48 +62,82 @@ def calculate(settings, rates):
     if set(rates) != set(PLATFORMS):
         raise ValueError('all_platform_rates_required')
     rates = {p:number(rates[p], 'coin_price', Decimal('0.000001'), 100) for p in PLATFORMS}
-    margin = number(config['margin_percent'], 'margin') / 100
-    fx = number(config['cny_per_usd'], 'fx')
-    output = {'your': {}, 'provided': {}}
+    cny_per_token = Decimal(config['cny_per_token'])
+    usd_per_cny = Decimal(config['usd_per_cny'])
+    multiplier = Decimal(config['multiplier'])
+    totals = {package: {platform: [] for platform in PLATFORMS} for package in MODELS}
     details = []
-    for row in config['tiers']:
-        service = number(row['cost_cny'], 'cost') / fx / (1-margin)
-        item = {'label':row['label'], 'service_usd':str(service), 'platforms':{}}
+    for tokens in TOKENS:
+        token_base_usd = tokens * cny_per_token * usd_per_cny
+        raw_token_price = token_base_usd * multiplier
+        token_price = cents(raw_token_price)
+        your = str(token_price) if tokens else '0'
+        item = {'label': f'{tokens} tokens', 'tokens': tokens, 'coins_k': tokens,
+                'token_base_usd': format(token_base_usd.normalize(), 'f'),
+                'token_usd': your, 'platforms': {}}
         for platform in PLATFORMS:
-            coins = number(row['coins_k'], 'coins') * rates[platform]
-            # Round final prices, not intermediate service/coin amounts.
-            your = str(service.quantize(Decimal('0.01'), rounding=ROUND_HALF_UP))
-            provided = str((service + coins).quantize(Decimal('0.01'), rounding=ROUND_HALF_UP))
-            output['your'].setdefault(platform, ['0']).append(your)
-            output['provided'].setdefault(platform, ['0']).append(provided)
-            item['platforms'][platform] = {'your':your, 'provided':provided, 'coins_usd':str(coins)}
+            coins = tokens * rates[platform]
+            provided = cents(raw_token_price + coins)
+            totals['your'][platform].append(token_price)
+            totals['provided'][platform].append(provided)
+            item['platforms'][platform] = {'your': your, 'provided': str(provided) if tokens else '0',
+                                           'coins_usd': format(coins, 'f')}
         details.append(item)
-    for package in output:
-        for platform, prices in output[package].items():
-            if [Decimal(x) for x in prices] != sorted(Decimal(x) for x in prices):
-                raise ValueError('cumulative_prices_must_increase')
-            output[package][platform] = ','.join(prices)
-    return {'prices':output, 'details':details, 'levels':LEVELS, 'business_hash':business_hash(config)}
+    increments = {kind: {platform: tier_increments(prices) for platform, prices in platforms.items()}
+                  for kind, platforms in totals.items()}
+    return {'prices': increments, 'details': details, 'levels': LEVELS,
+            'business_hash': business_hash(config)}
+
+
+def cents(value):
+    return value.quantize(Decimal('0.01'), rounding=ROUND_HALF_UP)
+
+
+def tier_increments(totals):
+    return ','.join(['0', *(str(current - previous) for previous, current in zip(totals, totals[1:]))])
+
+
+def tier_prices(value):
+    if not isinstance(value, str):
+        raise ValueError('product_prices_invalid')
+    prices = tuple(number(tier, 'tier_price') for tier in value.split(','))
+    if len(prices) != len(LABELS) or prices[0] != 0:
+        raise ValueError('product_prices_invalid')
+    return prices
+
+
+def tier_totals(value):
+    return ','.join(str(total) for total in accumulate(tier_prices(value)))
+
 
 def validate_row(row, package, platform):
-    expected = {'id':PRODUCTS[package][platform], 'mid':MODELS[package], 'gid':1327,
-                'cid':10199, 'site_id':0, 'aid':AREAS[platform]}
-    if any(str(row.get(key)) != str(value) for key,value in expected.items()) or row.get('title') != TITLES[package]:
-        raise ValueError('product_scope_changed')
+    validate_product_identity(row, package, platform, site_id=0)
     more = row.get('more')
     if not isinstance(more, dict) or more.get('lv') != LEVELS or not isinstance(more.get('hour'), str):
         raise ValueError('product_levels_changed')
     hours = more['hour'].split(',')
-    if len(hours) != 6 or any(number(x, 'hours') < 0 for x in hours):
+    if len(hours) != len(LABELS):
         raise ValueError('product_hours_invalid')
-    prices = more.get('lv_price','').split(',')
-    if len(prices) != 6 or number(prices[0], 'initial_price') != 0:
-        raise ValueError('product_prices_invalid')
-    for price in prices:
-        number(price, 'price')
+    for hour in hours:
+        number(hour, 'hours')
+    tier_prices(more.get('lv_price'))
+
+
+def validate_product_identity(row, package, platform, site_id):
+    products = PRODUCTS if site_id == 0 else STOREFRONT_PRODUCTS
+    expected = {'id': products[package][platform], 'mid': MODELS[package], 'gid': 1327,
+                'cid': CATEGORIES[package], 'site_id': site_id, 'aid': AREAS[platform],
+                'title': TITLES[package]}
+    if not matches_identity(row, expected):
+        raise ValueError('product_scope_changed')
+
+
+def matches_identity(row, expected):
+    return isinstance(row, dict) and all(str(row.get(key)) == str(value) for key, value in expected.items())
 
 def make_payload(row, package, platform, price):
     validate_row(row, package, platform)
+    tier_prices(price)
     # Native product editor submits its full form and removes null values.
     # Identity fields are required by the server; extension-only PATCH fails.
     payload = deepcopy({k:v for k,v in row.items() if not k.startswith('_') and not k.startswith('stat_') and v is not None})
@@ -113,9 +146,9 @@ def make_payload(row, package, platform, price):
     return payload
 
 def generated_keywords(package, platform):
-    area = {'PS':'playstation 5','XBOX':'xbox series x s','PC':'pc platform'}[platform]
+    area = {'PS': 'playstation 4 5', 'XBOX': 'xbox one x s', 'PC': 'pc platform'}[platform]
     title = TITLES[package].lower().replace('|', ' ')
-    return ' '.join(dict.fromkeys(('fc 27 '+area+' powerleveling grade gallery '+title).split()))
+    return ' '.join(dict.fromkeys(('fc 27 ' + area + ' powerleveling ' + title).split()))
 
 def verify_saved(before, after, package, platform):
     return (protected(before)==protected(after) and

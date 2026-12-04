@@ -24,6 +24,12 @@ def atomic(path, value):
             os.fsync(stream.fileno())
         os.chmod(tmp, 0o660)
         os.replace(tmp, path)
+        if os.name == 'posix':
+            directory_fd = os.open(path.parent, os.O_RDONLY | os.O_DIRECTORY)
+            try:
+                os.fsync(directory_fd)
+            finally:
+                os.close(directory_fd)
     finally:
         if os.path.exists(tmp):
             os.unlink(tmp)

@@ -58,8 +58,25 @@ class GalleryTests(unittest.TestCase):
         self.assertIn('owner@example.test',str(result))
         self.assertNotIn('private-value',str(result))
 
+    def test_token_quote_projects_admin_rate_and_storefront_readback(self):
+        state = {
+            'config': {'settings': {'enabled': False, 'interval_minutes': 60,
+                                    'cny_per_token': '0.1', 'usd_per_cny': '0.138',
+                                    'multiplier': '1.4'}},
+            'latest': {
+                'rates': {'PS': {'usd_per_k': '0.0572', 'product_id': 163329309,
+                                 'model_id': 41217957, 'site_id': 0, 'field': 'unit_price'}},
+                'quote': {'details': [{'tokens': 500, 'coins_k': 500,
+                                       'token_base_usd': '6.9', 'token_usd': '9.66'}]},
+                'storefront': [{'package': 'provided', 'platform': 'PS', 'product_id': 188201269,
+                                'prices': '0,7.65', 'matches_admin': False}],
+            },
+        }
+        self.assertEqual(project_gallery_state(state), state)
+
     def test_missing_fields_are_not_zero_filled_and_bad_shapes_raise(self):
         self.assertEqual(project_gallery_state({'latest': {}, 'blocked': None}),{'latest': {}, 'blocked': None})
+        self.assertEqual(project_gallery_state({'latest': None}), {'latest': None})
         for value in ([], {'config': []}, {'jobs': {}}, {'latest': {'rates': {'PS': []}}},
                       {'latest': {'targets': [{'title': {'token':'private'}}]}}):
             with self.subTest(value=value),self.assertRaises(GalleryError):
