@@ -1,0 +1,17 @@
+[Unit]
+Description=FC27 Grade Gallery cloud repricing
+After=network-online.target docker.service
+Wants=network-online.target
+
+[Service]
+Type=simple
+WorkingDirectory=/opt/fc27-gallery
+ExecStart=/usr/bin/python3 /opt/fc27-gallery/api.py
+Restart=on-failure
+RestartSec=5
+UMask=0027
+Environment=PYTHONDONTWRITEBYTECODE=1
+Environment=PYTHONUNBUFFERED=1
+
+[Install]
+WantedBy=multi-user.target
