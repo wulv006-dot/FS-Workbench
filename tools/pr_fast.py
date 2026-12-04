@@ -830,6 +830,11 @@ def select(paths):
             groups.add('fs-connector-deployment');continue
         if name.startswith('fs_mcp_connector/'):
             groups.add('fs-mcp-connector');continue
+        if name.startswith('releases/fc27-gallery/'):
+            groups.add('fc27-gallery')
+            if Path(name).suffix in ('.html', '.css'):
+                groups.add('frontend')
+            continue
         if name.startswith(('opt/mmoexp-fc-community/', 'opt/mmoexp-fc-quotes/', 'opt/fc27-news-fetch/')):
             groups.add('fc-community');continue
         if name in ('opt/bot-console/test_fc_console.py', 'opt/bot-console/static/fc27.html'):
@@ -1153,6 +1158,9 @@ def main():
             if not python:
                 raise RuntimeError('connector_python_312_required')
             units('fs_mcp_connector/tests', ['test_auth', 'test_portal', 'test_backend', 'test_server', 'test_catalog_extended', 'test_knowledge', 'test_documents', 'test_g2g', 'test_players', 'test_gallery', 'test_accounts', 'test_consent', 'test_sales', 'test_evolutions', 'test_tracking', 'test_redaction', 'test_data_methods', 'test_response_view', 'test_scm'], python=python)
+            continue
+        if group == 'fc27-gallery':
+            units('releases/fc27-gallery', ['test_gallery'])
             continue
         if group=='seo-daily':
             units('mmoexp_google_data/seo/tests', ['test_contracts','test_sources','test_pages','test_store','test_daily_snapshot','test_ai_policy','test_resources','test_api','test_rules','test_runtime','test_order_source','test_order_reader','test_estimate','test_web','test_prepare','test_reino','test_reino_sync','test_rank_gsc','test_rank_snapshot','test_rank_notify','test_rank_actions'])
