@@ -163,9 +163,9 @@ class CoinScheduleTests(unittest.TestCase):
             db.execute('INSERT INTO pricing_plans VALUES (?, ?)', ('plan', json.dumps({
                 'state': 'ACTIVE', 'write_protocol': 'fc27_curve_v6', 'revision': 12,
             })))
-            def receipt(state, status, manual=False):
+            def receipt(state, status, manual=False, original_id=job_id):
                 db.execute('DELETE FROM durable_jobs')
-                db.execute('INSERT INTO durable_jobs VALUES (?, ?, ?, ?)', (job_id, 'cycle', state, json.dumps({
+                db.execute('INSERT INTO durable_jobs VALUES (?, ?, ?, ?)', (original_id, 'cycle', state, json.dumps({
                     'plan_id': 'plan', 'revision': 12, 'scheduled_at': slot,
                     'manual_requested': manual, 'result': {'status': status},
                 })))
@@ -177,6 +177,8 @@ class CoinScheduleTests(unittest.TestCase):
             self.assertIsNone(ready_coin_slot(clock.replace(minute=19), None, ledger))
             self.assertEqual(ready_coin_slot(clock, None, ledger), slot)
             self.assertIsNone(ready_coin_slot(clock, slot, ledger))
+            receipt('done', 'no_price_change', original_id='cycle:plan:1796361300:r0')
+            self.assertEqual(ready_coin_slot(clock, None, ledger), slot)
             db.close()
 
 

@@ -94,8 +94,9 @@ function renderPrices() {
   const after = (totals ? plan?.after_total : plan?.after)?.split(',');
   const actual = (totals ? storefront?.total : storefront?.prices)?.split(',');
   const comparison = storefront ? (storefront.matches_admin ? '主站读回与 ALL 一致' : '主站读回与 ALL 有差异') : '主站尚未读回';
+  const stale = latest && latest.revision !== state.config.revision ? '这是旧版本报价，请重新预览。' : '';
   $('plan-context').textContent = plan
-    ? `${platforms[platform]} ${packages[packageName]}，ALL 商品 ${plan.product_id}，${plan.changed ? '有价格变化' : '价格相同'}。${comparison}。`
+    ? `${platforms[platform]} ${packages[packageName]}，ALL 商品 ${plan.product_id}，${plan.changed ? '有价格变化' : '价格相同'}。${comparison}。${stale}`
     : '等待本次报价和主站读回。';
   fillTable('plan', plan ? previewRows.map((row, i) => [
     row.tokens, dollars(before?.[i]), dollars(after?.[i]), dollars(actual?.[i])

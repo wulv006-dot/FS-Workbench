@@ -45,6 +45,9 @@ def validate(settings):
     for key in TOKEN_SETTINGS:
         decimal = number(settings[key], key, Decimal('0.000001'), 1000000)
         result[key] = format(decimal.normalize(), 'f')
+    if cents(TOKENS[-1] * Decimal(result['cny_per_token']) * Decimal(result['usd_per_cny'])
+             * Decimal(result['multiplier'])) == 0:
+        raise ValueError('max_token_total_rounds_to_zero')
     return result
 
 def business_hash(settings):

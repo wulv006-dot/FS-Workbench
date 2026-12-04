@@ -76,6 +76,7 @@ class GalleryTests(unittest.TestCase):
 
     def test_missing_fields_are_not_zero_filled_and_bad_shapes_raise(self):
         self.assertEqual(project_gallery_state({'latest': {}, 'blocked': None}),{'latest': {}, 'blocked': None})
+        self.assertEqual(project_gallery_state({'latest': None}), {'latest': None})
         for value in ([], {'config': []}, {'jobs': {}}, {'latest': {'rates': {'PS': []}}},
                       {'latest': {'targets': [{'title': {'token':'private'}}]}}):
             with self.subTest(value=value),self.assertRaises(GalleryError):

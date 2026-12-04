@@ -23,6 +23,14 @@ def jobs():
     return sorted([read(p) for p in (ROOT/'jobs').glob('*.json')], key=lambda j:j['created_at'], reverse=True)
 def blocked():
     return any(j['status'] in ('uncertain','dispatching','running') for j in jobs())
+
+
+def outstanding_settings_request(cfg, tasks):
+    request = cfg.get('settings_request', {})
+    return (request.get('scope') and request.get('revision') == cfg['revision']
+            and not any(job['id'] == request['id'] for job in tasks))
+
+
 def queue(kind, actor, request_id, revision, scope='auto', coin_slot=None):
     request_id = str(uuid.UUID(request_id))
     path = ROOT/'jobs'/(request_id+'.json')
@@ -34,7 +42,10 @@ def queue(kind, actor, request_id, revision, scope='auto', coin_slot=None):
     cfg = config()
     if type(revision) is not int or cfg['revision'] != revision:
         raise ValueError('settings_changed_refresh')
-    if (blocked() and kind!='reconcile') or any(j['status'] in ('queued','running') for j in jobs()):
+    tasks = jobs()
+    if outstanding_settings_request(cfg, tasks) and request_id != cfg['settings_request']['id'] and kind != 'reconcile':
+        raise ValueError('settings_request_pending')
+    if (blocked() and kind!='reconcile') or any(j['status'] in ('queued','running') for j in tasks):
         raise ValueError('task_busy_or_needs_reconcile')
     job = {'id':request_id,'kind':kind,'actor':actor,'revision':revision,'settings':cfg['settings'],
            'scope':scope,'created_at':now(),'status':'queued'}
@@ -51,11 +62,15 @@ def schedule():
                 cfg = config()
                 tasks = jobs()
                 pending = [j for j in reversed(tasks) if j['status']=='queued']
-                if not pending and cfg['settings']['enabled'] and not blocked():
-                    last = next((j['coin_slot'] for j in tasks if 'coin_slot' in j), None)
-                    slot = ready_coin_slot(datetime.now(timezone.utc), last)
-                    if slot:
-                        pending = [queue('apply', 'scheduler', str(uuid.uuid4()), cfg['revision'], coin_slot=slot)]
+                if not pending and not blocked():
+                    if outstanding_settings_request(cfg, tasks):
+                        request = cfg['settings_request']
+                        pending = [queue('apply', cfg['actor'], request['id'], cfg['revision'], request['scope'])]
+                    elif cfg['settings']['enabled']:
+                        last = next((j['coin_slot'] for j in tasks if 'coin_slot' in j), None)
+                        slot = ready_coin_slot(datetime.now(timezone.utc), last)
+                        if slot:
+                            pending = [queue('apply', 'scheduler', str(uuid.uuid4()), cfg['revision'], coin_slot=slot)]
                 job = pending[0] if pending and (not blocked() or pending[0]['kind']=='reconcile') else None
                 if job:
                     if job.get('coin_slot') and (not cfg['settings']['enabled']
@@ -165,17 +180,27 @@ class Handler(BaseHTTPRequestHandler):
                     if set(data) != {'settings','expected_revision','request_id'}:
                         raise ValueError('settings_request_invalid')
                     # Idempotency must precede revision validation.
-                    existing = read(ROOT/'jobs'/(str(uuid.UUID(data['request_id']))+'.json'))
+                    request_id = str(uuid.UUID(data['request_id']))
+                    settings = validate(data['settings'])
+                    existing = read(ROOT/'jobs'/(request_id+'.json'))
                     if existing:
-                        if existing['actor'] != self.actor() or existing['kind'] != 'apply' or existing['settings'] != validate(data['settings']):
+                        if existing['actor'] != self.actor() or existing['kind'] != 'apply' or existing['settings'] != settings:
                             raise ValueError('request_id_conflict')
                         self.respond(200, {'config':config(),'job':existing})
                         return
                     cfg = config()
+                    previous = cfg.get('settings_request', {})
+                    if previous.get('id') == request_id:
+                        if (cfg['actor'] != self.actor() or cfg['settings'] != settings
+                                or cfg['revision'] != previous['revision']):
+                            raise ValueError('request_id_conflict')
+                        job = queue('apply', self.actor(), request_id, cfg['revision'], previous['scope']) if previous['scope'] else None
+                        self.respond(200, {'config': cfg, 'job': job})
+                        return
                     if type(data['expected_revision']) is not int or data['expected_revision'] != cfg['revision']:
                         raise ValueError('settings_changed_refresh')
-                    settings = validate(data['settings'])
-                    busy = blocked() or any(j['status']=='queued' for j in jobs())
+                    tasks = jobs()
+                    busy = blocked() or any(j['status']=='queued' for j in tasks) or outstanding_settings_request(cfg, tasks)
                     # Emergency stop is permitted during an in-flight job, finishes current task.
                     only_stop = settings=={**cfg['settings'],'enabled':False}
                     if busy and not only_stop:
@@ -183,10 +208,12 @@ class Handler(BaseHTTPRequestHandler):
                     if blocked() and settings['enabled']:
                         raise ValueError('needs_reconcile')
                     changed = business_hash(settings) != business_hash(cfg['settings'])
+                    scope = None if busy or only_stop else ('full' if changed else 'auto')
                     cfg.update(settings=settings,revision=cfg['revision']+1,updated_at=now(),actor=self.actor(),pause_reason=None)
+                    cfg['settings_request'] = {'id': request_id, 'revision': cfg['revision'], 'scope': scope}
                     atomic(ROOT/'settings.json',cfg)
                     # Saving business parameters automatically applies both packages.
-                    job = None if busy or only_stop else queue('apply',self.actor(),data['request_id'],cfg['revision'],'full' if changed else 'auto')
+                    job = queue('apply', self.actor(), request_id, cfg['revision'], scope) if scope else None
                     self.respond(200, {'config':cfg,'job':job})
                     return
                 if path in ('/api/preview','/api/apply','/api/reconcile'):

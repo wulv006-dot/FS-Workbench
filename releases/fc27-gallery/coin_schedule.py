@@ -13,7 +13,6 @@ def ready_coin_slot(at, last_slot, ledger=COIN_LEDGER):
     slot = at.astimezone(timezone.utc).replace(minute=15, second=0, microsecond=0)
     if at < slot + timedelta(minutes=5) or last_slot == slot.isoformat():
         return None
-    prefix_seconds = str(int(slot.timestamp()))
     try:
         with closing(sqlite3.connect(ledger.as_uri() + '?mode=ro', uri=True, timeout=1)) as db:
             active = []
@@ -24,16 +23,17 @@ def ready_coin_slot(at, last_slot, ledger=COIN_LEDGER):
             if len(active) != 1:
                 return None
             plan_id, revision = active[0]
-            prefix = f'cycle:{plan_id}:{prefix_seconds}:r'
-            for job_id, state, raw in db.execute(
-                "SELECT id,state,body FROM durable_jobs WHERE kind='cycle' AND id>=? AND id<?",
-                (prefix, prefix[:-1] + 's'),
+            prefix = f'cycle:{plan_id}:'
+            for raw, in db.execute(
+                """SELECT body FROM durable_jobs
+                   WHERE kind='cycle' AND state='done' AND id>=? AND id<?""",
+                (prefix, prefix[:-1] + ';'),
             ):
                 job = json.loads(raw)
-                if (job_id[len(prefix):].isdigit() and state == 'done' and job.get('plan_id') == plan_id
-                        and not job.get('manual_requested') and job.get('revision') == revision
-                        and job.get('scheduled_at') == slot.isoformat()
-                        and job.get('result', {}).get('status') in ('confirmed', 'NO_PRICE_CHANGE')):
+                # A natural ES continuation may keep an earlier original job ID.
+                if (job.get('plan_id') == plan_id and not job.get('manual_requested')
+                        and job.get('revision') == revision and job.get('scheduled_at') == slot.isoformat()
+                        and job.get('result', {}).get('status') in ('confirmed', 'NO_PRICE_CHANGE', 'no_price_change')):
                     return slot.isoformat()
     except (sqlite3.Error, TypeError, ValueError, KeyError):
         return None

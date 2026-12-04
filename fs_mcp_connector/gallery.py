@@ -65,4 +65,7 @@ def _project(value, fields):
 
 def project_gallery_state(value):
     """Keep original amounts, source metadata and states; do not calculate, collect or write."""
+    if isinstance(value, dict) and 'latest' in value and value['latest'] is None:
+        return {**_project({key: item for key, item in value.items() if key != 'latest'}, STATE_FIELDS),
+                'latest': None}
     return _project(value, STATE_FIELDS)
