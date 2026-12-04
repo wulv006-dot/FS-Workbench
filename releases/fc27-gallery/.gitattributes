@@ -1,0 +1,3 @@
+# The original server seed has CRLF and is verified byte for byte.
+seed.json -text
+run_task.sh text eol=lf

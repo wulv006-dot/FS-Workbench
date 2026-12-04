@@ -1,0 +1,52 @@
+{
+  "source": {
+    "file_name": "FC27 收藏馆价格.xlsm",
+    "sheet": "Sheet3",
+    "sha256": "5d29efc62a02fbc431fec47b3173c28e1d861059723f2bdcf2de6328b50f513c",
+    "imported_date": "2026-09-30",
+    "scope": "B2:F6 formulas; G2/H2 historical prices not imported"
+  },
+  "settings": {
+    "enabled": false,
+    "interval_minutes": 10,
+    "margin_percent": "30",
+    "cny_per_usd": "6.7",
+    "tiers": [
+      {
+        "label": "500 Tokens",
+        "coins_k": "100",
+        "bonus_min_k": "60",
+        "bonus_max_k": "80",
+        "cost_cny": "110"
+      },
+      {
+        "label": "750 Tokens",
+        "coins_k": "500",
+        "bonus_min_k": "300",
+        "bonus_max_k": "400",
+        "cost_cny": "165"
+      },
+      {
+        "label": "1000 Tokens",
+        "coins_k": "800",
+        "bonus_min_k": "450",
+        "bonus_max_k": "650",
+        "cost_cny": "200"
+      },
+      {
+        "label": "1250 Tokens",
+        "coins_k": "1200",
+        "bonus_min_k": "800",
+        "bonus_max_k": "1000",
+        "cost_cny": "250"
+      },
+      {
+        "label": "Lv10",
+        "coins_k": "1200",
+        "bonus_min_k": "800",
+        "bonus_max_k": "1000",
+        "cost_cny": "300"
+      }
+    ]
+  }
+}
