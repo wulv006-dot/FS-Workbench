@@ -1,18 +1,21 @@
-"""One cloud task: fresh public quotes, scoped preview or verified P2PAH writes."""
-from copy import deepcopy
+"""One cloud task with live Admin rates and protected Gallery writes."""
 from datetime import datetime, timezone
 from decimal import Decimal
 import json
 from pathlib import Path
 import sys
-import tempfile
 from urllib.parse import urlencode
-sys.path.insert(0, '/usr/local/bin')
-sys.path.insert(0, '/opt/fc27-cloud-browser')
-from p2pah_session_service import SessionManager, read_private_config
-from storefront_monitor import fetch, page_mapping, offer_from_response, PAGE_URL, GOODS_URL
-from domain import *
+from domain import (AREAS, CATEGORIES, MODELS, PLATFORMS, PRODUCTS, STOREFRONT_PRODUCTS, TITLES, calculate, digest,
+                    generated_keywords, make_payload, matches_identity, number, protected,
+                    tier_prices, tier_totals, validate, validate_row, verify_saved)
 from storage import ROOT, atomic, read, now
+from storefront import collect_storefront
+
+ADMIN_BASE = 'http://127.0.0.1:8911'
+ADMIN_IDENTITY = 'chenchaoapi'
+COIN_PRODUCTS = {'PS': 163329309, 'XBOX': 163329275, 'PC': 163329343}
+COIN_MODEL = 41217957
+COIN_CATEGORY = 9623
 
 def api(manager, path, payload=None):
     status, raw = manager.request(path, data=payload, token=manager.token)
@@ -24,74 +27,81 @@ def api(manager, path, payload=None):
         raise ValueError('backend_request_rejected')
     return value.get('data')
 
-def collect_rates():
-    rows = {}
-    with tempfile.TemporaryDirectory(prefix='gallery-public-') as directory:
-        jar = Path(directory) / 'cookies.txt'
-        mapping = page_mapping(fetch(PAGE_URL, cookie_jar=jar))
-        for code, platform in (('ps','PS'),('xbox','XBOX'),('pc','PC')):
-            form = {'Game_id':'1327','top_cid':'1','aid':mapping['servers'][code],
-                    'cid':mapping['cid'],'site_id':mapping['site_id']}
-            offer = offer_from_response(json.loads(fetch(GOODS_URL, form, 100000, jar)))
-            # User explicitly requires 100K pack price / 100, excluding bonus.
-            rows[platform] = {**offer, 'usd_per_k':str(Decimal(offer['package_usd'])/100),
-                              'checked_at':now(), 'source':PAGE_URL, 'status':'ok'}
-    return rows
+def collect_rates(manager):
+    rates = {}
+    for platform, product_id in COIN_PRODUCTS.items():
+        try:
+            row = admin_product(manager, product_id)
+            expected = {'id': product_id, 'mid': COIN_MODEL, 'gid': 1327, 'cid': COIN_CATEGORY,
+                        'site_id': 0, 'aid': AREAS[platform], 'title': 'coins'}
+            if not matches_identity(row, expected):
+                raise ValueError('identity_changed')
+            unit_price = number(row.get('unit_price'), 'unit_price', Decimal('0.000001'), 100)
+        except (KeyError, TypeError, ValueError, OSError) as error:
+            reason = str(error) if isinstance(error, ValueError) else 'backend_read_failed'
+            raise ValueError(f'coin_rate_{platform}:{reason}') from None
+        rates[platform] = {'usd_per_k': str(unit_price), 'checked_at': now(), 'status': 'ok',
+                           'product_id': product_id, 'site_id': 0, 'model_id': COIN_MODEL,
+                           'field': 'unit_price', 'source': 'Admin FC27 Coins ALL'}
+    return rates
 
 def get_rows(manager):
-    rows = {}
-    # Verify the category has precisely these models, then six fixed ALL rows.
-    params = {'page':1,'limit':200}
-    for i, (field, value) in enumerate((('gid',1327),('cid',10199))):
-        params.update({f'search[{i}][field]':field,f'search[{i}][operator]':'=',f'search[{i}][val]':value})
-    models = api(manager, '/admin/goods.GoodsMould/index?' + urlencode(params))
-    if int(models.get('total', -1)) != 2 or {int(row['id']) for row in models.get('list', [])} != set(MODELS.values()):
-        raise ValueError('gallery_models_changed')
-    for package in MODELS:
-        for platform in PLATFORMS:
-            row = api(manager, '/admin/goods.Goods/edit?' + urlencode({'id':PRODUCTS[package][platform]}))['row']
-            validate_row(row, package, platform)
-            rows[package + ':' + platform] = row
-    return rows
+    for package, model_id in MODELS.items():
+        data = api(manager, '/admin/goods.GoodsMould/edit?' + urlencode({'id': model_id}))
+        if not matches_identity(data.get('row'), {'id': model_id, 'gid': 1327, 'cid': CATEGORIES[package],
+                                                  'title': TITLES[package]}):
+            raise ValueError('gallery_model_scope_changed:' + package)
+    return {(package, platform): read_row(manager, package, platform)
+            for package in MODELS for platform in PLATFORMS}
+
+
+def admin_product(manager, product_id):
+    return api(manager, product_path(product_id))['row']
+
+
+def product_path(product_id):
+    return '/admin/goods.Goods/edit?' + urlencode({'id': product_id})
 
 def read_row(manager, package, platform):
-    row = api(manager, '/admin/goods.Goods/edit?' + urlencode({'id':PRODUCTS[package][platform]}))['row']
+    row = admin_product(manager, PRODUCTS[package][platform])
     validate_row(row, package, platform)
     return row
 
 def summary(rows):
-    return [{'package':key.split(':')[0], 'platform':key.split(':')[1], 'product_id':row['id'],
+    return [{'package':package, 'platform':platform, 'product_id':row['id'],
              'model_id':row['mid'], 'site_id':row['site_id'], 'title':row['title'],
              'levels':row['more']['lv'],'prices':row['more']['lv_price'],'hours':row['more']['hour']}
-            for key,row in rows.items()]
+            for (package, platform), row in rows.items()]
 
-def run_task(job, manager, rate_collector=collect_rates):
-    settings = validate(job['settings'])
+def run_task(job, manager, storefront_reader=collect_storefront):
+    if job['kind'] not in ('apply', 'preview', 'reconcile'):
+        raise ValueError('unsupported_gallery_task')
+    settings = validate(job['settings']) if job['kind'] != 'reconcile' else None
     if not manager.ensure():
-        raise ValueError('chenchao_session_unavailable')
+        raise ValueError('chenchao_admin_unavailable')
     identity = api(manager, '/admin/index/index')
-    if identity.get('adminInfo', {}).get('username') != 'chenchao':
+    if identity.get('adminInfo', {}).get('username') != ADMIN_IDENTITY:
         raise ValueError('chenchao_identity_invalid')
     if job['kind'] == 'reconcile':
-        reconcile(job, manager)
+        reconcile(job, manager, storefront_reader)
         return
-    rates = rate_collector()  # A failed platform aborts the whole task, never fallback.
+    rates = collect_rates(manager)
     quote = calculate(settings, {p:rates[p]['usd_per_k'] for p in PLATFORMS})
     rows = get_rows(manager)
-    applied = read(ROOT/'applied.json', {})
-    full = job.get('scope') == 'full' or applied.get('business_hash') != quote['business_hash']
-    packages = ('your','provided') if full else ('provided',)
     plan = []
-    for package in packages:
-        for platform in PLATFORMS:
-            row = rows[package+':'+platform]
-            target = quote['prices'][package][platform]
-            plan.append({'package':package, 'platform':platform,'product_id':row['id'],
-                         'before':row['more']['lv_price'], 'after':target,'hours':row['more']['hour'],
-                         'protected_hash':digest(protected(row)), 'keyword_before':row.get('keywords'),
-                         'changed':[Decimal(x) for x in row['more']['lv_price'].split(',')] != [Decimal(x) for x in target.split(',')]})
+    for (package, platform), row in rows.items():
+        before = row['more']['lv_price']
+        target = quote['prices'][package][platform]
+        plan.append({'package': package, 'platform': platform, 'product_id': row['id'],
+                     'before': before, 'after': target, 'hours': row['more']['hour'],
+                     'before_total': tier_totals(before), 'after_total': tier_totals(target),
+                     'protected_hash': digest(protected(row)), 'keyword_before': row.get('keywords'),
+                     'changed': tier_prices(before) != tier_prices(target)})
     view = {'checked_at':now(), 'rates':rates, 'quote':quote, 'targets':summary(rows),
-            'plan':plan, 'scope':'full' if full else 'coins', 'revision':job['revision']}
+            'plan':plan, 'scope':'full', 'revision':job['revision']}
+    if job['kind'] == 'preview':
+        view['storefront'] = read_storefront(storefront_reader, rows)
+        job['finished_at'] = now()
     job.update({'view':view,'steps':[],'status':'previewed' if job['kind']=='preview' else 'running'})
     persist(job)
     atomic(ROOT/'latest.json', view)
@@ -99,7 +109,7 @@ def run_task(job, manager, rate_collector=collect_rates):
         return
     # Re-read ALL affected rows before submitting the first write.
     for step in plan:
-        key = step['package']+':'+step['platform']
+        key = step['package'], step['platform']
         current = read_row(manager, step['package'], step['platform'])
         if protected(current) != protected(rows[key]) or current.get('keywords')!=rows[key].get('keywords') or current['more']['lv_price'] != step['before']:
             raise ValueError('backend_changed_before_write')
@@ -109,22 +119,22 @@ def run_task(job, manager, rate_collector=collect_rates):
             persist(job)
             continue
         package, platform = step['package'], step['platform']
-        row = rows[package+':'+platform]
+        row = rows[package, platform]
         current = read_row(manager, package, platform)
         if protected(current) != protected(row) or current.get('keywords')!=row.get('keywords') or current['more']['lv_price'] != step['before']:
             raise ValueError('backend_changed_during_write')
         # Reject quotes that aged while waiting/reading backend forms.
-        stamp = datetime.fromisoformat(rates[platform]['checked_at'])
-        if (datetime.now(timezone.utc)-stamp).total_seconds() > 180:
+        oldest = min(datetime.fromisoformat(rate['checked_at']) for rate in rates.values())
+        if (datetime.now(timezone.utc) - oldest).total_seconds() > 180:
             raise ValueError('coin_quote_expired')
+        payload = make_payload(current, package, platform, step['after'])
         record = {**step,'status':'dispatching','started_at':now()}
         job['steps'].append(record)
         persist(job)  # Durable intent before POST: no blind retry after interruption.
-        payload = make_payload(current, package, platform, step['after'])
         try:
-            api(manager, '/admin/goods.Goods/edit?' + urlencode({'id':step['product_id']}), payload)
+            api(manager, product_path(step['product_id']), payload)
             after = read_row(manager, package, platform)
-            if not verify_saved(current,after,package,platform) or [Decimal(x) for x in after['more']['lv_price'].split(',')] != [Decimal(x) for x in step['after'].split(',')]:
+            if not verify_saved(current, after, package, platform) or tier_prices(after['more']['lv_price']) != tier_prices(step['after']):
                 raise ValueError('write_readback_mismatch')
         except Exception as error:
             record['status'] = 'uncertain'
@@ -138,32 +148,52 @@ def run_task(job, manager, rate_collector=collect_rates):
         persist(job)
     final = get_rows(manager)
     for step in plan:
-        row = final[step['package']+':'+step['platform']]
-        if not verify_saved(rows[step['package']+':'+step['platform']],row,step['package'],step['platform']) or [Decimal(x) for x in row['more']['lv_price'].split(',')] != [Decimal(x) for x in step['after'].split(',')]:
+        package, platform = step['package'], step['platform']
+        row = final[package, platform]
+        if not verify_saved(rows[package, platform], row, package, platform) or tier_prices(row['more']['lv_price']) != tier_prices(step['after']):
             raise ValueError('final_verification_failed')
-    if any(step['changed'] for step in plan) or not applied.get('cache_cleared'):
+    if any(step['changed'] for step in plan):
         job['cache_status']='dispatching'
         persist(job)
         api(manager,'/admin/tools.Caches/clear?server=1',{'type':'all','file':''})
         job['cache_status']='cleared'
+        persist(job)
+    view['storefront'] = read_storefront(storefront_reader, final)
+    if not all(row['matches_admin'] for row in view['storefront']):
+        persist(job)
+        raise ValueError('storefront_readback_mismatch')
     job['status'] = 'confirmed'
     job['finished_at'] = now()
     view['targets'] = summary(final)
     view['applied_at'] = now()
     atomic(ROOT/'latest.json',view)
-    atomic(ROOT/'applied.json', {'business_hash':quote['business_hash'],'rates':rates,'job_id':job['id'],'at':now(),'cache_cleared':True})
+    atomic(ROOT/'applied.json', {'business_hash':quote['business_hash'],'rates':rates,'job_id':job['id'],'at':now(),'cache_cleared':job.get('cache_status')=='cleared'})
     persist(job)
 
-def reconcile(job, manager):
+def read_storefront(reader, rows):
+    result = reader(rows=rows)
+    expected = {(package, platform, STOREFRONT_PRODUCTS[package][platform]) for package, platform in rows}
+    if (len(result) != len(expected) or
+            {(row['package'], row['platform'], row['product_id']) for row in result} != expected):
+        raise ValueError('storefront_readback_incomplete')
+    return result
+
+
+def reconcile(job, manager, storefront_reader):
     """Read interrupted tasks once; never resubmit an old plan or enable automation."""
     results = []
     for path in (ROOT/'jobs').glob('*.json'):
         prior = read(path)
         if prior['status'] != 'uncertain':
             continue
+        if any(PRODUCTS.get(step['package'], {}).get(step['platform']) != step['product_id']
+               for step in prior.get('view', {}).get('plan', [])):
+            raise ValueError('legacy_gallery_operation_requires_original_readback')
         states = []
+        rows = {}
         for step in prior.get('view', {}).get('plan', []):
             current = read_row(manager, step['package'], step['platform'])
+            rows[step['package'], step['platform']] = current
             valid_hash = digest(protected(current)) == step['protected_hash']
             if 'keyword_before' not in step:
                 # Read-only reconciliation for pre-release jobs whose checksum
@@ -180,6 +210,8 @@ def reconcile(job, manager):
             if actual not in (before, after):
                 raise ValueError('reconcile_price_outside_plan')
             states.append({'product_id':step['product_id'],'result':'target' if actual==after else 'before'})
+        if rows and not all(row['matches_admin'] for row in read_storefront(storefront_reader, rows)):
+            raise ValueError('reconcile_storefront_out_of_sync')
         prior.update(status='reconciled',reconciled_at=now(),reconciliation=states)
         atomic(path, prior)
         results.append({'job_id':prior['id'],'products':states})
@@ -192,7 +224,10 @@ def persist(job):
 def main():
     job = read(Path(sys.argv[1]))
     try:
-        run_task(job, SessionManager(read_private_config()))
+        sys.path.insert(0, '/opt/fc27-cloud-browser')
+        from fc_shared_admin import SessionManager
+
+        run_task(job, SessionManager({'P2PAH_API_BASE': ADMIN_BASE}))
     except Exception as error:
         writes = [x for x in job.get('steps', []) if x['status'] != 'unchanged']
         job['status'] = 'uncertain' if writes else 'failed'
