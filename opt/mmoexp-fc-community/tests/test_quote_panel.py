@@ -73,6 +73,12 @@ class QuotePanelTests(unittest.IsolatedAsyncioTestCase):
                                            if item.custom_id == 'fc:hub:' + kind), i)
                 i.response.defer.assert_awaited_once_with(ephemeral=True, thinking=True)
                 panel = i.edit_original_response.await_args.kwargs['view']
+                if kind == 'gallery':
+                    self.assertEqual([(button.label, button.url) for button in panel.children], [
+                        ('Your Coins', 'https://www.mmoexp.com/Fc-27/Boosting/Gallery-your-coins.html'),
+                        ('Coins Provided', 'https://www.mmoexp.com/Fc-27/Boosting/Gallery-coins-provided.html'),
+                    ])
+                    continue
                 self.assertEqual((panel.kind, panel.owner), (kind, 123))
                 self.assertEqual(panel.allowed_routes, {TEST_GUILD: {222: kind}})
                 outsider = self.interaction(user=456)
