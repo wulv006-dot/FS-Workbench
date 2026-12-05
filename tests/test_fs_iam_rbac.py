@@ -222,8 +222,8 @@ class DriftTest(unittest.TestCase):
     """资源表是「URI → 资源」的唯一真源，改名等于改所有历史授权，必须锁死。"""
 
     EXPECTED = {
-        # 业务模块（与注册账号那套 24 个模块 id 对齐）
-        "unified-business", "data-analysis-tools", "management", "game-monitor",
+        # 业务模块，含仅按 IAM 账号授权的敏感资源。
+        "unified-business", "fc-audience", "data-analysis-tools", "management", "game-monitor",
         "brain", "coins", "fc27-bundles", "fc27-sbc", "ops", "players", "gallery",
         "odds", "mlb", "nba", "madden", "d4", "g2g", "sales", "bot-console",
         "tasks", "green_plan", "docs", "sites",

@@ -106,6 +106,7 @@ RESOURCES = (
     ("deploy", "部署工作台", "platform", ("/deploy",)),
     # ---- 数据分析 ----
     ("unified-business", "数据看板", "analytics", ("/dashboard/analytics", "/dashboard/users", "/dashboard/channel-effects", "/dashboard/fs-home/range.json", "/dashboard/fs-home/today.json", "/dashboard/marketing")),
+    ("fc-audience", "FC 广告周名单", "analytics", ("/dashboard/users/fc-audience",)),
     ("data-analysis-tools", "数据分析工具", "analytics", ("/dashboard/data-tools",)),
     ("management", "经营管理台", "analytics", ("/dashboard/management",)),
     ("game-monitor", "游戏监控台", "analytics", ("/dashboard/game-monitor",)),
@@ -634,6 +635,11 @@ def is_admin(policy, subject):
     return any((roles.get(r) or {}).get("super") for r in binding.get("roles") or [])
 
 
+def _fc_audience_granted(binding):
+    return any("fc-audience" in rule.get("resources", ()) and VIEW in rule.get("actions", ())
+               for rule in binding.get("grants") or ())
+
+
 def admins(policy):
     return frozenset(s for s in (policy.get("bindings") or {}) if is_admin(policy, s))
 
@@ -679,6 +685,9 @@ def grant_matrix(policy, subject):
                 matrix[rid] -= set(rule["actions"])
                 if not matrix[rid]:
                     matrix.pop(rid, None)
+    audience = matrix.pop("fc-audience", set())
+    if VIEW in audience and (is_admin(policy, subject) or _fc_audience_granted(binding)):
+        matrix["fc-audience"] = {VIEW}
     return {rid: sorted(acts) for rid, acts in matrix.items() if acts}
 
 
@@ -762,6 +771,12 @@ def evaluate(policy, subject, method, uri, group=""):
                             reason="显式拒绝优先",
                             matched=["deny:%s/%s" % (resource, action)])
 
+    if resource == "fc-audience":
+        allowed = (method or "GET").upper() == "GET" and action == VIEW and (
+            is_admin(policy, subject) or not implicit and _fc_audience_granted(binding))
+        return Decision(allowed, 200 if allowed else 403, subject, resource, action, role_names,
+                        reason="FC 广告周名单按账号授权")
+
     exc = _compat_exception(policy, subject, method, uri)
     if exc:
         return Decision(True, 200, subject, resource, action, role_names,
@@ -802,7 +817,7 @@ def catalog():
     out = []
     for section_id, section_label in SECTIONS:
         items = [{"id": rid, "label": RESOURCE_LABEL[rid],
-                  "actions": list(ACTIONS) if rid != "identity" else [VIEW]}
+                  "actions": [VIEW] if rid in ("identity", "fc-audience") else list(ACTIONS)}
                  for rid, _l, sec, _p in RESOURCES if sec == section_id]
         if items:
             out.append({"id": section_id, "label": section_label, "resources": items})
