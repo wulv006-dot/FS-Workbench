@@ -474,6 +474,13 @@ class Integration(unittest.TestCase):
         for part in ('15%', '$80', '7-day', 'https://www.mmoexp.com/Ucenter/coupon.html',
                      'https://www.mmoexp.com/Fc-27/Coins.html'):
             self.assertIn(part, issued['body'])
+        self.tick(7, run=False)
+        issued, pending = self.service.recommendations(None, export=True)['items']
+        self.assertEqual(('confirmed', 'pending_register'), (issued['coupon_status'], pending['coupon_status']))
+        self.assertEqual(('expired', 'expired'), (issued['coupon_validity'], pending['coupon_validity']))
+        self.assertEqual(issued['body'], pending['body'])
+        self.assertNotIn('15%', issued['body'])
+        self.assertIn('Are you planning to return', issued['body'])
 
     def test_daily_dispatch_read_uses_shanghai_ledger_day_and_includes_all_receipted_rows(self):
         # Today is Oct 14 in Shanghai, while the same instant is still Oct 13 in UTC.

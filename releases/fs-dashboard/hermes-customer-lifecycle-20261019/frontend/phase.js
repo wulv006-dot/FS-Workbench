@@ -982,6 +982,10 @@
   }
   const phoneLabels = {no_consent: '未授权', conflict: '号码待核', needs_review: '号码需核', unavailable: '号码未取到'};
   const couponLabels = {confirmed: '已到账', pending_register: '待注册', none: '无', unknown: '结果不明'};
+  function couponStatus(row) {
+    const validity = {expired: '已过期', not_started: '未生效', unverified: '有效期待核'}[row.coupon_validity];
+    return [couponLabels[row.coupon_status], validity].filter(Boolean).join('，');
+  }
   function whatsappToday(value) {
     const target = get('phase-whatsapp-today');
     if (!target || !value) return;
@@ -1023,7 +1027,7 @@
           [row.subject, row.body].filter(Boolean).join('\n\n'), '已复制文案。')));
       } else message.textContent = '暂无文案';
       return [button(row.email, () => customer(row.customer_id, detail)), phone, row.country,
-        localTime(row), label(row.channel), row.strategy_zh, message, couponLabels[row.coupon_status],
+        localTime(row), label(row.channel), row.strategy_zh, message, couponStatus(row),
         row.owner, row.last_contact_date];
     });
     delete detail.dataset.customer;
@@ -1060,7 +1064,7 @@
         shanghaiTime(row.last_paid_at), couponText(row.coupon), row.state === 'stock' ? '尚未入队' : label(row.state),
         row.owner, row.last_contact_date, sources[row.source], row.phone, phoneLabels[row.phone_status] || '已核',
         row.country, localTime(row), label(row.channel), row.strategy_zh, row.wait_for_coupon ? '' : row.subject,
-        row.wait_for_coupon ? '等待发券回执' : row.body, couponLabels[row.coupon_status]]);
+        row.wait_for_coupon ? '等待发券回执' : row.body, couponStatus(row)]);
       window.fsTrackingDownloadCsv(headers, rows, 'FC27-人工触达-' + data.week + '.csv');
       status.textContent = '已导出 ' + count(rows.length) + ' 人。';
     } catch {

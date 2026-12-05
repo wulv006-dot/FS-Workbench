@@ -17,7 +17,7 @@ from maintenance_ledger import (AWAITING, DISPATCHED_PENDING, IN_FLIGHT, MANUAL_
                                 REVOCABLE, Ledger, SHANGHAI, active_customer,
                                 enqueue_entry, entry_view, fetch_entry, fetch_rule, marks, quota_used,
                                 record_dispatch_identity, rule_view, stamp, transition)
-from maintenance_outreach import Outreach, TEMPLATE_PATH
+from maintenance_outreach import Outreach, TEMPLATE_PATH, coupon_validity
 from maintenance_review import (CouponIndex, canonical, coupon_time, digest, email_key,
                                 manual_evidence, member_id, review_evidence, valid_email)
 from maintenance_sources import AdminFacts, UserProjection, locally_flagged_order
@@ -467,12 +467,17 @@ class RecommendationPool:
                     else:
                         continue
                     if export:
+                        contact_coupon = item['coupon']
+                        validity = None
+                        if coupon_status in ('confirmed', 'pending_register'):
+                            actual = coupon_terms(latest_coupon['rule_body'])
+                            validity = coupon_validity(actual, latest_coupon['dispatch_at'], at)
+                            contact_coupon = actual if validity == 'active' else {}
                         manual.append(dict(item, **contact, customer_id=customer['customer_id'],
                                            last_order_key=customer['last_order_key'], coupon_status=coupon_status,
                                            wait_for_coupon=coupon_status == 'unknown' or (
                                                ready_entry is not None and coupon_status == 'none'),
-                                           contact_coupon=coupon_terms(latest_coupon['rule_body'])
-                                           if coupon_status in ('confirmed', 'pending_register') else item['coupon']))
+                                           coupon_validity=validity, contact_coupon=contact_coupon))
                 bands.append(dict(tier=tier, stage=stage, pool_count=len(pool), ready_count=len(ready) if verified else None,
                                   decision_count=decision_count, rules=quota, items=ready[:limit]))
                 exported.extend(manual[:limit])

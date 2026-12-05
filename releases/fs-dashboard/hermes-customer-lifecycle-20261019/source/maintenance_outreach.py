@@ -102,6 +102,26 @@ def filters(start, stop, field, op, value):
             (field, op, value)]
 
 
+def coupon_validity(terms, dispatch_at, at):
+    try:
+        mode = str(terms.get('time_effect'))
+        if mode == '1':
+            end = coupon_time(terms['end_time'])
+            start = terms.get('start_time')
+            if start and coupon_time(start) > at:
+                return 'not_started'
+        elif mode == '2':
+            days = int(terms['days'])
+            if days < 1:
+                return 'unverified'
+            end = coupon_time(dispatch_at) + timedelta(days=days)
+        else:
+            return 'unverified'
+        return 'active' if at < end else 'expired'
+    except (KeyError, TypeError, ValueError, OverflowError):
+        return 'unverified'
+
+
 class Outreach:
     def __init__(self, read, path=TEMPLATE_PATH, *, pause=sleep):
         self.read = read
@@ -182,7 +202,7 @@ class Outreach:
                 except ZoneInfoNotFoundError:
                     pass
             channel = 'whatsapp' if phone else 'email'
-            choice = 'granted' if row['coupon_status'] in ('confirmed', 'pending_register') else 'none'
+            choice = 'granted' if row['coupon_validity'] == 'active' else 'none'
             wording = render(templates.get((row['tier'], STAGES.get(row['stage']), channel, choice)),
                              row['contact_coupon'])
             row.update(phone=phone, country=country, phone_status=phone_status, local_time=local_time,
