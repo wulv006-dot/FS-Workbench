@@ -415,7 +415,9 @@ class Integration(unittest.TestCase):
         self.assertIn('Register with this exact email', pending['text'])
         self.assertNotEqual(issued['subject'], pending['subject'])
         self.assertIn('{{{user_defined_unsubscribe_link}}}', pending['html'])
-        self.assertNotIn('<img', pending['html'])
+        for message in (issued, pending):
+            self.assertIn('src="https://www.mmoexp.com/events/assets/edm-7-1-mmoexp-logo-darkbg.png"', message['html'])
+            self.assertIn('src="https://www.mmoexp.com/events/assets/edm-7-1-max-mascot.png"', message['html'])
         self.assertNotIn('{coupon_percent}', pending['html'])
         view = dict(mode=['hermes'], structure=['customer_tracking'], view=['phase_email_config'])
         self.assertFalse(controller.get('admin', view)[1]['enabled'])
@@ -529,6 +531,21 @@ class Integration(unittest.TestCase):
         self.assertEqual('subscribed', create['data']['email_marketing_consent']['state'])
         self.assertEqual('Y', create['data']['ignore_flow'])
         self.assertNotEqual(update['source_id'], create['source_id'])
+
+    def test_mamba_events_reads_production_state_and_documented_code_receipts(self):
+        from maintenance_mamba_sync import MambaAudience
+        directory = self.path.parent
+        (directory / 'channels.json').write_text(json.dumps({'mamba': {'secret': 'shop_fixture'}}), 'utf-8')
+        receipts = iter(({'state': 200, 'success': True}, {'state': 304, 'success': False},
+                         {'code': 200}, {'state': 412, 'success': False}))
+        opener = SimpleNamespace(open=lambda request, timeout: io.BytesIO(json.dumps(next(receipts)).encode()))
+        adapter = MambaAudience(directory, opener=opener, pause=lambda seconds: None)
+        event = dict(endpoint='customers/create', source_id='example', data={'ignore_flow': 'Y'})
+        self.assertEqual('accepted', adapter.write(event))
+        self.assertEqual('replayed', adapter.write(event))
+        self.assertEqual('accepted', adapter.write(event))
+        with self.assertRaisesRegex(ValueError, 'mamba_event_not_accepted'):
+            adapter.write(event)
 
     def test_mamba_weekly_keeps_original_identity_when_provider_response_is_lost(self):
         from maintenance_mamba_sync import WeeklySync
