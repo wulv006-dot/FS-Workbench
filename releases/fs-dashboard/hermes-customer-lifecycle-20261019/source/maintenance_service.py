@@ -11,6 +11,7 @@ import subprocess
 from threading import Lock
 
 from customer_segments import ConfigCommitUnknown, load_config, thresholds, write_config
+from maintenance_contact_effects import read_contact_effects, refresh_contact_effects
 from maintenance_dispatch import Bridge, Dispatcher, checked_template
 from maintenance_effects import effects
 from maintenance_ledger import (AWAITING, DISPATCHED_PENDING, IN_FLIGHT, MANUAL_RULE, MANUAL_WAITING,
@@ -23,7 +24,7 @@ from maintenance_review import (CouponIndex, canonical, coupon_time, digest, ema
 from maintenance_sources import AdminFacts, UserProjection, locally_flagged_order
 from maintenance_stages import (BANDS, FOLLOW_UP, GID, RANK, cohort, coupon_terms, day_end, matches_rule,
                                 new_event, payment, rank_customers, stock_event)
-from vip_maintenance import case_closed, events_for
+from vip_maintenance import PREFERRED, UK_US, case_closed, events_for
 
 
 LOGGER = logging.getLogger(__name__)
@@ -59,6 +60,7 @@ CREATE TABLE IF NOT EXISTS maintenance_changes (
 CREATE TABLE IF NOT EXISTS maintenance_outcomes (
     days INTEGER PRIMARY KEY, observed_at TEXT NOT NULL, body TEXT NOT NULL
 );
+CREATE TABLE IF NOT EXISTS maintenance_contact_outcomes (days INTEGER PRIMARY KEY, body TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS maintenance_decisions (
     request_id TEXT PRIMARY KEY, actor TEXT NOT NULL, intent TEXT NOT NULL, receipt TEXT NOT NULL
 );
@@ -268,12 +270,15 @@ class RecommendationPool:
         grants = {owners[uid] for uid in cached[2] if uid in owners}
         return grants, self.usage(facts, at, refresh=refresh)
 
-    def _recommendation_inputs(self, db, facts, *, outreach=False):
+    def _recommendation_inputs(self, db, facts, *, outreach=False, source_rows=None):
         bands = BANDS + (('ultra', 'silent'), ('high', 'silent')) if outreach else BANDS
+        if source_rows is not None:
+            bands += tuple(('unverified', stage) for stage in FOLLOW_UP)
         customers = []
         for row in db.execute('SELECT body FROM maintenance_customers'):
             customer = json.loads(row['body'])
-            if (customer['tier'], customer['stage']) in bands:
+            if (customer['tier'], customer['stage']) in bands and (
+                    source_rows is None or customer['customer_id'] in source_rows):
                 if 'purchase_days' not in customer:
                     # Read snapshots written before purchase-day counts were stored.
                     end = day_end(date.fromisoformat(customer['observation_date']))
@@ -281,6 +286,9 @@ class RecommendationPool:
                         facts.customer_orders(customer['customer_id'])
                         if order['valid'] and str(order['gid']) == GID and payment(order) < end})
                 customers.append(customer)
+        if source_rows is not None:
+            existing = {row['customer_id'] for row in customers}
+            customers.extend(row for ident, row in source_rows.items() if ident not in existing)
         rules = [rule_view(row) for row in db.execute('SELECT * FROM maintenance_rules')]
         rules = sorted((rule for rule in rules if rule['enabled'] and rule['template']),
                        key=lambda rule: (rule['priority'], rule['id']))
@@ -390,10 +398,10 @@ class RecommendationPool:
                     pending += 1
             db.execute('INSERT INTO maintenance_stock_days VALUES (?,?)', (today, observation))
 
-    def view(self, facts, at, limit, *, export=False):
+    def view(self, facts, at, limit, *, export=False, source_rows=None, refresh=True):
         with self.ledger.db() as db:
             db.execute('BEGIN')
-            ranked, rules, entries = self._recommendation_inputs(db, facts, outreach=export)
+            ranked, rules, entries = self._recommendation_inputs(db, facts, outreach=export, source_rows=source_rows)
         customers = {row['customer_id'] for pool in ranked.values() for row in pool if export or any(
             entry['state'] == 'ready' and same_cycle(entry, row) for entry in entries[row['customer_id']])}
         exclusions = None
@@ -401,7 +409,7 @@ class RecommendationPool:
         latest = facts.latest_fc_order_keys(customers, at) if customers else {}
         if customers:
             try:
-                exclusions = self._coupon_exclusions(facts, at, customers, refresh=export)
+                exclusions = self._coupon_exclusions(facts, at, customers, refresh=export and refresh)
             except REVIEW_READ_ERRORS:
                 if export:
                     raise
@@ -443,7 +451,7 @@ class RecommendationPool:
                     if (exclusions is None or latest.get(customer['customer_id']) != customer['last_order_key']
                             or (not export and not ready_entry)):
                         continue
-                    if export and Decimal(customer['amount_usd']) < 500:
+                    if export and source_rows is None and Decimal(customer['amount_usd']) < 500:
                         continue
                     contact = self._candidate(db, customer, at, exclusions, case_index, outreach=export)
                     if contact is None or facts.email_conflict(customer['customer_id'], customer['email']):
@@ -461,7 +469,7 @@ class RecommendationPool:
                         ready.append(item)
                     elif reviews:
                         item = recommendation_item(customer, reviews[0]['rule_body'], reviews[0], 'decision')
-                    elif (offer or (export and stage == 'silent')) and not history and not any(entry['state'] in REVOCABLE + IN_FLIGHT
+                    elif (offer or (export and (stage == 'silent' or source_rows is not None))) and not history and not any(entry['state'] in REVOCABLE + IN_FLIGHT
                                                           for entry in automatic):
                         item = recommendation_item(customer, offer or {'id': None}, None, 'stock')
                     else:
@@ -477,6 +485,9 @@ class RecommendationPool:
                                            last_order_key=customer['last_order_key'], coupon_status=coupon_status,
                                            wait_for_coupon=coupon_status == 'unknown' or (
                                                ready_entry is not None and coupon_status == 'none'),
+                                           sources=source_rows[customer['customer_id']]['sources'] if source_rows is not None else [],
+                                           manual_eligible=bool(customer['tier'] in ('high', 'ultra')
+                                                                and Decimal(customer['amount_usd']) >= 500),
                                            coupon_validity=validity, contact_coupon=contact_coupon))
                 bands.append(dict(tier=tier, stage=stage, pool_count=len(pool), ready_count=len(ready) if verified else None,
                                   decision_count=decision_count, rules=quota, items=ready[:limit]))
@@ -593,14 +604,97 @@ class Maintenance:
         self._usage = (at, index, facts.token)
         return index
 
-    def recommendations(self, limit, *, export=False):
+    def recommendations(self, limit, *, export=False, source_rows=None, filters=None):
         at = self.clock()
-        result = self.recommendation_pool.view(self.facts(latest=True), at, limit, export=export)
+        result = self.recommendation_pool.view(self.facts(latest=True), at, None if filters else limit,
+                                               export=export, source_rows=source_rows)
         if export:
+            if filters:
+                result['items'] = [row for row in result['items'] if all(row[key] == value
+                    for key, value in filters.items() if key != 'channel')]
             self.outreach.enrich(result['items'], at)
+            if filters:
+                buckets = Counter()
+                selected = []
+                for row in result['items']:
+                    band = row['tier'], row['stage']
+                    if ('channel' not in filters or row['channel'] == filters['channel']) and (
+                            limit is None or buckets[band] < limit):
+                        selected.append(row)
+                        buckets[band] += 1
+                result['items'] = selected
             for row in result['items']:
                 del row['last_order_key'], row['contact_coupon']
         return result
+
+    def weekly_sources(self, vip, scopes):
+        facts = self.facts(latest=True)
+        config = load_config(self.config_path)[0]
+        memberships = defaultdict(set)
+        for scope in scopes:
+            for item in vip.queue(scope=scope)['items']:
+                if valid_email(item.get('email')) and item['status'] not in ('closed', 'returned'):
+                    memberships[email_key(item['email'])].add(scope)
+        ids = facts.exact_customers(memberships)
+        result = {}
+        for email, ident in ids.items():
+            orders = facts.customer_orders(ident)
+            customer = cohort(orders, facts.day, config, facts.covered, include_other=True).get(ident)
+            if not customer or email_key(customer['email']) != email:
+                continue
+            customer['sources'] = sorted(memberships[email])
+            result[ident] = customer
+        return result
+
+    def search(self, query, source_rows=None):
+        if not isinstance(query, str) or len(query) > 180:
+            raise ValueError('maintenance_search')
+        query = query.strip()
+        with self.ledger.db() as db:
+            rows = (json.loads(body) for (body,) in db.execute('SELECT body FROM maintenance_customers'))
+            if source_rows is not None:
+                rows = source_rows.values()
+            selected = [row for row in rows if not query or query == row['customer_id']
+                        or valid_email(query) and email_key(query) == email_key(row['email'])]
+        return dict(items=selected[:20], total=len(selected))
+
+    def zone_summary(self):
+        at = self.clock().astimezone(SHANGHAI)
+        week = at.date() - timedelta(days=at.weekday())
+        with self.ledger.db() as db:
+            states = dict(db.execute('SELECT state,count(*) FROM maintenance_entries GROUP BY state'))
+            issued = dict(db.execute('SELECT state,count(*) FROM maintenance_entries WHERE dispatch_day>=? '
+                                     'GROUP BY state', (week.isoformat(),)))
+            manual = sum(not row['job_id'] or (json.loads(row['result'] or '{}')).get('identity_conflicts') is not None
+                         for row in db.execute("SELECT job_id,result FROM maintenance_entries "
+                                               "WHERE state IN ('unknown','pending_register')"))
+            channels = defaultdict(set)
+            for (body,) in db.execute('SELECT payload FROM vip_events WHERE at>=? AND case_id<>? ',
+                                      (day_end(week - timedelta(days=1)).isoformat(), '')):
+                event = json.loads(body)
+                if event.get('maintenance_customer_id') and event.get('channel'):
+                    channels[event['channel']].add(event['maintenance_customer_id'])
+        try:
+            outreach = self.recommendation_pool.view(self.facts(latest=True), at, None, export=True, refresh=False)
+            pending = sum(not row['wait_for_coupon'] for row in outreach['items'])
+        except REVIEW_READ_ERRORS:
+            pending = None
+        return dict(ready=states.get('ready', 0), pending=pending, manual=manual, week=week.isoformat(),
+                    whatsapp_today=self.whatsapp_today(), dispatch=issued,
+                    contacts={channel: len(channels[channel]) for channel in ('whatsapp', 'email', 'other')})
+
+    def outreach_template_preview(self, data):
+        from maintenance_outreach import STAGES, load_templates, render
+        keys(data, 'tier stage channel coupon')
+        if (data['tier'] not in ('high', 'ultra') or data['stage'] not in FOLLOW_UP
+                or data['channel'] not in ('whatsapp', 'email') or data['coupon'] not in ('none', 'granted')):
+            raise ValueError('maintenance_template_query')
+        key = data['tier'], STAGES[data['stage']], data['channel'], data['coupon']
+        template = load_templates(self.outreach.path).get(key)
+        rules = self.ledger.rules()
+        terms = next((coupon_terms(rule) for rule in rules if rule['enabled'] and rule.get('template') and
+                      (rule['tier'], rule['stage']) == (data['tier'], data['stage'])), {})
+        return dict(render(template, terms if data['coupon'] == 'granted' else {}), coupon=terms)
 
     def whatsapp_today(self):
         at = self.clock().astimezone(SHANGHAI)
@@ -973,13 +1067,13 @@ class Maintenance:
                     whatsapp_today=self.whatsapp_today(),
                     next_offset=offset+page_size if total > offset+page_size else None)
 
-    def customer_view(self, ident):
+    def customer_view(self, ident, source_rows=None):
         strict_id(ident)
         with self.ledger.db() as db:
             row = db.execute('SELECT body FROM maintenance_customers WHERE customer_id=?', (ident,)).fetchone()
-            if not row:
+            if not row and (not source_rows or ident not in source_rows):
                 raise LookupError('maintenance_customer_missing')
-            customer = json.loads(row['body'])
+            customer = json.loads(row['body']) if row else source_rows[ident]
             case_id, status, exact, _, _ = case_binding(db, customer)
             owner = db.execute('SELECT owner FROM vip_cases WHERE id=?', (case_id,)).fetchone() if case_id else None
             link = dict(customer_id=ident, case_id=case_id, status=status, owner=owner['owner'] if owner else None)
@@ -1002,7 +1096,7 @@ class Maintenance:
                         manual_coupons=manual,
                         display_tier=override['tier'] if override else None, timeline=timeline, contacts=contacts)
 
-    def resolve_case(self, actor, body):
+    def resolve_case(self, actor, body, source_rows=None):
         keys(body, 'customer_id case_id request_id')
         customer_id = strict_id(body['customer_id'])
         request_id = strict_id(body['request_id'])
@@ -1019,11 +1113,13 @@ class Maintenance:
                     raise ValueError('maintenance_request_conflict')
                 return {key: after[key] for key in ('selected', 'case_id')}
             row = db.execute('SELECT body FROM maintenance_customers WHERE customer_id=?', (customer_id,)).fetchone()
-            if not row:
+            sourced = source_rows and customer_id in source_rows
+            if not row and not sourced:
                 raise ValueError('maintenance_case_already_resolved')
-            customer = json.loads(row['body'])
+            customer = json.loads(row['body']) if row else source_rows[customer_id]
             _, status, exact, conflicts, _ = case_binding(db, customer)
-            if status != 'pending_identity' and not (status == 'unlinked' and Decimal(customer['amount_usd']) >= 500):
+            if status != 'pending_identity' and not (status == 'unlinked' and (
+                    Decimal(customer['amount_usd']) >= 500 or sourced)):
                 raise ValueError('maintenance_case_already_resolved')
             if customer.get('email_conflict'):
                 raise ValueError('maintenance_email_identity_conflict')
@@ -1061,14 +1157,19 @@ class Maintenance:
                               source='manual' if rule.get('manual_actor') else 'rule'))
         return dict(day=day, items=items)
 
-    def queue_view(self, view, offset=0):
+    def queue_view(self, view, offset=0, *, source=None):
         state_sets = {
             'review': ('reviewing', 'needs_decision', 'held'),
             'ready': ('ready',),
             'delivery': AWAITING + (MANUAL_WAITING, 'dispatching', 'issued', 'limited', 'rejected', 'unknown', 'pending_register',
                                     'manually_closed', 'recheck_failed', 'void', 'removed', 'expired', 'skipped'),
         }
-        rows = self.ledger.queue(state_sets[view], limit=21, offset=offset)
+        if source and view == 'delivery':
+            condition = ' AND rule_id=?' if source == 'manual' else ' AND rule_id<>?'
+            rows = self.ledger.queue(state_sets[view], limit=21, offset=offset, sql_filter=condition,
+                                     params=(MANUAL_RULE,))
+        else:
+            rows = self.ledger.queue(state_sets[view], limit=21, offset=offset)
         items = []
         customer_ids = list({row['customer_id'] for row in rows[:20]})
         customers, identities, events = {}, {}, {}
@@ -1187,7 +1288,7 @@ class Maintenance:
                        (request_id, actor, action, ident, canonical(expected), submitted, stamp(at)))
         return dict(changed=True, reused=False, request_id=request_id, state=decision)
 
-    def modify(self, actor, action, body):
+    def modify(self, actor, action, body, source_rows=None):
         if not actor:
             raise PermissionError('maintenance_actor_required')
         account(actor)
@@ -1202,12 +1303,13 @@ class Maintenance:
                     raise ValueError('maintenance_request_conflict')
                 return dict(changed=True, reused=True, request_id=request_id)
             row = db.execute('SELECT body FROM maintenance_customers WHERE customer_id=?', (customer_id,)).fetchone()
-            if not row:
+            if not row and (not source_rows or customer_id not in source_rows):
                 raise LookupError('maintenance_customer_missing')
             if action == 'owner':
                 if value is not None:
                     account(value)
-                case_id, status, _, _, _ = case_binding(db, json.loads(row['body']))
+                customer = json.loads(row['body']) if row else source_rows[customer_id]
+                case_id, status, _, _, _ = case_binding(db, customer)
                 case = (db.execute('SELECT id,owner FROM vip_cases WHERE id=?', (case_id,)).fetchone()
                         if status == 'linked' else None)
                 if not case or case['owner'] != expected:
@@ -1238,6 +1340,10 @@ class Maintenance:
         with self.ledger.db() as db:
             result = db.execute('SELECT * FROM maintenance_outcomes WHERE days=?', (days,)).fetchone()
         return json.loads(result['body']) if result else dict(status='waiting', items=[], days=days)
+
+    def contact_effect_view(self, days, filters):
+        with self.ledger.db() as db:
+            return read_contact_effects(db, days, filters)
 
     def _baselines(self, entries, facts, days):
         rules = {(e['rule_id'], e['rule_version'], e['config_version']): e for e in entries
@@ -1321,3 +1427,4 @@ class Maintenance:
                                (observed_at, body, days))
                 else:
                     db.execute('INSERT INTO maintenance_outcomes VALUES(?,?,?)', (days, observed_at, body))
+        refresh_contact_effects(self, facts, at)

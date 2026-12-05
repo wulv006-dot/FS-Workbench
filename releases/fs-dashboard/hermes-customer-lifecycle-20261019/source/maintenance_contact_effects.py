@@ -1,0 +1,233 @@
+"""Aggregate recorded contacts using the private maintenance and order ledgers."""
+from collections import defaultdict
+from datetime import date, timedelta, timezone
+from decimal import Decimal
+import json
+
+from customer_segments import SHANGHAI, is_repeat, load_config
+from maintenance_review import CouponIndex, canonical, coupon_time, digest
+from maintenance_stages import FOLLOW_UP, GID, day_end, payment
+
+
+WINDOWS = (7, 14, 30)
+CHANNELS = ('whatsapp', 'email', 'other')
+SNAPSHOT_FIELDS = ('last_order_key', 'tier', 'stage', 'config_version', 'observation_date')
+
+
+def contact_snapshot(db, customer_id):
+    row = db.execute('SELECT body FROM maintenance_customers WHERE customer_id=?', (customer_id,)).fetchone()
+    if row:
+        customer = json.loads(row['body'])
+        return {key: customer[key] for key in SNAPSHOT_FIELDS}
+    return None
+
+
+def contacts(db):
+    result = []
+    for request_id, body in db.execute("SELECT request_id,payload FROM vip_events WHERE case_id<>''"):
+        event = json.loads(body)
+        if event.get('event') == 'contacted' and event.get('maintenance_customer_id'):
+            result.append(dict(id=request_id, customer=event['maintenance_customer_id'],
+                               channel=event.get('channel', 'other'), snapshot=event.get('contact_snapshot'),
+                               at=coupon_time(event['contacted_at'])))
+    return sorted(result, key=lambda event: (event['at'], event['id']))
+
+
+def index_contacts(events, config, facts):
+    snapshots = {}
+    seen = set()
+    indexed = []
+    for event in events:
+        at, customer = event['at'], event['customer']
+        day = at.astimezone(SHANGHAI).date()
+        snapshot = event['snapshot']
+        if snapshot and day_end(date.fromisoformat(snapshot['observation_date'])) > at:
+            snapshot = None
+        if not snapshot:
+            # Earlier feedback did not store its cohort. Historical matches are
+            # unavailable when the original config or as-of order coverage is missing.
+            observation = day - timedelta(days=1)
+            key = observation, config['version']
+            if key not in snapshots:
+                snapshots[key] = facts.stage_cohort(observation, config) if config['version'] == 0 else {}
+            snapshot = snapshots[key].get(customer)
+            if snapshot and snapshot['stage'] not in FOLLOW_UP:
+                snapshot = None
+        snapshot = snapshot or {}
+        cycle = customer, snapshot.get('last_order_key') or ('unknown', day)
+        if cycle in seen:
+            continue
+        seen.add(cycle)
+        indexed.append(dict(event, snapshot=snapshot, week=(day-timedelta(days=day.weekday())).isoformat(),
+                            tier=snapshot.get('tier', 'unverified')))
+    return indexed
+
+
+def refresh_contact_effects(maintenance, facts, now):
+    with maintenance.ledger.db() as db:
+        raw = contacts(db)
+        grants = db.execute("""SELECT customer_id,batch,state,dispatch_at FROM maintenance_entries
+                               WHERE batch IS NOT NULL AND dispatch_at IS NOT NULL ORDER BY batch""").fetchall()
+        previous = db.execute('SELECT body FROM maintenance_contact_outcomes WHERE days=7').fetchone()
+    fingerprint = digest([list(facts.token), now.astimezone(SHANGHAI).date().isoformat(),
+                          [event['id'] for event in raw], [list(row) for row in grants]])
+    if previous and json.loads(previous['body']).get('fingerprint') == fingerprint:
+        return
+    config = load_config(maintenance.config_path)[0]
+    events = index_contacts(raw, config, facts)
+    start = min((event['at'] for event in events), default=facts.cutoff) - timedelta(seconds=1)
+    end = min(max((event['at'] + timedelta(days=max(WINDOWS)) for event in events), default=start), facts.cutoff)
+    logs = []
+    try:
+        while start < end:
+            stop = min(start + timedelta(days=7), end)
+            logs.extend(maintenance.admin.logs(start, stop))
+            start = stop
+    except (OSError, ValueError, TypeError, KeyError):
+        logs = None
+    numbers = {str(log['order_no']) for log in logs or () if log.get('order_no')}
+    orders = list(facts.effect_orders({event['customer'] for event in events}, numbers))
+    indexed = defaultdict(list)
+    for order in orders:
+        if order['valid'] and order.get('customer_id'):
+            indexed[order['customer_id']].append(order)
+    owner_index = CouponIndex(orders, logs, facts.uid_customers if logs else {}) if logs is not None else None
+    matches = defaultdict(list)
+    for grant in grants:
+        matches[grant['customer_id']].append(grant)
+    recorded = defaultdict(list)
+    for event in raw:
+        recorded[event['customer']].append(event['at'])
+    cohorts = {}
+    stored = []
+    for days in WINDOWS:
+        samples = contact_samples(events, days, facts, now, indexed, owner_index, matches, recorded,
+                                  cohorts, config, maintenance.config_path)
+        value = dict(days=days, samples=samples, updated_at=now.astimezone(timezone.utc).isoformat(),
+                     observation_date=facts.day.isoformat(), revision=list(facts.token),
+                     fingerprint=fingerprint if logs is not None else None)
+        stored.append((days, canonical(value)))
+    with maintenance.ledger.db(write=True) as db:
+        db.executemany('INSERT OR REPLACE INTO maintenance_contact_outcomes VALUES(?,?)', stored)
+
+
+def baseline(event, end, facts, recorded, cohorts, config, config_path):
+    snap = event['snapshot']
+    if snap['stage'] not in FOLLOW_UP:
+        return None
+    day = date.fromisoformat(snap['observation_date'])
+    key = day, snap['config_version']
+    if key not in cohorts:
+        try:
+            if key[1] == config['version']:
+                selected = config
+            else:
+                history = config_path.parent / 'history' / f'{key[1]}.json'
+                selected = json.loads(history.read_text('utf-8')) if key[1] == 0 else load_config(history)[0]
+            cohorts[key] = facts.stage_cohort(day, selected) if selected['version'] == key[1] else None
+        except (OSError, ValueError, KeyError):
+            cohorts[key] = None
+    if cohorts[key] is None:
+        return None
+    result = {}
+    for customer, row in cohorts[key].items():
+        if (row['tier'], row['stage']) != (snap['tier'], snap['stage']) or row.get('email_conflict'):
+            continue
+        if facts.email_conflict(customer, row.get('email')) or any(at < end for at in recorded[customer]):
+            continue
+        orders = facts.customer_orders(customer)
+        result[customer] = bool(returns(orders, event['at'], end))
+    return result
+
+
+def returns(orders, at, end):
+    paid = [row for row in orders if row['valid']]
+    first = min((payment(row) for row in paid), default=None)
+    return {row['order_key']: row for row in paid if str(row['gid']) == GID
+            and at <= payment(row) < end and is_repeat(first, payment(row))}
+
+
+def coupon_outcome(customer, at, end, owner_index, grants, paid_order_numbers):
+    batches = {row['batch'] for row in grants if row['state'] in ('issued', 'pending_register')
+               and coupon_time(row['dispatch_at']) < end}
+    if not batches:
+        return False, False, False
+    if owner_index is None or any((log.get('memberCoupon') or {}).get('grant_batch_no') in batches
+                                  and at <= coupon_time(log.get('use_time')) < end
+                                  for log in owner_index.unattributed):
+        return None, None, None
+    uses = [log for log in owner_index.matched.get(customer, ())
+            if (log.get('memberCoupon') or {}).get('grant_batch_no') in batches
+            and at <= coupon_time(log.get('use_time')) < end]
+    return True, bool(uses), any(str(log.get('order_no')) in paid_order_numbers for log in uses)
+
+
+def contact_samples(events, days, facts, now, orders, owner_index, grants, recorded, cohorts, config, path):
+    horizon = timedelta(days=days)
+    samples = []
+    attributed = set()
+    for event in reversed(events):
+        customer, at = event['customer'], event['at']
+        end = at + horizon
+        row = {key: event[key] for key in ('customer', 'tier', 'channel', 'week')}
+        row['status'] = ('observing' if end > now else 'missing'
+                         if not event['snapshot'] or not facts.covered(at, end) else 'ready')
+        if row['status'] == 'ready':
+            paid = returns(orders[customer], at, end)
+            unique = [order for key, order in paid.items() if key not in attributed]
+            attributed.update(paid)
+            values = [order.get('amount_usd') for order in unique]
+            eligible, used, used_paid = coupon_outcome(customer, at, end, owner_index, grants[customer],
+                {str(order.get('order_no')) for order in orders[customer] if at <= payment(order) < end})
+            row.update(returned=bool(paid), amount=str(sum((Decimal(str(v)) for v in values if v is not None), Decimal(0))),
+                       unknown_amount=values.count(None), coupon=eligible, used=used, used_paid=used_paid,
+                       baseline=baseline(event, end, facts, recorded, cohorts, config, path))
+        samples.append(row)
+    return samples
+
+
+def summarize(samples):
+    mature = [row for row in samples if row['status'] == 'ready']
+    customers = {row['customer'] for row in mature}
+    returned = {row['customer'] for row in mature if row['returned']}
+    coupons = {row['customer'] for row in mature if row['coupon']}
+    used = {row['customer'] for row in mature if row['used']}
+    paid = {row['customer'] for row in mature if row['used_paid']}
+    comparison = {}
+    for row in mature:
+        # Samples are newest first, so each reference customer uses the oldest
+        # matching anchor in the selected period.
+        comparison.update(row['baseline'] or {})
+    unknown = sum(row['unknown_amount'] for row in mature)
+    missing_coupons = len({row['customer'] for row in mature if row['coupon'] is None})
+    return dict(samples=len({row['customer'] for row in samples}), mature=len(customers),
+                observing=sum(row['status'] == 'observing' for row in samples),
+                missing=sum(row['status'] == 'missing' for row in samples),
+                returned=len(returned), return_rate=len(returned)/len(customers) if customers else None,
+                paid_usd=f"{sum(Decimal(row['amount']) for row in mature):.2f}" if mature and not unknown else None,
+                unknown_amount_orders=unknown, coupon_eligible=len(coupons), coupon_missing=missing_coupons,
+                coupon_used=len(used), coupon_paid=len(paid), coupon_rate=len(used)/len(coupons) if coupons else None,
+                baseline=dict(method='non_random', eligible=len(comparison), returned=sum(comparison.values()),
+                              rate=sum(comparison.values())/len(comparison) if comparison else None))
+
+
+def read_contact_effects(db, days, filters):
+    row = db.execute('SELECT body FROM maintenance_contact_outcomes WHERE days=?', (days,)).fetchone()
+    if not row:
+        return dict(status='waiting', days=days, items=[], weeks=[], summary=summarize([]))
+    result = json.loads(row['body'])
+    result.pop('fingerprint', None)
+    items, weeks = defaultdict(list), defaultdict(list)
+    selected = []
+    for sample in result.pop('samples'):
+        week = sample['week']
+        if (filters.get('channel', sample['channel']) != sample['channel']
+                or filters.get('tier', sample['tier']) != sample['tier']
+                or not filters.get('start_week', week) <= week <= filters.get('end_week', week)):
+            continue
+        selected.append(sample)
+        items[sample['channel'], sample['tier']].append(sample)
+        weeks[week].append(sample)
+    return dict(result, status='ready', summary=summarize(selected),
+                items=[dict(channel=k[0], tier=k[1], **summarize(rows)) for k, rows in sorted(items.items())],
+                weeks=[dict(week=week, **summarize(rows)) for week, rows in sorted(weeks.items())])

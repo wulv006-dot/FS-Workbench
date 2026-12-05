@@ -58,9 +58,13 @@
   let offset = 0;
   let next = null;
   let windowDays = 30;
+  let deliverySource = '';
   let sequence = 0;
   let pending = false;
-  const view = () => manual ? 'manual' : get('phase-view').value;
+  const zoneModes = {overview: 'overview', review: 'ready', outreach: 'outreach', grants: 'delivery',
+    email: 'email', effects: 'contact_effect', customers: 'groups', settings: 'rules'};
+  let zone = 'overview';
+  const view = () => manual ? 'manual' : zoneModes[zone];
   const node = (tag, text, className) => {
     const item = document.createElement(tag);
     if (text !== undefined) item.textContent = text;
@@ -349,63 +353,94 @@
     content.replaceChildren(table(['价值档', '阶段', '新老客', '人数'], groups, '分组名单'), results);
     showPage(data);
   }
-  async function customer(id, target = content.querySelector('.phase-detail')) {
+  async function customer(id, target = content.querySelector('.phase-detail'), purpose = '', sources = []) {
     target.dataset.customer = id;
     const active = sequence;
     try {
-      const data = await read('customer', {id});
+      const data = await read('customer', sources.length ? {id, sources: sources.join(',')} : {id});
       if (active !== sequence || !target.isConnected || target.dataset.customer !== id) return;
       const row = data.customer;
-      const refresh = () => customer(id, target);
+      const refresh = () => customer(id, target, purpose, sources);
       target.replaceChildren(node('h3', row.email || row.customer_id),
         table(['事件时间', '阶段', '配置', '状态'], data.timeline.map(e =>
           [e.at, label(e.stage), 'v' + e.config_version, e.status])),
         table(['记录时间', '操作人', '联系渠道', '跟进记录'], data.contacts.map(e =>
           [e.at, e.actor, e.channel ? label(e.channel) : '—', e.notes || e.reason || label(e.event)])));
-      if (row.email && data.viewer) target.append(manualGrantForm(row, data.manual_coupons || [], data.viewer));
+      if (row.email && data.viewer && purpose !== 'contact') {
+        const options = data.manual_coupons || [];
+        target.append(manualGrantForm(row, options, data.viewer));
+        if (purpose === 'grant' && !options.length) target.append(node('p', '此客户暂无符合条件的手动发券模板。', 'hint'));
+      }
+      if (purpose === 'grant') {
+        target.scrollIntoView({block: 'nearest'});
+        return;
+      }
       const c = data.case;
+      const sourceFields = sources.length ? {sources} : {};
       if (c?.case_id) {
         const form = node('form', undefined, 'phase-form');
         const owner = control(form, '负责人账号', 'owner', 'text', c.owner);
         owner.maxLength = 64;
         formRun(form, '改派', submit => write(submit, 'owner',
-          {request_id: requestId(), customer_id: id, expected: c.owner, value: owner.value.trim() || null},
+          {request_id: requestId(), customer_id: id, expected: c.owner, value: owner.value.trim() || null, ...sourceFields},
           refresh));
         target.append(form);
         const follow = node('form', undefined, 'phase-form');
         const notes = control(follow, '跟进备注', 'notes', 'text', '');
-        notes.required = true;
         notes.maxLength = 1000;
-        const touched = control(follow, '已联系客户', 'contacted', 'checkbox', false);
+        const reason = control(follow, '跟进原因', 'reason', 'text', '');
+        reason.maxLength = 100;
+        const nextReview = control(follow, '下次复核日', 'next_review_day', 'date', '');
+        const touched = control(follow, '已联系客户', 'contacted', 'checkbox', purpose === 'contact');
         const channel = control(follow, '联系渠道', 'channel', 'text', 'other',
           [['whatsapp', 'WhatsApp'], ['email', 'Email'], ['other', '其他']]);
-        channel.disabled = true;
-        touched.addEventListener('change', () => { channel.disabled = !touched.checked; });
-        formRun(follow, '保存跟进', submit => write(submit, 'feedback', {
-          request_id: requestId(), customer_id: id, case_id: c.case_id, notes: notes.value,
+        const time = control(follow, '实际联系时间（北京时间）', 'contacted_at', 'datetime-local', '');
+        const toggle = () => { channel.disabled = time.disabled = !touched.checked; };
+        toggle();
+        touched.addEventListener('change', toggle);
+        formRun(follow, purpose === 'contact' ? '确认记录已联系' : '保存跟进', submit => write(submit, 'feedback', {
+          request_id: requestId(), customer_id: id, case_id: c.case_id, ...sourceFields,
+          ...(notes.value.trim() ? {notes: notes.value.trim()} : {}),
+          ...(reason.value.trim() ? {reason: reason.value.trim()} : {}),
+          ...(nextReview.value ? {next_review_day: nextReview.value} : {}),
           event: touched.checked ? 'contacted' : 'feedback',
-          ...(touched.checked ? {contacted_at: new Date().toISOString(), channel: channel.value} : {})
+          ...(touched.checked ? {contacted_at: time.value ? time.value + ':00+08:00' : new Date().toISOString(),
+            channel: channel.value} : {})
         }, async () => {
           if (target.id === 'phase-outreach-detail' && touched.checked) {
             get('phase-outreach-rows').replaceChildren();
             outreachStatus.textContent = '已记录联系。请重新查看名单。';
           }
-          const groups = await read('groups');
-          if (active === sequence) whatsappToday(groups.whatsapp_today);
+          const summary = await read('zone');
+          if (active === sequence) updateTodo(summary);
           await refresh();
         }));
         target.append(follow, button('领取给我', event => write(event.currentTarget, 'feedback', {
-          request_id: requestId(), customer_id: id, case_id: c.case_id, event: 'claim'
+          request_id: requestId(), customer_id: id, case_id: c.case_id, event: 'claim', ...sourceFields
         }, refresh)));
+        if (c.owner === data.viewer) {
+          const close = node('details');
+          close.append(node('summary', '结案'));
+          const finish = node('form', undefined, 'phase-form');
+          const closeReason = control(finish, '结案原因', 'reason', 'text', '');
+          closeReason.required = true;
+          closeReason.maxLength = 100;
+          formRun(finish, '确认结案', submit => write(submit, 'feedback', {
+            request_id: requestId(), customer_id: id, case_id: c.case_id, event: 'close',
+            reason: closeReason.value.trim(), ...sourceFields
+          }, refresh));
+          close.append(finish);
+          target.append(close);
+        }
       } else if (row.email_conflict) {
         target.append(node('p', '多个客户记录共用同一邮箱，身份待核。', 'phase-alert'));
-      } else if (c?.status === 'pending_identity' || (c?.status === 'unlinked' && Number(row.amount_usd) >= 500)) {
+      } else if (c?.status === 'pending_identity' || (c?.status === 'unlinked' && (Number(row.amount_usd) >= 500 || sources.length))) {
         if (c.status === 'pending_identity') target.append(node('p', '案件归属待核，联系证据缺失。', 'phase-alert'));
         const form = node('form', undefined, 'phase-form');
         const choices = data.matching_cases.length ? data.matching_cases.map(value => [value, value]) : [['', '为已核邮箱新建案件']];
         const selection = control(form, '按已核邮箱选择案件', 'case', 'text', choices[0][0], choices);
         formRun(form, c.status === 'unlinked' ? '开启跟进' : '确认案件归属', submit => write(submit, 'case', {
-          request_id: requestId(), customer_id: id, case_id: selection.value || null
+          request_id: requestId(), customer_id: id, case_id: selection.value || null, ...sourceFields
         }, refresh));
         target.append(form);
       }
@@ -413,7 +448,7 @@
       const value = control(tier, '名单展示档位', 'tier', 'text', data.display_tier || '',
         [['', '使用系统档位'], ['high', '高'], ['ultra', '超高']]);
       formRun(tier, '保存展示档位', submit => write(submit, 'tier', {
-        request_id: requestId(), customer_id: id, expected: data.display_tier, value: value.value || null
+        request_id: requestId(), customer_id: id, expected: data.display_tier, value: value.value || null, ...sourceFields
       }, refresh));
       target.append(tier);
       target.scrollIntoView({block: 'nearest'});
@@ -587,7 +622,14 @@
         : '规则 ' + row.rule_id;
       return [row.email, source, state, decision || '尚无审核记录', display.review_day || '—', receipt, row.batch || '—', evidence, actions];
     });
-    content.replaceChildren(table(['收件邮箱', '发券来源', '当前状态', '最近审核决定及原因', '最早重审日', '原任务登记（北京时间）', '原批次', '复核依据', '操作'], rows));
+    const listing = table(['收件邮箱', '发券来源', '当前状态', '最近审核决定及原因', '最早重审日', '原任务登记（北京时间）', '原批次', '复核依据', '操作'], rows);
+    if (current === 'delivery') {
+      const filters = node('div', undefined, 'phase-form zone-modes');
+      const source = control(filters, '发券来源', 'source', 'text', deliverySource,
+        [['', '全部'], ['rule', '规则发券'], ['manual', '手动发券']]);
+      source.onchange = () => { deliverySource = source.value; offset = 0; load(); };
+      content.replaceChildren(filters, listing);
+    } else content.replaceChildren(listing);
   }
   function ruleForm(rule = {}) {
     const form = node('form', undefined, 'phase-form');
@@ -821,7 +863,7 @@
     }
     bulkPending = true;
     setDisabled();
-    get('phase-view').disabled = get('phase-refresh').disabled = true;
+    get('phase-refresh').disabled = true;
     status.textContent = '正在处理所选条目…';
     let changed = 0;
     let skipped = 0;
@@ -852,7 +894,7 @@
       }
     } finally {
       bulkPending = false;
-      get('phase-view').disabled = get('phase-refresh').disabled = false;
+      get('phase-refresh').disabled = false;
     }
   }
   function bandName(band) {
@@ -894,10 +936,6 @@
     dayInput.addEventListener('focus', refreshToday);
     dayInput.addEventListener('input', clear);
     document.addEventListener('fs-tracking-private-clear', clear);
-    get('phase-scope').addEventListener('click', () => {
-      if (get('phase-panel').hidden) clear();
-      refreshToday();
-    });
 
     form.addEventListener('submit', async event => {
       event.preventDefault();
@@ -994,6 +1032,11 @@
     target.textContent = '今日 WhatsApp 已联系 ' + count(value.count) + ' / ' + count(value.limit)
       + (exceeded ? '，已超过每日联系上限' : '');
     target.classList.toggle('phase-alert', exceeded);
+    const compact = get('zone-whatsapp');
+    if (compact) {
+      compact.textContent = target.textContent.replace('今日 ', '');
+      compact.classList.toggle('phase-alert', exceeded);
+    }
   }
   function localTime(row) {
     return row.local_time ? (row.local_time_approximate ? '约 ' : '') + row.local_time.replace('T', ' ') : '';
@@ -1018,6 +1061,25 @@
         phone.append(button('复制号码', copyContact(row.phone, '已复制号码。')));
       }
       const message = node('div');
+      const actions = node('div', undefined, 'phase-actions zone-row-actions');
+      const verified = /^\+[1-9][0-9]{6,14}$/.test(row.phone || '') && row.phone_status === 'verified';
+      const hasCopy = Boolean(row.body && row.body !== '暂无文案');
+      const directLabel = verified ? '打开 WhatsApp' : '查看 Email 文案';
+      if (verified && !row.wait_for_coupon && hasCopy) {
+        const link = node('a', directLabel, 'fs-btn fs-btn--primary');
+        link.href = 'https://wa.me/' + row.phone.slice(1) + '?text=' + encodeURIComponent(row.body);
+        link.target = '_blank';
+        link.rel = 'noopener noreferrer';
+        actions.append(link);
+      } else {
+        const open = button(directLabel, () => {
+          const story = message.querySelector('details');
+          story.open = true;
+          story.querySelector('summary').focus();
+        });
+        open.disabled = row.wait_for_coupon || !hasCopy;
+        actions.append(open);
+      }
       if (row.wait_for_coupon) message.textContent = '等待发券回执';
       else if (row.body && row.body !== '暂无文案') {
         const details = node('details');
@@ -1027,29 +1089,40 @@
         message.append(details, button('复制文案', copyContact(
           [row.subject, row.body].filter(Boolean).join('\n\n'), '已复制文案。')));
       } else message.textContent = '暂无文案';
-      return [button(row.email, () => customer(row.customer_id, detail)), phone, row.country,
-        localTime(row), label(row.channel), row.strategy_zh, message, couponStatus(row),
-        row.owner, row.last_contact_date];
+      const sources = row.sources || [];
+      const contact = button('记录已联系', () => customer(row.customer_id, detail, 'contact', sources));
+      const grant = button('发券', () => customer(row.customer_id, detail, 'grant', sources));
+      grant.disabled = row.wait_for_coupon || row.manual_eligible === false;
+      actions.append(contact, grant);
+      const person = node('div');
+      person.append(button(row.email, () => customer(row.customer_id, detail, '', sources), 'zone-person'),
+        node('small', [label(row.tier), label(row.stage), label(row.customer_type)].join(' / '), 'hint'),
+        ...sources.map(source => node('small', sourceLabels[source], 'phase-chip')), actions);
+      return [person, phone, row.country, localTime(row), label(row.channel), couponStatus(row),
+        row.strategy_zh, message, row.owner, row.last_contact_date];
     });
     delete detail.dataset.customer;
     detail.replaceChildren();
     get('phase-outreach-rows').replaceChildren(...(list.length ? [
-      table(['邮箱', '手机号', '国家', '客户当地时间', '推荐渠道', '召回策略', '文案', '券状态',
+      table(['客户与操作', '手机号', '国家', '客户当地时间', '推荐渠道', '券状态', '召回策略', '文案',
         '负责人', '上次联系日'], list, '人工触达名单', true)
     ] : []));
   }
   async function exportOutreach(control, download = true) {
     control.disabled = true;
     const active = sequence;
-    const feedback = download ? status : outreachStatus;
+    const feedback = outreachStatus;
     if (!download) {
       outreach.hidden = false;
       outreach.setAttribute('aria-busy', 'true');
       renderOutreach([]);
     }
-    feedback.textContent = '正在核对本周联系名单…';
+    feedback.textContent = '正在核对人工触达名单…';
     try {
-      const data = await post('outreach_export', {limit: outreachLimit === 'all' ? 'all' : Number(outreachLimit)});
+      const data = await post(download ? 'outreach_export' : 'outreach_list', {
+        limit: outreachLimit === 'all' ? 'all' : Number(outreachLimit),
+        ...outreachQuery()
+      });
       if (active !== sequence || document.hidden || get('app').hidden || get('phase-panel').hidden) return;
       const headers = ['档位', '阶段', '新老客', '档内排名', '推荐分', '理由', '邮箱', 'FC27 累计消费 USD',
         '购买日数', '距末单天数', '末单时间（北京时间）', '拟发券', '状态', '负责人', '上次联系日', '来源',
@@ -1063,11 +1136,12 @@
       const rows = data.items.map(row => [label(row.tier), label(row.stage), label(row.customer_type), row.rank,
         row.score, row.reason, row.email, row.amount_usd, row.purchase_days, row.days_since_last_paid,
         shanghaiTime(row.last_paid_at), couponText(row.coupon), row.state === 'stock' ? '尚未入队' : label(row.state),
-        row.owner, row.last_contact_date, sources[row.source], row.phone, phoneLabels[row.phone_status] || '已核',
+        row.owner, row.last_contact_date, (row.sources || []).map(source => sourceLabels[source]).join(' / ') || sources[row.source],
+        row.phone, phoneLabels[row.phone_status] || '已核',
         row.country, localTime(row), label(row.channel), row.strategy_zh, row.wait_for_coupon ? '' : row.subject,
         row.wait_for_coupon ? '等待发券回执' : row.body, couponStatus(row)]);
       window.fsTrackingDownloadCsv(headers, rows, 'FC27-人工触达-' + data.week + '.csv');
-      status.textContent = '已导出 ' + count(rows.length) + ' 人。';
+      feedback.textContent = '已导出 ' + count(rows.length) + ' 人。';
     } catch {
       if (active === sequence) feedback.textContent = '暂时无法核对人工触达名单，请稍后重试。';
     } finally {
@@ -1098,12 +1172,6 @@
       () => confirmRecommendations(data.bands, disable, data.viewer), 'fs-btn fs-btn--primary');
     confirm.disabled = !shown;
     filters.append(confirm);
-    const csvSize = control(filters, '人工触达每档', 'outreach-limit', 'text', outreachLimit,
-      [['10', '前 10 人'], ['20', '前 20 人'], ['all', '全部']]);
-    csvSize.onchange = () => { outreachLimit = csvSize.value; };
-    const preview = button('查看人工触达名单', event => exportOutreach(event.currentTarget, false));
-    const csv = button('导出本周人工触达 CSV', event => exportOutreach(event.currentTarget));
-    filters.append(preview, csv);
     if (data.coupon_verification === 'unavailable') {
       panel.append(node('p', '暂时无法核对近期发券记录，四档确认已暂停。', 'phase-alert'));
     }
@@ -1275,20 +1343,253 @@
       else updateClocks();
     }, 15000);
   }
+  const sourceLabels = {uk_us: '英美单笔 ≥ $300', global_preferred: '全国家优选'};
+  function sourcePicker(host) {
+    const fields = node('fieldset', undefined, 'zone-sources');
+    fields.append(node('legend', '名单来源'));
+    for (const [name, title] of Object.entries(sourceLabels)) control(fields, title, name, 'checkbox', false);
+    host.append(fields);
+    return () => [...fields.querySelectorAll('input:checked')].map(input => input.name);
+  }
+  let outreachQuery;
+  function setupOutreach() {
+    const host = get('phase-outreach-filters');
+    const filters = [
+      control(host, '渠道', 'channel', 'text', '', [['', '全部'], ['whatsapp', 'WhatsApp'], ['email', 'Email']]),
+      control(host, '档位', 'tier', 'text', '', [['', '全部'], ['ultra', '超高'], ['high', '高'], ['unverified', '未入阶段池']]),
+      control(host, '阶段', 'stage', 'text', '', [['', '全部'], ...stages.slice(1, 4).map(stage => [stage, label(stage)])]),
+      control(host, '券状态', 'coupon_status', 'text', '', [['', '全部'], ...Object.entries(couponLabels)]),
+    ];
+    const size = control(host, '每档取回', 'outreach_limit', 'text', outreachLimit,
+      [['10', '前 10 人'], ['20', '前 20 人'], ['all', '全部']]);
+    size.onchange = () => { outreachLimit = size.value; };
+    const sources = sourcePicker(host);
+    outreachQuery = () => {
+      const fields = Object.fromEntries(filters.filter(input => input.value).map(input => [input.name, input.value]));
+      const selected = sources();
+      if (selected.length) fields.sources = selected;
+      return fields;
+    };
+    host.onchange = () => {
+      sequence++;
+      outreach.removeAttribute('aria-busy');
+      renderOutreach([]);
+      outreachStatus.textContent = '筛选已更新，请查看名单。';
+    };
+    host.append(button('查看人工触达名单', event => exportOutreach(event.currentTarget, false), 'fs-btn fs-btn--primary'),
+      button('导出 CSV', event => exportOutreach(event.currentTarget)));
+  }
+  function updateTodo(data) {
+    get('zone-ready').textContent = count(data.ready);
+    get('zone-contact').textContent = count(data.pending);
+    get('zone-manual').textContent = count(data.manual);
+    whatsappToday(data.whatsapp_today);
+  }
+  function searchCustomers(host, purpose = '') {
+    const form = node('form', undefined, 'phase-form zone-search');
+    const query = control(form, '客户查询', 'query', 'search', '');
+    query.placeholder = '精确邮箱或客户 ID';
+    query.maxLength = 180;
+    query.required = purpose === 'grant';
+    const sources = purpose ? () => [] : sourcePicker(form);
+    const results = node('div');
+    const detail = node('div', undefined, 'phase-detail');
+    formRun(form, purpose ? '查找发券客户' : '查询', async submit => {
+      const active = sequence;
+      submit.disabled = true;
+      detail.replaceChildren();
+      results.replaceChildren(node('p', '正在查询…', 'hint'));
+      try {
+        const scopes = sources();
+        const data = await post('customer_search', {query: query.value.trim(), sources: scopes});
+        if (active !== sequence) return;
+        if (purpose && data.items.length === 1) await customer(data.items[0].customer_id, detail, purpose);
+        results.replaceChildren(node('p', data.total ? '匹配 ' + count(data.total) + ' 人，最多显示 20 人。' : '未找到符合条件的客户。', 'hint'),
+          ...data.items.map(row => button(row.email || row.customer_id,
+            () => customer(row.customer_id, detail, purpose, scopes))));
+      } catch (error) {
+        if (active === sequence) results.replaceChildren(node('p', '客户查询失败。' + error.message, 'phase-alert'));
+      } finally { submit.disabled = false; }
+    });
+    host.replaceChildren(form, results, detail);
+  }
+  function showTemplates(rules) {
+    const panel = board('模板与文案预览', '券条款取自已启用规则保存的模板。');
+    panel.append(table(['规则', '券模板', '条款'], rules.items.filter(rule => rule.coupon_id).map(rule =>
+      [rule.id, String(rule.coupon_id), couponDetails(rule.template, rule.id)])));
+    const form = node('form', undefined, 'phase-form');
+    control(form, '档位', 'tier', 'text', 'high', tiers.map(tier => [tier, label(tier)]));
+    control(form, '阶段', 'stage', 'text', 'silent', stages.slice(1, 4).map(stage => [stage, label(stage)]));
+    control(form, '渠道', 'channel', 'text', 'whatsapp', [['whatsapp', 'WhatsApp'], ['email', 'Email']]);
+    control(form, '券状态', 'coupon', 'text', 'none', [['none', '无券'], ['granted', '已派券']]);
+    const result = node('div');
+    result.setAttribute('role', 'status');
+    formRun(form, '预览文案', async submit => {
+      submit.disabled = true;
+      try {
+        const data = await post('outreach_template_preview', Object.fromEntries(new FormData(form)));
+        result.replaceChildren(node('p', data.strategy_zh), node('p', data.subject),
+          node('pre', data.body, 'zone-message'));
+      } catch (error) { result.textContent = '文案暂不可用。' + error.message; }
+      finally { submit.disabled = false; }
+    });
+    panel.append(form, result);
+    content.replaceChildren(panel);
+  }
+  const percent = value => value == null ? '—' : (100 * value).toFixed(1) + '%';
+  const metricState = row => row.missing ? '数据待齐' : row.observing ? '观察中' : '—';
+  const ratio = (value, numerator, denominator, missing = '—') =>
+    value == null ? missing : percent(value) + '（' + count(numerator) + '/' + count(denominator) + '）';
+  function effectTrend(weeks, metric) {
+    const ns = 'http://www.w3.org/2000/svg';
+    const element = (name, attrs, value) => {
+      const item = document.createElementNS(ns, name);
+      for (const [key, data] of Object.entries(attrs)) item.setAttribute(key, data);
+      if (value !== undefined) item.textContent = value;
+      return item;
+    };
+    const graph = element('svg', {viewBox: '0 0 640 172', class: 'zone-chart', role: 'img',
+      'aria-label': '按联系周趋势，逐周分母与覆盖状态见下表'});
+    const values = weeks.map(week => week[metric] == null ? null : Number(week[metric]));
+    const reference = weeks.map(week => metric === 'return_rate' ? week.baseline.rate : null);
+    const top = Math.max(...values, ...reference, metric === 'paid_usd' ? 1 : .1);
+    const x = i => 58 + i * 548 / Math.max(1, weeks.length - 1);
+    const y = value => 130 - value * 108 / top;
+    for (const fraction of [0, .5, 1]) {
+      const tick = y(fraction * top);
+      graph.append(element('line', {x1: 57, y1: tick, x2: 611, y2: tick, class: 'zone-chart-grid'}),
+        element('text', {x: 50, y: tick + 4, 'text-anchor': 'end'},
+          metric === 'paid_usd' ? amount(fraction * top) : percent(fraction * top)));
+    }
+    for (const [series, css] of [[values, 'main'], [reference, 'reference']]) {
+      for (const [i, value] of series.entries()) {
+        if (i > 0 && value != null && series[i - 1] != null) graph.append(element('line', {
+          x1: x(i - 1), y1: y(series[i - 1]), x2: x(i), y2: y(value), class: 'zone-chart-' + css,
+        }));
+        if (value != null || css === 'main') {
+          const point = element('circle', {cx: x(i), cy: value == null ? y(0) : y(value), r: 4,
+            class: 'zone-chart-' + css + (value == null ? ' zone-chart-open' : '')});
+          point.append(element('title', {}, weeks[i].week + ' / ' + (value == null ? metricState(weeks[i]) :
+            metric === 'paid_usd' ? amount(value) : percent(value))));
+          graph.append(point);
+        }
+      }
+    }
+    weeks.forEach((week, i) => graph.append(element('text', {x: x(i), y: 154, 'text-anchor': 'middle'}, week.week.slice(5))));
+    return graph;
+  }
+  function overviewCards(data, effect) {
+    const contacts = board('本周联系用了哪些渠道？', data.week + ' 起，按实际登记渠道去重。');
+    for (const [channel, value] of Object.entries(data.contacts || {})) contacts.append(kpi(label(channel), value, '位客户'));
+    const grants = board('本周发券到哪一步？', data.week + ' 起，按原发券账本。');
+    for (const [state, title] of [['issued', '已到账'], ['pending_register', '待注册'], ['unknown', '结果待核']]) {
+      grants.append(kpi(title, data.dispatch?.[state] ?? 0, '张券'));
+    }
+    const returned = board('联系后的客户回来了吗？', '联系后 14 天，已满窗且数据完整的客户。');
+    const row = effect?.summary;
+    returned.append(node('p', row ? ratio(row.return_rate, row.returned, row.mature, metricState(row)) : '数据待齐'));
+    if (row?.baseline) returned.append(node('p', '同档参考（非随机） ' +
+      ratio(row.baseline.rate, row.baseline.returned, row.baseline.eligible, '数据待齐'), 'hint'));
+    returned.append(button('查看追踪', () => selectZone('effects', 'contact_effect', true)));
+    get('zone-overview-cards').replaceChildren(grants, contacts, returned);
+  }
+  function showContactEffects(data) {
+    const row = data.summary;
+    const panel = board('联系后，客户回来了吗？',
+      '按实际联系时间起算 ' + data.days + ' 天。未联系同档参考为非随机比较。');
+    panel.append(node('p', data.observation_date
+      ? '订单截止 ' + data.observation_date + ' / 更新时间 ' + shanghaiTime(data.updated_at) + '（北京时间）'
+      : '数据待齐，等待首次统计。', 'hint'));
+    const metrics = node('div', undefined, 'zone-grid zone-effect-kpis');
+    for (const [title, text, note] of [
+      ['回购率', ratio(row.return_rate, row.returned, row.mature, metricState(row)), '成熟且订单覆盖完整'],
+      ['用券率', ratio(row.coupon_rate, row.coupon_used, row.coupon_eligible, row.coupon_missing ? '数据待齐' : metricState(row)), '有可匹配券的成熟客户'],
+      ['用券并付款', row.coupon_eligible ? count(row.coupon_paid) : '—', '按原批次关联已付款订单'],
+      ['回购实付 USD', row.paid_usd == null ? (row.unknown_amount_orders ? '数据待齐' : metricState(row)) : amount(row.paid_usd), '同笔有效订单只统计一次'],
+    ]) {
+      const card = node('div', undefined, 'phase-kpi');
+      card.append(node('span', title), node('strong', text), node('small', note));
+      metrics.append(card);
+    }
+    const guide = node('details', undefined, 'phase-guide');
+    guide.append(node('summary', '这块怎么读？'), node('p', '同一末购周期取首次登记。回购按有效含 FC27 订单计算。用券分母为有可匹配发券批次的客户，使用和已付款分别统计。'));
+    panel.append(metrics, node('p', '观察中 ' + count(row.observing) + ' / 数据待齐 ' + count(row.missing) +
+      ' / 用券数据待核 ' + count(row.coupon_missing) + ' / 金额未知 ' + count(row.unknown_amount_orders) + ' 单', 'hint'),
+      node('p', '未联系同档参考（非随机） ' + ratio(row.baseline.rate, row.baseline.returned, row.baseline.eligible, '数据待齐')),
+      guide);
+    const columns = ['成熟样本', '回购率', '未联系同档（非随机）', '用券率', '用券并付款', '回购实付 USD', '覆盖状态'];
+    const stats = item => [count(item.mature), ratio(item.return_rate, item.returned, item.mature, metricState(item)),
+      ratio(item.baseline.rate, item.baseline.returned, item.baseline.eligible), percent(item.coupon_rate),
+      item.coupon_eligible ? count(item.coupon_paid) : '—', amount(item.paid_usd),
+      [item.observing ? '观察中 ' + count(item.observing) : '', item.missing ? '数据待齐 ' + count(item.missing) : ''].filter(Boolean).join(' / ') || '—'];
+    const weekly = board('按联系周追踪', '联系周从北京时间周一开始。');
+    if (data.weeks.length) {
+      const controls = node('div', undefined, 'phase-form');
+      const series = control(controls, '趋势指标', 'metric', 'text', 'return_rate',
+        [['return_rate', '回购率'], ['coupon_rate', '用券率'], ['paid_usd', '回购实付 USD']]);
+      const chart = node('div');
+      const render = () => chart.replaceChildren(effectTrend(data.weeks.slice(-6), series.value));
+      series.onchange = render;
+      render();
+      weekly.append(controls, chart, node('p', '虚线为未联系同档参考（非随机）。空心点表示观察中或数据待齐。', 'hint'));
+    }
+    weekly.append(table(['联系周', ...columns], data.weeks.map(item => [item.week, ...stats(item)])));
+    const breakdown = board('渠道与档位明细', '');
+    breakdown.append(table(['实际渠道', '档位', ...columns], data.items.map(item => [label(item.channel), label(item.tier), ...stats(item)])));
+    content.replaceChildren(panel, weekly, breakdown);
+  }
+  let effectFields = () => ({days: 14});
+  function setupEffects() {
+    const form = node('form', undefined, 'phase-form phase-board');
+    control(form, '联系后窗口', 'days', 'text', '14', [7, 14, 30].map(days => [String(days), days + ' 天']));
+    control(form, '实际渠道', 'channel', 'text', '', [['', '全部'], ...['whatsapp', 'email', 'other'].map(key => [key, label(key)])]);
+    control(form, '价值档', 'tier', 'text', '', [['', '全部'], ...[...tiers, 'unverified'].map(key => [key, label(key)])]);
+    control(form, '起始联系周（周一）', 'start_week', 'date', '');
+    control(form, '结束联系周（周一）', 'end_week', 'date', '');
+    effectFields = () => Object.fromEntries([...new FormData(form)].filter(([, value]) => value !== ''));
+    formRun(form, '查询', () => load());
+    get('zone-effect-filters').replaceChildren(form);
+  }
+  function selectZone(key, mode, focus = false) {
+    if (!(key in zoneModes) || bulkPending || busy.size) return;
+    zone = key;
+    if (mode) zoneModes[key] = mode;
+    const panel = get('zone-' + key);
+    for (const tab of document.querySelectorAll('[data-zone-tab]')) {
+      const selected = tab.dataset.zoneTab === zone;
+      tab.setAttribute('aria-selected', String(selected));
+      tab.tabIndex = selected ? 0 : -1;
+      get(tab.getAttribute('aria-controls')).hidden = !selected;
+    }
+    const selected = view();
+    for (const tab of panel.querySelectorAll('.zone-modes button')) {
+      tab.setAttribute('aria-pressed', String(tab.dataset.zoneMode === selected));
+    }
+    get('phase-dispatched-form').closest('section').hidden = selected !== 'dispatched';
+    get('phase-recommendations').hidden = selected !== 'ready';
+    get('zone-effect-filters').hidden = selected !== 'contact_effect';
+    get('config-form').closest('section').hidden = selected !== 'candidate_config';
+    (panel.querySelector('[data-zone-host]') || get('zone-view-pool')).append(get('zone-shared-view'));
+    if (focus) panel.focus();
+    offset = 0;
+    load();
+  }
   async function load() {
-    if (!manual && (document.hidden || get('app').hidden || get('phase-panel').hidden)) return;
+    if (!manual && (document.hidden || get('app').hidden)) return;
     const request = ++sequence;
     const current = view();
     const paged = ['groups', 'review', 'manual', 'delivery'].includes(current);
-    const fields = paged ? {offset} : current === 'effect' ? {days: windowDays} : {};
+    const fields = paged ? {offset} : current === 'effect' ? {days: windowDays} :
+      current === 'contact_effect' ? effectFields() : {};
+    if (current === 'delivery' && deliverySource) fields.source = deliverySource;
     clearInterval(readyTimer);
     pending = true;
     more.disabled = true;
     more.hidden = true;
     status.textContent = '正在读取…';
     content.replaceChildren();
-    if (overview) overview.setAttribute('aria-busy', 'true');
-    if (recommendations) {
+    if (current === 'overview') overview.setAttribute('aria-busy', 'true');
+    if (current === 'ready') {
       recommendations.setAttribute('aria-busy', 'true');
       recommendations.replaceChildren(node('p', '正在读取四档推荐…', 'hint'));
       const limit = recommendationLimit === 'all' ? 'all' : Number(recommendationLimit);
@@ -1300,43 +1601,50 @@
         if (request === sequence) recommendations.setAttribute('aria-busy', 'false');
       });
     }
-    const main = current === 'ready' ? readReady() : read(current, fields);
-    const related = manual ? [] : [
-      current === 'groups' ? main : read('groups'),
-      current === 'rules' ? main : read('rules'),
-      current === 'config' ? main : read('config'),
-    ];
+    if (!manual) {
+      read('zone').then(data => {
+        if (request !== sequence) return;
+        updateTodo(data);
+        if (current === 'overview') return read('contact_effect', {days: 14}).catch(() => null).then(effect => {
+          if (request === sequence) overviewCards(data, effect);
+        });
+      }).catch(() => {});
+    }
     try {
-      const [res, ...parts] = await Promise.allSettled([main, ...related]);
-      if (request !== sequence) return;
-      status.textContent = '';
-      if (overview) {
+      if (current === 'overview') {
+        const parts = await Promise.allSettled([read('groups'), read('rules'), read('config')]);
         const [groups, rules, config] = parts.map(part => part.value);
-        const coupons = await readMatrixCoupons(rules?.items ?? [], current === 'ready' ? res : null);
+        const coupons = await readMatrixCoupons(rules?.items ?? [], null);
         if (request !== sequence) return;
         renderOverview(groups, rules, config, coupons);
-        overview.setAttribute('aria-busy', 'false');
+        status.textContent = parts.some(part => part.status === 'rejected') ? '部分概览资料读取失败，请刷新。' : '';
+        return;
       }
-      if (res.status === 'rejected') throw res.reason;
-      const data = res.value;
+      if (['email', 'dispatched', 'outreach', 'candidate_config', 'manual_grant'].includes(current)) {
+        if (current === 'manual_grant') searchCustomers(content, 'grant');
+        status.textContent = '';
+        return;
+      }
+      const data = current === 'ready' ? await readReady() : await read(current === 'templates' ? 'rules' : current, fields);
+      if (request !== sequence) return;
+      status.textContent = '';
       if (current === 'groups') pageGroups(data);
       else if (current === 'config') pageConfig(data);
       else if (current === 'rules') pageRules(data);
       else if (current === 'effect') pageEffect(data);
+      else if (current === 'contact_effect') showContactEffects(data);
+      else if (current === 'templates') showTemplates(data);
       else if (current === 'ready') pageReady(data);
       else pageQueue(data);
       next = data.next_offset ?? null;
       more.hidden = current === 'groups' || next === null;
-      if (parts.some(part => part.status === 'rejected')) {
-        status.textContent = [status.textContent, '概览有资料未能读取，请刷新。'].filter(Boolean).join(' ');
-      }
     } catch (error) {
       if (request === sequence) status.textContent = '读取失败。' + error.message;
     } finally {
       if (request === sequence) {
         pending = false;
         more.disabled = false;
-        if (overview) overview.setAttribute('aria-busy', 'false');
+        if (current === 'overview') overview.setAttribute('aria-busy', 'false');
       }
     }
   }
@@ -1344,6 +1652,9 @@
   more.addEventListener('click', () => { if (!pending && next !== null) { offset = next; load(); } });
   if (manual) load();
   else {
+    setupOutreach();
+    setupEffects();
+    searchCustomers(get('zone-customer-search'));
     setupDispatchedList();
     get('phase-decision-recovery').addEventListener('click', recoverDecision);
     document.addEventListener('fs-tracking-private-clear', () => {
@@ -1358,27 +1669,39 @@
       get('phase-confirm-offers').replaceChildren();
       get('phase-grant-copy').textContent = '';
       get('phase-whatsapp-today').textContent = '';
-      outreach.hidden = true;
       outreach.removeAttribute('aria-busy');
       outreachStatus.textContent = '';
       renderOutreach([]);
       grantRequests.clear();
       recommendations.replaceChildren();
       overview.replaceChildren();
+      get('zone-overview-cards').replaceChildren();
+      searchCustomers(get('zone-customer-search'));
+      for (const id of ['zone-ready', 'zone-contact', 'zone-manual']) get(id).textContent = '—';
+      whatsappToday({count: null, limit: 20});
       content.replaceChildren();
       status.textContent = '';
     });
-    get('phase-view').addEventListener('change', () => { offset = 0; load(); });
-    get('phase-scope').addEventListener('click', () => {
-      if (bulkPending) return;
-      get('vip-week-panel').hidden = true;
-      get('phase-panel').hidden = false;
-      get('app').classList.add('phase-current');
-      for (const item of get('vip-scopes').querySelectorAll('button')) {
-        item.setAttribute('aria-pressed', String(item === get('phase-scope')));
-      }
-      offset = 0;
-      load();
+    document.addEventListener('fs-tracking-private-ready', () => selectZone(zone));
+    const tabs = [...document.querySelectorAll('[data-zone-tab]')];
+    for (const tab of tabs) tab.onclick = () => selectZone(tab.dataset.zoneTab);
+    document.querySelector('.zone-tabs').addEventListener('keydown', event => {
+      const index = tabs.indexOf(document.activeElement);
+      const nextTab = {Home: 0, End: tabs.length - 1, ArrowLeft: (index + tabs.length - 1) % tabs.length,
+        ArrowRight: (index + 1) % tabs.length}[event.key];
+      if (nextTab === undefined) return;
+      event.preventDefault();
+      tabs[nextTab].focus();
     });
+    document.querySelectorAll('[data-zone-jump]').forEach(control => {
+      control.onclick = () => selectZone(control.dataset.zoneJump, control.dataset.zoneMode, true);
+    });
+    document.querySelectorAll('.zone-modes [data-zone-mode]').forEach(control => {
+      control.onclick = () => selectZone(zone, control.dataset.zoneMode);
+    });
+    if (['#vip-performance', '#vip-history'].includes(location.hash)) {
+      zone = 'customers';
+      get('vip-history').open = true;
+    }
   }
 })();

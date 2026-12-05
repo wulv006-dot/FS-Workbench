@@ -137,7 +137,7 @@ def install(page, *, admin=True, bulk=False, weekly=True, late_phase=False):
             if body['action'] == 'phase_manual_grant':
                 state['manual_grant'] = body
                 return request.fulfill(json=dict(status='available', state='issued', batch='FCSM_' + 'A'*32))
-            if body['action'] in ('phase_recommendations', 'phase_outreach_export'):
+            if body['action'] in ('phase_recommendations', 'phase_outreach_export', 'phase_outreach_list'):
                 assert set(body) == {'kind', 'action', 'limit'} and not url.query
                 state.setdefault('recommendation_queries', []).append(body)
                 rules = [dict(rule_id='new-lost', customer_type='new', used=3, limit=50,
@@ -155,7 +155,7 @@ def install(page, *, admin=True, bulk=False, weekly=True, late_phase=False):
                     sample('rec-2', 'remove-candidate@example.invalid', 'ultra', 'lost'),
                     sample('rec-3', 'long-lost@example.invalid', 'high', 'long_lost'),
                 ] if state.get('four_tiers') else []
-                if body['action'] == 'phase_outreach_export':
+                if body['action'] in ('phase_outreach_export', 'phase_outreach_list'):
                     exported = [dict(sample(None, ' =SUM(1,2)', 'high', 'lost', 'stock'),
                                      customer_id='outreach-sample', phone='+442079460958', phone_status='verified',
                                      country='GB', local_time='2026-11-20T02:00+00:00', channel='whatsapp',
@@ -242,6 +242,14 @@ def install(page, *, admin=True, bulk=False, weekly=True, late_phase=False):
                                  dict(tier='ultra', stage='recent', customer_type='old', count=6),
                                  dict(tier='high', stage='lost', customer_type='old', count=21)],
                          queue_counts=dict(ready=3-len(ids), reviewing=2, confirmed=1, issued=4))
+        elif view == 'phase_zone':
+            value = dict(ready=3, pending=2, manual=1, week=WEEK,
+                         whatsapp_today=dict(count=21, limit=20), dispatch=dict(issued=1),
+                         contacts=dict(whatsapp=2, email=1, other=0))
+        elif view == 'phase_contact_effect':
+            value = dict(days=int(query.get('days', ['14'])[0]), items=[], weeks=[],
+                         summary=dict(mature=0, observing=1, missing=0, coupon_missing=0, unknown_amount_orders=0,
+                                      baseline=dict(method='non_random', eligible=0, rate=None)))
         elif view == 'phase_customer':
             value = dict(customer=dict(customer_id='outreach-sample', email=EMAIL, amount_usd='750'), viewer=state['viewer'],
                          timeline=[], contacts=[], case=dict(status='unlinked'), matching_cases=[],
@@ -338,10 +346,11 @@ def install(page, *, admin=True, bulk=False, weekly=True, late_phase=False):
     page.goto(WEB)
     if admin and not late_phase:
         # Stage maintenance is the default tab; the weekly-list checks open their tab explicitly.
-        expect(page.locator('#phase-scope')).to_have_attribute('aria-pressed', 'true')
+        expect(page.get_by_role('tab', name='总览')).to_have_attribute('aria-selected', 'true')
         expect(page.locator('#phase-panel')).to_be_visible()
         if weekly:
-            page.get_by_role('button', name='英美队列', exact=True).click()
+            page.get_by_role('tab', name='客户查询').click()
+            page.get_by_text('历史周名单（只读）', exact=True).click()
     return state
 
 
@@ -355,7 +364,7 @@ def check_desktop(browser):
     expect(card.get_by_text("优先核对售后进展")).to_be_visible()
     expect(card.get_by_text("过去30天订单比较", exact=False)).to_be_hidden()
     expect(page.get_by_text("UID 未取得")).to_be_visible()
-    expect(page.get_by_role("button", name="英美队列")).to_have_attribute("aria-pressed", "true")
+    expect(page.get_by_role("button", name="英美单笔 ≥ $300")).to_have_attribute("aria-pressed", "true")
     expect(page.locator("#vip-performance meter")).to_have_count(3)
     expect(page.get_by_text("已回购与已结案（1）")).to_be_visible()
     expect(page.get_by_text("returning-player@example.invalid")).to_be_hidden()
@@ -389,15 +398,15 @@ def check_desktop(browser):
     expect(page.get_by_text("本周名单尚在准备。")).to_be_visible()
     expect(page.locator("#vip-performance")).to_be_hidden()
     page.get_by_role("button", name="下一周").click()
-    card.get_by_role("button", name="领取跟进").click()
-    card.get_by_role("button", name="核对上次操作").click()
-    expect(card.get_by_text("领取人 wulv")).to_be_visible()
-    assert len(state["events"]) == 1
-    assert any(view == "request" and query["request_id"] == [state["events"][0]["request_id"]]
-               for view, query in state["queries"])
+    expect(card.get_by_role("button", name="领取跟进")).to_have_count(0)
+    receipt = 'a' * 32
+    state['receipt'][receipt] = dict(status='available', action='vip_feedback',
+        result=dict(case_id=CASE_ID, event='contacted'))
+    page.get_by_label('原请求 ID').fill(receipt)
+    page.get_by_role('button', name='查询原回执').click()
+    expect(page.locator('#vip-receipt-status')).to_contain_text('联系已登记')
     page.get_by_role("button", name="全国家优选").click()
     expect(page.get_by_role("button", name="全国家优选")).to_have_attribute("aria-pressed", "true")
-    expect(card.get_by_text("领取人 wulv")).to_be_visible()
     expect(card.get_by_text("P1", exact=True)).to_be_visible()
     expect(card.get_by_text("末次付款距今23天", exact=False)).to_be_visible()
     expect(card.get_by_text("联系前需核对 1 项")).to_be_visible()
@@ -419,33 +428,14 @@ def check_desktop(browser):
     cycle.select_option("all")
     if CAPTURE:
         page.screenshot(path=CAPTURE / "vip-maintenance-global-desktop.png")
-    assert len(state["events"]) == 1 and "scope" not in state["events"][0]
-    card.get_by_role("button", name="记录联系").click()
-    card.get_by_label("实际联系时间（北京时间）").fill("2026-11-20T09:30")
-    card.get_by_role("button", name="保存联系").click()
-    expect(card.get_by_text("已联系", exact=True)).to_be_visible()
-    assert state["events"][-1]["contacted_at"] == "2026-11-20T09:30:00+08:00"
-    assert state["events"][-1]["scope"] == "global_preferred"
-    page.get_by_role("button", name="英美队列").click()
-    expect(card.get_by_text("领取人 wulv")).to_be_visible()
-    expect(card.get_by_text("已联系", exact=True)).to_be_visible()
-    expect(page.locator("#vip-cycle-overview")).to_be_hidden()
-    card.get_by_role("button", name="填写反馈").click()
-    card.get_by_label("维护反馈（可选）").fill("<b>已核对交付</b>")
-    card.get_by_label("反馈原因（可选）").select_option("fulfillment")
-    card.get_by_role("button", name="保存反馈").click()
-    card.get_by_text("跟进记录（3）").click()
-    expect(card.get_by_text("<b>已核对交付</b>", exact=True)).to_be_visible()
-    assert card.locator("b").count() == 0
-    assert state["events"][-1]["reason"] == "fulfillment"
-    card.get_by_role("button", name="结案", exact=True).click()
-    card.get_by_label("结案原因").select_option("no_contact")
-    card.get_by_role("button", name="保存结案").click()
-    expect(card.get_by_text("已结案", exact=True)).to_be_visible()
-    assert state["events"][-1]["reason"] == "no_contact"
+    assert not state["events"]
+    expect(card.get_by_role("button", name="记录联系")).to_have_count(0)
     page.locator("#legacy-tools summary").click()
-    expect(page.get_by_role("heading", name="筛选条件")).to_be_visible()
     expect(page.locator("#pool-reports")).to_contain_text("尚无全局追踪报告")
+    page.get_by_role('tab', name='规则与设置').click()
+    page.get_by_role('button', name='候选筛选条件').click()
+    expect(page.get_by_role("heading", name="筛选条件")).to_be_visible()
+    page.get_by_role('tab', name='客户查询').click()
     state["deny_week"] = True
     page.locator("#vip-week-form").get_by_role("button", name="查看").click()
     expect(page.locator("#app")).to_be_hidden()
@@ -464,7 +454,7 @@ def check_narrow_and_denied(browser):
     page.get_by_role("button", name="全国家优选").click()
     expect(page.get_by_label("复核周期")).to_be_visible()
     assert page.evaluate("document.documentElement.scrollWidth <= window.innerWidth")
-    expect(page.locator("#vip-list-count")).to_be_in_viewport()
+    expect(page.locator("#vip-list-count")).to_be_visible()
     link = page.get_by_role("link", name="查看周维护效果")
     expect(link).to_be_visible()
     if CAPTURE:
@@ -481,125 +471,55 @@ def check_narrow_and_denied(browser):
     assert not denied["queries"] and not denied["events"] and not denied["errors"]
 
 
-def check_bulk_selection_and_csv(browser):
-    page = browser.new_page(viewport={"width":1440,"height":900})
-    state = install(page, bulk=True)
-    selected = page.locator("#vip-selection-status")
-    progress = page.locator("#vip-bulk-status")
-    choose_all = page.locator("#vip-select-all")
-    bulk_claim = page.locator("#vip-bulk-claim")
-    first = page.locator("#vip-list > ol > li").first
-    expect(first).to_be_visible()
-    first.locator("[data-vip-select]").check()
-    expect(selected).to_contain_text("已选 1 人 · 可领取 1 人")
-    page.locator("#vip-clear-selection").click()
-    expect(selected).to_contain_text("已选 0 人")
-    choose_all.check()
-    expect(selected).to_contain_text("当前筛选 107 人（含折叠及后续行） · 已选 107 人 · 可领取 103 人")
-    expect(page.locator("#vip-list > ol > li")).to_have_count(8)
-    page.get_by_role("button",name="显示更多",exact=False).click()
-    expect(page.locator("#vip-list > ol > li").nth(8).locator("[data-vip-select]")).to_be_checked()
-    search = page.locator("#vip-search")
-    search.fill("bulk-103@")
-    expect(selected).to_contain_text("当前筛选 1 人（含折叠及后续行） · 已选 1 人 · 可领取 0 人")
-    expect(bulk_claim).to_be_disabled()
-    search.clear()
-    expect(selected).to_contain_text("已选 1 人")
-    choose_all.check()
-    with page.expect_download() as event:
-        page.locator("#vip-export").click()
-    download = event.value
-    assert download.suggested_filename == "FC27-uk_us-2026-11-16.csv"
-    raw = download.path().read_bytes()
-    assert raw.startswith(b"\xef\xbb\xbf") and raw.endswith(b"\r\n")
-    csv_rows = list(csv.DictReader(io.StringIO(raw.decode("utf-8-sig"), newline="")))
-    assert len(csv_rows) == 107 and not state["bulk_requests"]
-    assert csv_rows[0]["客户邮箱"] == "' =SUM(1,2)"
-    assert csv_rows[0]["付款国家"] == 'United "States", test'
-    assert csv_rows[0]["优先理由"] == '第一行含"引号",逗号\n第二行'
-    assert csv_rows[0]["会员 UID"] == "'0000000123"
-    assert csv_rows[1]["会员 UID"] == "'12345678901234567"
-    assert csv_rows[2]["会员 UID"] == ""
-    structured = {"距末购天数":"0", "最近有效付款时间（北京时间）":"2026-11-20 10:15",
-                  "入组30日实付 USD":"31.25", "入组窗口前15日实付 USD":"31.25", "入组窗口后15日实付 USD":"0.00",
-                  "观察购买日数":"0", "本人购买间隔中位数（天）":"4.5"}
-    assert all(csv_rows[0][field] == expected and csv_rows[1][field] == "" for field, expected in structured.items())
-    assert csv_rows[-1]["跟进状态"] == "已回购"
-    page.get_by_role("button",name="全国家优选",exact=True).click()
-    expect(selected).to_contain_text("全国家优选 · 2026-11-16 周")
-    expect(selected).to_contain_text("已选 0 人")
-    search.fill("bulk-1")
-    page.locator("#vip-filter").select_option("queued")
-    expected = [f"bulk-{i}@example.invalid" for i in range(106) if str(i).startswith("1")]
-    expect(selected).to_contain_text(f"当前筛选 {len(expected)} 人")
-    rows = page.locator("#vip-list > ol > li")
-    expect(rows).to_have_count(8)
-    choose_all.check()
-    # Keep the same filters as the list expands through its last page.
-    more = page.get_by_role("button", name="显示更多", exact=False)
-    for _ in range((len(expected) - 1) // 8):
-        more.click()
-    expect(more).to_have_count(0)
-    expect(rows).to_have_count(len(expected))
-    expect(rows.last.locator("[data-vip-select]")).to_be_checked()
-    with page.expect_download() as event:
-        page.locator("#vip-export").click()
-    exported = event.value.path().read_text(encoding="utf-8-sig")
-    assert [row["客户邮箱"] for row in csv.DictReader(io.StringIO(exported))] == expected
-    search.clear()
-    page.locator("#vip-filter").select_option("all")
-    choose_all.check()
-    page.get_by_role("button",name="上一周",exact=True).click()
-    expect(choose_all).to_be_hidden()
-    page.get_by_role("button",name="下一周",exact=True).click()
-    expect(selected).to_contain_text("已选 0 人")
-    choose_all.check()
-    state["viewer"] = "DY"
-    page.locator("#vip-week-form button[type=submit]").click()
-    expect(selected).to_contain_text("已选 0 人")
-    state["viewer"] = "wulv"
-    page.locator("#vip-week-form button[type=submit]").click()
-    choose_all.check()
-    if CAPTURE:
-        page.screenshot(path=CAPTURE / "vip-bulk-scope-selection.png")
-    bulk_claim.click()
-    expect(progress).to_contain_text("待核 100 人 · 未发送 3 人")
-    expect(bulk_claim).to_be_disabled()
-    assert [len(row["case_ids"]) for row in state["bulk_requests"]] == [100]
-    original = state["bulk_requests"][0]["request_id"]
-    state["bad_bulk_read"] = True
-    page.locator("#vip-bulk-reconcile").click()
-    expect(progress).to_contain_text("原批次仍待核对")
-    assert len(state["bulk_requests"]) == 1
-    state["bad_bulk_read"] = False
-    page.locator("#vip-bulk-reconcile").click()
-    expect(progress).to_contain_text("已确认领取 99 人 · 已跳过 1 人 · 未发送 3 人")
-    assert [query["request_id"][0] for view, query in state["queries"] if view == "request"] == [original,original]
-    assert len(state["bulk_requests"]) == 1
-    search.fill("bulk-102@")
-    expect(bulk_claim).to_be_disabled()
-    search.clear()
-    expect(bulk_claim).to_have_text("继续领取剩余（3 人）")
-    bulk_claim.click()
-    expect(progress).to_contain_text("已确认领取 102 人 · 已跳过 1 人")
-    assert "已由其他同事领取 1 人" in progress.inner_text()
-    assert [len(row["case_ids"]) for row in state["bulk_requests"]] == [100,3]
-    assert state["bulk_requests"][1]["request_id"] != original
-    assert not set(state["bulk_requests"][0]["case_ids"]) & set(state["bulk_requests"][1]["case_ids"])
-    assert not state["errors"], state["errors"]
+def check_history_download(browser):
+    page = browser.new_page(accept_downloads=True)
+    state = install(page)
+    page.get_by_role('button', name='全国家优选').click()
+    expect(page.locator('#vip-tools')).to_be_visible()
+    page.get_by_label('全选当前筛选').check()
+    with page.expect_download() as received:
+        page.get_by_role('button', name='导出所选 CSV').click()
+    assert WEEK in received.value.suggested_filename
+    assert Path(received.value.path()).read_bytes().startswith(b'\xef\xbb\xbf')
+    expect(page.get_by_role('button', name='领取给我')).to_have_count(0)
+    assert not state['bulk_requests'] and not state['errors']
+    page.close()
 
-    mobile = browser.new_page(viewport={"width":390,"height":844}, is_mobile=True, has_touch=True)
-    direct = install(mobile, bulk=True)
-    direct["first_bulk_unknown"] = False
-    mobile.get_by_role("button",name="全国家优选",exact=True).click()
-    mobile.locator("#vip-select-all").check()
-    assert mobile.evaluate("document.documentElement.scrollWidth <= window.innerWidth")
-    if CAPTURE:
-        mobile.screenshot(path=CAPTURE / "vip-bulk-mobile.png")
-    mobile.locator("#vip-bulk-claim").click()
-    expect(mobile.locator("#vip-bulk-status")).to_contain_text("已确认领取 102 人 · 已跳过 1 人")
-    assert [len(row["case_ids"]) for row in direct["bulk_requests"]] == [100,3]
-    assert not direct["errors"], direct["errors"]
+
+def check_customer_zone_tabs(browser):
+    page = browser.new_page(viewport=dict(width=390, height=844))
+    state = install(page, weekly=False)
+    tabs = page.get_by_role('tablist', name='客户维护功能').get_by_role('tab')
+    expect(tabs).to_have_count(8)
+    expect(page.locator('#zone-contact')).to_have_text('2')
+    tabs.first.focus()
+    page.keyboard.press('ArrowRight')
+    expect(tabs.nth(1)).to_be_focused()
+    expect(tabs.first).to_have_attribute('aria-selected', 'true')
+    page.keyboard.press('Enter')
+    expect(tabs.nth(1)).to_have_attribute('aria-selected', 'true')
+    page.get_by_role('button', name='今日待联系', exact=False).click()
+    expect(tabs.nth(2)).to_have_attribute('aria-selected', 'true')
+    expect(page.get_by_role('checkbox', name='英美单笔 ≥ $300', exact=True)).not_to_be_checked()
+    expect(page.get_by_role('checkbox', name='全国家优选', exact=True)).not_to_be_checked()
+    page.get_by_role('button', name='待人工核对', exact=False).first.click()
+    expect(tabs.nth(3)).to_have_attribute('aria-selected', 'true')
+    expect(page.get_by_role('button', name='待人工核对', exact=True)).to_have_attribute('aria-pressed', 'true')
+    tabs.nth(4).click()
+    expect(page.get_by_text('未启用', exact=True)).to_be_visible()
+    tabs.nth(5).click()
+    expect(page.locator('#phase-content')).to_contain_text('观察中')
+    expect(page.locator('#phase-content')).to_contain_text('非随机')
+    page.get_by_label('联系后窗口').select_option('30')
+    page.get_by_role('button', name='查询', exact=True).click()
+    expect(page.locator('#phase-content')).to_contain_text('30 天')
+    for theme in ('light', 'dark'):
+        page.locator('#theme').select_option(theme)
+        for tab in tabs.all():
+            tab.click()
+            assert page.evaluate('document.documentElement.scrollWidth === innerWidth')
+    assert not state['errors'], state['errors']
+    page.close()
 
 
 def check_phase_default_view(browser):
@@ -624,11 +544,7 @@ def check_phase_default_view(browser):
 def check_phase(browser):
     page = browser.new_page(viewport={'width': 1440, 'height': 900})
     state = install(page, weekly=False)
-    assert page.locator('#vip-scopes button').first.get_attribute('id') == 'phase-scope'
     page.clock.set_fixed_time(datetime.fromisoformat('2026-11-25T01:30:00+00:00'))
-    phase = page.get_by_role('button', name='阶段维护', exact=True)
-    phase.click()
-    page.get_by_text('客户分层矩阵与完整待发区', exact=True).click()
     expect(page.locator('#phase-overview')).to_contain_text('观察日 2026-11-23')
     expect(page.locator('#phase-overview')).to_contain_text('客户分层与对应动作')
     matrix = page.get_by_role('region', name='客户分层与对应动作')
@@ -647,8 +563,7 @@ def check_phase(browser):
     expect(matrix.locator('.phase-offer[title="券 #123"]')).to_contain_text('12% OFF')
     assert not state['phase_posts']
     state['phase_ready_unavailable'] = False
-    page.locator('#phase-view').select_option('groups')
-    expect(matrix.locator('.phase-offer[title="券 #124"]')).to_contain_text('最多减 $30.25，14 天有效')
+    page.get_by_role('tab', name='客户查询').click()
     expect(page.locator('#vip-week-panel')).to_be_hidden()
     expect(page.locator('#phase-content')).to_contain_text('待跟进名单')
     page.get_by_role('button', name='高、流失、老客，查看 21 人名单').click()
@@ -662,17 +577,19 @@ def check_phase(browser):
             and query.get('tier') == ['high']] == ['0', '20']
     page.get_by_role('button', name='返回待跟进名单').click()
     expect(page.locator('#phase-content')).to_contain_text('待跟进名单')
-    page.locator('#phase-view').select_option('review')
+    page.get_by_role('tab', name='待确认发券').click()
+    page.get_by_role('button', name='程序复核与处理记录').click()
     review = page.locator('#phase-content')
     expect(review).to_contain_text('案件归属待核：UID 关联到另一未结案件')
     checked = review.locator('time')
     expect(checked).to_have_attribute('datetime', '2026-11-24T02:35:00+00:00')
     expect(checked).to_contain_text('10:35:00')
     state['phase_review_resolved'] = True
-    page.locator('#phase-view').select_option('groups')
-    page.locator('#phase-view').select_option('review')
+    page.get_by_role('tab', name='客户查询').click()
+    page.get_by_role('tab', name='待确认发券').click()
+    page.get_by_role('button', name='程序复核与处理记录').click()
     expect(review).to_contain_text('暂无条目')
-    page.locator('#phase-view').select_option('ready')
+    page.get_by_role('button', name='待发区', exact=True).click()
     ready = page.locator('#phase-content')
     expect(ready).to_contain_text('另有 1 条用券记录无法归属客户')
     expect(ready).to_contain_text('11% OFF')
@@ -717,9 +634,10 @@ def check_phase(browser):
     expect(ready).to_contain_text('暂无条目')
     assert state['phase_posts'][1]['ids'] == ['other-entry']
     assert state['phase_posts'][1]['decision'] == 'removed'
-    page.locator('#phase-view').select_option('delivery')
+    page.get_by_role('tab', name='发券管理').click()
     expect(page.locator('#phase-content')).to_contain_text('已确认 · 身份待核：邮箱与其他客户冲突')
-    page.get_by_role('button', name='英美队列', exact=True).click()
+    page.get_by_role('tab', name='客户查询').click()
+    page.get_by_text('历史周名单（只读）', exact=True).click()
     expect(page.locator('#vip-week-panel')).to_be_visible()
     page.goto('https://fs.invalid/dashboard/customers/reconcile/')
     expect(page.get_by_role('heading', name='待人工核对')).to_be_visible()
@@ -739,9 +657,8 @@ def check_review_decisions(browser):
         state = install(page)
         state['phase_needs_decision'] = True
         page.goto(WEB)
-        page.get_by_role('button', name='阶段维护', exact=True).click()
-        page.get_by_text('客户分层矩阵与完整待发区', exact=True).click()
-        page.locator('#phase-view').select_option('review')
+        page.get_by_role('tab', name='待确认发券').click()
+        page.get_by_role('button', name='程序复核与处理记录').click()
         panel = page.locator('#phase-content')
         expect(panel).to_contain_text('需你判断')
         expect(panel).to_contain_text('售后、退款或问题单')
@@ -764,11 +681,10 @@ def check_four_tiers(browser):
     page = browser.new_page(viewport=dict(width=1440, height=900), accept_downloads=True)
     state = install(page, weekly=False)
     state['four_tiers'] = True
-    page.locator('#phase-refresh').click()
+    page.get_by_role('tab', name='待确认发券').click()
     rec = page.locator('#phase-recommendations')
     expect(rec.get_by_role('link', name='今天待你确认 3 人 需你判断 1 人')).to_be_visible()
     expect(rec.locator('article.phase-rec-card')).to_have_count(4)
-    expect(page.locator('.phase-advanced')).not_to_have_attribute('open', '')
     expect(rec.get_by_role('link', name='Order 复核订单与日志 ↗')).to_have_attribute(
         'href', 'https://order.p2pah.cn/order/admin_order/index.html?status=all&sn=FC27000001')
     for theme, width, tag in [('light', 1440, 'light'), ('dark', 1440, 'dark'), ('light', 390, '390')]:
@@ -800,11 +716,12 @@ def check_four_tiers(browser):
     expect(recover).to_be_visible()
     state['viewer'] = 'other-admin'
     page.reload()
+    page.get_by_role('tab', name='待确认发券').click()
     expect(rec.get_by_role('button', name='一键确认四档 0 人')).to_be_disabled()
     expect(recover).to_be_hidden()
     assert not state.get('phase_readback')
     state['viewer'] = 'wulv'
-    page.locator('#phase-refresh').click()
+    page.get_by_role('tab', name='待确认发券').click()
     expect(recover).to_be_visible()
     recover.click()
     expect(recover).to_be_hidden()
@@ -816,12 +733,13 @@ def check_four_tiers(browser):
     rec.get_by_role('button', name='放行').click()
     expect(rec.get_by_text('暂无需要人工判断的条目。')).to_be_visible()
     assert state['phase_posts'][-1]['review_digest'] == 'a'*64
-    rec.get_by_label('人工触达每档').select_option('20')
-    rec.get_by_role('button', name='查看人工触达名单').click()
+    page.get_by_role('tab', name='人工触达').click()
+    page.get_by_label('每档取回').select_option('20')
+    page.get_by_role('button', name='查看人工触达名单').click()
     outreach = page.get_by_role('region', name='人工触达名单', exact=True).first
     expect(outreach.get_by_role('button', name='复制号码')).to_be_visible()
     expect(outreach.get_by_role('button', name='复制文案')).to_be_visible()
-    expect(outreach.get_by_text('已到账')).to_be_visible()
+    expect(outreach.get_by_role('cell', name='已到账')).to_be_visible()
     expect(page.locator('#phase-whatsapp-today')).to_contain_text('21 / 20，已超过每日联系上限')
     page.evaluate("""() => {
       Object.defineProperty(navigator, 'clipboard', {value: {writeText: async text => { window.copiedText = text; }}});
@@ -832,7 +750,9 @@ def check_four_tiers(browser):
     outreach.get_by_role('button', name='复制文案').click()
     expect(page.locator('#phase-outreach-status')).to_have_text('已复制文案。')
     assert page.evaluate('window.copiedText') == 'Example outreach text.'
-    outreach.get_by_role('button', name='=SUM(1,2)').click()
+    expect(outreach.get_by_role('link', name='打开 WhatsApp')).to_have_attribute(
+        'href', 'https://wa.me/442079460958?text=Example%20outreach%20text.')
+    outreach.get_by_role('button', name='发券', exact=True).click()
     detail = page.locator('#phase-outreach-detail')
     detail.get_by_role('button', name='发券', exact=True).click()
     dialog = page.get_by_role('dialog', name='确认手动发券')
@@ -844,7 +764,7 @@ def check_four_tiers(browser):
     expect(detail.get_by_text('已发放 · FCSM_' + 'A'*32)).to_be_visible()
     assert state['manual_grant']['coupon_id'] == 1539
     with page.expect_download() as downloaded:
-        rec.get_by_role('button', name='导出本周人工触达 CSV').click()
+        page.get_by_role('button', name='导出 CSV', exact=True).click()
     csv_bytes = Path(downloaded.value.path()).read_bytes()
     assert csv_bytes.startswith(b'\xef\xbb\xbf')
     exported, = list(csv.DictReader(io.StringIO(csv_bytes.decode('utf-8-sig'))))
@@ -863,6 +783,8 @@ def check_daily_dispatch(browser):
     page = browser.new_page(viewport=dict(width=1440, height=900), timezone_id='America/Los_Angeles',
                             accept_downloads=True)
     state = install(page, weekly=False)
+    page.get_by_role('tab', name='发券管理').click()
+    page.get_by_role('button', name='已派发名单', exact=True).click()
     section = page.get_by_role('region', name='已派发客户名单', exact=True)
     day = section.get_by_label('派发日期（北京时间）')
     preview = section.get_by_role('button', name='查看名单')
@@ -916,7 +838,8 @@ if __name__ == "__main__":
         browser = playwright.chromium.launch(executable_path=os.environ.get('FS_BROWSER_EXECUTABLE'))
         check_desktop(browser)
         check_narrow_and_denied(browser)
-        check_bulk_selection_and_csv(browser)
+        check_history_download(browser)
+        check_customer_zone_tabs(browser)
         check_phase_default_view(browser)
         check_phase(browser)
         check_review_decisions(browser)

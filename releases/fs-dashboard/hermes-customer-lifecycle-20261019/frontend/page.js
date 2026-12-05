@@ -60,8 +60,7 @@
       const value = await get('request', {request_id:pending.request_id});
       if (pendingWrite !== pending) return;
       if (value.status === 'unknown') { setStatus('上次操作仍需服务端核对。请勿重复提交。', true); return; }
-      if (value.status !== 'available' || value.action !== pendingWrite.action ||
-          (pendingWrite.action === 'vip_feedback' && !validVipReceipt(value.result, pendingWrite))) {
+      if (value.status !== 'available' || value.action !== pendingWrite.action) {
         throw Error('操作回执不匹配，请人工核对。');
       }
       const action = pendingWrite.action;
@@ -70,10 +69,9 @@
       setStatus('上次' + ({save_config:'配置保存',scan:'名单扫描',track:'加入观察'}[action] || '操作') + '已核实。');
       if (action === 'save_config') await loadConfig();
       if (action === 'track' || action === 'stop') await loadTracked();
-      if (action !== 'vip_feedback') loadPoolReports();
+      loadPoolReports();
       if (action === 'generate_pool') await loadPoolReports();
       if (action === 'scan') await loadCandidates($('candidate-date').value);
-      if (action === 'vip_feedback') await loadVip($('vip-week-date').value, value.result?.case_id);
       $('scan-day').disabled = false;
       updateVipBulkControls();
     } catch (error) { if (error.status === 403) { denied(); return; } setStatus('上次操作仍需核对：' + error.message, true); }
@@ -81,29 +79,19 @@
   let writeInFlight = false;
   async function write(action, fields, button) {
     if (writeInFlight) return null;
-    if (vipBulkJobs.get(vipViewer)?.pending) {
-      setStatus('请先核对待核批次。', true);
-      return null;
-    }
     if (pendingWrite) { await reconcile(); return null; }
     const body = {...fields,request_id:requestId()};
     const receipt = {action,request_id:body.request_id};
-    if (action === 'vip_feedback') Object.assign(receipt, {case_id:body.case_id,event:body.event});
     button.disabled = writeInFlight = true;
     try {
       const result = await post(action, body);
-      if (result.state === 'unknown' || result.status === 'unknown' ||
-          (action === 'vip_feedback' && !validVipReceipt(result, receipt))) {
+      if (result.state === 'unknown' || result.status === 'unknown') {
         pendingWrite = receipt;
         setStatus('操作结果待核对，请勿重新发起。', true);
         return null;
       }
       return result;
     } catch (error) {
-      if (action === 'vip_feedback' && error.message === 'vip_owner_required') {
-        setStatus('维护记录由其他同事负责，请重新查看名单。', true);
-        return null;
-      }
       if (error.status === 403) { denied(); return null; }
       if (!error.status || error.status >= 500) { pendingWrite = receipt; setStatus('连接中断，操作结果待核对。请勿重复提交。', true); }
       else setStatus('操作未接受：' + error.message, true);
@@ -376,13 +364,10 @@
   $('refresh-pool').onclick=loadPoolReports;
   function shanghaiDay(at = Date.now()) { const parts = new Intl.DateTimeFormat('en-CA', {timeZone:'Asia/Shanghai',year:'numeric',month:'2-digit',day:'2-digit'}).formatToParts(at); const field = type => parts.find(part => part.type === type)?.value; return field('year') + '-' + field('month') + '-' + field('day'); }
 
-  let vipAbort = null, vipEditor = null, vipItems = [], vipScope = 'uk_us';
-  const vipSelected = new Set(), vipBulkJobs = new Map();
-  const vipBulkLimit = 100;
+  let vipAbort = null, vipItems = [], vipScope = 'uk_us';
+  const vipSelected = new Set();
   let vipVisibleRows = [], vipViewer = null, vipWeek = null;
   const vipScopeLabels = {uk_us:'英美队列',global_preferred:'全国家优选'};
-  const vipSkipReasons = {already_claimed:'已由本人领取',assigned_to_other:'已由其他同事领取',not_member:'已不在当前名单',
-    closed:'已结案',returned:'已回购',not_due:'未到复核期',payment_unverified:'付款仍待核实'};
   const vipStatuses = {queued:'待领取',assigned:'已领取',contacted:'已联系',closed:'已结案',returned:'已回购'};
   const vipPriorities = {after_sales:'售后优先',due:'到期复核',review:'优先维护'};
   const vipCycles = {due:'到期复核',normal:'正常周期',unknown:'周期待核'};
@@ -404,7 +389,6 @@
   const currentWeek = () => weekMonday(shanghaiDay());
   function clearVip(resetFilters = false) {
     vipAbort?.abort();
-    vipEditor = null;
     vipItems = [];
     vipSelected.clear();
     vipVisibleRows = [];
@@ -413,6 +397,8 @@
     $('vip-tools').hidden = true;
     $('vip-cycle-overview').hidden = true;
     $('vip-list-count').textContent = '';
+    $('vip-receipt-status').replaceChildren();
+    $('vip-receipt-id').value = '';
     $('vip-performance-link').hidden = true;
     if (resetFilters) {
       $('vip-search').value = '';
@@ -462,141 +448,24 @@
     button.onclick = accept;
     return button;
   }
-  function vipCanBulkClaim(item) {
-    return item.can_bulk_claim === true && item.status === 'queued' && !vipHistory(item);
-  }
   function selectedVipRows() {
     return vipVisibleRows.filter(item => vipSelected.has(item.case_id));
   }
-  function vipJobContext(job) {
-    return !!job && config && vipViewer === job.viewer && vipScope === job.scope && vipWeek === job.week &&
-      job.week === currentWeek() && !disposed && !document.hidden;
-  }
-  const vipFilterKey = () => JSON.stringify([$('vip-filter').value,$('vip-cycle-filter').value,$('vip-search').value.trim().toLowerCase()]);
-  const canContinueVipBulk = job => vipJobContext(job) && job.filter === vipFilterKey();
   function updateVipBulkControls() {
-    const job = vipBulkJobs.get(vipViewer);
     const selected = selectedVipRows();
-    const eligible = selected.filter(vipCanBulkClaim).length;
-    const busy = Boolean(job?.running || job?.checking);
-    const hasPlan = job && !job.stopped && job.done < job.ids.length;
-    $('vip-bulk').hidden = !vipViewer || (!vipItems.length && !job);
-    for (const control of document.querySelectorAll('#vip-scopes button,#vip-week-form :is(input,button),#vip-tools :is(input,select)')) {
-      control.disabled = busy || (control.id === 'vip-week-next' && $('vip-week-date').value >= currentWeek());
-    }
+    $('vip-bulk').hidden = !vipViewer || !vipItems.length;
     const selectAll = $('vip-select-all');
     selectAll.checked = !!vipVisibleRows.length && selected.length === vipVisibleRows.length;
     selectAll.indeterminate = selected.length > 0 && !selectAll.checked;
-    selectAll.disabled = busy || !vipVisibleRows.length;
-    $('vip-clear-selection').disabled = !selected.length || busy;
-    $('vip-export').disabled = !selected.length || busy;
+    selectAll.disabled = !vipVisibleRows.length;
+    $('vip-clear-selection').disabled = !selected.length;
+    $('vip-export').disabled = !selected.length;
     $('vip-selection-status').textContent = vipViewer
-      ? vipScopeLabels[vipScope] + ' · ' + vipWeek + ' 周 · 当前筛选 ' + vipVisibleRows.length +
-        ' 人（含折叠及后续行） · 已选 ' + selected.length + ' 人 · 可领取 ' + eligible + ' 人'
+      ? vipScopeLabels[vipScope] + ' · ' + vipWeek + ' 周 · 当前筛选 ' + vipVisibleRows.length + ' 人 · 已选 ' + selected.length + ' 人'
       : '';
     $('vip-list').querySelectorAll('input[data-vip-select]').forEach(box => {
       box.checked = vipSelected.has(box.value);
-      box.disabled = busy;
     });
-    const claim = $('vip-bulk-claim');
-    const remaining = hasPlan ? job.ids.length - job.done : 0;
-    claim.textContent = hasPlan ? (busy ? '正在领取' : '继续领取剩余') + '（' + remaining + ' 人）'
-      : '领取给我' + (eligible ? '（' + eligible + ' 人）' : '');
-    claim.disabled = busy || writeInFlight || !!pendingWrite || !!job?.pending ||
-      (hasPlan ? !canContinueVipBulk(job) : !eligible || vipWeek !== currentWeek());
-    const verify = $('vip-bulk-reconcile');
-    verify.hidden = !job?.pending;
-    verify.disabled = busy;
-    $('vip-bulk-stop').hidden = !hasPlan || busy || remaining <= (job.pending?.case_ids.length || 0);
-    const status = $('vip-bulk-status');
-    if (!job) { status.textContent = ''; return; }
-    const awaiting = job.pending?.case_ids.length || 0;
-    const reasons = Object.entries(job.reasons).map(([reason,count]) => (vipSkipReasons[reason] || '其他原因') + ' ' + count + ' 人');
-    const unsent = Math.max(0, job.ids.length - job.done - awaiting - job.rejected);
-    const progress = [vipScopeLabels[job.scope] + ' · ' + job.week + ' 周批量领取',
-      '已确认领取 ' + job.claimed + ' 人', '已跳过 ' + job.skipped + ' 人',
-      awaiting ? (job.running ? '本批正在提交 ' : '待核 ' ) + awaiting + ' 人' : '',
-      job.rejected ? '本批未被接受 ' + job.rejected + ' 人' : '',
-      unsent ? (job.stopped ? '已停止发送 ' : '未发送 ') + unsent + ' 人' : '',
-      reasons.length ? reasons.join('、') : '', job.message,
-      !busy && hasPlan && !job.pending && !canContinueVipBulk(job) ? '返回原周、范围及筛选后可继续。' : '',
-    ];
-    status.textContent = progress.filter(Boolean).join(' · ');
-    status.dataset.state = job.pending && !job.running || job.rejected ? 'partial' : 'ready';
-  }
-  function validVipBulkReceipt(result, request) {
-    if (result?.status !== 'recorded' || result.action !== 'vip_bulk_claim' ||
-        result.request_id !== request.request_id || result.week !== request.week || result.scope !== request.scope ||
-        !Array.isArray(result.items) || result.items.length !== request.case_ids.length) return false;
-    const remaining = new Set(request.case_ids);
-    let claimed = 0;
-    for (const item of result.items) {
-      if (!remaining.delete(item.case_id) || !['claimed','skipped'].includes(item.status)) return false;
-      if (item.status === 'claimed') claimed++;
-    }
-    return !remaining.size && result.claimed === claimed && result.skipped === result.items.length - claimed;
-  }
-  function recordVipBulkReceipt(job, result) {
-    job.done += result.items.length;
-    job.claimed += result.claimed;
-    job.skipped += result.skipped;
-    for (const item of result.items) {
-      if (item.status === 'skipped') job.reasons[item.reason_code] = (job.reasons[item.reason_code] || 0) + 1;
-    }
-    job.pending = null;
-    job.message = '';
-  }
-  async function runVipBulk(job) {
-    if (!canContinueVipBulk(job) || job.running || job.pending || job.stopped || writeInFlight || pendingWrite) return;
-    job.running = writeInFlight = true;
-    try {
-      while (job.done < job.ids.length && vipJobContext(job)) {
-        const request = {week:job.week,scope:job.scope,request_id:requestId(),case_ids:job.ids.slice(job.done, job.done + vipBulkLimit)};
-        job.pending = request;
-        updateVipBulkControls();
-        try {
-          const result = await post('vip_bulk_claim', request);
-          if (!validVipBulkReceipt(result, request)) {
-            job.message = '回执待核对。请先核对原批次。';
-            break;
-          }
-          recordVipBulkReceipt(job, result);
-        } catch (error) {
-          if ([400,401,403,404,409,413,422].includes(error.status)) {
-            job.pending = null;
-            job.rejected = request.case_ids.length;
-            job.stopped = true;
-            job.message = '本批未被接受，请重新查看名单。';
-            if (error.status === 403 && vipViewer === job.viewer) denied();
-          } else job.message = '连接中断，请先核对原批次。';
-          break;
-        }
-      }
-    } finally {
-      job.running = writeInFlight = false;
-      updateVipBulkControls();
-    }
-    if (!job.pending && vipJobContext(job)) await loadVip(job.week);
-  }
-  async function reconcileVipBulk() {
-    const job = vipBulkJobs.get(vipViewer);
-    const request = job?.pending;
-    if (!request || job.running || job.checking) return;
-    job.checking = true;
-    updateVipBulkControls();
-    try {
-      const response = await get('request', {request_id:request.request_id});
-      if (response.status === 'available' && response.action === 'vip_bulk_claim' && validVipBulkReceipt(response.result, request)) {
-        recordVipBulkReceipt(job, response.result);
-        if (vipJobContext(job)) await loadVip(job.week);
-      } else job.message = '原批次仍待核对，后续批次保持暂停。';
-    } catch (error) {
-      if (error.status === 403 && vipViewer === job.viewer) denied();
-      job.message = '回执读取失败，可继续核对同一批次。';
-    } finally {
-      job.checking = false;
-      updateVipBulkControls();
-    }
   }
   function exportVipSelection() {
     const items = selectedVipRows();
@@ -636,95 +505,6 @@
     setTimeout(() => URL.revokeObjectURL(url), 0);
   }
   window.fsTrackingDownloadCsv = downloadCsv;
-  function startVipBulk() {
-    const job = vipBulkJobs.get(vipViewer);
-    if (job && !job.stopped && job.done < job.ids.length) return runVipBulk(job);
-    const ids = selectedVipRows().filter(vipCanBulkClaim).map(item => item.case_id);
-    if (!vipViewer || !ids.length || job?.pending || writeInFlight || pendingWrite || vipWeek !== currentWeek()) return;
-    const plan = {viewer:vipViewer,week:vipWeek,scope:vipScope,filter:vipFilterKey(),ids,
-      done:0,claimed:0,skipped:0,rejected:0,reasons:Object.create(null)};
-    vipBulkJobs.set(vipViewer, plan);
-    return runVipBulk(plan);
-  }
-  function validVipReceipt(result, request) {
-    return result?.status === 'recorded' && result.case_id === request.case_id &&
-      result.event === request.event && result.request_id === request.request_id;
-  }
-  async function saveVipFeedback(item, fields, button, message) {
-    if (pendingWrite) {
-      await reconcile();
-      return;
-    }
-    const payload = {case_id:item.case_id,...fields};
-    if (vipScope === 'global_preferred') payload.scope = vipScope;
-    const result = await write('vip_feedback', payload, button);
-    if (!result) {
-      message.textContent = $('status').textContent;
-      if (pendingWrite?.action === 'vip_feedback') {
-        const verify = vipButton(message.parentNode, '核对上次操作', reconcile);
-        verify.focus();
-      }
-      return;
-    }
-    setStatus('已记录' + vipEvents[fields.event] + '。');
-    await loadVip($('vip-week-date').value, item.case_id);
-  }
-  function editVip(row, item, event, origin) {
-    if (writeInFlight) return;
-    vipEditor?.remove();
-    const form = node('form', undefined, row, 'vip-editor');
-    vipEditor = form;
-    node('h4', '记录' + vipEvents[event], form);
-    const fields = node('div', undefined, form, 'vip-editor-fields');
-    let contact, reason, review, notes;
-    if (event === 'contacted') {
-      contact = node('input', undefined, node('label', '实际联系时间（北京时间）', fields));
-      contact.type = 'datetime-local';
-      contact.required = true;
-    }
-    const isClose = event === 'close';
-    reason = node('select', undefined, node('label', isClose ? '结案原因' : '反馈原因（可选）', fields));
-    if (!isClose) node('option', '选择原因', reason).value = '';
-    const keys = isClose ? ['resolved','no_contact','other'] : Object.keys(vipReasons).filter(key => key !== 'no_contact');
-    for (const value of keys) node('option', vipReasons[value], reason).value = value;
-    if (!isClose) {
-      review = node('input', undefined, node('label', '下次复核（可选）', fields));
-      review.type = 'date';
-      review.value = item.next_review_day || '';
-    }
-    notes = node('textarea', undefined, node('label', '维护反馈（可选）', fields));
-    notes.rows = 2;
-    notes.maxLength = 1000;
-    const actions = node('div', undefined, form, 'vip-ops');
-    const save = vipButton(actions, '保存' + vipEvents[event], null, true);
-    save.type = 'submit';
-    const cancel = vipButton(actions, '取消', () => {
-      form.remove();
-      vipEditor = null;
-      origin.focus();
-    });
-    const message = node('p', '', form, 'vip-state');
-    message.setAttribute('role', 'status');
-    form.onsubmit = async action => {
-      action.preventDefault();
-      if (writeInFlight) return;
-      const text = notes.value.trim();
-      if (event === 'feedback' && !reason.value && !text && (!review.value || review.value === item.next_review_day)) {
-        message.textContent = '请选择原因、填写反馈或修改下次复核日期。';
-        return;
-      }
-      const update = {event};
-      if (contact) update.contacted_at = contact.value + ':00+08:00';
-      if (reason.value) update.reason = reason.value;
-      if (review?.value) update.next_review_day = review.value;
-      if (text) update.notes = text;
-      cancel.disabled = true;
-      message.textContent = '正在保存…';
-      try { await saveVipFeedback(item, update, save, message); }
-      finally { cancel.disabled = false; }
-    };
-    (contact || reason).focus();
-  }
   function renderVipGuidance(host, item) {
     const guidance = item.guidance || {};
     const globalView = vipScope === 'global_preferred';
@@ -773,8 +553,6 @@
       box.dataset.vipSelect = '';
       box.setAttribute('aria-label', '选择客户 ' + (item.email || uidText(item.uid)));
       box.checked = vipSelected.has(item.case_id);
-      const job = vipBulkJobs.get(vipViewer);
-      box.disabled = Boolean(job?.running || job?.checking);
       box.onchange = () => {
         if (box.checked) vipSelected.add(item.case_id);
         else vipSelected.delete(item.case_id);
@@ -797,21 +575,6 @@
     else if (vipScope === 'global_preferred' && item.cycle?.review_day) vipRowValue(progress, '建议复核 ' + item.cycle.review_day, true);
     else if (vipScope === 'global_preferred') vipRowValue(progress, '复核日期待核', true);
 
-    const canAct = item.can_update && (item.status === 'queued' || (item.owner && item.status !== 'closed'));
-    if (row.dataset.caseId && canAct) {
-      const actions = node('div', undefined, row, 'vip-row-actions');
-      if (item.status === 'queued') {
-        const message = node('p', '', row, 'vip-state');
-        message.setAttribute('role','status');
-        const claim = vipButton(actions, '领取跟进', () => saveVipFeedback(item, {event:'claim'}, claim, message), true);
-      } else {
-        if (item.status === 'assigned') {
-          const contact = vipButton(actions, '记录联系', () => editVip(row, item, 'contacted', contact), true);
-        }
-        const feedback = vipButton(actions, '填写反馈', () => editVip(row, item, 'feedback', feedback), item.status !== 'assigned');
-        const close = vipButton(actions, '结案', () => editVip(row, item, 'close', close));
-      }
-    }
     recordVipEvents(row, item);
   }
   function renderVipPerformance(summary) {
@@ -882,7 +645,6 @@
   }
   function renderVipList(focusCase) {
     const host = $('vip-list');
-    vipEditor = null;
     host.replaceChildren();
     const search = $('vip-search').value.trim().toLowerCase();
     const filter = $('vip-filter').value;
@@ -959,7 +721,7 @@
     week = weekMonday(week);
     date.value = week;
     $('vip-week-next').disabled = week >= currentWeek();
-    $('vip-title').textContent = week === currentWeek() ? '本周优先跟进' : '当周优先跟进';
+    $('vip-title').textContent = '当周维护记录';
     $('vip-week-label').textContent = week + ' 至 ' + dayOffset(week, 6) + '（北京时间）';
     clearVip();
     updateVipState('正在读取维护名单…', 'loading');
@@ -1011,8 +773,8 @@
     loadConfig().then(() => {
       if (!config || document.hidden || disposed) return;
       if (pendingWrite) reconcile();
-      if ($('phase-scope').getAttribute('aria-pressed') === 'true') $('phase-scope').click();
-      else loadVip($('vip-week-date').value || currentWeek());
+      document.dispatchEvent(new Event('fs-tracking-private-ready'));
+      if ($('vip-history').open && !$('zone-customers').hidden) loadVip($('vip-week-date').value || currentWeek());
       loadLegacy();
     });
   }
@@ -1021,13 +783,7 @@
   $('vip-week-next').onclick = () => loadVip(dayOffset($('vip-week-date').value || currentWeek(), 7));
   for (const button of $('vip-scopes').querySelectorAll('[data-vip-scope]')) {
     button.onclick = () => {
-      if (writeInFlight) return;
-      if (!$('phase-panel').hidden) {
-        $('app').classList.remove('phase-current');
-        $('phase-panel').hidden = true;
-        $('vip-week-panel').hidden = false;
-        $('phase-scope').setAttribute('aria-pressed', 'false');
-      } else if (button.dataset.vipScope === vipScope) return;
+      if (button.dataset.vipScope === vipScope) return;
       vipScope = button.dataset.vipScope;
       for (const scope of $('vip-scopes').querySelectorAll('button')) {
         scope.setAttribute('aria-pressed', String(scope === button));
@@ -1044,19 +800,40 @@
     updateVipBulkControls();
   };
   $('vip-clear-selection').onclick = () => { vipSelected.clear(); updateVipBulkControls(); };
-  $('vip-bulk-claim').onclick = startVipBulk;
-  $('vip-bulk-reconcile').onclick = reconcileVipBulk;
-  $('vip-bulk-stop').onclick = () => {
-    const job = vipBulkJobs.get(vipViewer);
-    if (!job || job.running || job.checking) return;
-    job.stopped = true;
-    updateVipBulkControls();
-  };
   $('vip-export').onclick = exportVipSelection;
   $('vip-cycle-filter').onchange = () => renderVipList();
   $('vip-search').oninput = () => renderVipList();
   $('vip-filter').onchange = () => renderVipList();
   $('legacy-tools').ontoggle = loadLegacy;
+  $('vip-history').ontoggle = () => {
+    if ($('vip-history').open && !vipWeek) loadVip($('vip-week-date').value || currentWeek());
+  };
+  $('vip-receipt-form').onsubmit = async event => {
+    event.preventDefault();
+    const host = $('vip-receipt-status');
+    const id = $('vip-receipt-id').value.trim();
+    host.textContent = '正在查询原回执…';
+    try {
+      const value = await get('request', {request_id:id});
+      if ($('vip-receipt-id').value.trim() !== id || document.hidden || $('app').hidden) return;
+      const result = value.result;
+      if (value.status !== 'available' || !['vip_bulk_claim', 'vip_feedback'].includes(value.action)) {
+        host.textContent = '此请求暂无可查看的周名单回执。';
+        return;
+      }
+      host.textContent = value.action === 'vip_feedback'
+        ? (vipEvents[result.event] || '跟进') + '已登记 · 案件 ' + result.case_id
+        : vipScopeLabels[result.scope] + ' · ' + result.week + ' · 领取 ' + result.claimed + ' 人，跳过 ' + result.skipped + ' 人';
+      if (result.items?.length) {
+        const detail = node('details', undefined, host);
+        node('summary', '逐条回执', detail);
+        const rows = node('ul', undefined, detail);
+        for (const row of result.items) node('li', row.case_id + ' · ' + (row.status === 'claimed' ? '已领取' : '已跳过') + ' · ' + row.reason_code, rows);
+      }
+    } catch (error) {
+      if ($('vip-receipt-id').value.trim() === id) host.textContent = '原回执读取失败，请核对请求 ID 和登录账号。';
+    }
+  };
   $('theme').value = window.FSTheme?.get() || 'system';
   $('theme').onchange = () => window.FSTheme?.set($('theme').value);
   $('candidate-date').value = shanghaiDay(Date.now() - 86400000);

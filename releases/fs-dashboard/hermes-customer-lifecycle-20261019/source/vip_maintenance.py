@@ -553,7 +553,7 @@ class VipMaintenance:
                        (request_id, '', actor, encoded(payload), stamp, encoded(receipt)))
             return receipt
 
-    def feedback(self, actor, body, *, maintenance_customer=None):
+    def feedback(self, actor, body, *, maintenance_customer=None, maintenance_snapshot=None):
         now = self.clock().astimezone(SHANGHAI)
         if not isinstance(actor, str) or not re.fullmatch(r'[A-Za-z0-9_.-]{1,64}', actor):
             raise PermissionError('vip_owner_required')
@@ -603,6 +603,7 @@ class VipMaintenance:
                 if prior['actor'] != actor:
                     raise PermissionError('vip_owner_required')
                 previous = json.loads(prior['payload'])
+                previous.pop('contact_snapshot', None)
                 if 'channel' not in previous and body.get('channel') is None:
                     payload = {key: value for key, value in payload.items()
                                if key not in ('channel', 'maintenance_customer_id')}
@@ -624,7 +625,7 @@ class VipMaintenance:
             if any(item['event'] == 'close' for item in events):
                 raise ValueError('vip_case_closed')
             if event == 'claim':
-                ready_only = bool(preferred and (scope == PREFERRED or not has_uk))
+                ready_only = bool(maintenance_customer is None and preferred and (scope == PREFERRED or not has_uk))
                 if ready_only:
                     view = case_view(dict(preferred, owner=case['owner']), events, preferred['week'], actor)
                 else:
@@ -634,6 +635,10 @@ class VipMaintenance:
                     raise ValueError('vip_already_assigned' if reason == 'already_claimed' else 'vip_not_due')
             if contacted_at and not local(case['opened_at']) <= contacted_at <= now:
                 raise ValueError('vip_feedback_fields')
+            if contacted_at and maintenance_customer is not None:
+                from maintenance_contact_effects import SNAPSHOT_FIELDS, contact_snapshot
+                payload['contact_snapshot'] = contact_snapshot(db, maintenance_customer) or (
+                    {key: maintenance_snapshot[key] for key in SNAPSHOT_FIELDS} if maintenance_snapshot else None)
             return record_event(db, request_id, case_id, actor, payload, now.isoformat())
 
     def refresh(self, week=None):

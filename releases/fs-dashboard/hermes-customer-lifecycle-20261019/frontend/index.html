@@ -7,14 +7,14 @@
   <meta name="color-scheme" content="light dark">
   <meta http-equiv="Cache-Control" content="no-store">
   <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; img-src 'self' data:; base-uri 'none'; form-action 'none'; object-src 'none'; frame-src 'none'">
-  <title>客户维护 · FS</title>
+  <title>客户维护专区 · FS</title>
   <link rel="stylesheet" href="/dashboard/workspace-assets/workspace-native-20261006-561eda9b98e2/ui/fs-tokens.css">
   <link rel="stylesheet" href="/dashboard/workspace-assets/workspace-native-20261006-561eda9b98e2/ui/fs-ui.css">
-  <link rel="stylesheet" href="page.css?v=20261205-outreach">
+  <link rel="stylesheet" href="page.css?v=20261205-customer-zone">
   <script src="/dashboard/workspace-assets/workspace-native-20261006-561eda9b98e2/ui/fs-theme.js"></script>
   <script defer src="/__hub/hubnav.js?v=3dda7cae"></script>
-  <script defer src="phase.js?v=20261205-outreach"></script>
-  <script defer src="page.js?v=20261127-four-tiers"></script>
+  <script defer src="phase.js?v=20261205-customer-zone"></script>
+  <script defer src="page.js?v=20261205-customer-zone"></script>
 <link rel="stylesheet" href="/__hub/hermes-nav.css?v=hermes-nav-20261019-v2">
 <script defer src="/__hub/nav.js?v=hermes-nav-20261019-v1"></script>
 </head>
@@ -51,19 +51,116 @@
   <a class="skip" href="#main">跳到主内容</a>
   <header class="page-head"><a href="/dashboard/">FS / MMOEXP</a><nav aria-label="当前位置"><a href="/dashboard/modules/analytics/">数据分析</a><span aria-hidden="true"> / </span><span aria-current="page">客户维护</span></nav><label>显示主题 <select id="theme"><option value="system">跟随系统</option><option value="light">浅色主题</option><option value="dark">深色主题</option></select></label></header>
   <main id="main" tabindex="-1">
-    <div class="intro"><h1>客户维护</h1><p>FC27 每周客户维护与回购</p></div>
+    <div class="intro"><h1>客户维护专区</h1><p>FC27 阶段维护、客户联系与回购追踪</p></div>
     <p id="status" class="status" role="status" aria-live="polite">正在核对管理员权限…</p><button id="reconcile-write" class="fs-btn" type="button" hidden>核对上次操作</button>
     <div id="app" hidden>
-      <section class="panel vip-queue" aria-labelledby="vip-title">
-        <div id="vip-scopes" class="vip-scopes" role="group" aria-label="维护名单范围">
-          <button class="fs-btn" id="phase-scope" type="button" aria-pressed="true" aria-controls="phase-panel">阶段维护</button>
-          <button class="fs-btn" type="button" data-vip-scope="uk_us" aria-pressed="false" aria-controls="vip-list">英美队列</button>
+      <div class="zone-navigation">
+        <section class="zone-todo" aria-labelledby="zone-todo-title">
+          <h2 id="zone-todo-title">今日待办</h2>
+          <button type="button" data-zone-jump="review"><strong id="zone-ready">—</strong><span>待确认发券<small>查看待发区</small></span></button>
+          <button type="button" data-zone-jump="outreach"><strong id="zone-contact">—</strong><span>今日待联系<small id="zone-whatsapp">WhatsApp 已联系 — / 20</small></span></button>
+          <button type="button" data-zone-jump="grants" data-zone-mode="manual"><strong id="zone-manual">—</strong><span>待人工核对<small>按原批次查回执</small></span></button>
+        </section>
+        <div class="zone-tabs" role="tablist" aria-label="客户维护功能">
+          <button type="button" id="zone-tab-overview" role="tab" aria-controls="zone-overview" aria-selected="true" tabindex="0" data-zone-tab="overview">总览</button>
+          <button type="button" id="zone-tab-review" role="tab" aria-controls="zone-review" aria-selected="false" tabindex="-1" data-zone-tab="review">待确认发券</button>
+          <button type="button" id="zone-tab-outreach" role="tab" aria-controls="zone-outreach" aria-selected="false" tabindex="-1" data-zone-tab="outreach">人工触达</button>
+          <button type="button" id="zone-tab-grants" role="tab" aria-controls="zone-grants" aria-selected="false" tabindex="-1" data-zone-tab="grants">发券管理</button>
+          <button type="button" id="zone-tab-email" role="tab" aria-controls="zone-email" aria-selected="false" tabindex="-1" data-zone-tab="email">自动邮件</button>
+          <button type="button" id="zone-tab-effects" role="tab" aria-controls="zone-effects" aria-selected="false" tabindex="-1" data-zone-tab="effects">效果追踪</button>
+          <button type="button" id="zone-tab-customers" role="tab" aria-controls="zone-customers" aria-selected="false" tabindex="-1" data-zone-tab="customers">客户查询</button>
+          <button type="button" id="zone-tab-settings" role="tab" aria-controls="zone-settings" aria-selected="false" tabindex="-1" data-zone-tab="settings">规则与设置</button>
+        </div>
+      </div>
+      <div id="phase-panel">
+        <p id="phase-status" class="status" role="status" aria-live="polite"></p>
+        <button class="fs-btn" id="phase-decision-recovery" type="button" hidden>核对并补交上次请求</button>
+        <div id="zone-view-pool" hidden>
+          <div id="zone-shared-view">
+            <div id="phase-content"></div>
+            <button class="fs-btn" id="phase-more" type="button" hidden>下一页</button>
+          </div>
+        </div>
+        <section id="zone-overview" class="zone-panel" role="tabpanel" aria-labelledby="zone-tab-overview" tabindex="0">
+          <div class="section-head zone-heading"><h2>维护总览</h2><div class="phase-actions"><button class="fs-btn" id="phase-refresh" type="button">刷新</button><button class="fs-btn fs-btn--primary" type="button" data-zone-jump="outreach">去人工触达</button></div></div>
+          <div id="zone-overview-cards" class="zone-grid"></div>
+          <div id="phase-overview" aria-busy="true"></div>
+        </section>
+        <section id="zone-review" class="zone-panel" role="tabpanel" aria-labelledby="zone-tab-review" tabindex="0" hidden>
+          <h2 class="zone-heading">待确认发券</h2>
+          <div class="phase-actions zone-modes" role="group" aria-label="发券审核范围">
+            <button class="fs-btn" type="button" data-zone-mode="ready" aria-pressed="true">待发区</button>
+            <button class="fs-btn" type="button" data-zone-mode="review" aria-pressed="false">程序复核与处理记录</button>
+          </div>
+          <div id="phase-recommendations" aria-busy="true"></div>
+          <div data-zone-host></div>
+        </section>
+        <section id="zone-outreach" class="zone-panel" role="tabpanel" aria-labelledby="zone-tab-outreach" tabindex="0" hidden>
+          <h2 class="zone-heading">人工触达</h2>
+          <div class="phase-board">
+            <h3>今天还需要联系谁？</h3>
+            <p id="phase-whatsapp-today" role="status"></p>
+            <p class="zone-callout">打开 WhatsApp，核对英文文案再发送。实际联系后，回到名单点「记录已联系」。</p>
+          </div>
+          <section id="phase-outreach" class="phase-board" aria-labelledby="phase-outreach-title">
+            <h3 id="phase-outreach-title">人工触达名单</h3>
+            <div id="phase-outreach-filters" class="phase-form"></div>
+            <p id="phase-outreach-status" role="status"></p>
+            <div id="phase-outreach-rows"></div>
+            <div id="phase-outreach-detail" class="phase-detail"></div>
+          </section>
+
+        </section>
+        <section id="zone-grants" class="zone-panel" role="tabpanel" aria-labelledby="zone-tab-grants" tabindex="0" hidden>
+          <h2 class="zone-heading">发券管理</h2>
+          <div class="phase-actions zone-modes" role="group" aria-label="发券管理范围">
+            <button class="fs-btn" type="button" data-zone-mode="delivery" aria-pressed="true">发券记录</button>
+            <button class="fs-btn" type="button" data-zone-mode="manual_grant" aria-pressed="false">手动发券</button>
+            <button class="fs-btn" type="button" data-zone-mode="manual" aria-pressed="false">待人工核对</button>
+            <button class="fs-btn" type="button" data-zone-mode="dispatched" aria-pressed="false">已派发名单</button>
+          </div>
+          <div data-zone-host></div>
+          <section class="phase-board" aria-labelledby="phase-dispatched-title">
+            <h3 id="phase-dispatched-title">已派发客户名单</h3>
+            <p class="hint">含已发放和已有派送回执、仍待登记的客户。</p>
+            <form id="phase-dispatched-form" class="phase-form" aria-labelledby="phase-dispatched-title" method="post">
+              <label>派发日期（北京时间）<input id="phase-dispatched-day" name="day" type="date" required></label>
+              <button class="fs-btn" id="phase-dispatched-preview" type="submit">查看名单</button>
+              <button class="fs-btn fs-btn--primary" id="phase-dispatched-export" type="submit">导出当天已派发名单 CSV</button>
+            </form>
+            <p id="phase-dispatched-status" class="status" role="status"></p>
+            <div id="phase-dispatched-results"></div>
+          </section>
+
+        </section>
+        <section id="zone-email" class="zone-panel" role="tabpanel" aria-labelledby="zone-tab-email" tabindex="0" hidden>
+          <h2 class="zone-heading">自动邮件</h2>
+          <section class="phase-board"><h3>券到账通知</h3><p>未启用</p></section>
+        </section>
+        <section id="zone-effects" class="zone-panel" role="tabpanel" aria-labelledby="zone-tab-effects" tabindex="0" hidden>
+          <div class="section-head zone-heading"><h2>效果追踪</h2>
+            <div class="phase-actions zone-modes" role="group" aria-label="效果追踪口径">
+              <button class="fs-btn" type="button" data-zone-mode="contact_effect" aria-pressed="true">按联系追踪</button>
+              <button class="fs-btn" type="button" data-zone-mode="effect" aria-pressed="false">规则效果</button>
+            </div>
+          </div>
+          <div id="zone-effect-filters"></div>
+          <div data-zone-host></div>
+        </section>
+        <section id="zone-customers" class="zone-panel" role="tabpanel" aria-labelledby="zone-tab-customers" tabindex="0" hidden>
+          <h2 class="zone-heading">客户查询</h2>
+          <div id="zone-customer-search"></div>
+          <div data-zone-host></div>
+      <details class="panel vip-queue" id="vip-history">
+        <summary>历史周名单（只读）</summary>
+        <div id="vip-scopes" class="vip-scopes" role="group" aria-label="历史名单范围">
+          <button class="fs-btn" type="button" data-vip-scope="uk_us" aria-pressed="true" aria-controls="vip-list">英美单笔 ≥ $300</button>
           <button class="fs-btn" type="button" data-vip-scope="global_preferred" aria-pressed="false" aria-controls="vip-list">全国家优选</button>
         </div>
         <div id="vip-week-panel">
         <div class="section-head vip-head">
           <div>
-            <h2 id="vip-title">本周优先跟进</h2>
+            <h2 id="vip-title">当周维护记录</h2>
             <p class="hint" id="vip-week-label">按北京时间周一至周日</p>
             <a id="vip-performance-link" href="#vip-performance" hidden>查看周维护效果</a>
           </div>
@@ -94,58 +191,48 @@
           <div class="vip-bulk-actions" role="group" aria-label="客户批量操作">
             <label><input id="vip-select-all" type="checkbox" aria-describedby="vip-selection-status"> 全选当前筛选</label>
             <button id="vip-clear-selection" class="fs-btn" type="button" disabled>取消选择</button>
-            <button id="vip-bulk-claim" class="fs-btn fs-btn--primary" type="button" disabled>领取给我</button>
             <button id="vip-export" class="fs-btn" type="button" disabled>导出所选 CSV</button>
-            <button id="vip-bulk-reconcile" class="fs-btn" type="button" hidden>核对待核批次</button>
-            <button id="vip-bulk-stop" class="fs-btn" type="button" hidden>停止剩余领取</button>
           </div>
           <p id="vip-selection-status" class="vip-small" role="status"></p>
-          <p id="vip-bulk-status" class="vip-state" role="status"></p>
         </div>
+        <form id="vip-receipt-form" class="phase-form">
+          <label>原请求 ID <input id="vip-receipt-id" maxlength="32" pattern="[a-f0-9]{32}" required></label>
+          <button class="fs-btn" type="submit">查询原回执</button>
+        </form>
+        <p id="vip-receipt-status" role="status"></p>
         <div id="vip-list" aria-busy="true"></div>
         </div>
-        <div id="phase-panel" hidden>
-          <div class="phase-heading">
-            <h2>FC27 阶段维护</h2>
-            <button class="fs-btn" id="phase-refresh" type="button">刷新</button>
+      <section class="panel vip-performance" aria-labelledby="vip-performance-title" hidden id="vip-performance">
+        <div class="section-head"><h2 id="vip-performance-title">周维护效果</h2></div>
+        <p id="vip-performance-note" class="hint"></p>
+        <div id="vip-metrics"></div>
+      </section>
+      </details>
+      <details id="legacy-tools" class="legacy-tools">
+        <summary>候选扫描、持续观察与历史报告</summary>
+      <section class="panel" aria-labelledby="candidate-title"><div class="section-head"><div><h2 id="candidate-title">区间候选名单</h2><p class="hint">仅管理员可见。按北京时间所选起止日期（含首尾）合并每日归档，缺失日期单独提示，不当作零订单。</p></div><form id="date-form"><label>开始日期 <input id="candidate-date" name="start" type="date" required></label><label>结束日期 <input id="candidate-end" name="end" type="date" required></label><button class="fs-btn" type="submit">查看名单</button><button id="scan-day" class="fs-btn fs-btn--primary" type="button">扫描所选区间</button></form></div><p id="candidate-meta" class="muted"></p><div id="candidate-list" class="list"><p class="empty">选择起止日期查看名单。</p></div></section>
+      <section class="panel" aria-labelledby="pool-title"><div class="section-head"><h2 id="pool-title">全局追踪报告</h2><div class="actions"><button id="generate-pool" class="fs-btn fs-btn--primary" type="button">生成追踪报告</button><button id="refresh-pool" class="fs-btn" type="button">刷新报告列表</button></div></div><p class="hint">手动生成时统一分析当前仍在追踪池的客户。首次付款自然日为第1天；7／14／30天仅为阶段标记，不再自动生成单人报告。每日北京时间00:00–07:00更新状态，拉取失败保留上次更新时间。</p><div id="pool-reports"></div></section><section class="panel" aria-labelledby="tracked-title"><div class="section-head"><h2 id="tracked-title">持续观察名单</h2><button id="refresh-tracked" class="fs-btn" type="button">刷新名单</button></div><div id="tracked-list" class="list"><p class="empty">正在读取观察名单…</p></div></section>
+      <section id="detail-section" class="panel" aria-labelledby="detail-title" hidden><div class="section-head"><h2 id="detail-title">客户观察详情</h2><button id="refresh-detail" class="fs-btn" type="button">刷新观察</button></div><div id="detail"></div></section>
+      </details>
+
+        </section>
+        <section id="zone-settings" class="zone-panel" role="tabpanel" aria-labelledby="zone-tab-settings" tabindex="0" hidden>
+          <h2 class="zone-heading">规则与设置</h2>
+          <div class="phase-actions zone-modes" role="group" aria-label="设置范围">
+            <button class="fs-btn" type="button" data-zone-mode="rules" aria-pressed="true">维护规则</button>
+            <button class="fs-btn" type="button" data-zone-mode="config" aria-pressed="false">阶段和价值门槛</button>
+            <button class="fs-btn" type="button" data-zone-mode="templates" aria-pressed="false">模板与文案预览</button>
+            <button class="fs-btn" type="button" data-zone-mode="candidate_config" aria-pressed="false">候选筛选条件</button>
           </div>
-          <p id="phase-status" class="status" role="status" aria-live="polite"></p>
-          <p id="phase-whatsapp-today" class="status" role="status"></p>
-          <button class="fs-btn" id="phase-decision-recovery" type="button" hidden>核对并补交上次请求</button>
-          <section class="phase-board" aria-labelledby="phase-dispatched-title">
-            <h3 id="phase-dispatched-title">已派发客户名单</h3>
-            <p class="hint">含已发放和已有派送回执、仍待登记的客户。</p>
-            <form id="phase-dispatched-form" class="phase-form" aria-labelledby="phase-dispatched-title" method="post">
-              <label>派发日期（北京时间）<input id="phase-dispatched-day" name="day" type="date" required></label>
-              <button class="fs-btn" id="phase-dispatched-preview" type="submit">查看名单</button>
-              <button class="fs-btn fs-btn--primary" id="phase-dispatched-export" type="submit">导出当天已派发名单 CSV</button>
-            </form>
-            <p id="phase-dispatched-status" class="status" role="status"></p>
-            <div id="phase-dispatched-results"></div>
-          </section>
-          <div id="phase-recommendations" aria-busy="true"></div>
-          <section id="phase-outreach" class="phase-board" aria-labelledby="phase-outreach-title" hidden>
-            <h3 id="phase-outreach-title">人工触达名单</h3>
-            <p id="phase-outreach-status" role="status"></p>
-            <div id="phase-outreach-rows"></div>
-            <div id="phase-outreach-detail" class="phase-detail"></div>
-          </section>
-          <details class="phase-advanced">
-          <summary>客户分层矩阵与完整待发区</summary>
-          <div id="phase-overview" aria-busy="true"></div>
-          <div class="section-head phase-toolbar">
-            <h3>处理与查看</h3>
-            <label>查看 <select id="phase-view">
-              <option value="groups">分组名单</option><option value="review">程序复核</option>
-              <option value="ready" selected>待发区</option><option value="delivery">派发结果</option>
-              <option value="effect">规则效果</option><option value="rules">维护规则</option>
-              <option value="config">阶段和价值门槛</option>
-            </select></label>
-            <a href="/dashboard/customers/reconcile/">待人工核对</a>
-          </div>
-          <div id="phase-content"></div>
-          <button class="fs-btn" id="phase-more" type="button" hidden>下一页</button>
-          </details>
+          <div data-zone-host></div>
+        <section class="panel" aria-labelledby="config-title"><div class="section-head"><h2 id="config-title">筛选条件</h2><span id="config-version" class="muted"></span></div>
+        <form id="config-form">
+          <div class="fields"><label>游戏 <select name="profile" required disabled><option value="FC27">FC27（首期）</option></select></label><fieldset><legend>商品品类</legend><label><input type="checkbox" name="product_types" value="Coins"> Coins（货币）</label><label><input type="checkbox" name="product_types" value="Items"> Items（物品）</label></fieldset><label>单笔订单金额高于（USD） <input name="min_order_usd_exclusive" type="number" min="0" step="0.01" required></label><label>折扣金额低于（USD） <input name="max_discount_usd_exclusive" type="number" min="0" step="0.01" required></label><fieldset><legend>新老客标记</legend><label><input type="checkbox" name="customer_flags" value="new"> 新客</label><label><input type="checkbox" name="customer_flags" value="old"> 老客</label><label><input type="checkbox" name="customer_flags" value="unknown"> 未识别</label></fieldset></div>
+          <p class="hint">候选订单金额以 ES 导出为准，严格大于所设金额；折扣严格小于所设金额。新老客以数据源标记为准，游客 UID 0 不等于新客。</p><p id="enabled-state" class="muted"></p><div class="actions"><button id="save-config" class="fs-btn fs-btn--primary" type="submit">保存条件</button><span id="config-state" class="muted"></span></div>
+        </form>
+      </section>
+
+        </section>
           <dialog id="phase-confirm-dialog" aria-labelledby="phase-confirm-title">
             <h2 id="phase-confirm-title">确认发券名单</h2>
             <p class="hint">确认后进入发放前重验。</p>
@@ -171,25 +258,7 @@
               <button class="fs-btn fs-btn--primary" value="grant">确认发券</button>
             </form>
           </dialog>
-        </div>
-      </section>
-      <section class="panel vip-performance" aria-labelledby="vip-performance-title" hidden id="vip-performance">
-        <div class="section-head"><h2 id="vip-performance-title">周维护效果</h2></div>
-        <p id="vip-performance-note" class="hint"></p>
-        <div id="vip-metrics"></div>
-      </section>
-      <details id="legacy-tools" class="legacy-tools">
-        <summary>候选扫描、持续观察与历史报告</summary>
-        <section class="panel" aria-labelledby="config-title"><div class="section-head"><h2 id="config-title">筛选条件</h2><span id="config-version" class="muted"></span></div>
-        <form id="config-form">
-          <div class="fields"><label>游戏 <select name="profile" required disabled><option value="FC27">FC27（首期）</option></select></label><fieldset><legend>商品品类</legend><label><input type="checkbox" name="product_types" value="Coins"> Coins（货币）</label><label><input type="checkbox" name="product_types" value="Items"> Items（物品）</label></fieldset><label>单笔订单金额高于（USD） <input name="min_order_usd_exclusive" type="number" min="0" step="0.01" required></label><label>折扣金额低于（USD） <input name="max_discount_usd_exclusive" type="number" min="0" step="0.01" required></label><fieldset><legend>新老客标记</legend><label><input type="checkbox" name="customer_flags" value="new"> 新客</label><label><input type="checkbox" name="customer_flags" value="old"> 老客</label><label><input type="checkbox" name="customer_flags" value="unknown"> 未识别</label></fieldset></div>
-          <p class="hint">候选订单金额以 ES 导出为准，严格大于所设金额；折扣严格小于所设金额。新老客以数据源标记为准，游客 UID 0 不等于新客。</p><p id="enabled-state" class="muted"></p><div class="actions"><button id="save-config" class="fs-btn fs-btn--primary" type="submit">保存条件</button><span id="config-state" class="muted"></span></div>
-        </form>
-      </section>
-      <section class="panel" aria-labelledby="candidate-title"><div class="section-head"><div><h2 id="candidate-title">区间候选名单</h2><p class="hint">仅管理员可见。按北京时间所选起止日期（含首尾）合并每日归档，缺失日期单独提示，不当作零订单。</p></div><form id="date-form"><label>开始日期 <input id="candidate-date" name="start" type="date" required></label><label>结束日期 <input id="candidate-end" name="end" type="date" required></label><button class="fs-btn" type="submit">查看名单</button><button id="scan-day" class="fs-btn fs-btn--primary" type="button">扫描所选区间</button></form></div><p id="candidate-meta" class="muted"></p><div id="candidate-list" class="list"><p class="empty">选择起止日期查看名单。</p></div></section>
-      <section class="panel" aria-labelledby="pool-title"><div class="section-head"><h2 id="pool-title">全局追踪报告</h2><div class="actions"><button id="generate-pool" class="fs-btn fs-btn--primary" type="button">生成追踪报告</button><button id="refresh-pool" class="fs-btn" type="button">刷新报告列表</button></div></div><p class="hint">手动生成时统一分析当前仍在追踪池的客户。首次付款自然日为第1天；7／14／30天仅为阶段标记，不再自动生成单人报告。每日北京时间00:00–07:00更新状态，拉取失败保留上次更新时间。</p><div id="pool-reports"></div></section><section class="panel" aria-labelledby="tracked-title"><div class="section-head"><h2 id="tracked-title">持续观察名单</h2><button id="refresh-tracked" class="fs-btn" type="button">刷新名单</button></div><div id="tracked-list" class="list"><p class="empty">正在读取观察名单…</p></div></section>
-      <section id="detail-section" class="panel" aria-labelledby="detail-title" hidden><div class="section-head"><h2 id="detail-title">客户观察详情</h2><button id="refresh-detail" class="fs-btn" type="button">刷新观察</button></div><div id="detail"></div></section>
-      </details>
+      </div>
     </div>
   </main>
 </body>
