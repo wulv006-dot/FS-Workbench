@@ -451,6 +451,62 @@ class Integration(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'maintenance_email_circuit_open'):
             service.save('admin', service.config()['revision'], True, 20)
 
+    def test_mamba_weekly_dry_run_counts_new_existing_and_skipped_without_writes(self):
+        controller = TrackingController(self.path.parent / 'mamba-auth', lambda user: user == 'admin',
+                                        auto_start=False)
+        controller.maintenance = self.service
+        query = dict(mode=['hermes'], structure=['customer_tracking'], view=['phase_mamba_sync'])
+        self.assertFalse(controller.get('admin', query)[1]['enabled'])
+        with self.assertRaises(PermissionError):
+            controller.get('guest', query)
+        self.source.orders = [
+            dict(order('new', 'customer-A', 100, 'new@example.net'), paid_at='2026-10-07T10:00:00+08:00'),
+            dict(order('old-contact', 'customer-B', 101, 'existing@example.net'), paid_at='2026-10-09T10:00:00+08:00'),
+            dict(order('already-tagged', 'customer-C', 102, 'tagged@example.net'), paid_at='2026-10-10T10:00:00+08:00'),
+        ]
+        from maintenance_mamba_sync import WeeklySync
+        writes = []
+        audience = {'existing@example.net': dict(origin='mamba-original', tags=['loyal'], subscribed=False),
+                    'tagged@example.net': dict(origin='mamba-tagged', tags=['FC27-high'], subscribed=True)}
+        adapter = SimpleNamespace(audience=lambda emails: audience, write=lambda *args: writes.append(args))
+        sync = self.service.mamba_sync = WeeklySync(self.service, adapter)
+        query_preview = dict(kind='hermes_customer_tracking', action='phase_mamba_sync_preview')
+        self.assertEqual('queued', controller.post('admin', query_preview)[1]['state'])
+        sync.run()
+        self.assertEqual([], writes)
+        result = controller.get('admin', query)[1]['runs'][0]
+        self.assertEqual((1, 1, 1, 0), tuple(result['counts'][key] for key in ('new','update','skip','written')))
+        self.assertEqual('ready', result['state'])
+        self.assertEqual('dry_run', result['mode'])
+
+    def test_mamba_weekly_update_leaves_unsubscribed_status_out_of_the_request(self):
+        from maintenance_mamba_sync import WeeklySync
+        self.source.orders = [
+            dict(order('new', 'customer-A', 100, 'new@example.net'), paid_at='2026-10-07T10:00:00+08:00'),
+            dict(order('existing', 'customer-B', 101, 'existing@example.net'), paid_at='2026-10-09T10:00:00+08:00'),
+        ]
+        writes = []
+        contacts = {'existing@example.net': dict(origin='real-original', tags=['loyal'], subscribed=False)}
+        def write(event):
+            writes.append(event)
+            return 'accepted'
+        sync = WeeklySync(self.service, SimpleNamespace(audience=lambda emails: contacts, write=write))
+        with self.assertRaisesRegex(ValueError, 'mamba_sync_preview_required'):
+            sync.configure('admin', True, 0)
+        sync.preview()
+        sync.run()
+        self.assertEqual([], writes)
+        sync.configure('admin', True, 0)
+        sync.run()
+        sync.run()
+        self.assertEqual(2, len(writes))
+        update = next(body for body in writes if body['endpoint'] == 'customers/update')
+        self.assertEqual(dict(id='real-original', tags=['loyal','FC27-high'], ignore_flow='Y'), update['data'])
+        create = next(body for body in writes if body['endpoint'] == 'customers/create')
+        self.assertEqual('subscribed', create['data']['email_marketing_consent']['state'])
+        self.assertEqual('Y', create['data']['ignore_flow'])
+        self.assertNotEqual(update['source_id'], create['source_id'])
+
     def test_manual_grant_uses_admin_actor_and_original_batch(self):
         self.tick()
         self.bridge.detail = lambda coupon: dict(TEMPLATE, id=1539)

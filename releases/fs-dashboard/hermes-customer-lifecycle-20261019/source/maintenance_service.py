@@ -534,6 +534,14 @@ class Maintenance:
     def notify_coupon_email(self):
         self.coupon_mail.run()
 
+    @cached_property
+    def mamba_sync(self):
+        from maintenance_mamba_sync import WeeklySync
+        return WeeklySync(self)
+
+    def sync_mamba_audience(self):
+        self.mamba_sync.run()
+
     def advance(self, facts, config):
         at = self.clock()
         with self.ledger.db() as db:
