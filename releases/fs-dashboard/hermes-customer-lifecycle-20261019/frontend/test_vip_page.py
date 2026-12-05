@@ -246,6 +246,10 @@ def install(page, *, admin=True, bulk=False, weekly=True, late_phase=False):
             value = dict(ready=3, pending=2, manual=1, week=WEEK,
                          whatsapp_today=dict(count=21, limit=20), dispatch=dict(issued=1),
                          contacts=dict(whatsapp=2, email=1, other=0))
+        elif view == 'phase_email_config':
+            value = dict(enabled=False, daily_limit=20, revision=0)
+        elif view == 'phase_email_records':
+            value = dict(available=True, counts={}, recent={})
         elif view == 'phase_contact_effect':
             value = dict(days=int(query.get('days', ['14'])[0]), items=[], weeks=[],
                          summary=dict(mature=0, observing=1, missing=0, coupon_missing=0, unknown_amount_orders=0,

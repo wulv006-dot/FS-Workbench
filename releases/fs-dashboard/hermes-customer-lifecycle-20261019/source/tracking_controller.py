@@ -136,7 +136,7 @@ class TrackingController:
                 recovery = self.reconciliation()
                 recovery.ledger.stop_dispatch(recovery.clock())
             else:
-                operations.extend([('update', 60), ('update_effects', 3600)])
+                operations.extend([('update', 60), ('update_effects', 3600), ('notify_coupon_email', 60)])
                 if os.environ.get('FS_CUSTOMER_MAINTENANCE_DISPATCH') == '1':
                     operations.append(('dispatch', 15))
             threading.Thread(target=self._vip_loop,name='fs-vip-maintenance',daemon=True).start()
@@ -405,6 +405,10 @@ class TrackingController:
             return phase.config_view()
         if view == 'phase_zone':
             return phase.zone_summary()
+        if view == 'phase_email_config':
+            return phase.coupon_mail.config()
+        if view == 'phase_email_records':
+            return phase.coupon_mail.receipts()
         raise ValueError('maintenance_query')
 
     def _phase_sources(self, phase, scopes):
@@ -421,6 +425,16 @@ class TrackingController:
             raise ValueError('maintenance_rollback_only')
         from maintenance_service import keys, strict_id
         phase = self.phase()
+        if action == 'phase_email_config':
+            keys(data, 'expected_revision enabled daily_limit')
+            return phase.coupon_mail.save(user, data['expected_revision'], data['enabled'], data['daily_limit'])
+        if action == 'phase_email_simulate':
+            keys(data, '')
+            return phase.coupon_mail.simulate()
+        if action == 'phase_email_template_preview':
+            from maintenance_email import SAMPLE, selected_message
+            keys(data, 'tier stage state')
+            return selected_message(data['tier'], data['stage'], data['state'], SAMPLE)
         if action == 'phase_dispatched':
             keys(data, 'day')
             return phase.dispatched_view(data['day'])

@@ -23,6 +23,18 @@ TARGETS = {
     **{f'frontend/{name}': STATIC + '/' + name for name in ('index.html', 'page.js', 'page.css', 'phase.js')},
 }
 NEW_FILES = {'source/maintenance_contact_effects.py'}
+EMAIL_SCOPE = 'customer-zone-email-20261205'
+EMAIL_FILES = {'source/maintenance_email.py'} | {
+    f'source/coupon-email-templates/{tier}-{stage}-email-{state}.{ext}'
+    for tier in ('high', 'ultra') for stage in ('silent', 'churn', 'long_churn')
+    for state in ('none', 'granted') for ext in ('txt', 'html')
+}
+EMAIL_TARGETS = {**{name: '/opt/fs-hermes-fc/' + name.removeprefix('source/') for name in EMAIL_FILES},
+                 **{name: TARGETS[name] for name in ('source/tracking_controller.py', 'source/maintenance_service.py',
+                                                     'frontend/index.html', 'frontend/phase.js', 'frontend/page.css')}}
+SCOPES = {SCOPE: (TARGETS, NEW_FILES), EMAIL_SCOPE: (EMAIL_TARGETS, EMAIL_FILES)}
+PROTECTED = ('/var/www/dashboard/index.html', '/etc/nginx/fs-navigation-formal-analytics-20261006.locations.conf',
+             '/opt/fs-exact-range-20261001/range_api.py')
 NAV_REV = re.compile(rb'(/__hub/(?:hubnav|nav)\.js\?v=)([A-Za-z0-9_-]+)')
 
 
@@ -41,7 +53,7 @@ def preserve_nav_versions(active, previous, candidate):
     return next_bytes
 
 
-def prepare(repo, source_commit, previous_commit, capture, stage):
+def prepare(repo, source_commit, previous_commit, capture, stage, scope=SCOPE):
     if stage.exists() or not all(re.fullmatch(r'[0-9a-f]{40}', git) for git in (source_commit, previous_commit)):
         raise ValueError('customer_zone_release_input')
 
@@ -49,18 +61,19 @@ def prepare(repo, source_commit, previous_commit, capture, stage):
         return subprocess.check_output(['git', '-C', str(repo), 'cat-file', 'blob', f'{commit}:{path}'], timeout=20)
 
     previous = json.loads((capture / 'sha256.json').read_bytes())
-    if set(previous) != set(TARGETS.values()):
+    targets, new_files = SCOPES[scope]
+    if set(previous) != set(targets.values()) | set(PROTECTED):
         raise ValueError('customer_zone_release_targets')
     base = blob(source_commit, BASE)
     if sha(base) != BASE_SHA:
         raise ValueError('navigation_publisher_drift')
     files = []
     payloads = {}
-    for name, target in TARGETS.items():
+    for name, target in targets.items():
         path = f'{RELEASE}/{name}'
         data = blob(source_commit, path)
         before = previous[target]
-        if name in NEW_FILES:
+        if name in new_files:
             if before is not None:
                 raise ValueError('customer_zone_new_target_exists: ' + target)
         elif name == 'frontend/index.html':
@@ -73,9 +86,9 @@ def prepare(repo, source_commit, previous_commit, capture, stage):
         files.append(dict(candidate=name, target=target, beforeSha256=before, sha256=sha(data),
                           owner='0:0', mode='0o644'))
         payloads['candidate/' + name] = data
-    manifest = dict(schemaVersion=1, scope=SCOPE, sourceCommit=source_commit, releaseReady=False,
+    manifest = dict(schemaVersion=1, scope=scope, sourceCommit=source_commit, releaseReady=False,
                     businessWrites=False, timersChanged=False, runtimeRequired=RUNTIME, files=files,
-                    unchangedRequired=[])
+                    unchangedRequired=[dict(path=path, sha256=previous[path]) for path in PROTECTED])
     payloads.update({'release_navigation_base.py': base,
                      'customer_zone_delta.py': blob(source_commit, f'{RELEASE}/deploy/customer_zone_delta.py'),
                      'maintenance_release.py': blob(source_commit, f'{RELEASE}/deploy/maintenance_release.py'),
@@ -95,25 +108,28 @@ def publisher(stage=HERE):
     base = types.ModuleType('customer_zone_navigation_publisher')
     base.__file__ = str(stage / 'release_navigation_base.py')
     exec(compile(raw, base.__file__, 'exec'), base.__dict__)
-    base.DEEP_SCOPE, base.DEEP_TARGETS = SCOPE, TARGETS
-    validation_scope = SCOPE + '-validate'
-    base.expected_files = lambda manifest: set(TARGETS) if manifest.get('scope') in (SCOPE, validation_scope) else set()
-    base.target_for = TARGETS.__getitem__
+    scope = json.loads((stage / 'approved-manifest.json').read_bytes())['scope']
+    targets, new_files = SCOPES[scope]
+    base.DEEP_SCOPE, base.DEEP_TARGETS = scope, targets
+    validation_scope = scope + '-validate'
+    base.expected_files = lambda manifest: set(targets) if manifest.get('scope') in (scope, validation_scope) else set()
+    base.target_for = targets.__getitem__
     original_validate = base.validate
 
     def validate(manifest, candidate_stage):
-        if (manifest.get('scope') != SCOPE or manifest.get('timersChanged') is not False
+        if (manifest.get('scope') != scope or manifest.get('timersChanged') is not False
                 or manifest.get('businessWrites') is not False or manifest.get('runtimeRequired') != RUNTIME
+                or {row['path'] for row in manifest['unchangedRequired']} != set(PROTECTED)
                 or not re.fullmatch(r'[a-f0-9]{40}', manifest.get('sourceCommit', ''))):
             raise ValueError('customer_zone_exact_release_scope')
         files = original_validate(dict(manifest, scope=validation_scope), candidate_stage)
-        if any((row['beforeSha256'] is None) != (row['candidate'] in NEW_FILES)
+        if any((row['beforeSha256'] is None) != (row['candidate'] in new_files)
                or row['owner'] != '0:0' or row['mode'] != '0o644' for row in files):
             raise ValueError('customer_zone_exact_release_files')
         return files
 
     def restart(manifest, admission_fence=None):
-        if manifest.get('scope') != SCOPE:
+        if manifest.get('scope') != scope:
             raise ValueError('customer_zone_exact_release_scope')
         subprocess.run(['systemctl', 'restart', UNIT], check=True, timeout=30)
         subprocess.run(['systemctl', 'is-active', '--quiet', UNIT], check=True, timeout=20)
@@ -133,7 +149,8 @@ if __name__ == '__main__':
             parser.add_argument('--' + name, required=True, type=Path)
         parser.add_argument('--commit', required=True)
         parser.add_argument('--previous', required=True)
+        parser.add_argument('--scope', choices=SCOPES, default=SCOPE)
         args = parser.parse_args()
-        print(json.dumps(prepare(args.repo, args.commit, args.previous, args.capture, args.stage)))
+        print(json.dumps(prepare(args.repo, args.commit, args.previous, args.capture, args.stage, args.scope)))
     else:
         publisher().main()

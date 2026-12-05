@@ -1,0 +1,22 @@
+Hi there,
+
+It has been over a month since your last FC 27 Coins order, so we added your {coupon_percent}% off return coupon (up to ${coupon_cap_usd} off) directly to the MMOEXP account linked to this email. It stays valid for {coupon_valid_days} days.
+
+----------------------------------------
+ACCOUNT COUPON (NO CODE NEEDED)
+Discount: {coupon_percent}% OFF (up to ${coupon_cap_usd})
+Valid for: {coupon_valid_days} days
+How to use: Sign in or register with this same email to load it in My Coupons.
+----------------------------------------
+
+If you already registered with this email, sign in and select the coupon at checkout. If you have not registered yet, sign up with this exact email and the coupon will load into your account automatically.
+
+View My Coupon: {coupons_url}
+
+MMOEXP Team
+MMOEXP.COM - Fast Delivery | Secure Checkout | 24/7 Support
+
+---
+You received this message because of your previous FC 27 order with MMOEXP.
+Unsubscribe: {{{user_defined_unsubscribe_link}}}
+(c) 2026 MMOEXP.COM. All rights reserved.
