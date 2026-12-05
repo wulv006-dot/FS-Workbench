@@ -469,6 +469,8 @@ class RecommendationPool:
                     if export:
                         manual.append(dict(item, **contact, customer_id=customer['customer_id'],
                                            last_order_key=customer['last_order_key'], coupon_status=coupon_status,
+                                           wait_for_coupon=coupon_status == 'unknown' or (
+                                               ready_entry is not None and coupon_status == 'none'),
                                            contact_coupon=coupon_terms(latest_coupon['rule_body'])
                                            if coupon_status in ('confirmed', 'pending_register') else item['coupon']))
                 bands.append(dict(tier=tier, stage=stage, pool_count=len(pool), ready_count=len(ready) if verified else None,

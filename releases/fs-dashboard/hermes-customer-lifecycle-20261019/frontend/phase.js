@@ -1013,7 +1013,8 @@
         phone.append(button('复制号码', copyContact(row.phone, '已复制号码。')));
       }
       const message = node('div');
-      if (row.body && row.body !== '暂无文案') {
+      if (row.wait_for_coupon) message.textContent = '等待发券回执';
+      else if (row.body && row.body !== '暂无文案') {
         const details = node('details');
         details.append(node('summary', '查看文案'));
         if (row.subject) details.append(node('p', row.subject));
@@ -1058,7 +1059,8 @@
         row.score, row.reason, row.email, row.amount_usd, row.purchase_days, row.days_since_last_paid,
         shanghaiTime(row.last_paid_at), couponText(row.coupon), row.state === 'stock' ? '尚未入队' : label(row.state),
         row.owner, row.last_contact_date, sources[row.source], row.phone, phoneLabels[row.phone_status] || '已核',
-        row.country, localTime(row), label(row.channel), row.strategy_zh, row.subject, row.body, couponLabels[row.coupon_status]]);
+        row.country, localTime(row), label(row.channel), row.strategy_zh, row.wait_for_coupon ? '' : row.subject,
+        row.wait_for_coupon ? '等待发券回执' : row.body, couponLabels[row.coupon_status]]);
       window.fsTrackingDownloadCsv(headers, rows, 'FC27-人工触达-' + data.week + '.csv');
       status.textContent = '已导出 ' + count(rows.length) + ' 人。';
     } catch {

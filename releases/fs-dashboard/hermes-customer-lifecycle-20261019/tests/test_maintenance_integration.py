@@ -454,7 +454,11 @@ class Integration(unittest.TestCase):
         self.source.orders = [order('a', 'c-a'), order('b', 'c-b', 101, 'b@example.net')]
         self.tick(20)
         self.approved_rule(stage='lost')
+        self.service.update()
         self.service.outreach.path = ROOT / 'outreach-templates.example.json'
+        waiting = self.service.recommendations(None, export=True)['items']
+        self.assertEqual(2, len(waiting))
+        self.assertEqual([False, True], sorted(item['wait_for_coupon'] for item in waiting))
         for customer, status in [('c-a', 'confirmed'), ('c-b', 'pending_register')]:
             self.bridge.grant = lambda *args: dict(state=status, member_coupon_id='345')
             self.service.manual_grant('admin', self.manual_request(customer, customer))
@@ -465,6 +469,7 @@ class Integration(unittest.TestCase):
         ]
         issued, pending = self.service.recommendations(None, export=True)['items']
         self.assertEqual(('confirmed', 'pending_register'), (issued['coupon_status'], pending['coupon_status']))
+        self.assertFalse(issued['wait_for_coupon'] or pending['wait_for_coupon'])
         self.assertEqual(issued['body'], pending['body'])
         for part in ('15%', '$80', '7-day', 'https://www.mmoexp.com/Ucenter/coupon.html',
                      'https://www.mmoexp.com/Fc-27/Coins.html'):
