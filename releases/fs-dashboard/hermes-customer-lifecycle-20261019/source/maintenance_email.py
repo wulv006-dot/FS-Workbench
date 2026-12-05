@@ -1,6 +1,6 @@
 """Maintenance coupon notifications backed by the existing Mamba send ledger."""
 from collections import Counter
-from datetime import timedelta
+from datetime import timedelta, timezone
 from decimal import Decimal, InvalidOperation
 from hashlib import sha256
 from html import escape, unescape
@@ -27,7 +27,7 @@ SCHEMA = """CREATE TABLE IF NOT EXISTS maintenance_email_policy (
 )"""
 
 
-def selected_message(tier, stage, state, coupon):
+def selected_message(tier, stage, state, coupon, dispatch_at=None):
     if tier not in ('high', 'ultra') or stage not in FOLLOW_UP or state not in ('none', 'issued', 'pending_register'):
         raise ValueError('maintenance_email_template')
     variant = 'none' if state == 'none' else 'granted'
@@ -40,20 +40,32 @@ def selected_message(tier, stage, state, coupon):
         try:
             percent = Decimal(100) - Decimal(str(coupon['reduce']))
             cap = Decimal(str(coupon['max_reduce']))
-            days = Decimal(str(coupon['days']))
-            if str(coupon.get('mode_type')) != '2' or not 0 < percent < 100 or cap <= 0 or days <= 0:
+            if str(coupon.get('mode_type')) != '2' or not 0 < percent < 100 or cap <= 0:
                 raise ValueError('maintenance_email_coupon_terms')
-        except (InvalidOperation, KeyError, TypeError):
+            if dispatch_at:
+                end = coupon_time(coupon['end_time']) if str(coupon['time_effect']) == '1' else (
+                    coupon_time(dispatch_at) + timedelta(days=int(coupon['days'])))
+                expiry = end.astimezone(timezone.utc).strftime('%Y-%m-%d %H:%M UTC')
+                validity = 'until ' + expiry
+                card = 'Expires: ' + expiry
+                card_label, card_value = 'Expires:', expiry
+            else:
+                days = int(coupon['days'])
+                if days <= 0:
+                    raise ValueError('maintenance_email_coupon_terms')
+                validity = f'for {days} days'
+                card = f'Valid for: {days} days'
+                card_label, card_value = 'Valid for:', f'{days} days'
+        except (InvalidOperation, KeyError, TypeError, OverflowError):
             raise ValueError('maintenance_email_coupon_terms') from None
-        values.update(coupon_percent=format(percent.normalize(), 'f'), coupon_cap_usd=format(cap.normalize(), 'f'),
-                      coupon_valid_days=format(days.normalize(), 'f'))
+        values.update(coupon_percent=format(percent.normalize(), 'f'), coupon_cap_usd=format(cap.normalize(), 'f'))
         if state == 'issued':
             subject = 'Your {coupon_percent}% FC 27 coupon is in My Coupons'
-            intro = 'Your {coupon_percent}% off FC 27 coupon (up to ${coupon_cap_usd} off) is available in My Coupons for {coupon_valid_days} days.'
+            intro = 'Your {coupon_percent}% off FC 27 coupon (up to ${coupon_cap_usd} off) is available in My Coupons ' + validity + '.'
             instructions = 'Sign in with this email and select the coupon at checkout. No code is needed.'
         else:
             subject = 'Register to claim your {coupon_percent}% FC 27 coupon'
-            intro = 'We reserved a {coupon_percent}% off FC 27 coupon (up to ${coupon_cap_usd} off) for this email. The coupon has a {coupon_valid_days}-day validity window.'
+            intro = 'We reserved a {coupon_percent}% off FC 27 coupon (up to ${coupon_cap_usd} off) for this email. It is valid ' + validity + '.'
             instructions = 'Register with this exact email to load your coupon into My Coupons, then select it at checkout.'
         html = re.sub(r'<title>[^<]+</title>', '<title>' + escape(subject) + '</title>', html, count=1)
         html = re.sub(r'(mso-hide:all;">)[^<&]+(?=&#847;)', lambda match: match[1] + escape(instructions), html, count=1)
@@ -64,6 +76,10 @@ def selected_message(tier, stage, state, coupon):
         plain = re.sub(r'(?m)^Hi there,\n\n[^\n]+', 'Hi there,\n\n' + intro, plain, count=1)
         plain = re.sub(r'(?m)^How to use: .+', 'How to use: ' + instructions, plain, count=1)
         plain = re.sub(r'(?m)^[^\n]*If you already registered[^\n]+', instructions, plain)
+        html = html.replace('Valid for: {coupon_valid_days} days', escape(card))
+        html = html.replace('Valid for:</span>', escape(card_label) + '</span>')
+        html = html.replace('{coupon_valid_days} days', escape(card_value))
+        plain = plain.replace('Valid for: {coupon_valid_days} days', card)
 
     def render(content):
         for key, value in values.items():
@@ -244,7 +260,7 @@ class CouponMail:
                 counts['suppressed'] += 1
             else:
                 try:
-                    message = selected_message(customer['tier'], customer['stage'], row['state'], terms)
+                    message = selected_message(customer['tier'], customer['stage'], row['state'], terms, row['dispatch_at'])
                 except (ValueError, OSError):
                     counts['template_unavailable'] += 1
                     continue
@@ -274,7 +290,7 @@ class CouponMail:
                 return
             if row['batch'] not in measured['sent'] and email_key(row['email']) not in measured['suppressed']:
                 try:
-                    message = selected_message(customer['tier'], customer['stage'], row['state'], terms)
+                    message = selected_message(customer['tier'], customer['stage'], row['state'], terms, row['dispatch_at'])
                 except (ValueError, OSError):
                     continue
                 self.outbox.send(row, message, now)

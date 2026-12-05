@@ -422,6 +422,18 @@ class Integration(unittest.TestCase):
         with self.assertRaises(PermissionError):
             controller.get('guest', view)
 
+    def test_coupon_notification_renders_absolute_expiry_for_rolling_and_fixed_windows(self):
+        from maintenance_email import SAMPLE, selected_message
+        dispatched = '2026-12-01T12:00:00+08:00'
+        rolling = selected_message('high', 'silent', 'issued', dict(SAMPLE,time_effect=2), dispatched)
+        for surface in ('html', 'text'):
+            self.assertIn('2026-12-08 04:00 UTC', rolling[surface])
+            self.assertNotIn('for 7 days', rolling[surface])
+        fixed = dict(mode_type=2,reduce=90,max_reduce=30,time_effect=1,end_time='2026-12-05T19:30:00+08:00')
+        pending = selected_message('high', 'silent', 'pending_register', fixed, dispatched)
+        for surface in ('html', 'text'):
+            self.assertIn('2026-12-05 11:30 UTC', pending[surface])
+
     def test_coupon_notification_trips_on_exact_mamba_threshold_before_any_send(self):
         from maintenance_email import CouponMail
         metrics = dict(available=True, recent={'accepted': 100, 'bounce': 1})
