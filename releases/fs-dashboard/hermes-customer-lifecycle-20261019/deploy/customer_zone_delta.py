@@ -35,6 +35,7 @@ EMAIL_TARGETS = {**{name: '/opt/fs-hermes-fc/' + name.removeprefix('source/') fo
 SYNC_SCOPE = 'customer-zone-sync-20261205'
 SYNC_FILES = {'source/maintenance_mamba_sync.py'}
 SYNC_TARGETS = {'source/maintenance_mamba_sync.py': '/opt/fs-hermes-fc/maintenance_mamba_sync.py',
+                'source/maintenance_sources.py': TARGETS['source/maintenance_sources.py'],
                 'source/maintenance_email.py': EMAIL_TARGETS['source/maintenance_email.py'],
                 **{name: EMAIL_TARGETS[name] for name in ('source/tracking_controller.py', 'source/maintenance_service.py',
                                                         'frontend/index.html', 'frontend/phase.js')}}

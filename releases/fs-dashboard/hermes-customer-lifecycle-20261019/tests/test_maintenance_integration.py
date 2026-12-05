@@ -1838,6 +1838,11 @@ class Integration(unittest.TestCase):
             self.assertEqual('high', pinned.stage_cohort(pinned.day, config)['customer-A']['tier'])
             latest = self.service.source.read(self.now, latest=True)
             self.assertEqual({}, latest.stage_cohort(latest.day, config))
+            recent = dict(latest.customer_groups(paid_window=(
+                datetime(2026, 10, 1, tzinfo=SH), datetime(2026, 10, 2, tzinfo=SH))))
+            self.assertEqual({'first', 'unknown'}, {row['order_no'] for row in recent['customer-A']})
+            self.assertEqual({}, dict(latest.customer_groups(paid_window=(
+                datetime(2026, 8, 1, tzinfo=SH), datetime(2026, 9, 1, tzinfo=SH)))))
             import user_version_index
             with closing(sqlite3.connect(path)) as db, db:
                 db.row_factory = sqlite3.Row

@@ -131,7 +131,7 @@ def new_buyers(facts, first, end, config):
     start, stop = day_start(first), day_start(end)
     if not facts.covered(start, stop):
         raise ValueError('mamba_sync_order_coverage')
-    for ident, orders in facts.customer_groups():
+    for ident, orders in facts.customer_groups(paid_window=(start, stop)):
         valid = [row for row in orders if row['valid'] and payment(row) < stop]
         initial = min(valid, key=lambda row: (payment(row), row['order_key']), default=None)
         if not initial or str(initial['gid']) != GID or payment(initial) < start:
