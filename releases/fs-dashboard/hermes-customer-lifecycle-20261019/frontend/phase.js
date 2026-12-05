@@ -1558,7 +1558,9 @@
     frame.title = title + '邮件预览';
     frame.setAttribute('sandbox', '');
     frame.setAttribute('referrerpolicy', 'no-referrer');
-    frame.srcdoc = message.html;
+    // The preview CSP permits the same-origin activity assets. Sent emails use public URLs.
+    frame.srcdoc = message.html.replace(
+      /(<img src=")https:\/\/www\.mmoexp\.com(?=\/events\/assets\/edm-7-1-(?:mmoexp-logo-darkbg|max-mascot)\.png")/g, '$1');
     const text = node('details');
     text.append(node('summary', '纯文本'), node('pre', message.text, 'zone-message'));
     box.append(frame, text);
