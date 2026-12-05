@@ -216,6 +216,9 @@ def load_templates(path):
             return {}
         templates = {}
         for item in body['templates']:
+            # WhatsApp copy has no subject; authors may write null instead of "".
+            if item.get('subject') is None:
+                item = dict(item, subject='')
             key = tuple(item[name] for name in ('tier', 'stage', 'channel', 'coupon'))
             fields = ('id', 'strategy_zh', 'subject', 'body')
             if (all(isinstance(value, str) for value in key)

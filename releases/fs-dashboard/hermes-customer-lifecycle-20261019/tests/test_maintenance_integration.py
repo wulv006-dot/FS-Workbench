@@ -1630,3 +1630,17 @@ class Integration(unittest.TestCase):
         self.assertEqual('member_id', request[0][1]['search[0][field]'])
         self.assertEqual('100', request[0][1]['search[0][val]'])
         self.assertNotIn('start_time', request[0][1].values())
+
+class OutreachTemplateFile(unittest.TestCase):
+    def test_whatsapp_templates_with_null_subject_load(self):
+        from maintenance_outreach import load_templates
+        with TemporaryDirectory() as tmp:
+            path = Path(tmp) / 'templates.json'
+            path.write_text(json.dumps({
+                'version': 1,
+                'placeholders': ['coupon_percent', 'coupon_cap_usd', 'coupon_valid_days', 'shop_url', 'coupons_url'],
+                'templates': [{'id': 'wa', 'tier': 'high', 'stage': 'churn', 'channel': 'whatsapp', 'coupon': 'none',
+                               'strategy_zh': '策略', 'subject': None, 'body': 'Hi from MMOEXP {shop_url}'}]}), 'utf-8')
+            templates = load_templates(path)
+        self.assertEqual(templates[('high', 'churn', 'whatsapp', 'none')]['subject'], '')
+
