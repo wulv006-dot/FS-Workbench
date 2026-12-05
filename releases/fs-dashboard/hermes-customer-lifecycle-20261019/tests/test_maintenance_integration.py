@@ -349,6 +349,10 @@ class Integration(unittest.TestCase):
         self.bridge.detail = lambda coupon: dict(TEMPLATE, id=1539)
         self.service.save_rule('admin', dict(id='approved', expected_version=0, tier='high', stage='silent',
             customer_type='new', enabled=True, priority=0, daily_quota=1, coupon_id=1539, alert=False, owner=None))
+        case = self.service.resolve_case('admin', dict(customer_id='customer-A', case_id=None, request_id='open-case'))
+        with self.db() as db:
+            record_event(db, '1'*32, case['case_id'], 'admin', dict(event='contacted', contacted_at=self.now.isoformat()),
+                         self.now.isoformat())
         controller = TrackingController(self.path.parent / 'manual-grant-auth', lambda user: user == 'admin',
                                         auto_start=False)
         controller.maintenance = self.service

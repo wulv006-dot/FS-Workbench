@@ -172,6 +172,7 @@
     return card;
   }
   function renderOverview(groups, rules, config, coupons) {
+    whatsappToday(groups?.whatsapp_today);
     const snapshot = groups?.last_run;
     const stamp = groups?.status === 'waiting'
       ? '等待 ' + groups.waiting_for + ' 日数据' + (snapshot ? '，当前显示 ' + snapshot.day : '')

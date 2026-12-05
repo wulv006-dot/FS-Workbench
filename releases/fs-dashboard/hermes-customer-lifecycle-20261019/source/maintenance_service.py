@@ -678,11 +678,10 @@ class Maintenance:
         if evidence['payments']:
             contacts = []
         elif entry['rule_id'] == MANUAL_RULE:
-            case_id, status, exact, _, reason = case_binding(db, current, entering_stage=True)
+            _, status, _, _, reason = case_binding(db, current, entering_stage=True)
             if status == 'pending_identity':
                 raise PendingIdentity(reason)
-            case_id = case_id or next(iter(exact), None)
-            contacts = case_contacts(db, case_id) if case_id else []
+            contacts = []
         else:
             contacts = contact_evidence(db, current)
         approval = db.execute(
