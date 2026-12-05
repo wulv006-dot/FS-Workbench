@@ -1644,10 +1644,20 @@
     const states = {queued:'排队中', running:'执行中', ready:'完成', unavailable:'读取失败',
       needs_review:'部分完成，需核对', stopped:'已停止', interrupted:'中断，待核对'};
     const listing = table(['开始周', '截止日', '模式', '状态', '新增', '更新', '跳过', '提交', '更新时间'],
-      data.runs.map(item => [item.week, item.end, item.mode === 'live' ? '正式' : 'dry-run',
-        [states[item.state], item.reason].filter(Boolean).join(' / '),
-        count(item.counts?.new), count(item.counts?.update), count(item.counts?.skip), count(item.counts?.written),
-        shanghaiTime(item.updated_at)]));
+      data.runs.map(item => {
+        const state = node('div', [states[item.state], item.reason].filter(Boolean).join(' / '));
+        if (item.pending_requests?.length) {
+          const pending = node('details');
+          pending.append(node('summary', '待核原请求'));
+          const requests = node('ul');
+          for (const request of item.pending_requests) requests.append(node('li', request.source_id));
+          pending.append(requests);
+          state.append(pending);
+        }
+        return [item.week, item.end, item.mode === 'live' ? '正式' : 'dry-run', state,
+          count(item.counts?.new), count(item.counts?.update), count(item.counts?.skip), count(item.counts?.written),
+          shanghaiTime(item.updated_at)];
+      }));
     const history = board('同步历史', 'dry-run 计数供启用前核对。');
     history.append(listing);
     content.replaceChildren(panel, history);

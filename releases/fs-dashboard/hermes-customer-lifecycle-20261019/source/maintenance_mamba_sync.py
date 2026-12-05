@@ -28,6 +28,12 @@ CREATE TABLE IF NOT EXISTS maintenance_mamba_sync_runs (
     week TEXT NOT NULL, mode TEXT NOT NULL, state TEXT NOT NULL, updated_at TEXT NOT NULL,
     body TEXT NOT NULL, PRIMARY KEY(week,mode)
 );
+CREATE TABLE IF NOT EXISTS maintenance_mamba_sync_requests (
+    source_id TEXT PRIMARY KEY, week TEXT NOT NULL, payload TEXT NOT NULL,
+    status TEXT NOT NULL, updated_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS maintenance_mamba_sync_request_week
+    ON maintenance_mamba_sync_requests(week,status,source_id);
 """
 
 
@@ -176,6 +182,11 @@ class WeeklySync:
             runs = [dict(week=row['week'], mode=row['mode'], state=row['state'], updated_at=row['updated_at'],
                          **json.loads(row['body'])) for row in db.execute(
                          'SELECT * FROM maintenance_mamba_sync_runs ORDER BY week DESC,mode LIMIT 16')]
+            for row in runs:
+                if row['mode'] == 'live':
+                    row['pending_requests'] = [dict(item) for item in db.execute(
+                        "SELECT source_id,status FROM maintenance_mamba_sync_requests WHERE week=? "
+                        "AND status IN ('submitting','unknown') ORDER BY source_id", (row['week'],))]
         return dict(enabled=bool(settings['enabled']), revision=settings['revision'], actor=settings['actor'],
                     changed_at=settings['changed_at'], runs=runs)
 
@@ -208,17 +219,44 @@ class WeeklySync:
                 state = row['state']
         return dict(week=week, mode='dry_run', state=state)
 
+    def submit(self, week, event, revision):
+        source_id = event['source_id']
+        timestamp = self.maintenance.clock().astimezone(SHANGHAI).isoformat()
+        with self.maintenance.ledger.db(write=True) as db:
+            config = db.execute('SELECT enabled,revision FROM maintenance_mamba_sync_config WHERE id=1').fetchone()
+            if not config['enabled'] or config['revision'] != revision:
+                return 'stopped'
+            prior = db.execute('SELECT payload,status FROM maintenance_mamba_sync_requests WHERE source_id=?',
+                               (source_id,)).fetchone()
+            payload = canonical(event)
+            if prior:
+                if prior['payload'] == payload and prior['status'] in ('accepted', 'replayed'):
+                    return 'replayed'
+                raise ValueError('mamba_sync_request_needs_review')
+            db.execute('INSERT INTO maintenance_mamba_sync_requests VALUES(?,?,?,?,?)',
+                       (source_id, week, payload, 'submitting', timestamp))
+        state = 'unknown'
+        try:
+            state = self.adapter.write(event)
+            return state
+        finally:
+            with self.maintenance.ledger.db(write=True) as db:
+                db.execute('UPDATE maintenance_mamba_sync_requests SET status=?,updated_at=? WHERE source_id=?',
+                           (state, self.maintenance.clock().astimezone(SHANGHAI).isoformat(), source_id))
+
     def run(self):
         now, first, stop = self.window()
         week = first.isoformat()
         settings = self.state()
-        mode = 'live' if settings['enabled'] else 'dry_run'
         with self.maintenance.ledger.db(write=True) as db:
+            db.execute("UPDATE maintenance_mamba_sync_runs SET state='interrupted' WHERE state='running' "
+                       "AND updated_at<?", ((now - timedelta(minutes=20)).isoformat(),))
+            queued = db.execute("SELECT 1 FROM maintenance_mamba_sync_runs WHERE week=? AND mode='dry_run' "
+                                "AND state='queued'", (week,)).fetchone()
+            mode = 'dry_run' if queued or not settings['enabled'] else 'live'
             if mode == 'live':
                 db.execute("INSERT OR IGNORE INTO maintenance_mamba_sync_runs VALUES(?,'live','queued',?,'{}')",
                            (week, now.isoformat()))
-            db.execute("UPDATE maintenance_mamba_sync_runs SET state='interrupted' WHERE state='running' "
-                       "AND updated_at<?", ((now - timedelta(minutes=20)).isoformat(),))
             current = db.execute("UPDATE maintenance_mamba_sync_runs SET state='running',updated_at=? "
                                  "WHERE week=? AND mode=? AND state='queued'",
                                  (now.isoformat(), week, mode)).rowcount
@@ -250,10 +288,10 @@ class WeeklySync:
             coverage['exclusions'] = dict(excluded)
             if mode == 'live':
                 for event in pending:
-                    if self.state()['revision'] != settings['revision']:
+                    result = self.submit(week, event, settings['revision'])
+                    if result == 'stopped':
                         state = 'stopped'
                         break
-                    result = self.adapter.write(event)
                     counts['replayed' if result == 'replayed' else 'written'] += 1
         except (LookupError, OSError, ValueError, TypeError) as error:
             detail = str(error)

@@ -528,6 +528,45 @@ class Integration(unittest.TestCase):
         self.assertEqual('Y', create['data']['ignore_flow'])
         self.assertNotEqual(update['source_id'], create['source_id'])
 
+    def test_mamba_weekly_keeps_original_identity_when_provider_response_is_lost(self):
+        from maintenance_mamba_sync import WeeklySync
+        self.source.orders = [
+            dict(order('new', 'customer-A', 100, 'new@example.net'), paid_at='2026-10-07T10:00:00+08:00'),
+        ]
+        attempts = []
+        def disconnected(event):
+            attempts.append(event['source_id'])
+            raise OSError('test-disconnect')
+        adapter = SimpleNamespace(audience=lambda emails: {}, write=disconnected)
+        sync = WeeklySync(self.service, adapter)
+        sync.preview()
+        sync.run()
+        sync.configure('admin', True, 0)
+        sync.run()
+        sync.run()
+        self.assertEqual(1, len(attempts))
+        retry = WeeklySync(self.service, adapter)
+        live = next(run for run in retry.state()['runs'] if run['mode'] == 'live')
+        self.assertEqual('needs_review', live['state'])
+        self.assertEqual([dict(source_id=attempts[0], status='unknown')], live['pending_requests'])
+
+    def test_mamba_weekly_runs_requested_preview_while_enabled(self):
+        from maintenance_mamba_sync import WeeklySync
+        writes = []
+        adapter = SimpleNamespace(audience=lambda emails: {}, write=lambda event: writes.append(event))
+        sync = WeeklySync(self.service, adapter)
+        sync.preview()
+        self.source.current = self.now.replace(hour=0)
+        sync.run()
+        sync.configure('admin', True, 0)
+        self.tick(7, run=False)
+        preview = sync.preview()
+        sync.run()
+        self.assertEqual([], writes)
+        result = next(run for run in sync.state()['runs'] if run['week'] == preview['week'] and
+                      run['mode'] == 'dry_run')
+        self.assertEqual('ready', result['state'])
+
     def test_manual_grant_uses_admin_actor_and_original_batch(self):
         self.tick()
         self.bridge.detail = lambda coupon: dict(TEMPLATE, id=1539)
