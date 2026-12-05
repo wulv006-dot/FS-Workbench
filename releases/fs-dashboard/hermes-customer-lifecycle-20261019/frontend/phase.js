@@ -147,7 +147,7 @@
   function rowExcerpt(preview, full = preview) {
     if (!preview) return '—';
     const snippet = node('span', preview, 'phase-excerpt-preview');
-    if (preview === full && preview.length <= 24) return snippet;
+    if (preview === full && preview.length <= 18) return snippet;
     const details = node('details', undefined, 'phase-excerpt');
     const summary = node('summary');
     snippet.setAttribute('aria-hidden', 'true');
@@ -1689,7 +1689,9 @@
       needs_review:'部分完成，需核对', stopped:'已停止', interrupted:'中断，待核对'};
     const listing = table(['开始周', '截止日', '模式', '状态', '新增', '更新', '跳过', '提交', '更新时间'],
       data.runs.map(item => {
-        const state = node('div', [states[item.state], item.reason].filter(Boolean).join(' / '));
+        const state = node('div');
+        if (states[item.state]) state.append(node('span', states[item.state], 'phase-chip'));
+        if (item.reason) state.append(node('div', item.reason));
         if (item.pending_requests?.length) {
           const pending = node('details');
           pending.append(node('summary', '待核原请求'));
@@ -1698,9 +1700,9 @@
           pending.append(requests);
           state.append(pending);
         }
-        return [item.week, item.end, item.mode === 'live' ? '正式' : 'dry-run', state,
+        return [shortCell(item.week), shortCell(item.end), item.mode === 'live' ? '正式' : 'dry-run', state,
           count(item.counts?.new), count(item.counts?.update), count(item.counts?.skip), count(item.counts?.written),
-          shanghaiTime(item.updated_at)];
+          shortCell(shanghaiTime(item.updated_at))];
       }));
     const history = board('同步历史', 'dry-run 计数供启用前核对。');
     history.append(listing);
