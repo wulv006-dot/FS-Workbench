@@ -34,6 +34,10 @@ SOURCES = {
 }
 TARGETS = {name: target for name, (_, target) in SOURCES.items()}
 NEW = frozenset(name for name in TARGETS if name.startswith(('source/fc_audience', 'units/')))
+ACTIVE_BASELINE_SHA256 = {
+    'integration/range_api.py': 'acded378e7e8218c3e206df3fdbda7e3535ea8f68305e090f41c5dfa9ff4ac3d',
+    'ui/index.html': 'e8a052586c8e8223df5a97555efad4e6cef40c6f75ac03b3d7bd6b6494fd0d24',
+}
 
 
 def sha(payload):
@@ -67,8 +71,12 @@ def prepare(repo, commit, previous, capture, stage):
         elif name in NEW:
             if before[target] is not None:
                 raise ValueError('audience_new_target_exists: ' + target)
-        elif before[target] != sha(blob(previous, source)):
-            raise ValueError('audience_active_source_drift: ' + target)
+        else:
+            previous_sha = sha(blob(previous, source))
+            if name in ACTIVE_BASELINE_SHA256 and previous_sha != ACTIVE_BASELINE_SHA256[name]:
+                raise ValueError('audience_previous_baseline_mismatch: ' + target)
+            if before[target] != previous_sha:
+                raise ValueError('audience_active_source_drift: ' + target)
         files['candidate/' + name] = candidate
         rows.append(dict(candidate=name, target=target, sha256=sha(candidate), beforeSha256=before[target],
                          owner='0:0', mode='0o644'))
@@ -135,7 +143,8 @@ if __name__ == '__main__':
         for key in ('repo', 'capture', 'stage'):
             parser.add_argument('--' + key, required=True, type=Path)
         parser.add_argument('--commit', required=True)
-        parser.add_argument('--previous', required=True)
+        parser.add_argument('--previous', required=True,
+                            help='exact active-source baseline commit documented in FC-AUDIENCE.md')
         args = parser.parse_args()
         print(json.dumps(prepare(args.repo, args.commit, args.previous, args.capture, args.stage)))
     else:

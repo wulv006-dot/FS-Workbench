@@ -476,6 +476,15 @@ class Handler(BaseHTTPRequestHandler):
    return
   # Only the existing nginx auth_request identity is trusted; public headers are replaced.
   if not self.headers.get('X-Auth-User'):self.reply(401,{'error':'login_required'});return
+  if uri.path.startswith('/dashboard/users/fc-audience/'):
+   try:
+    from fc_audience_archive import Archive
+    from fc_audience_http import get as get_fc_audience
+    from user_runtime import live_policy
+    rbac,policy=live_policy()
+    status,data,headers=get_fc_audience(uri.path,uri.query,self.headers.get('X-Auth-User'),rbac,policy,Archive())
+   except Exception:self.reply(503,{'error':'audience_unavailable'});return
+   self.reply(status,data,**headers);return
   if uri.path in ('/users','/users/private'):
    if USERS is None:self.reply(503,{'error':'user_analytics_not_ready','reason':USERS_ERROR});return
    try:status,data=get_user_analytics(USERS,uri.path,parse_qs(uri.query,keep_blank_values=True,max_num_fields=16),self.headers.get('X-Auth-User'));self.reply(status,data)
@@ -635,9 +644,10 @@ class Handler(BaseHTTPRequestHandler):
   except Exception:self.reply(503,{'error':'advisor_unavailable'})
  def do_PUT(self):self.reply(405,{'error':'read_only'})
  do_PATCH=do_PUT;do_DELETE=do_PUT
- def reply(self,status,payload):
-  body=encoded(payload);self.send_response(status)
-  for k,v in [('Content-Type','application/json; charset=utf-8'),('Cache-Control','no-store'),('Content-Length',str(len(body))),('X-Content-Type-Options','nosniff')]:self.send_header(k,v)
+ def reply(self,status,payload,*,content_type='application/json; charset=utf-8',filename=None):
+  body=payload if isinstance(payload,bytes) else encoded(payload);self.send_response(status)
+  for k,v in [('Content-Type',content_type),('Cache-Control','no-store'),('Content-Length',str(len(body))),('X-Content-Type-Options','nosniff')]:self.send_header(k,v)
+  if filename:self.send_header('Content-Disposition',f'attachment; filename="{filename}"')
   self.end_headers();self.wfile.write(body)
  def log_message(self,*args):pass
 
