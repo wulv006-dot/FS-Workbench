@@ -32,7 +32,15 @@ EMAIL_FILES = {'source/maintenance_email.py'} | {
 EMAIL_TARGETS = {**{name: '/opt/fs-hermes-fc/' + name.removeprefix('source/') for name in EMAIL_FILES},
                  **{name: TARGETS[name] for name in ('source/tracking_controller.py', 'source/maintenance_service.py',
                                                      'frontend/index.html', 'frontend/phase.js', 'frontend/page.css')}}
-SCOPES = {SCOPE: (TARGETS, NEW_FILES), EMAIL_SCOPE: (EMAIL_TARGETS, EMAIL_FILES)}
+SYNC_SCOPE = 'customer-zone-sync-20261205'
+SYNC_FILES = {'source/maintenance_mamba_sync.py'}
+SYNC_TARGETS = {'source/maintenance_mamba_sync.py': '/opt/fs-hermes-fc/maintenance_mamba_sync.py',
+                'source/maintenance_sources.py': TARGETS['source/maintenance_sources.py'],
+                'source/maintenance_email.py': EMAIL_TARGETS['source/maintenance_email.py'],
+                **{name: EMAIL_TARGETS[name] for name in ('source/tracking_controller.py', 'source/maintenance_service.py',
+                                                        'frontend/index.html', 'frontend/phase.js')}}
+SCOPES = {SCOPE: (TARGETS, NEW_FILES), EMAIL_SCOPE: (EMAIL_TARGETS, EMAIL_FILES),
+          SYNC_SCOPE: (SYNC_TARGETS, SYNC_FILES)}
 PROTECTED = ('/var/www/dashboard/index.html', '/etc/nginx/fs-navigation-formal-analytics-20261006.locations.conf',
              '/opt/fs-exact-range-20261001/range_api.py')
 NAV_REV = re.compile(rb'(/__hub/(?:hubnav|nav)\.js\?v=)([A-Za-z0-9_-]+)')

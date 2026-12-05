@@ -250,6 +250,11 @@ def install(page, *, admin=True, bulk=False, weekly=True, late_phase=False):
             value = dict(enabled=False, daily_limit=20, revision=0)
         elif view == 'phase_email_records':
             value = dict(available=True, counts={}, recent={})
+        elif view == 'phase_mamba_sync':
+            value = dict(enabled=False, revision=0, runs=[
+                dict(week='2026-11-09', end='2026-11-15', mode='dry_run', state='ready',
+                     updated_at=NOW, counts=dict(new=3, update=2, skip=1, written=0))
+            ])
         elif view == 'phase_contact_effect':
             value = dict(days=int(query.get('days', ['14'])[0]), items=[], weeks=[],
                          summary=dict(mature=0, observing=1, missing=0, coupon_missing=0, unknown_amount_orders=0,
@@ -522,6 +527,10 @@ def check_customer_zone_tabs(browser):
         for tab in tabs.all():
             tab.click()
             assert page.evaluate('document.documentElement.scrollWidth === innerWidth')
+    page.get_by_role('button', name='Mamba 每周同步').click()
+    expect(page.get_by_text('仅模拟，写入未启用')).to_be_visible()
+    expect(page.get_by_role('checkbox', name='启用每周同步')).not_to_be_checked()
+    expect(page.get_by_role('cell', name='dry-run')).to_be_visible()
     assert not state['errors'], state['errors']
     page.close()
 

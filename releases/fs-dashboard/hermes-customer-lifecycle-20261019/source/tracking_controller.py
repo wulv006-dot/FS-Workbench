@@ -136,7 +136,8 @@ class TrackingController:
                 recovery = self.reconciliation()
                 recovery.ledger.stop_dispatch(recovery.clock())
             else:
-                operations.extend([('update', 60), ('update_effects', 3600), ('notify_coupon_email', 60)])
+                operations.extend([('update', 60), ('update_effects', 3600), ('notify_coupon_email', 60),
+                                   ('sync_mamba_audience', 60)])
                 if os.environ.get('FS_CUSTOMER_MAINTENANCE_DISPATCH') == '1':
                     operations.append(('dispatch', 15))
             threading.Thread(target=self._vip_loop,name='fs-vip-maintenance',daemon=True).start()
@@ -409,6 +410,8 @@ class TrackingController:
             return phase.coupon_mail.config()
         if view == 'phase_email_records':
             return phase.coupon_mail.receipts()
+        if view == 'phase_mamba_sync':
+            return phase.mamba_sync.state()
         raise ValueError('maintenance_query')
 
     def _phase_sources(self, phase, scopes):
@@ -425,6 +428,12 @@ class TrackingController:
             raise ValueError('maintenance_rollback_only')
         from maintenance_service import keys, strict_id
         phase = self.phase()
+        if action == 'phase_mamba_sync_preview':
+            keys(data, '')
+            return phase.mamba_sync.preview()
+        if action == 'phase_mamba_sync_config':
+            keys(data, 'enabled expected_revision')
+            return phase.mamba_sync.configure(user, data['enabled'], data['expected_revision'])
         if action == 'phase_email_config':
             keys(data, 'expected_revision enabled daily_limit')
             return phase.coupon_mail.save(user, data['expected_revision'], data['enabled'], data['daily_limit'])

@@ -267,8 +267,13 @@ class Facts(Coverage):
     def stage_cohort(self, day, config):
         return cohort(self.orders, day, config, self.covered)
 
-    def customer_groups(self):
-        return self.customers.items()
+    def customer_groups(self, *, paid_window=None):
+        if paid_window is None:
+            return self.customers.items()
+        start, end = paid_window
+        return ((customer, orders) for customer, orders in self.customers.items()
+                if any(row['valid'] and str(row['gid']) == GID and start <= payment(row) < end
+                       for row in orders))
 
     def effect_orders(self, customers, numbers):
         return (row for row in self.orders if row.get('customer_id') in customers or row.get('order_no') in numbers)
@@ -314,11 +319,11 @@ class ProjectionFacts(Coverage):
                 raise LookupError('maintenance_projection_changed')
             yield db
 
-    def _rows(self, db, *, end=None, customers=None, keys=None, fc=False, valid=False,
+    def _rows(self, db, *, start=None, end=None, customers=None, keys=None, fc=False, valid=False,
               columns=None, history_only=False):
         from user_version_index import COLUMNS
         upper = min(end, self.cutoff).isoformat() if end else self.cutoff.isoformat()
-        lower = self.lower.isoformat()
+        lower = max(start, self.lower).isoformat() if start else self.lower.isoformat()
         filters = ['site=?', 'paid_at>=?', 'paid_at<?']
         args = [SITE, lower, upper]
         for field, values in (('customer_id', customers), ('order_key', keys)):
@@ -489,7 +494,20 @@ class ProjectionFacts(Coverage):
                     result.update(cohort(chain(fc_orders, first_orders), day, config, self.covered))
         return result
 
-    def customer_groups(self):
+    def customer_groups(self, *, paid_window=None):
+        if paid_window is not None:
+            start, end = paid_window
+            flags = self.order_flags
+            with self.snapshot() as db:
+                customers = {row['customer_id'] for row in self._rows(
+                    db, start=start, end=end, fc=True, valid=True, columns='customer_id')
+                    if row['customer_id']}
+                for batch in batches(customers):
+                    grouped = defaultdict(list)
+                    for row in self._details(db, end=end, customers=batch, valid=True, flags=flags):
+                        grouped[row['customer_id']].append(row)
+                    yield from grouped.items()
+            return
         with self.snapshot() as db:
             customers = {row['customer_id'] for row in self._rows(db, fc=True, valid=True, columns='customer_id')
                          if row['customer_id']}

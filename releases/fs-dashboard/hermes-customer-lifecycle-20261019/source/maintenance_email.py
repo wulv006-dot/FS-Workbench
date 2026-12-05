@@ -279,6 +279,7 @@ class CouponMail:
             return
         since = coupon_time(config['enabled_at'])
         for row, customer, terms in self.candidates(now, since):
+            now = self.maintenance.clock()
             current = self.config()
             if current['revision'] != config['revision']:
                 return
@@ -288,6 +289,8 @@ class CouponMail:
                 return
             if measured['today'] >= current['daily_limit']:
                 return
+            if coupon_validity(terms, row['dispatch_at'], now) != 'active':
+                continue
             if row['batch'] not in measured['sent'] and email_key(row['email']) not in measured['suppressed']:
                 try:
                     message = selected_message(customer['tier'], customer['stage'], row['state'], terms, row['dispatch_at'])
