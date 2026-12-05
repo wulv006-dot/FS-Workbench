@@ -26,7 +26,7 @@ RBAC = 'opt/fs-access-policy/rbac.py'
 TARGETS = {
     **{f'{RELEASE}/source/{name}': '/opt/fs-hermes-fc/' + name for name in (
         'tracking_controller.py', 'vip_maintenance.py', 'maintenance_coupon_bridge.cjs', 'maintenance_coupon_reconcile.cjs',
-        'maintenance_dispatch.py', 'maintenance_effects.py', 'maintenance_ledger.py',
+        'maintenance_dispatch.py', 'maintenance_effects.py', 'maintenance_contact_effects.py', 'maintenance_ledger.py',
         'maintenance_reconcile.py', 'maintenance_review.py', 'maintenance_service.py',
         'maintenance_sources.py', 'maintenance_stages.py', 'maintenance_outreach.py',
         'maintenance_contact_countries.json')},

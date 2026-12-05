@@ -155,14 +155,13 @@ class VipWorkflows(unittest.TestCase):
         def claim(actor, number):
             body = self.batch(case['case_id'], number=number)
             barrier.wait(timeout=5)
-            return controller.post(actor, dict(kind='hermes_customer_tracking', action='vip_bulk_claim', **body))
+            return self.vip.bulk_claim(actor, body)
 
         with ThreadPoolExecutor(max_workers=2) as executor:
             attempts = [executor.submit(claim, actor, number) for actor, number in [('operator', 101), ('other', 102)]]
             outcomes = [(actor, task.result(timeout=10)) for actor, task in zip(('operator', 'other'), attempts)]
-        self.assertEqual(sorted(data['claimed'] for _, (_, data) in outcomes), [0, 1])
-        for actor, (status, data) in outcomes:
-            self.assertEqual(status, 200)
+        self.assertEqual(sorted(data['claimed'] for _, data in outcomes), [0, 1])
+        for actor, data in outcomes:
             self.assertEqual(data['items'][0]['reason_code'], 'claimed' if data['claimed'] else 'assigned_to_other')
             params = dict(mode=['hermes'], structure=['customer_tracking'], view=['request'], request_id=[data['request_id']])
             self.assertEqual(controller.get(actor, params)[1]['result'], data)
@@ -170,6 +169,10 @@ class VipWorkflows(unittest.TestCase):
                 controller.get('other' if actor == 'operator' else 'operator', params)
         with self.assertRaises(PermissionError):
             controller.post('unauthorized', dict(kind='hermes_customer_tracking', action='vip_bulk_claim',
+                                                 **self.batch(case['case_id'])))
+        for action in ('vip_bulk_claim', 'vip_feedback'):
+            with self.assertRaisesRegex(PermissionError, 'vip_history_read_only'):
+                controller.post('operator', dict(kind='hermes_customer_tracking', action=action,
                                                  **self.batch(case['case_id'])))
 
     def test_bulk_limit_and_unknown_marked_only_after_authenticated_valid_request(self):

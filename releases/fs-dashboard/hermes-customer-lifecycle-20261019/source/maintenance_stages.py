@@ -36,7 +36,7 @@ def latest_fc_order_keys(orders):
     return {ident: key for ident, (_, key) in latest.items()}
 
 
-def cohort(orders, day, config, covered):
+def cohort(orders, day, config, covered, *, include_other=False):
     by_customer = defaultdict(list)
     for row in orders:
         if row['valid'] and row.get('customer_id') and payment(row) < day_end(day):
@@ -49,13 +49,13 @@ def cohort(orders, day, config, covered):
         amounts = [Decimal(str(row['amount_usd'])) for row in fc if row['amount_usd'] is not None]
         total = sum(amounts, Decimal(0))
         value = tier(total, GID, config)
-        if value is None:
+        if value is None and not include_other:
             continue
         first = min(paid, key=lambda row: (payment(row), row['order_key']))
         last = max(fc, key=lambda row: (payment(row), row['order_key']))
         last_paid = payment(last)
         flag = first.get('new_customer_flag')
-        result[customer] = dict(customer_id=customer, tier=value, gid=GID,
+        result[customer] = dict(customer_id=customer, tier=value or 'unverified', gid=GID,
                                 stage=stage(last_paid, day, GID, config, covered(
                                     day_start(last_paid.date() + timedelta(days=1)), day_end(day))),
                                 customer_type=flag if flag in ('new', 'old') else 'unverified',

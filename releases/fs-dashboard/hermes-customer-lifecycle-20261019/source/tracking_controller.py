@@ -309,12 +309,8 @@ class TrackingController:
         action = body.get('action')
         if isinstance(action, str) and action.startswith('phase_'):
             return 200, self.phase_post(user, action, {key: value for key, value in body.items() if key not in ('kind','action')})
-        if body.get('action') == 'vip_feedback':
-            data = {key: val for key, val in body.items() if key not in ('kind', 'action')}
-            return 200, self.vip.feedback(user, data)
-        if body.get('action') == 'vip_bulk_claim':
-            data = {key: val for key, val in body.items() if key not in ('kind', 'action')}
-            return 200, self.vip.bulk_claim(user, data)
+        if action in ('vip_feedback', 'vip_bulk_claim'):
+            raise PermissionError('vip_history_read_only')
         if body.get('action')=='scan' and set(body)=={'kind','action','day','request_id'}:
             day=body['day'];request_id=body['request_id']
             if date.fromisoformat(day)>datetime.now(SHANGHAI).date():raise ValueError('future_scan')
@@ -366,6 +362,9 @@ class TrackingController:
             raise ValueError('maintenance_rollback_only')
         if view in ('phase_groups', 'phase_review', 'phase_ready', 'phase_delivery', 'phase_manual'):
             group_fields = {'tier', 'stage', 'customer_type'}
+            source = fields.pop('source', None) if view == 'phase_delivery' else None
+            if source not in (None, 'rule', 'manual'):
+                raise ValueError('maintenance_delivery_source')
             filters = set(fields) - {'offset'}
             if filters and (view != 'phase_groups' or filters != group_fields):
                 raise ValueError('maintenance_query')
@@ -377,19 +376,42 @@ class TrackingController:
             phase = self.phase()
             if view == 'phase_groups':
                 return phase.group_view(int(offset), **{key: fields[key] for key in filters})
-            return phase.queue_view(view[6:], int(offset))
+            return phase.queue_view(view[6:], int(offset), source=source)
         phase = self.phase()
-        if view == 'phase_customer' and set(fields) == {'id'}:
-            return phase.customer_view(fields['id'])
+        if view == 'phase_customer' and set(fields) <= {'id', 'sources'} and 'id' in fields:
+            scopes = fields.get('sources', '').split(',') if fields.get('sources') else []
+            return phase.customer_view(fields['id'], self._phase_sources(phase, scopes))
         if view == 'phase_effect' and set(fields) <= {'days'} and fields.get('days', '30') in ('7', '30', '60'):
             return phase.effect_view(int(fields.get('days', '30')))
+        if view == 'phase_contact_effect':
+            days = fields.pop('days', '14')
+            if (set(fields) - {'tier', 'channel', 'start_week', 'end_week'} or days not in ('7', '14', '30')
+                    or fields.get('tier', 'high') not in ('high', 'ultra', 'unverified')
+                    or fields.get('channel', 'other') not in ('whatsapp', 'email', 'other')):
+                raise ValueError('maintenance_contact_effect_query')
+            for bound in ('start_week', 'end_week'):
+                if bound in fields:
+                    week = date.fromisoformat(fields[bound])
+                    if week.isoformat() != fields[bound] or week.weekday() != 0:
+                        raise ValueError('maintenance_contact_effect_week')
+            if fields.get('start_week', '') > fields.get('end_week', '9999-12-31'):
+                raise ValueError('maintenance_contact_effect_week')
+            return phase.contact_effect_view(int(days), fields)
         if fields:
             raise ValueError('maintenance_query')
         if view == 'phase_rules':
             return dict(items=phase.ledger.rules(), dispatch_enabled=os.environ.get('FS_CUSTOMER_MAINTENANCE_DISPATCH') == '1')
         if view == 'phase_config':
             return phase.config_view()
+        if view == 'phase_zone':
+            return phase.zone_summary()
         raise ValueError('maintenance_query')
+
+    def _phase_sources(self, phase, scopes):
+        if (not isinstance(scopes, list) or len(scopes) > 2 or
+                any(scope not in ('uk_us', 'global_preferred') for scope in scopes)):
+            raise ValueError('maintenance_sources')
+        return phase.weekly_sources(self.vip, scopes) if scopes else None
 
     def phase_post(self, user, action, data):
         self.admin._admin(user)
@@ -402,15 +424,28 @@ class TrackingController:
         if action == 'phase_dispatched':
             keys(data, 'day')
             return phase.dispatched_view(data['day'])
-        if action in ('phase_recommendations', 'phase_outreach_export'):
-            export = action == 'phase_outreach_export'
+        if action == 'phase_customer_search':
+            keys(data, 'query sources')
+            return phase.search(data['query'], self._phase_sources(phase, data['sources']))
+        if action == 'phase_outreach_template_preview':
+            return phase.outreach_template_preview(data)
+        if action in ('phase_recommendations', 'phase_outreach_export', 'phase_outreach_list'):
+            export = action != 'phase_recommendations'
+            scopes = self._phase_sources(phase, data.pop('sources', [])) if export else None
+            choices_by_filter = dict(channel=('whatsapp', 'email'), tier=('high', 'ultra', 'unverified'),
+                                     stage=('silent', 'lost', 'long_lost'),
+                                     coupon_status=('none', 'confirmed', 'pending_register', 'unknown'))
+            filters = {key: data.pop(key) for key in choices_by_filter if export and key in data}
+            if any(value not in choices_by_filter[key] for key, value in filters.items()):
+                raise ValueError('maintenance_outreach_filter')
             if set(data) - {'limit'}:
                 raise ValueError('maintenance_request_fields')
             limit = data.get('limit', 10 if export else 5)
             choices = (10, 20) if export else (5, 10)
             if limit != 'all' and (type(limit) is not int or limit not in choices):
                 raise ValueError('maintenance_recommendation_limit')
-            result = phase.recommendations(None if limit == 'all' else limit, export=export)
+            result = phase.recommendations(None if limit == 'all' else limit, export=export,
+                                           source_rows=scopes, filters=filters)
             return result if export else dict(result, viewer=user, whatsapp_today=phase.whatsapp_today())
         if action == 'phase_rule':
             return phase.save_rule(user, data)
@@ -439,14 +474,14 @@ class TrackingController:
         if action == 'phase_review_decide':
             return phase.decide_review(user, data)
         if action == 'phase_case':
-            return phase.resolve_case(user, data)
+            return phase.resolve_case(user, data, self._phase_sources(phase, data.pop('sources', [])))
         if action in ('phase_owner', 'phase_tier'):
-            return phase.modify(user, action[6:], data)
+            return phase.modify(user, action[6:], data, self._phase_sources(phase, data.pop('sources', [])))
         if action == 'phase_feedback':
             case_id = data.get('case_id')
             customer = data.pop('customer_id', None)
-            view = phase.customer_view(customer)
+            view = phase.customer_view(customer, self._phase_sources(phase, data.pop('sources', [])))
             if not view['case'] or view['case']['case_id'] != case_id:
                 raise ValueError('maintenance_case_mismatch')
-            return self.vip.feedback(user, data, maintenance_customer=customer)
+            return self.vip.feedback(user, data, maintenance_customer=customer, maintenance_snapshot=view['customer'])
         raise ValueError('maintenance_action')

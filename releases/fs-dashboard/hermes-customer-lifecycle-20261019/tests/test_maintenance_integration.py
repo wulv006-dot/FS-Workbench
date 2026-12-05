@@ -344,6 +344,64 @@ class Integration(unittest.TestCase):
         self.assertEqual('whatsapp', self.service.customer_view('customer-A')['contacts'][-1]['channel'])
         self.assertEqual(dict(count=1, limit=20), self.service.group_view()['whatsapp_today'])
 
+    def test_contact_effect_uses_first_recorded_contact_and_mature_covered_orders(self):
+        store = Store(self.path.parent / 'effect-store')
+        self.path = store.path
+        self.vip = VipMaintenance(store, clock=lambda: self.now)
+        self.service = Maintenance(store, source=self.source, admin=self.admin, bridge=self.bridge,
+                                   config_path=self.path.with_name('segments.json'), clock=lambda: self.now)
+        self.source.orders.append(order('baseline', 'customer-B', 101, 'baseline@example.net'))
+        self.create(owner='admin')
+        controller = TrackingController(self.path.parent / 'effect-auth', lambda user: user == 'admin',
+                                        auto_start=False)
+        controller.maintenance, controller.vip = self.service, self.vip
+        case = self.service.customer_view('customer-A')['case']['case_id']
+        for request_id, channel in (('3'*32, 'whatsapp'), ('4'*32, 'email')):
+            controller.post('admin', dict(kind='hermes_customer_tracking', action='phase_feedback',
+                            event='contacted', customer_id='customer-A', case_id=case, channel=channel,
+                            contacted_at=self.now.isoformat(), request_id=request_id))
+        paid = (self.now + timedelta(days=3)).isoformat()
+        self.source.orders.extend([
+            dict(order('return'), paid_at=paid, amount_usd='25.50'),
+            dict(order('cancelled', valid=False), paid_at=paid, amount_usd='200.00'),
+        ])
+        self.tick(9, run=False)
+        self.service.update_effects()
+        query = dict(mode=['hermes'], structure=['customer_tracking'], view=['phase_contact_effect'])
+        with self.assertRaises(PermissionError):
+            controller.get('guest', query)
+        code, result = controller.get('admin', dict(query, days=['7']))
+        self.assertEqual(200, code)
+        self.assertEqual((1, 1, '25.50'), (result['summary']['mature'], result['summary']['returned'],
+                                         result['summary']['paid_usd']))
+        self.assertEqual('whatsapp', result['items'][0]['channel'])
+        self.assertEqual('non_random', result['summary']['baseline']['method'])
+        self.assertEqual(1, result['summary']['baseline']['eligible'])
+        _, immature = controller.get('admin', dict(query, days=['14']))
+        self.assertEqual(1, immature['summary']['observing'])
+        self.assertIsNone(immature['summary']['paid_usd'])
+        self.assertIsNone(immature['summary']['return_rate'])
+
+    def test_weekly_outreach_sources_deduplicate_and_keep_below_pool_customers_out_of_grants(self):
+        self.source.orders.append(dict(order('weekly', 'customer-B', 101, 'weekly@example.net'), amount_usd='350'))
+        self.create()
+        controller = TrackingController(self.path.parent / 'weekly-auth', lambda user: user == 'admin',
+                                        auto_start=False)
+        controller.maintenance, controller.vip = self.service, self.vip
+        self.vip.queue = lambda **kwargs: dict(items=[dict(email='weekly@example.net', status='queued')])
+        request = dict(kind='hermes_customer_tracking', action='phase_outreach_list', limit=10)
+        _, default = controller.post('admin', request)
+        self.assertNotIn('customer-B', [row['customer_id'] for row in default['items']])
+        _, combined = controller.post('admin', dict(request, sources=[UK_US, PREFERRED]))
+        row, = combined['items']
+        self.assertEqual('customer-B', row['customer_id'])
+        self.assertEqual([PREFERRED, UK_US], row['sources'])
+        self.assertFalse(row['manual_eligible'])
+        query = dict(mode=['hermes'], structure=['customer_tracking'], view=['phase_customer'],
+                     id=['customer-B'], sources=[f'{UK_US},{PREFERRED}'])
+        _, result = controller.get('admin', query)
+        self.assertEqual([], result['manual_coupons'])
+
     def test_manual_grant_uses_admin_actor_and_original_batch(self):
         self.tick()
         self.bridge.detail = lambda coupon: dict(TEMPLATE, id=1539)

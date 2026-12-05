@@ -276,6 +276,10 @@ class Facts(Coverage):
     def email_conflict(self, customer, address):
         return bool(self.email_customers.get(email_key(address), set()) - {customer})
 
+    def exact_customers(self, addresses):
+        return {key: next(iter(owners)) for address in addresses if (key := email_key(address))
+                and len(owners := self.email_customers.get(key, ())) == 1}
+
 
 def batches(values):
     values = sorted(values)
@@ -391,6 +395,15 @@ class ProjectionFacts(Coverage):
                 identities = self._load_emails(db)
         _, customers, conflicts = identities
         return key in conflicts or customers.get(key, customer) != customer
+
+    def exact_customers(self, addresses):
+        identities = self._identities
+        if identities is None:
+            with self.snapshot() as db:
+                identities = self._load_emails(db)
+        _, customers, conflicts = identities
+        return {key: customers[key] for address in addresses if (key := email_key(address)) in customers
+                and key not in conflicts}
 
     @cached_property
     def order_flags(self):
