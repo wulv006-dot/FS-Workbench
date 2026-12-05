@@ -8,7 +8,7 @@
 |---|---|---|
 | [SHARED-CONTRACT.md](SHARED-CONTRACT.md) | 两期共用口径：游戏阶段天数、价值档、新老客、有效订单、复购 | 先合并，两期都只读它 |
 | [PHASE1-USERS.md](PHASE1-USERS.md) | 用户分析页重构：新客复购队列、客户阶段、查人；Hermes/连接器切 v4 | 独立 Worktree，Codex |
-| [PHASE2-MAINTENANCE.md](PHASE2-MAINTENANCE.md) | 客户维护：在现有大客维护上加阶段维护范围、规则、自动发券、效果 | 独立 Worktree，Codex，与一期并行 |
+| [PHASE2-MAINTENANCE.md](PHASE2-MAINTENANCE.md) | 客户维护：阶段维护、规则发券、管理员手动发券、人工触达名单及效果 | 独立 Worktree，Codex，与一期并行 |
 
 基线：`origin/main` 8275c046c570fcefbdc9fe9f22be977ce2a5a4b3。
 

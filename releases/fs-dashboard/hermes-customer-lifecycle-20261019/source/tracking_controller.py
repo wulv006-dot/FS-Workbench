@@ -259,7 +259,7 @@ class TrackingController:
         allowed={'mode','structure','view'}
         if view.startswith('phase_'):
             result = self.phase_get(view, {key: value[0] for key, value in params.items() if key not in allowed})
-            return 200, dict(result, viewer=user) if view == 'phase_ready' else result
+            return 200, dict(result, viewer=user) if view in ('phase_ready', 'phase_customer') else result
         if view == 'vip_week' and set(params) <= allowed | {'week','scope'}:
             scope = params.get('scope', ['uk_us'])[0]
             if scope not in ('uk_us', 'global_preferred'):
@@ -411,9 +411,14 @@ class TrackingController:
             if limit != 'all' and (type(limit) is not int or limit not in choices):
                 raise ValueError('maintenance_recommendation_limit')
             result = phase.recommendations(None if limit == 'all' else limit, export=export)
-            return result if export else dict(result, viewer=user)
+            return result if export else dict(result, viewer=user, whatsapp_today=phase.whatsapp_today())
         if action == 'phase_rule':
             return phase.save_rule(user, data)
+        if action == 'phase_manual_grant':
+            return phase.manual_grant(user, data)
+        if action == 'phase_manual_grant_receipt':
+            keys(data, 'request_id')
+            return phase.manual_grant_receipt(user, data['request_id'])
         if action == 'phase_auto':
             keys(data, 'id enabled')
             if type(data['enabled']) is not bool:
@@ -443,5 +448,5 @@ class TrackingController:
             view = phase.customer_view(customer)
             if not view['case'] or view['case']['case_id'] != case_id:
                 raise ValueError('maintenance_case_mismatch')
-            return self.vip.feedback(user, data)
+            return self.vip.feedback(user, data, maintenance_customer=customer)
         raise ValueError('maintenance_action')

@@ -5,7 +5,7 @@ from pathlib import Path
 import re
 import subprocess
 
-from maintenance_ledger import Ledger, SHANGHAI
+from maintenance_ledger import Ledger, MANUAL_RULE, SHANGHAI
 from maintenance_review import BATCH
 
 
@@ -59,7 +59,9 @@ class Reconciliation:
             reviews = self.ledger.reviews(row['id'])
             item = {key: value for key, value in row.items() if key != 'rule_body'}
             review = reviews[-1] if reviews else None
-            items.append(dict(item, review=review, display=self.ledger.queue_display(row, review)))
+            items.append(dict(item, review=review, display=self.ledger.queue_display(row, review),
+                              source='manual' if row['rule_id'] == MANUAL_RULE else 'rule',
+                              actor=row['rule_body'].get('manual_actor')))
         return dict(status='ready', items=items, next_offset=offset+20 if len(rows) > 20 else None)
 
     def manual_result(self, actor, body):

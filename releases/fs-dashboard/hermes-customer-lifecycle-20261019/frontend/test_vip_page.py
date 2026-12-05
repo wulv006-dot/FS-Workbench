@@ -134,6 +134,9 @@ def install(page, *, admin=True, bulk=False, weekly=True, late_phase=False):
                 state['phase_readback'] = body['request_id']
                 original = next(post for post in state['phase_posts'] if post['request_id'] == body['request_id'])
                 return request.fulfill(json=dict(status='available', receipt=dict(changed=original['ids'], skipped=0)))
+            if body['action'] == 'phase_manual_grant':
+                state['manual_grant'] = body
+                return request.fulfill(json=dict(status='available', state='issued', batch='FCSM_' + 'A'*32))
             if body['action'] in ('phase_recommendations', 'phase_outreach_export'):
                 assert set(body) == {'kind', 'action', 'limit'} and not url.query
                 state.setdefault('recommendation_queries', []).append(body)
@@ -153,7 +156,10 @@ def install(page, *, admin=True, bulk=False, weekly=True, late_phase=False):
                     sample('rec-3', 'long-lost@example.invalid', 'high', 'long_lost'),
                 ] if state.get('four_tiers') else []
                 if body['action'] == 'phase_outreach_export':
-                    exported = [sample(None, ' =SUM(1,2)', 'high', 'lost', 'stock')]
+                    exported = [dict(sample(None, ' =SUM(1,2)', 'high', 'lost', 'stock'),
+                                     customer_id='outreach-sample', phone='+442079460958', phone_status='verified',
+                                     country='GB', local_time='2026-11-20T02:00+00:00', channel='whatsapp',
+                                     strategy_zh='示例策略', subject='', body='Example outreach text.', coupon_status='confirmed')]
                     return request.fulfill(json=dict(week=WEEK, items=exported))
                 done = {ident for post in state['phase_posts'] if post['action'] == 'phase_decide' for ident in post['ids']}
                 decisions = []
@@ -170,6 +176,7 @@ def install(page, *, admin=True, bulk=False, weekly=True, late_phase=False):
                                           ready_count=len(rows), decision_count=int(bool(decisions) and
                                           (tier, stage) == ('ultra', 'long_lost')), rules=rules, items=rows))
                 return request.fulfill(json=dict(bands=bands, decisions=decisions, decision_count=len(decisions),
+                    whatsapp_today=dict(count=21, limit=20),
                                                  viewer=state['viewer'],
                                                  ready_count=sum(band['ready_count'] for band in bands)))
             if body['action'] in ('phase_decide', 'phase_result', 'phase_review_decide'):
@@ -235,6 +242,11 @@ def install(page, *, admin=True, bulk=False, weekly=True, late_phase=False):
                                  dict(tier='ultra', stage='recent', customer_type='old', count=6),
                                  dict(tier='high', stage='lost', customer_type='old', count=21)],
                          queue_counts=dict(ready=3-len(ids), reviewing=2, confirmed=1, issued=4))
+        elif view == 'phase_customer':
+            value = dict(customer=dict(customer_id='outreach-sample', email=EMAIL, amount_usd='750'), viewer=state['viewer'],
+                         timeline=[], contacts=[], case=dict(status='unlinked'), matching_cases=[],
+                         manual_coupons=[dict(id=1539, title='Example coupon', template_revision='a'*64,
+                                             coupon=dict(mode_type=2, reduce='85', max_reduce='80', time_effect=2, days=7))])
         elif view == 'phase_rules':
             value = dict(items=[
                 dict(id='rule-A', version=2, enabled=True, tier='ultra', stage='silent',
@@ -804,13 +816,44 @@ def check_four_tiers(browser):
     rec.get_by_role('button', name='放行').click()
     expect(rec.get_by_text('暂无需要人工判断的条目。')).to_be_visible()
     assert state['phase_posts'][-1]['review_digest'] == 'a'*64
-    rec.get_by_label('导出每档').select_option('20')
+    rec.get_by_label('人工触达每档').select_option('20')
+    rec.get_by_role('button', name='查看人工触达名单').click()
+    outreach = page.get_by_role('region', name='人工触达名单', exact=True).first
+    expect(outreach.get_by_role('button', name='复制号码')).to_be_visible()
+    expect(outreach.get_by_role('button', name='复制文案')).to_be_visible()
+    expect(outreach.get_by_text('已到账')).to_be_visible()
+    expect(page.locator('#phase-whatsapp-today')).to_contain_text('21 / 20，已超过每日联系上限')
+    page.evaluate("""() => {
+      Object.defineProperty(navigator, 'clipboard', {value: {writeText: async text => { window.copiedText = text; }}});
+    }""")
+    outreach.get_by_role('button', name='复制号码').click()
+    expect(page.locator('#phase-outreach-status')).to_have_text('已复制号码。')
+    assert page.evaluate('window.copiedText') == '+442079460958'
+    outreach.get_by_role('button', name='复制文案').click()
+    expect(page.locator('#phase-outreach-status')).to_have_text('已复制文案。')
+    assert page.evaluate('window.copiedText') == 'Example outreach text.'
+    outreach.get_by_role('button', name='=SUM(1,2)').click()
+    detail = page.locator('#phase-outreach-detail')
+    detail.get_by_role('button', name='发券', exact=True).click()
+    dialog = page.get_by_role('dialog', name='确认手动发券')
+    expect(dialog).to_contain_text('Example coupon')
+    dialog.get_by_role('button', name='取消').click()
+    assert 'manual_grant' not in state
+    detail.get_by_role('button', name='发券', exact=True).click()
+    dialog.get_by_role('button', name='确认发券').click()
+    expect(detail.get_by_text('已发放 · FCSM_' + 'A'*32)).to_be_visible()
+    assert state['manual_grant']['coupon_id'] == 1539
     with page.expect_download() as downloaded:
         rec.get_by_role('button', name='导出本周人工触达 CSV').click()
     csv_bytes = Path(downloaded.value.path()).read_bytes()
     assert csv_bytes.startswith(b'\xef\xbb\xbf')
     exported, = list(csv.DictReader(io.StringIO(csv_bytes.decode('utf-8-sig'))))
-    assert len(exported) == 16 and exported['邮箱'] == "' =SUM(1,2)" and exported['来源'] == '存量重点'
+    assert len(exported) == 25 and exported['邮箱'] == "' =SUM(1,2)" and exported['来源'] == '存量重点'
+    assert exported['手机号（E.164 或待核）'] == "'+442079460958"
+    assert exported['号码状态'] == '已核' and exported['国家'] == 'GB'
+    assert exported['客户当地时间'] == '2026-11-20 02:00+00:00'
+    assert exported['推荐渠道'] == 'WhatsApp' and exported['召回策略'] == '示例策略'
+    assert exported['文案'] == 'Example outreach text.' and exported['券状态'] == '已到账'
     assert state['recommendation_queries'][-1]['limit'] == 20
     assert not state['errors'], state['errors']
     page.close()

@@ -51,3 +51,12 @@
 ## 阶段维护发布
 
 从 187 捕获现役目标和 SHA，使用 deploy/maintenance_release.py 生成申请发布和回退的增量。将原导航发布器绑定到本批目标后，在它的 CAS 写入之前调用 maintenance_release.bind_static_permissions(publisher)。静态目标逐文件安装时会确保新目录为 0755、文件为 0644，并用 nginx 用户验证可读，再切换路由。发布暂存和备份继续沿用原权限。完成原发布器的写后校验与 Nginx reload 后，检查该发布窗口的错误日志和真实入口。
+
+### 人工触达和手动发券
+
+- 在 187 的私有目录安装真实文案至 `/var/lib/fs-hermes-fc/maintenance-outreach-templates.json`，目录仅服务账号可访问，文件权限 0600 且服务账号可读。[示例配置](outreach-templates.example.json)用于离线测试。私有文件缺失时名单可读，文案显示「暂无文案」。
+- 已运行二期的站点，按本目录 `deploy/maintenance_release.py` 的 `TARGETS` 核对现役应用和静态路径，从合并 SHA 与 187 捕获的当前 SHA 生成仅含本次改动的增量。原 `prepare()` 用于首次切换二期路由。现站增量沿原发布器的审批、锁、CAS、备份及服务维护窗口执行，保留现役路由、导航、IAM、连接器及定时任务。
+- 增量包含 `/opt/fs-hermes-fc/maintenance_outreach.py` 和 `/opt/fs-hermes-fc/maintenance_contact_countries.json`。首次安装在基线记录两个目标不存在。验收检查运行时 IANA 时区及 Admin 8912、8911 备用路径的只读授权。国家拨号资料来自 [libphonenumber](https://github.com/google/libphonenumber/blob/master/resources/PhoneNumberMetadata.xml)，时区来自 [IANA tzdb](https://www.iana.org/time-zones)。
+- SQLite 无新增表或列。联系渠道和维护客户 ID 写入 `vip_events.payload`，手动请求关联写入 `maintenance_changes`，模板与操作者存在 `maintenance_entries.rule_body`，事件使用 `maintenance_events`。原发券及对账状态继续由同一账本记录。
+- 验收使用已授权测试账号核对四档和沉默阶段名单、时区、号码状态、复制与 CSV、联系计数和 14 天去重；核对非管理员拒绝。手动发券经业务批准后用小样本验证原批次、券到账或待登记、账本与效果归因。保留原券回执和自然运行记录。
+- 功能回退时先停止进入新的手动请求，沿发布器 CAS 恢复上一版页面及应用源码。保留 SQLite、额度占用、已提交批次和原对账工作；有原任务的条目继续对账，无任务的条目使用待人工核对。已提交的手动券无法靠回退收回。全模块退役使用二期合同的专用回退方案。

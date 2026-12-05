@@ -1,6 +1,7 @@
 """Customer-stage refresh, case attachment, and program review."""
 from collections import Counter, defaultdict
 from datetime import date, datetime, timedelta
+from decimal import Decimal
 import json
 import logging
 from pathlib import Path
@@ -12,9 +13,11 @@ from threading import Lock
 from customer_segments import ConfigCommitUnknown, load_config, thresholds, write_config
 from maintenance_dispatch import Bridge, Dispatcher, checked_template
 from maintenance_effects import effects
-from maintenance_ledger import (AWAITING, DISPATCHED_PENDING, IN_FLIGHT, REVOCABLE, Ledger, SHANGHAI, active_customer,
+from maintenance_ledger import (AWAITING, DISPATCHED_PENDING, IN_FLIGHT, MANUAL_RULE, MANUAL_WAITING,
+                                REVOCABLE, Ledger, SHANGHAI, active_customer,
                                 enqueue_entry, entry_view, fetch_entry, fetch_rule, marks, quota_used,
                                 record_dispatch_identity, rule_view, stamp, transition)
+from maintenance_outreach import Outreach, TEMPLATE_PATH, coupon_validity
 from maintenance_review import (CouponIndex, canonical, coupon_time, digest, email_key,
                                 manual_evidence, member_id, review_evidence, valid_email)
 from maintenance_sources import AdminFacts, UserProjection, locally_flagged_order
@@ -27,6 +30,8 @@ LOGGER = logging.getLogger(__name__)
 CONFIG_PATH = Path('/var/lib/fs-customer-segments/segments.json')
 ACTOR = 'system-maintenance-stage'
 REVIEW_READ_ERRORS = (LookupError, OSError, ValueError, TypeError, sqlite3.Error)
+WHATSAPP_DAILY_LIMIT = 20
+APPROVED_MANUAL_COUPONS = frozenset((1539, 1541, 1543, 1545))
 ID = re.compile(r'[A-Za-z0-9_.:-]{1,128}')
 ACCOUNT = re.compile(r'[A-Za-z0-9_.-]{1,64}')
 SCHEMA = '''
@@ -263,11 +268,12 @@ class RecommendationPool:
         grants = {owners[uid] for uid in cached[2] if uid in owners}
         return grants, self.usage(facts, at, refresh=refresh)
 
-    def _recommendation_inputs(self, db, facts):
+    def _recommendation_inputs(self, db, facts, *, outreach=False):
+        bands = BANDS + (('ultra', 'silent'), ('high', 'silent')) if outreach else BANDS
         customers = []
         for row in db.execute('SELECT body FROM maintenance_customers'):
             customer = json.loads(row['body'])
-            if (customer['tier'], customer['stage']) in BANDS:
+            if (customer['tier'], customer['stage']) in bands:
                 if 'purchase_days' not in customer:
                     # Read snapshots written before purchase-day counts were stored.
                     end = day_end(date.fromisoformat(customer['observation_date']))
@@ -283,17 +289,19 @@ class RecommendationPool:
                           'FROM maintenance_entries e JOIN maintenance_events v ON v.id=e.event_id '
                           'JOIN maintenance_customers c ON c.customer_id=e.customer_id ORDER BY e.created_at,e.id')
         for row in rows:
+            if row['rule_id'] == MANUAL_RULE and not outreach:
+                continue
             entry = entry_view(row)
             entry['event'] = json.loads(entry.pop('event_body'))
             entries[entry['customer_id']].append(entry)
-        return rank_customers(customers), rules, entries
+        return rank_customers(customers, bands=bands), rules, entries
 
-    def _candidate(self, db, customer, at, exclusions, case_index):
+    def _candidate(self, db, customer, at, exclusions, case_index, *, outreach=False):
         ident = customer['customer_id']
         address = customer['email']
         grants, usage = exclusions
         if (not valid_email(address) or customer.get('email_conflict') or ident in grants
-                or active_customer(db, ident, at)
+                or (not outreach and active_customer(db, ident, at))
                 or any(not str((row.get('memberCoupon') or {}).get('grant_batch_no') or '').startswith('FCSM_')
                        for row in usage.for_customer(ident)['matched'])):
             return None
@@ -385,7 +393,7 @@ class RecommendationPool:
     def view(self, facts, at, limit, *, export=False):
         with self.ledger.db() as db:
             db.execute('BEGIN')
-            ranked, rules, entries = self._recommendation_inputs(db, facts)
+            ranked, rules, entries = self._recommendation_inputs(db, facts, outreach=export)
         customers = {row['customer_id'] for pool in ranked.values() for row in pool if export or any(
             entry['state'] == 'ready' and same_cycle(entry, row) for entry in entries[row['customer_id']])}
         exclusions = None
@@ -411,15 +419,16 @@ class RecommendationPool:
                 ready, manual, decision_count = [], [], 0
                 for customer in pool:
                     customer_entries = entries[customer['customer_id']]
-                    history = [entry for entry in customer_entries if same_cycle(entry, customer)]
+                    automatic = [entry for entry in customer_entries if entry['rule_id'] != MANUAL_RULE]
+                    history = [entry for entry in automatic if same_cycle(entry, customer)]
                     ready_entry = next((entry for entry in history if entry['state'] == 'ready'
                                         and entry['event_status'] == 'active'
                                         and email_key(entry['email']) == email_key(customer['email'])
                                         and any((offer['id'], offer['version']) == (entry['rule_id'], entry['rule_version'])
                                                 and matches_rule(offer, customer) for offer in offers)), None)
-                    reviews = [entry for entry in customer_entries if entry['state'] == 'needs_decision'
+                    reviews = [entry for entry in automatic if entry['state'] == 'needs_decision'
                                and entry['event_status'] == 'active'
-                               and (entry['event'].get('tier'), entry['event'].get('stage')) in BANDS
+                               and (entry['event'].get('tier'), entry['event'].get('stage')) in ranked
                                and entry['event'].get('last_order_key') == customer['last_order_key']
                                and email_key(entry['email']) == email_key(customer['email'])]
                     offer = next((rule for rule in offers if matches_rule(rule, customer)), None)
@@ -434,21 +443,41 @@ class RecommendationPool:
                     if (exclusions is None or latest.get(customer['customer_id']) != customer['last_order_key']
                             or (not export and not ready_entry)):
                         continue
-                    contact = self._candidate(db, customer, at, exclusions, case_index)
+                    if export and Decimal(customer['amount_usd']) < 500:
+                        continue
+                    contact = self._candidate(db, customer, at, exclusions, case_index, outreach=export)
                     if contact is None or facts.email_conflict(customer['customer_id'], customer['email']):
                         continue
-                    if ready_entry:
+                    latest_coupon = max((entry for entry in customer_entries if (entry['batch'] or '').startswith('FCSM_')),
+                                        key=lambda entry: (entry['dispatch_at'], entry['id']), default=None)
+                    coupon_status = {'issued': 'confirmed', 'pending_register': 'pending_register',
+                                     'unknown': 'unknown', 'dispatching': 'unknown'}.get(
+                                         latest_coupon['state'] if latest_coupon else None, 'none')
+                    if export and latest_coupon and coupon_status != 'none' and (
+                            latest_coupon['event']['last_order_key'] == customer['last_order_key']):
+                        item = recommendation_item(customer, latest_coupon['rule_body'], latest_coupon, 'granted')
+                    elif ready_entry:
                         item = recommendation_item(customer, ready_entry['rule_body'], ready_entry, 'recommendation')
                         ready.append(item)
                     elif reviews:
                         item = recommendation_item(customer, reviews[0]['rule_body'], reviews[0], 'decision')
-                    elif offer and not history and not any(entry['state'] in REVOCABLE + IN_FLIGHT
-                                                          for entry in customer_entries):
-                        item = recommendation_item(customer, offer, None, 'stock')
+                    elif (offer or (export and stage == 'silent')) and not history and not any(entry['state'] in REVOCABLE + IN_FLIGHT
+                                                          for entry in automatic):
+                        item = recommendation_item(customer, offer or {'id': None}, None, 'stock')
                     else:
                         continue
                     if export:
-                        manual.append(dict(item, **contact))
+                        contact_coupon = item['coupon']
+                        validity = None
+                        if coupon_status in ('confirmed', 'pending_register'):
+                            actual = coupon_terms(latest_coupon['rule_body'])
+                            validity = coupon_validity(actual, latest_coupon['dispatch_at'], at)
+                            contact_coupon = actual if validity == 'active' else {}
+                        manual.append(dict(item, **contact, customer_id=customer['customer_id'],
+                                           last_order_key=customer['last_order_key'], coupon_status=coupon_status,
+                                           wait_for_coupon=coupon_status == 'unknown' or (
+                                               ready_entry is not None and coupon_status == 'none'),
+                                           coupon_validity=validity, contact_coupon=contact_coupon))
                 bands.append(dict(tier=tier, stage=stage, pool_count=len(pool), ready_count=len(ready) if verified else None,
                                   decision_count=decision_count, rules=quota, items=ready[:limit]))
                 exported.extend(manual[:limit])
@@ -460,7 +489,8 @@ class RecommendationPool:
                     coupon_verification='ready' if verified else 'unavailable')
 
 class Maintenance:
-    def __init__(self, store, *, source=None, admin=None, bridge=None, config_path=CONFIG_PATH, clock=None):
+    def __init__(self, store, *, source=None, admin=None, bridge=None, config_path=CONFIG_PATH, clock=None,
+                 template_path=TEMPLATE_PATH):
         self.ledger = Ledger(store.db)
         self.source = source or UserProjection()
         self.admin = admin or AdminFacts()
@@ -471,6 +501,7 @@ class Maintenance:
         self._facts_cache = {}
         self._usage = None
         self.recommendation_pool = RecommendationPool(self.ledger, self.admin, self.usage)
+        self.outreach = Outreach(lambda *args: self.admin.contact_orders(*args), template_path)
         self.dispatcher = Dispatcher(self.ledger, self.bridge, self.prepare_recheck, self.clock)
         with self.ledger.db() as db:
             db.executescript(SCHEMA)
@@ -563,7 +594,28 @@ class Maintenance:
         return index
 
     def recommendations(self, limit, *, export=False):
-        return self.recommendation_pool.view(self.facts(latest=True), self.clock(), limit, export=export)
+        at = self.clock()
+        result = self.recommendation_pool.view(self.facts(latest=True), at, limit, export=export)
+        if export:
+            self.outreach.enrich(result['items'], at)
+            for row in result['items']:
+                del row['last_order_key'], row['contact_coupon']
+        return result
+
+    def whatsapp_today(self):
+        at = self.clock().astimezone(SHANGHAI)
+        start = at.replace(hour=0, minute=0, second=0, microsecond=0)
+        with self.ledger.db() as db:
+            rows = db.execute('SELECT payload FROM vip_events WHERE at>=?',
+                              (start.isoformat(),))
+            customers = set()
+            for (body,) in rows:
+                event = json.loads(body)
+                ident = event.get('maintenance_customer_id')
+                if (ident and event.get('channel') == 'whatsapp'
+                        and start <= coupon_time(event['contacted_at']) <= at):
+                    customers.add(ident)
+        return dict(count=len(customers), limit=WHATSAPP_DAILY_LIMIT)
 
     def _evidence(self, entry, facts, at, logs, orders):
         with self.ledger.db() as db:
@@ -577,7 +629,9 @@ class Maintenance:
         body = json.loads(event['body'])
         # Stock is selected from the completed observation day. Recheck any
         # payment since that snapshot, including before the stock event was written.
-        payment_start = day_end(date.fromisoformat(body['observation_date'])) if body.get('origin') == 'stock' else event_at
+        payment_start = (coupon_time(body['payment_start']) if body.get('origin') == 'manual'
+                         else day_end(date.fromisoformat(body['observation_date'])) if body.get('origin') == 'stock'
+                         else event_at)
         if not orders or not facts.covered(payment_start, facts.cutoff):
             raise LookupError('maintenance_order_coverage')
         if isinstance(logs, Exception):
@@ -621,7 +675,15 @@ class Maintenance:
     @staticmethod
     def _local_evidence(db, entry, at, evidence, current):
         customer = entry['customer_id']
-        contacts = [] if evidence['payments'] else contact_evidence(db, current)
+        if evidence['payments']:
+            contacts = []
+        elif entry['rule_id'] == MANUAL_RULE:
+            _, status, _, _, reason = case_binding(db, current, entering_stage=True)
+            if status == 'pending_identity':
+                raise PendingIdentity(reason)
+            contacts = []
+        else:
+            contacts = contact_evidence(db, current)
         approval = db.execute(
             "SELECT details FROM maintenance_transitions WHERE entry_id=? AND prior='needs_decision' "
             "AND next='ready' ORDER BY rowid DESC LIMIT 1", (entry['id'],)).fetchone()
@@ -652,21 +714,22 @@ class Maintenance:
         orders = facts.customer_orders(customer)
         current = cohort(orders, facts.day, config, facts.covered).get(customer)
         rule = row['rule_body']
+        manual = row['rule_id'] == MANUAL_RULE
         reason = None
         evidence = None
         if not event_order_valid(facts, event, customer):
             reason = 'event_invalid'
-        elif current is None or current['tier'] != rule['tier']:
+        elif current is None or (Decimal(current['amount_usd']) < 500 if manual else current['tier'] != rule['tier']):
             reason = 'tier_changed'
         elif not valid_email(current['email']) or email_key(current['email']) != email_key(row['email']):
             reason = 'recipient_changed'
         elif facts.email_conflict(customer, current['email']):
             raise PendingIdentity('email_conflict')
-        elif rule['customer_type'] is not None and current['customer_type'] != rule['customer_type']:
+        elif not manual and rule['customer_type'] is not None and current['customer_type'] != rule['customer_type']:
             reason = 'customer_type_changed'
-        elif RANK.get(current['stage'], -1) < RANK[rule['stage']]:
+        elif not manual and RANK.get(current['stage'], -1) < RANK[rule['stage']]:
             reason = 'stage_changed'
-        if reason is None or reason in ('stage_changed', 'tier_changed', 'customer_type_changed'):
+        if reason is None or (not manual and reason in ('stage_changed', 'tier_changed', 'customer_type_changed')):
             evidence = self._evidence(row, facts, when, self.usage(facts, when, refresh=True), orders)
             if evidence['payments']:
                 reason = None
@@ -761,7 +824,7 @@ class Maintenance:
     def save_rule(self, actor, body):
         keys(body, 'id expected_version tier stage customer_type enabled priority daily_quota coupon_id alert owner')
         ident = strict_id(body['id'])
-        if (body['tier'] not in ('high', 'ultra') or body['stage'] not in FOLLOW_UP
+        if (ident == MANUAL_RULE or body['tier'] not in ('high', 'ultra') or body['stage'] not in FOLLOW_UP
                 or body['customer_type'] not in (None, 'new', 'old')
                 or any(type(body[key]) is not bool for key in ('enabled', 'alert'))
                 or any(type(body[key]) is not int for key in ('expected_version', 'priority', 'daily_quota'))
@@ -778,6 +841,89 @@ class Maintenance:
         stored = {field: body[field] for field in (
             'tier', 'stage', 'customer_type', 'enabled', 'priority', 'daily_quota', 'alert', 'owner', 'coupon_id')}
         return self.ledger.save_rule(ident, body['expected_version'], dict(stored, template=template), actor, self.clock())
+
+    @staticmethod
+    def _approved_manual_rules(db):
+        grouped = defaultdict(list)
+        for raw in db.execute('SELECT * FROM maintenance_rules ORDER BY id'):
+            rule = rule_view(raw)
+            if rule['enabled'] and rule['coupon_id'] in APPROVED_MANUAL_COUPONS and rule['template']:
+                grouped[rule['coupon_id']].append(rule)
+        return {coupon: rules[0] for coupon, rules in grouped.items()
+                if all(rule['template'] == rules[0]['template'] for rule in rules)}
+
+    @staticmethod
+    def _manual_request(db, actor, request_id):
+        previous = db.execute('SELECT * FROM maintenance_changes WHERE request_id=?', (request_id,)).fetchone()
+        if not previous:
+            return None, None
+        if previous['actor'] != actor:
+            raise PermissionError('maintenance_manual_grant_actor')
+        if previous['action'] != 'manual_grant':
+            raise ValueError('maintenance_request_conflict')
+        intent = json.loads(previous['after_json'])
+        row = fetch_entry(db, intent['entry_id'])
+        return row, intent
+
+    def manual_grant_receipt(self, actor, request_id):
+        with self.ledger.db() as db:
+            row, _ = self._manual_request(db, actor, strict_id(request_id))
+        if not row:
+            return dict(status='missing')
+        result = row['result'] or {}
+        return dict(status='available', source='manual', id=row['id'], state=row['state'], batch=row['batch'],
+                    request_id=request_id, actor=row['rule_body']['manual_actor'], job_id=row['job_id'],
+                    reason=result.get('reason'), member_coupon_id=result.get('member_coupon_id'))
+
+    def manual_grant(self, actor, body):
+        account(actor)
+        keys(body, 'customer_id coupon_id template_revision request_id')
+        customer_id, request_id = strict_id(body['customer_id']), strict_id(body['request_id'])
+        coupon, revision = body['coupon_id'], strict_id(body['template_revision'])
+        if type(coupon) is not int or coupon not in APPROVED_MANUAL_COUPONS:
+            raise ValueError('maintenance_manual_coupon_unapproved')
+        with self.ledger.db(write=True) as db:
+            existing, intent = self._manual_request(db, actor, request_id)
+            if existing:
+                if (customer_id, coupon, revision) != (existing['customer_id'], intent['coupon_id'], intent['revision']):
+                    raise ValueError('maintenance_request_conflict')
+                ident = existing['id']
+            else:
+                rule = self._approved_manual_rules(db).get(coupon)
+                if rule is None or digest(rule['template']) != revision:
+                    raise ValueError('maintenance_manual_coupon_changed')
+                row = db.execute('SELECT body FROM maintenance_customers WHERE customer_id=?', (customer_id,)).fetchone()
+                customer = json.loads(row['body']) if row else None
+                if (not customer or Decimal(customer['amount_usd']) < 500 or customer.get('email_conflict')
+                        or not valid_email(customer['email'])):
+                    raise ValueError('maintenance_manual_customer_ineligible')
+                at = self.clock()
+                event_id = 'me_' + digest(['manual_grant', request_id])
+                prior = db.execute(
+                    "SELECT body FROM maintenance_events WHERE customer_id=? AND last_order_key=? AND status='active' "
+                    'ORDER BY event_at DESC,id', (customer_id, customer['last_order_key']))
+                start = day_end(date.fromisoformat(customer['observation_date']))
+                for (raw,) in prior:
+                    event = json.loads(raw)
+                    if event.get('origin') != 'manual' and event['stage'] == customer['stage']:
+                        start = (day_end(date.fromisoformat(event['observation_date'])) if event.get('origin') == 'stock'
+                                 else coupon_time(event['event_at']))
+                        break
+                event = dict(customer, id=event_id, event_at=stamp(at), origin='manual', payment_start=stamp(start))
+                db.execute("INSERT INTO maintenance_events VALUES(?,?,?,?,?,'active',0)",
+                           (event_id, customer_id, customer['last_order_key'], stamp(at), canonical(event)))
+                snapshot = dict(rule, id=MANUAL_RULE, approved_rule_id=rule['id'], manual_actor=actor,
+                                tier=customer['tier'], stage=customer['stage'])
+                ident = enqueue_entry(db, event_id, customer_id, customer['email'], snapshot, at, state=MANUAL_WAITING)
+                intent = dict(entry_id=ident, coupon_id=coupon, revision=revision)
+                db.execute('INSERT INTO maintenance_changes VALUES(?,?,?,?,?,?,?)',
+                           (request_id, actor, 'manual_grant', customer_id, 'null', canonical(intent), stamp(at)))
+        try:
+            self.dispatcher.once(ident)
+        except REVIEW_READ_ERRORS + (subprocess.SubprocessError,) as error:
+            # The original request can resume a failed read. A durable claim never calls grant again.
+            LOGGER.warning('Manual maintenance dispatch check failed: %s', type(error).__name__)
+        return self.manual_grant_receipt(actor, request_id)
 
     def group_view(self, offset=0, *, tier=None, stage=None, customer_type=None):
         group = (tier, stage, customer_type)
@@ -824,6 +970,7 @@ class Maintenance:
                     waiting_for=expected.isoformat(), last_run=dict(last) if last else None,
                     groups=[dict(tier=t, stage=s, customer_type=c, count=n) for (t, s, c), n in sorted(counts.items())],
                     queue_counts=queue_counts, sent=sent, items=items, total=total, offset=offset, page_size=page_size,
+                    whatsapp_today=self.whatsapp_today(),
                     next_offset=offset+page_size if total > offset+page_size else None)
 
     def customer_view(self, ident):
@@ -846,7 +993,13 @@ class Maintenance:
                                      config_version=body['config_version'], status=event['status'],
                                      alert=bool(event['alert'])))
             contacts = events_for(db, case_id) if status == 'linked' else []
-            return dict(customer=customer, case=link, matching_cases=exact if status == 'pending_identity' else [],
+            manual = []
+            if not customer.get('email_conflict') and valid_email(customer['email']) and Decimal(customer['amount_usd']) >= 500:
+                manual = [dict(id=coupon, title=rule['template'].get('title'), coupon=coupon_terms(rule),
+                               template_revision=digest(rule['template']))
+                          for coupon, rule in sorted(self._approved_manual_rules(db).items())]
+            return dict(customer=customer, case=link, matching_cases=exact if not case_id else [],
+                        manual_coupons=manual,
                         display_tier=override['tier'] if override else None, timeline=timeline, contacts=contacts)
 
     def resolve_case(self, actor, body):
@@ -870,7 +1023,7 @@ class Maintenance:
                 raise ValueError('maintenance_case_already_resolved')
             customer = json.loads(row['body'])
             _, status, exact, conflicts, _ = case_binding(db, customer)
-            if status != 'pending_identity':
+            if status != 'pending_identity' and not (status == 'unlinked' and Decimal(customer['amount_usd']) >= 500):
                 raise ValueError('maintenance_case_already_resolved')
             if customer.get('email_conflict'):
                 raise ValueError('maintenance_email_identity_conflict')
@@ -904,14 +1057,15 @@ class Maintenance:
             items.append(dict(id=row['id'], email=row['email'], state=row['state'],
                               dispatch_at=dispatch_at.isoformat(sep=' ', timespec='seconds'),
                               tier=rule.get('tier'), coupon_id=rule.get('coupon_id'), coupon_title=template.get('title'),
-                              coupon=coupon_terms(rule), batch=row['batch'], job_id=row['job_id']))
+                              coupon=coupon_terms(rule), batch=row['batch'], job_id=row['job_id'],
+                              source='manual' if rule.get('manual_actor') else 'rule'))
         return dict(day=day, items=items)
 
     def queue_view(self, view, offset=0):
         state_sets = {
             'review': ('reviewing', 'needs_decision', 'held'),
             'ready': ('ready',),
-            'delivery': AWAITING + ('dispatching', 'issued', 'limited', 'rejected', 'unknown', 'pending_register',
+            'delivery': AWAITING + (MANUAL_WAITING, 'dispatching', 'issued', 'limited', 'rejected', 'unknown', 'pending_register',
                                     'manually_closed', 'recheck_failed', 'void', 'removed', 'expired', 'skipped'),
         }
         rows = self.ledger.queue(state_sets[view], limit=21, offset=offset)
@@ -935,6 +1089,9 @@ class Maintenance:
         for row in rows[:20]:
             reviews = self.ledger.reviews(row['id'])
             item = {key: value for key, value in row.items() if key != 'rule_body'}
+            if view == 'delivery':
+                item.update(source='manual' if row['rule_id'] == MANUAL_RULE else 'rule',
+                            actor=row['rule_body'].get('manual_actor'))
             current_review = row['result'] or {}
             item['review'] = current_review if current_review.get('decision') else (reviews[-1] if reviews else None)
             item['display'] = self.ledger.queue_display(row, item['review'])
@@ -1083,7 +1240,8 @@ class Maintenance:
         return json.loads(result['body']) if result else dict(status='waiting', items=[], days=days)
 
     def _baselines(self, entries, facts, days):
-        rules = {(e['rule_id'], e['rule_version'], e['config_version']): e for e in entries}
+        rules = {(e['rule_id'], e['rule_version'], e['config_version']): e for e in entries
+                 if e['rule_id'] != MANUAL_RULE}
         result = defaultdict(lambda: {'events': 0, 'returned': 0})
         horizon = timedelta(days=days)
         for (rule_id, _, version), entry in rules.items():
