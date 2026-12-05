@@ -493,7 +493,9 @@ class Integration(unittest.TestCase):
         sync = self.service.mamba_sync = WeeklySync(self.service, adapter)
         query_preview = dict(kind='hermes_customer_tracking', action='phase_mamba_sync_preview')
         self.assertEqual('queued', controller.post('admin', query_preview)[1]['state'])
-        sync.run()
+        with patch.object(self.service, 'facts', wraps=self.service.facts) as facts:
+            sync.run()
+            facts.assert_called_once_with(latest=True)
         self.assertEqual([], writes)
         result = controller.get('admin', query)[1]['runs'][0]
         self.assertEqual((1, 1, 1, 0), tuple(result['counts'][key] for key in ('new','update','skip','written')))

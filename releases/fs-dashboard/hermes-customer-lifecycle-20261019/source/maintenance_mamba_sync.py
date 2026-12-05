@@ -266,7 +266,7 @@ class WeeklySync:
         coverage = dict(end=(stop-timedelta(days=1)).isoformat())
         state = 'ready'
         try:
-            facts = self.maintenance.facts()
+            facts = self.maintenance.facts(latest=True)
             if facts.day < stop - timedelta(days=1):
                 raise ValueError('mamba_sync_waiting_for_week_end')
             buyers, excluded = new_buyers(facts, first, stop, load_config(self.maintenance.config_path)[0])
@@ -295,7 +295,8 @@ class WeeklySync:
                     counts['replayed' if result == 'replayed' else 'written'] += 1
         except (LookupError, OSError, ValueError, TypeError) as error:
             detail = str(error)
-            if detail in ('mamba_sync_waiting_for_week_end', 'maintenance_waiting_for_publication'):
+            if detail in ('mamba_sync_waiting_for_week_end', 'maintenance_waiting_for_publication',
+                          'maintenance_projection_changed'):
                 state = 'queued'
             else:
                 state = 'unavailable' if mode == 'dry_run' else 'needs_review'
