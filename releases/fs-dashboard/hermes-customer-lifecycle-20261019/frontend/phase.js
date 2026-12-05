@@ -156,6 +156,12 @@
     return details;
   }
   const shortCell = value => node('span', value ?? '—', 'phase-short');
+  function receiptDisclosure(title, content) {
+    if (!content.childNodes.length) return '—';
+    const details = node('details', undefined, 'phase-receipt');
+    details.append(node('summary', title), content);
+    return details;
+  }
   function control(form, title, name, kind, val, options = []) {
     const label = node('label', title);
     const input = node(options.length ? 'select' : 'input');
@@ -636,11 +642,9 @@
       }
       const source = node('div', row.source === 'manual' ? label('manual_coupon') : '规则 ' + row.rule_id);
       if (row.source === 'manual' && row.actor) source.append(node('small', row.actor, 'hint'));
-      const details = node('details', undefined, 'phase-receipt');
-      if (receipt.childNodes.length) details.append(node('summary', '原任务与批次'), receipt);
       const preview = [...evidence.children].map(item => item.textContent).join(' · ');
       return [row.email, source, state, rowExcerpt(decision || '尚无审核记录'), display.review_day || '—',
-        rowExcerpt(preview, evidence), receipt.childNodes.length ? details : '—', ...(showActions ? [actions] : [])];
+        rowExcerpt(preview, evidence), receiptDisclosure('原任务与批次', receipt), ...(showActions ? [actions] : [])];
     });
     const listing = table(['收件邮箱', '发券来源', '当前状态', '最近审核决定及原因', '最早重审日',
       '复核依据', '详情', ...(showActions ? ['操作'] : [])], rows, undefined, true, 'phase-queue-table');
@@ -933,8 +937,9 @@
     const download = get('phase-dispatched-export');
     const feedback = get('phase-dispatched-status');
     const results = get('phase-dispatched-results');
-    const headers = ['邮箱', '派发状态', '登记状态', '派发时间（北京时间）', '价值档',
-      '优惠券', '优惠', '有效期', '原批次', '原任务号', '账本条目'];
+    const displayHeaders = ['派发时间（北京时间）', '价值档', '优惠券', '优惠', '有效期'];
+    const receiptHeaders = ['原批次', '原任务号', '账本条目'];
+    const headers = ['邮箱', '派发状态', '登记状态', ...displayHeaders, ...receiptHeaders];
     let revision = 0;
 
     function clear() {
@@ -984,13 +989,18 @@
           feedback.textContent = day + ' 暂无已派发记录。';
           return;
         }
-        const previewRows = rows.map(([email, dispatched, registration, ...details]) => {
+        const previewRows = rows.map(([email, dispatched, registration, date, tier, title, offer, validity, ...references]) => {
           const recipient = node('div');
           recipient.append(node('div', email), node('span', dispatched + '，' + registration, 'phase-chip'));
-          const [date, tier, ...other] = details;
-          return [recipient, shortCell(date), shortCell(tier), ...other];
+          const receipt = node('div');
+          for (const [index, value] of references.entries()) {
+            if (value) receipt.append(node('div', receiptHeaders[index] + ' ' + value));
+          }
+          return [recipient, shortCell(date), shortCell(tier), title, offer, shortCell(validity),
+            receiptDisclosure('派发详情', receipt)];
         });
-        results.replaceChildren(table(['邮箱与状态', ...headers.slice(3)], previewRows, day + ' 已派发客户名单', true));
+        results.replaceChildren(table(['邮箱与状态', ...displayHeaders, '详情'], previewRows,
+          day + ' 已派发客户名单', true));
         if (event.submitter === download) {
           window.fsTrackingDownloadCsv(headers, rows, 'FC27-已派发-' + day + '.csv');
           feedback.textContent = '已导出 ' + day + ' 的 ' + count(rows.length) + ' 条记录。';
