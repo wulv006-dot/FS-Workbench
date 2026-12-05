@@ -415,7 +415,9 @@ class Integration(unittest.TestCase):
         self.assertIn('Register with this exact email', pending['text'])
         self.assertNotEqual(issued['subject'], pending['subject'])
         self.assertIn('{{{user_defined_unsubscribe_link}}}', pending['html'])
-        self.assertNotIn('<img', pending['html'])
+        for message in (issued, pending):
+            self.assertIn('src="https://www.mmoexp.com/events/assets/edm-7-1-mmoexp-logo-darkbg.png"', message['html'])
+            self.assertIn('src="https://www.mmoexp.com/events/assets/edm-7-1-max-mascot.png"', message['html'])
         self.assertNotIn('{coupon_percent}', pending['html'])
         view = dict(mode=['hermes'], structure=['customer_tracking'], view=['phase_email_config'])
         self.assertFalse(controller.get('admin', view)[1]['enabled'])
