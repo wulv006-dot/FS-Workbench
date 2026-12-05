@@ -1550,6 +1550,85 @@
     formRun(form, '查询', () => load());
     get('zone-effect-filters').replaceChildren(form);
   }
+  function emailMessage(host, message, state) {
+    const title = {issued: '已到账', pending_register: '待注册', none: '无券'}[state];
+    const box = node('details', undefined, 'zone-email-preview');
+    box.append(node('summary', title + ' / ' + message.subject));
+    const frame = node('iframe');
+    frame.title = title + '邮件预览';
+    frame.setAttribute('sandbox', '');
+    frame.setAttribute('referrerpolicy', 'no-referrer');
+    frame.srcdoc = message.html;
+    const text = node('details');
+    text.append(node('summary', '纯文本'), node('pre', message.text, 'zone-message'));
+    box.append(frame, text);
+    host.append(box);
+  }
+  function showEmail(config, receipts) {
+    const host = get('zone-email-settings');
+    const card = board('券到账通知', '仅限 FC27 累计有效消费满 $500 的维护池客户。');
+    const policy = node('p', config.enabled ? '已启用' : '未启用', 'phase-chip');
+    const edit = node('form', undefined, 'phase-form');
+    const limit = control(edit, '上海自然日上限', 'daily_limit', 'number', config.daily_limit);
+    limit.min = 1;
+    limit.max = 20;
+    limit.required = true;
+    const flag = control(edit, '启用自动发送', 'enabled', 'checkbox', config.enabled);
+    formRun(edit, '保存设置', submit => write(submit, 'email_config', {
+      expected_revision: config.revision, enabled: flag.checked, daily_limit: Number(limit.value)
+    }));
+    card.append(policy);
+    if (config.reason === 'circuit_open') card.append(node('p', '邮件通道已熔断。请查看近 24 小时回执。', 'phase-alert'));
+    card.append(edit, node('p', '过去 24 小时的已受理邮件中，退信率达到 2% 或投诉率达到 0.1% 时自动关闭。', 'hint'));
+    const simulate = board('模拟模式', '可查看符合条件的收件人数与渲染结果。');
+    const simulation = node('div');
+    simulation.setAttribute('role', 'status');
+    simulate.append(button('生成模拟结果', async event => {
+      const submit = event.currentTarget;
+      submit.disabled = true;
+      simulation.textContent = '正在生成模拟结果…';
+      try {
+        const result = await post('email_simulate', {});
+        const stats = result.counts;
+        simulation.replaceChildren(node('p', '符合条件 ' + count((stats.issued || 0) + (stats.pending_register || 0)) +
+          ' 人 / 已到账 ' + count(stats.issued || 0) + ' / 待注册 ' + count(stats.pending_register || 0) +
+          ' / 抑制 ' + count(stats.suppressed || 0) + ' / 已处理 ' + count(stats.already_processed || 0) +
+          ' / 模板待核 ' + count(stats.template_unavailable || 0)));
+        if (!result.available) simulation.append(node('p', '通道回执未读取，抑制及去重结果待核。', 'phase-alert'));
+        for (const [state, message] of Object.entries(result.previews)) emailMessage(simulation, message, state);
+      } catch (error) { simulation.textContent = '模拟结果暂不可用。' + error.message; }
+      finally { submit.disabled = false; }
+    }, 'fs-btn fs-btn--primary'), simulation);
+    const templates = board('模板预览', '模板预览使用示例券条款。');
+    const preview = node('form', undefined, 'phase-form');
+    control(preview, '价值档', 'tier', 'text', 'high', tiers.map(key => [key, label(key)]));
+    control(preview, '阶段', 'stage', 'text', 'silent', stages.slice(1, 4).map(key => [key, label(key)]));
+    control(preview, '券状态', 'state', 'text', 'issued',
+      [['issued', '已到账'], ['pending_register', '待注册'], ['none', '无券']]);
+    const template = node('div');
+    formRun(preview, '预览', async submit => {
+      submit.disabled = true;
+      const fields = Object.fromEntries(new FormData(preview));
+      try {
+        const message = await post('email_template_preview', fields);
+        template.replaceChildren();
+        emailMessage(template, message, fields.state);
+        template.querySelector('details').open = true;
+      } catch (error) { template.textContent = '模板暂不可用。' + error.message; }
+      finally { submit.disabled = false; }
+    });
+    templates.append(preview, template);
+    host.replaceChildren(card, simulate, templates);
+    const results = board('Mamba 发送回执', receipts?.available ? '按通知批次统计，重复回调只计一次。' : '回执数据待齐');
+    if (receipts?.available) {
+      const statuses = [['accepted', '已受理'], ['delivery', '送达'], ['open', '打开'], ['bounce', '退信'],
+        ['spam_complaint', '投诉'], ['unsubscribe', '退订'], ['rejected', '拒绝'], ['unknown', '结果待核']];
+      results.append(table(['回执', '累计', '近 24 小时'],
+        statuses.map(([key, title]) => [title, count(receipts.counts[key] || 0), count(receipts.recent[key] || 0)])));
+      results.append(node('p', '抑制记录包括退订、投诉和待分类退信。通道可提供分类后再区分硬退信。', 'hint'));
+    }
+    get('zone-email-receipts').replaceChildren(results);
+  }
   function selectZone(key, mode, focus = false) {
     if (!(key in zoneModes) || bulkPending || busy.size) return;
     zone = key;
@@ -1620,7 +1699,15 @@
         status.textContent = parts.some(part => part.status === 'rejected') ? '部分概览资料读取失败，请刷新。' : '';
         return;
       }
-      if (['email', 'dispatched', 'outreach', 'candidate_config', 'manual_grant'].includes(current)) {
+      if (current === 'email') {
+        const [config, receipts] = await Promise.all([read('email_config'), read('email_records').catch(() => null)]);
+        if (request === sequence) {
+          showEmail(config, receipts);
+          status.textContent = '';
+        }
+        return;
+      }
+      if (['dispatched', 'outreach', 'candidate_config', 'manual_grant'].includes(current)) {
         if (current === 'manual_grant') searchCustomers(content, 'grant');
         status.textContent = '';
         return;
@@ -1676,6 +1763,8 @@
       recommendations.replaceChildren();
       overview.replaceChildren();
       get('zone-overview-cards').replaceChildren();
+      get('zone-email-settings').replaceChildren();
+      get('zone-email-receipts').replaceChildren();
       searchCustomers(get('zone-customer-search'));
       for (const id of ['zone-ready', 'zone-contact', 'zone-manual']) get(id).textContent = '—';
       whatsappToday({count: null, limit: 20});

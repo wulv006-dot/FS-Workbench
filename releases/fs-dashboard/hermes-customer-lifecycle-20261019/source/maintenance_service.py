@@ -2,6 +2,7 @@
 from collections import Counter, defaultdict
 from datetime import date, datetime, timedelta
 from decimal import Decimal
+from functools import cached_property
 import json
 import logging
 from pathlib import Path
@@ -524,6 +525,14 @@ class Maintenance:
                 facts = self.source.read(self.clock(), latest=latest)
                 self._facts_cache[latest] = facts
             return facts
+
+    @cached_property
+    def coupon_mail(self):
+        from maintenance_email import CouponMail
+        return CouponMail(self)
+
+    def notify_coupon_email(self):
+        self.coupon_mail.run()
 
     def advance(self, facts, config):
         at = self.clock()

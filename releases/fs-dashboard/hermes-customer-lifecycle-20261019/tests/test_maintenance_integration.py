@@ -402,6 +402,55 @@ class Integration(unittest.TestCase):
         _, result = controller.get('admin', query)
         self.assertEqual([], result['manual_coupons'])
 
+    def test_coupon_notification_preview_renders_each_registration_state_without_sending(self):
+        controller = TrackingController(self.path.parent / 'email-auth', lambda user: user == 'admin',
+                                        auto_start=False)
+        controller.maintenance = self.service
+        def preview(state):
+            return controller.post('admin', dict(kind='hermes_customer_tracking',
+                action='phase_email_template_preview', tier='high', stage='silent', state=state))[1]
+        issued = preview('issued')
+        pending = preview('pending_register')
+        self.assertIn('available in My Coupons', issued['text'])
+        self.assertIn('Register with this exact email', pending['text'])
+        self.assertNotEqual(issued['subject'], pending['subject'])
+        self.assertIn('{{{user_defined_unsubscribe_link}}}', pending['html'])
+        self.assertNotIn('<img', pending['html'])
+        self.assertNotIn('{coupon_percent}', pending['html'])
+        view = dict(mode=['hermes'], structure=['customer_tracking'], view=['phase_email_config'])
+        self.assertFalse(controller.get('admin', view)[1]['enabled'])
+        with self.assertRaises(PermissionError):
+            controller.get('guest', view)
+
+    def test_coupon_notification_renders_absolute_expiry_for_rolling_and_fixed_windows(self):
+        from maintenance_email import SAMPLE, selected_message
+        dispatched = '2026-12-01T12:00:00+08:00'
+        rolling = selected_message('high', 'silent', 'issued', dict(SAMPLE,time_effect=2), dispatched)
+        for surface in ('html', 'text'):
+            self.assertIn('2026-12-08 04:00 UTC', rolling[surface])
+            self.assertNotIn('for 7 days', rolling[surface])
+        fixed = dict(mode_type=2,reduce=90,max_reduce=30,time_effect=1,end_time='2026-12-05T19:30:00+08:00')
+        pending = selected_message('high', 'silent', 'pending_register', fixed, dispatched)
+        for surface in ('html', 'text'):
+            self.assertIn('2026-12-05 11:30 UTC', pending[surface])
+
+    def test_coupon_notification_trips_on_exact_mamba_threshold_before_any_send(self):
+        from maintenance_email import CouponMail
+        metrics = dict(available=True, recent={'accepted': 100, 'bounce': 1})
+        sender = SimpleNamespace(state=lambda now: metrics)
+        service = CouponMail(self.service, sender)
+        self.assertFalse(service.config()['enabled'])
+        service.run()
+        enabled = service.save('admin', 0, True, 20)
+        self.assertTrue(enabled['enabled'])
+        metrics['recent']['bounce'] = 2
+        service.run()
+        self.assertFalse(service.config()['enabled'])
+        self.assertEqual('circuit_open', service.config()['reason'])
+        metrics['recent'] = dict(accepted=1000, spam_complaint=1)
+        with self.assertRaisesRegex(ValueError, 'maintenance_email_circuit_open'):
+            service.save('admin', service.config()['revision'], True, 20)
+
     def test_manual_grant_uses_admin_actor_and_original_batch(self):
         self.tick()
         self.bridge.detail = lambda coupon: dict(TEMPLATE, id=1539)
