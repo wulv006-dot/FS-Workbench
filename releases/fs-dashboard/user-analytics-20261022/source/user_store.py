@@ -14,6 +14,7 @@ from contextlib import contextmanager, closing
 from pathlib import Path
 
 from user_contract import canonical, digest, stamp, money
+from fc_audience_contacts import update_contacts
 import user_version_index
 
 BOUNDED_TAIL_REVISIONS = 16
@@ -220,12 +221,15 @@ class Store:
         normalized, keys = self._normalize_orders(site, rows, (start, end))
         job = 'j_' + digest([site, start, end])[:24]
         with self.db() as db:
+            db.execute('BEGIN IMMEDIATE')
             rev = int(db.execute("SELECT value FROM meta WHERE key='revision'").fetchone()[0])
             previous = {r['order_key']: dict(r) for r in db.execute(
                 'SELECT * FROM orders WHERE site=? AND paid_at>=? AND paid_at<?', (site, start, end))}
-            changes = []
-            for key, gid, paid, valid, body in normalized:
+            changes, contacts = [], []
+            for raw, order in zip(rows, normalized):
+                key, gid, paid, valid, body = order
                 cid = self.identity(db, site, body['email'])
+                contacts.append((raw, order, cid))
                 old = db.execute('SELECT * FROM orders WHERE order_key=?', (key,)).fetchone()
                 if old and 'es_identity' in json.loads(old['body']):body['es_identity'] = json.loads(old['body'])['es_identity']
                 encoded = canonical(body)
@@ -239,6 +243,7 @@ class Store:
                 if key not in keys and old['valid']:
                     changes.append(old)
                     db.execute('UPDATE orders SET valid=0,revision=? WHERE order_key=?', (rev + 1, key))
+            update_contacts(db, site, contacts, previous.keys() - keys)
             # Coverage itself is versioned even when membership is unchanged.
             payload = dict(captured_at=capture, source_rows=len(rows), identified_rows=sum(bool(self.identity(db, site, r[4].get('email'))) for r in normalized),
                            source_status_rule_sha256=self.config.get('source_status_rule_sha256'),
@@ -273,7 +278,7 @@ class Store:
         capture = capture_at.isoformat()
         normalized, _ = self._normalize_orders(site, rows)
         returned = {}
-        for row in normalized:
+        for raw, row in zip(rows, normalized):
             if stamp(row[2]) > capture_at:
                 raise ValueError('targeted_order_time_after_capture')
             ident = str(row[4].get('id') or '')
@@ -281,7 +286,7 @@ class Store:
                 raise ValueError('targeted_order_identity_mismatch')
             if ident in returned:
                 raise ValueError('targeted_duplicate_source_id')
-            returned[ident] = row
+            returned[ident] = (raw, row)
         job = 't_' + digest([site, sorted(requested.items())])[:24]
         with self.db() as db:
             db.execute('BEGIN IMMEDIATE')
@@ -292,16 +297,19 @@ class Store:
                 if old is None or old['site'] != site or str(json.loads(old['body']).get('id') or '') != ident:
                     raise ValueError('targeted_existing_order_required')
                 previous[ident] = dict(old)
-            updates, changes = [], []
-            for ident, (key, gid, paid, valid, body) in returned.items():
+            updates, changes, contacts = [], [], []
+            for ident, (raw, order) in returned.items():
+                key, gid, paid, valid, body = order
                 old = previous[ident]
                 if str(body.get('email') or '').strip() != str(json.loads(old['body']).get('email') or '').strip():
                     raise ValueError('targeted_customer_identity_mismatch')
                 if 'es_identity' in json.loads(old['body']):body['es_identity'] = json.loads(old['body'])['es_identity']
+                contacts.append((raw, order, old['customer_id']))
                 values = (site, gid, old['customer_id'], paid, int(valid), canonical(body))
                 if tuple(old[k] for k in ('site', 'gid', 'customer_id', 'paid_at', 'valid', 'body')) != values:
                     changes.append(old)
                     updates.append((key, *values, rev + 1))
+            update_contacts(db, site, contacts)
             if updates:
                 db.executemany('INSERT OR REPLACE INTO orders VALUES(?,?,?,?,?,?,?,?)', updates)
                 rev += 1
