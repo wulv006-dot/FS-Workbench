@@ -451,6 +451,27 @@ class Integration(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'maintenance_email_circuit_open'):
             service.save('admin', service.config()['revision'], True, 20)
 
+    def test_coupon_notification_checks_daily_quota_with_each_send_clock(self):
+        from maintenance_email import CouponMail, SAMPLE
+        self.now = self.now.replace(hour=23, minute=59, second=59)
+        sent = []
+        def state(now):
+            return dict(available=True, recent={}, suppressed={}, sent={batch for batch, at in sent},
+                        today=sum(at.date() == now.date() for _, at in sent))
+        def send(row, message, now):
+            sent.append((row['batch'], now))
+            self.now += timedelta(seconds=2)
+        outbox = SimpleNamespace(state=state, send=send)
+        mail = CouponMail(self.service, outbox)
+        mail.save('admin', 0, True, 2)
+        beginning = self.now
+        mail.candidates = lambda *args: iter([
+            (dict(batch=str(i), email='buyer@example.net', state='issued', dispatch_at=beginning.isoformat()),
+             dict(tier='high', stage='silent'), dict(SAMPLE,time_effect=2)) for i in range(4)
+        ])
+        mail.run()
+        self.assertEqual([beginning.date(), self.now.date(), self.now.date()], [at.date() for _, at in sent])
+
     def test_mamba_weekly_dry_run_counts_new_existing_and_skipped_without_writes(self):
         controller = TrackingController(self.path.parent / 'mamba-auth', lambda user: user == 'admin',
                                         auto_start=False)
