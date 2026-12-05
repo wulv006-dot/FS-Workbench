@@ -77,7 +77,7 @@ jobs:
           PR_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
         run: |
           set -euo pipefail
-          if git diff --name-only "$PR_BASE" "$PR_HEAD" | grep -E '^releases/fs-dashboard/cache-archive-retention-20261025/source/cache_retention\.py$|^releases/fs-dashboard/(fc-project-review|campaign-analytics-20261023|dashboard-refresh-20261025|actual-profit-20261024|shipping-profit-20261024|rs-adapter-20261024|business-procurement-20261022|channel-effects-20261021|game-boards-all-20261012|on-demand-20261012|hermes-report-theme-20261017|hermes-data-workspace-20261018|hermes-generic-data-20261018|hermes-customer-tracking-20261018|hermes-report-repair-20261019)/|^releases/fc-coins/fc-pricing-v3-20261026/|^docs/planning/fs-fc-admin-es-20261112/evidence/|^docs/planning/business-dashboard-refresh-20261025/CONTRACT.md$|^releases/registration/iam-modules-20261031/|^opt/fs-access-policy/web/|^ui-system/|^mmoexp_google_data/seo/|^releases/fs-dashboard/ui-system-20261015/|^tests/test_fs_iam_registration.cjs$' > /dev/null; then
+          if git diff --name-only "$PR_BASE" "$PR_HEAD" | grep -E '^releases/fs-dashboard/cache-archive-retention-20261025/source/cache_retention\.py$|^releases/fs-dashboard/(fc-project-review|campaign-analytics-20261023|dashboard-refresh-20261025|actual-profit-20261024|shipping-profit-20261024|rs-adapter-20261024|business-procurement-20261022|channel-effects-20261021|game-boards-all-20261012|on-demand-20261012|hermes-report-theme-20261017|hermes-data-workspace-20261018|hermes-generic-data-20261018|hermes-customer-tracking-20261018|hermes-report-repair-20261019)/|^releases/fc-coins/fc-pricing-v3-20261026/|^docs/planning/fs-fc-admin-es-20261112/evidence/|^docs/planning/business-dashboard-refresh-20261025/CONTRACT.md$|^releases/registration/iam-modules-20261031/|^opt/fs-access-policy/(rbac\.py$|web/)|^ui-system/|^mmoexp_google_data/seo/|^releases/fs-dashboard/ui-system-20261015/|^tests/test_fs_iam_registration.cjs$' > /dev/null; then
             npm install --prefix "$RUNNER_TEMP/fs-browser" --no-audit --no-fund playwright@1.62.1
             PLAYWRIGHT_BROWSERS_PATH="$RUNNER_TEMP/fs-browser/browsers" "$RUNNER_TEMP/fs-browser/node_modules/.bin/playwright" install --with-deps chromium
           fi
@@ -107,6 +107,9 @@ jobs:
           fi
           if git diff --name-only "$PR_BASE" "$PR_HEAD" | grep -Eq '^releases/fs-dashboard/hermes-conversation-20261018/'; then
             python -m pip install --disable-pip-version-check --no-deps -r releases/fs-dashboard/hermes-conversation-20261018/requirements-files.txt
+          fi
+          if git diff --name-only "$PR_BASE" "$PR_HEAD" | grep -Eq '^releases/fs-dashboard/(user-analytics-20261022/|customer-segments-20261124/)'; then
+            python -m pip install --disable-pip-version-check --no-deps --only-binary=:all: --require-hashes -r releases/fs-dashboard/user-analytics-20261022/deploy/fc-audience-requirements.txt
           fi
       - name: Detect connector checks
         id: connector

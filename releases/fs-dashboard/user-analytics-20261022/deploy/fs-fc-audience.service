@@ -1,0 +1,18 @@
+[Unit]
+Description=Publish the FC weekly audience CSV
+
+[Service]
+Type=oneshot
+User=root
+Group=root
+UMask=0077
+StateDirectory=fs-fc-audience
+StateDirectoryMode=0700
+Environment=PYTHONPATH=/opt/fs-hermes-fc/fc-audience-deps
+ExecStart=/opt/python39/bin/python3 -B /opt/fs-hermes-fc/fc_audience_archive.py
+TimeoutStartSec=300
+Nice=10
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=full
+ProtectHome=true
