@@ -22,6 +22,7 @@ CASE_ID = "7" * 32
 RETURNED_ID = "8" * 32
 NOW = "2026-11-20T02:00:00Z"
 EMAIL = "player-follow-up@example.invalid"
+LAYOUT_LONG_TEXT = "查看上次有效购买、最近用券和原发券批次，核实客户身份与回购资格。" * 4
 CONFIG = {
     "profile": "FC27", "site_id": 266, "product_types": ["Coins", "Items"],
     "min_order_usd_exclusive": "500", "max_discount_usd_exclusive": "25",
@@ -166,6 +167,8 @@ def install(page, *, admin=True, bulk=False, weekly=True, late_phase=False):
                                      customer_id='outreach-sample', phone='+442079460958', phone_status='verified',
                                      country='GB', local_time='2026-11-20T02:00+00:00', channel='whatsapp',
                                      strategy_zh='示例策略', subject='', body='Example outreach text.', coupon_status='confirmed')]
+                    if state.get('layout_fixtures'):
+                        exported[0].update(strategy_zh=LAYOUT_LONG_TEXT, last_contact_date='2026-11-17')
                     return request.fulfill(json=dict(week=WEEK, items=exported))
                 done = {ident for post in state['phase_posts'] if post['action'] == 'phase_decide' for ident in post['ids']}
                 decisions = []
@@ -293,8 +296,12 @@ def install(page, *, admin=True, bulk=False, weekly=True, late_phase=False):
                                                      for post in state['phase_posts'])
             value = dict(items=[] if state.get('phase_review_resolved') else [row])
         elif view == 'phase_delivery':
-            value = dict(items=[dict(id='fixture-entry', email=EMAIL, rule_id='rule-A', state='confirmed',
-                                     identity_status='pending_identity', identity_reason='email_conflict')])
+            row = dict(id='fixture-entry', email=EMAIL, rule_id='rule-A', state='confirmed',
+                       identity_status='pending_identity', identity_reason='email_conflict')
+            if state.get('layout_fixtures'):
+                row.update(display=dict(reasons=[LAYOUT_LONG_TEXT], review_day='2026-11-24'),
+                           review=dict(manual_coupon_notice=LAYOUT_LONG_TEXT))
+            value = dict(items=[row])
         elif view == 'phase_ready':
             if state.get('phase_ready_unavailable'):
                 return request.fulfill(status=503, json={'error': 'ready_unavailable'})
@@ -567,6 +574,62 @@ def check_phase_default_view(browser):
     page.close()
 
 
+def check_customer_table_layout(browser):
+    page = browser.new_page(viewport=dict(width=1366, height=768))
+    state = install(page, weekly=False)
+    state['layout_fixtures'] = True
+    page.get_by_role('tab', name='人工触达').click()
+    page.get_by_role('button', name='查看人工触达名单').click()
+    outreach = page.get_by_role('region', name='人工触达名单', exact=True).last
+    row = outreach.get_by_role('row').nth(1)
+    actions = [row.get_by_role('link', name='打开 WhatsApp'),
+               row.get_by_role('button', name='记录已联系'), row.get_by_role('button', name='发券', exact=True)]
+    positions = [action.bounding_box() for action in actions]
+    assert len({round(box['y']) for box in positions}) == 1, 'Outreach actions should stay on one line'
+    assert len({action.locator('xpath=ancestor::td').evaluate('(cell) => cell.cellIndex')
+                for action in actions}) == 1
+    expect(row.get_by_role('rowheader')).not_to_contain_text('记录已联系')
+    expect(row.get_by_role('button', name='复制号码')).to_have_text('')
+    row.get_by_role('button', name='查看文案').click()
+    expect(row.get_by_text('Example outreach text.', exact=True)).to_be_visible()
+    row.get_by_role('button', name='收起文案').click()
+    expect(row.get_by_text('Example outreach text.', exact=True)).to_be_hidden()
+    strategy = row.get_by_text('展开全文', exact=True)
+    strategy.click()
+    expect(row.get_by_text('收起全文', exact=True)).to_be_visible()
+    strategy = row.get_by_text('收起全文', exact=True)
+    strategy.click()
+    for width in (1920, 1366, 390):
+        page.set_viewport_size(dict(width=width, height=768))
+        assert page.evaluate('document.documentElement.scrollWidth === innerWidth')
+        assert outreach.get_by_role('cell', name='已到账').evaluate(
+            """cell => getComputedStyle(cell).whiteSpace === 'nowrap'""")
+        if width == 1920:
+            assert page.locator('main').bounding_box()['width'] >= 1440
+        if width == 390:
+            assert outreach.evaluate('grid => grid.scrollWidth > grid.clientWidth')
+    page.get_by_role('tab', name='发券管理').click()
+    expect(page.get_by_role('columnheader', name='原批次')).to_have_count(0)
+    expect(page.get_by_role('columnheader', name='最早重审日')).to_be_visible()
+    expect(page.get_by_role('cell', name='2026-11-24')).to_be_visible()
+    decision = page.get_by_role('row').nth(1).get_by_role('cell').nth(2)
+    evidence = page.get_by_role('row').nth(1).get_by_role('cell').nth(4)
+    for cell in (decision, evidence):
+        preview = cell.get_by_text('展开全文', exact=True)
+        collapsed = cell.bounding_box()['height']
+        preview.click()
+        assert cell.bounding_box()['height'] > collapsed
+        cell.get_by_text('收起全文', exact=True).click()
+    page.get_by_role('button', name='待人工核对', exact=True).click()
+    listing = page.locator('#phase-content')
+    expect(listing.get_by_text('原任务 original-job')).to_be_hidden()
+    listing.get_by_text('原任务与批次', exact=True).click()
+    expect(listing.get_by_text('原任务 original-job')).to_be_visible()
+    expect(listing.get_by_role('button', name='查验原任务')).to_be_visible()
+    assert not state['phase_posts'] and not state['errors']
+    page.close()
+
+
 def check_phase(browser):
     page = browser.new_page(viewport={'width': 1440, 'height': 900})
     state = install(page, weekly=False)
@@ -661,7 +724,8 @@ def check_phase(browser):
     assert state['phase_posts'][1]['ids'] == ['other-entry']
     assert state['phase_posts'][1]['decision'] == 'removed'
     page.get_by_role('tab', name='发券管理').click()
-    expect(page.locator('#phase-content')).to_contain_text('已确认 · 身份待核：邮箱与其他客户冲突')
+    expect(page.get_by_role('cell', name='已确认 身份待核')).to_be_visible()
+    expect(page.locator('#phase-content')).to_contain_text('身份待核：邮箱与其他客户冲突')
     page.get_by_role('tab', name='客户查询').click()
     page.get_by_text('历史周名单（只读）', exact=True).click()
     expect(page.locator('#vip-week-panel')).to_be_visible()
@@ -862,6 +926,7 @@ def check_daily_dispatch(browser):
 if __name__ == "__main__":
     with sync_playwright() as playwright:
         browser = playwright.chromium.launch(executable_path=os.environ.get('FS_BROWSER_EXECUTABLE'))
+        check_customer_table_layout(browser)
         check_desktop(browser)
         check_narrow_and_denied(browser)
         check_history_download(browser)

@@ -140,7 +140,6 @@ main{max-width:1280px;margin:auto;padding:24px 20px 64px}.intro{margin-bottom:18
 .phase-form input:not([type="checkbox"]), .phase-form select { max-width: 100%; }
 .phase-alert { color: var(--fs-danger); font-weight: 600; }
 .phase-detail { margin-top: .85rem; }
-.phase-outreach-body { white-space: pre-wrap; overflow-wrap: anywhere; max-width: 32ch; }
 #phase-manual { max-width: 72rem; margin: 2rem auto; }
 
 .zone-navigation {
@@ -228,7 +227,6 @@ main{max-width:1280px;margin:auto;padding:24px 20px 64px}.intro{margin-bottom:18
   cursor: pointer;
 }
 .zone-person + small { display: block; }
-.zone-row-actions { min-inline-size: 13rem; padding-block-start: 6px; }
 .zone-message { white-space: pre-wrap; overflow-wrap: anywhere; font: inherit; }
 .zone-email-preview { margin-block: 10px; }
 .zone-email-preview summary { cursor: pointer; color: var(--fs-brand); }
@@ -282,6 +280,67 @@ main{max-width:1280px;margin:auto;padding:24px 20px 64px}.intro{margin-bottom:18
 .phase-flow li.phase-you { border-color: var(--fs-brand); background: var(--fs-brand-soft); }
 .phase-table { max-inline-size: 100%; padding: 3px; }
 .phase-table:focus-visible { outline: 2px solid var(--fs-focus); outline-offset: -2px; }
+.customer-zone-main { max-inline-size: 100rem; }
+.phase-table thead th { white-space: nowrap; background: var(--fs-surface-2); }
+.phase-table:not(.phase-matrix *) tbody tr:hover > :is(td, th) { background-color: var(--fs-surface-2); }
+.phase-table :is(time, .phase-chip, .phase-short) { white-space: nowrap; }
+.phase-table .phase-short { display: inline-block; min-inline-size: 4.5rem; }
+.phase-queue-table :is(th, td):first-child,
+.zone-outreach-table tbody th {
+  min-inline-size: 10.5rem;
+  max-inline-size: 18rem;
+  overflow-wrap: anywhere;
+  color: var(--fs-text);
+}
+.phase-queue-table td:nth-child(2) small,
+.phase-queue-state .phase-chip + .phase-chip,
+.zone-phone small { display: block; margin-block-start: 3px; }
+.phase-queue-state .phase-chip + .phase-chip { inline-size: fit-content; }
+.phase-queue-table td:nth-child(5),
+.zone-outreach-table td:nth-child(5),
+.zone-outreach-table td:nth-child(8),
+.zone-outreach-table td:nth-child(9) { white-space: nowrap; min-inline-size: 4.5rem; }
+.phase-queue-table td:nth-child(2) { min-inline-size: 6rem; }
+.phase-queue-table td:nth-child(5),
+.zone-outreach-table td:nth-child(9) { min-inline-size: 6rem; }
+.phase-queue-table td:last-child .phase-form { min-inline-size: 13rem; }
+.phase-excerpt, .phase-excerpt-preview { inline-size: 12rem; overflow-wrap: anywhere; }
+.phase-excerpt-preview {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  overflow: hidden;
+}
+.phase-excerpt summary { list-style: none; }
+.phase-excerpt summary::-webkit-details-marker { display: none; }
+.phase-excerpt summary, .phase-receipt summary { cursor: pointer; color: var(--fs-brand); }
+.phase-excerpt summary .phase-excerpt-preview { color: var(--fs-text); }
+.phase-expand-open, .phase-expand-close { font-size: .75rem; }
+.phase-excerpt:not([open]) .phase-expand-close,
+.phase-excerpt[open] :is(.phase-expand-open, .phase-excerpt-preview) { display: none; }
+.phase-excerpt[open] > summary, .phase-receipt[open] > summary { margin-block-end: 4px; }
+.phase-excerpt time { white-space: normal; }
+.phase-receipt summary { white-space: nowrap; }
+.phase-receipt[open] { inline-size: 14rem; overflow-wrap: anywhere; }
+.phase-receipt button { margin-block-start: 4px; }
+.zone-outreach-table .phase-excerpt, .zone-outreach-table .phase-excerpt-preview { inline-size: 9rem; }
+.zone-outreach-table .zone-person + small { white-space: nowrap; }
+.zone-outreach-table .zone-message { inline-size: 12rem; margin-block-start: 6px; }
+.zone-outreach-table .zone-message p { margin-block: 4px 0; }
+.zone-button-group { display: inline-flex; align-items: center; gap: 4px; white-space: nowrap; }
+.zone-button-group .fs-btn { min-block-size: 30px; padding: 3px 7px; font-size: .75rem; }
+.zone-phone { white-space: nowrap; }
+.zone-button-group .zone-copy-number { position: relative; inline-size: 28px; padding-inline: 0; }
+.zone-copy-number::before, .zone-copy-number::after {
+  content: "";
+  position: absolute;
+  inline-size: 9px;
+  block-size: 11px;
+  border: 1px solid currentColor;
+  border-radius: 2px;
+}
+.zone-copy-number::before { transform: translate(-2px, -2px); }
+.zone-copy-number::after { transform: translate(2px, 2px); background: var(--fs-surface); }
 .phase-matrix table { border-collapse: separate; border-spacing: 6px; min-width: 45rem; }
 .phase-matrix :is(td, th) { padding: 8px; }
 .phase-matrix th { border: 0; }
