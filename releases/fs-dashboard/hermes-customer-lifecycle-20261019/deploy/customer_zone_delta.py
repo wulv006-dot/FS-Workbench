@@ -35,6 +35,7 @@ EMAIL_TARGETS = {**{name: '/opt/fs-hermes-fc/' + name.removeprefix('source/') fo
 FINALIZE_SCOPE = 'customer-zone-finalize-20261205'
 PREVIEW_SCOPE = 'customer-zone-email-preview-20261205'
 RENDER_SCOPE = 'customer-zone-email-rendering-20261205'
+EMAIL_WIDTH_SCOPE = 'customer-zone-email-width-20261205'
 EMAIL_ART_TARGETS = {name: target for name, target in EMAIL_TARGETS.items() if name.endswith('.html')
                      and name.startswith('source/coupon-email-templates/')}
 EMAIL_RENDER_TARGETS = {name: target for name, target in EMAIL_TARGETS.items()
@@ -51,6 +52,7 @@ SCOPES = {SCOPE: (TARGETS, NEW_FILES), EMAIL_SCOPE: (EMAIL_TARGETS, EMAIL_FILES)
           SYNC_SCOPE: (SYNC_TARGETS, SYNC_FILES),
           FINALIZE_SCOPE: ({**EMAIL_ART_TARGETS, **{name: SYNC_TARGETS[name] for name in SYNC_FILES}}, set()),
           RENDER_SCOPE: (EMAIL_RENDER_TARGETS, set()),
+          EMAIL_WIDTH_SCOPE: (EMAIL_ART_TARGETS, set()),
           PREVIEW_SCOPE: ({name: TARGETS[name] for name in ('frontend/index.html', 'frontend/phase.js')}, set())}
 PROTECTED = ('/var/www/dashboard/index.html', '/etc/nginx/fs-navigation-formal-analytics-20261006.locations.conf',
              '/opt/fs-exact-range-20261001/range_api.py')
@@ -150,7 +152,7 @@ def publisher(stage=HERE):
     def restart(manifest, admission_fence=None):
         if manifest.get('scope') != scope:
             raise ValueError('customer_zone_exact_release_scope')
-        if scope != PREVIEW_SCOPE:
+        if scope not in (PREVIEW_SCOPE, EMAIL_WIDTH_SCOPE):
             subprocess.run(['systemctl', 'restart', UNIT], check=True, timeout=30)
         subprocess.run(['systemctl', 'is-active', '--quiet', UNIT], check=True, timeout=20)
 
