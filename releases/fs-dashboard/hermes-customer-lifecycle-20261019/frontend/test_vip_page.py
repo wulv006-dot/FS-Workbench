@@ -16,6 +16,7 @@ ASSETS = Path(sys.argv[1]) if len(sys.argv) > 1 else Path(__file__).parent
 CAPTURE = Path(sys.argv[2]) if len(sys.argv) > 2 else None
 ROUTE = "/dashboard/customers/"
 WEB = "https://fs.invalid" + ROUTE
+EMAIL_IMAGES = ('edm-7-1-mmoexp-logo-darkbg.png', 'edm-7-1-max-mascot.png')
 WEEK = "2026-11-16"
 CASE_ID = "7" * 32
 RETURNED_ID = "8" * 32
@@ -111,6 +112,11 @@ def install(page, *, admin=True, bulk=False, weekly=True, late_phase=False):
             body = request.request.post_data_json
             assert body["kind"] == "hermes_customer_tracking"
             assert request.request.headers["x-fs-advisor-action"] == "submit"
+            if body['action'] == 'phase_email_simulate':
+                html = ''.join(f'<img src="https://www.mmoexp.com/events/assets/{name}" alt="{name}">'
+                               for name in EMAIL_IMAGES)
+                return request.fulfill(json=dict(available=True, counts=dict(issued=1),
+                    previews=dict(issued=dict(subject='Coupon preview', html=html, text='Coupon preview'))))
             if body['action'] == 'phase_dispatched':
                 assert set(body) == {'kind', 'action', 'day'} and not url.query
                 day = body['day']
@@ -516,6 +522,13 @@ def check_customer_zone_tabs(browser):
     expect(page.get_by_role('button', name='待人工核对', exact=True)).to_have_attribute('aria-pressed', 'true')
     tabs.nth(4).click()
     expect(page.get_by_text('未启用', exact=True)).to_be_visible()
+    page.get_by_role('button', name='生成模拟结果').click()
+    page.locator('.zone-email-preview > summary').click()
+    expect(page.locator('iframe[title="已到账邮件预览"]')).to_have_attribute('sandbox', '')
+    frame = page.frame_locator('iframe[title="已到账邮件预览"]')
+    for name in EMAIL_IMAGES:
+        image = frame.get_by_alt_text(name)
+        expect(image).to_have_attribute('src', '/events/assets/' + name)
     tabs.nth(5).click()
     expect(page.locator('#phase-content')).to_contain_text('观察中')
     expect(page.locator('#phase-content')).to_contain_text('非随机')
