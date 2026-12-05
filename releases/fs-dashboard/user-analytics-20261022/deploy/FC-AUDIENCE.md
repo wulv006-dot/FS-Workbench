@@ -22,14 +22,21 @@
    ```
 
 2. 候选 `approved-manifest.json` 默认 `releaseReady=false`。按 FS 发布流程锁定实际载荷与批准 SHA，再在 stage 运行 `release_fc_audience.py inspect`、`apply --approved-manifest-sha <sha256> --release-id <nav-UTC-id>`。载荷是用户分析订单投影代码、四份名单代码、Range 路由、IAM 资源、用户分析导航链接、Nginx include 和两份新 systemd 单元。激活动作只重启 `auth-portal.service`、`fs-business-range.service`，校验并重载 Nginx，重新加载 systemd。
-3. 给实际已存在的 FS 账号配置 `fc-audience` 的账号级显式 `view`。IAM 路径为 `/opt/auth-portal/data/fs-iam/policy.json` 的 `bindings[实际账号].grants`，新增 `{"resources":["fc-audience"],"actions":["view"]}`，沿用 `rbac.save_policy` 带管理员身份和审计备注保存。保留账号原角色、授权和拒绝条目。FS 管理员按现行超级角色访问，普通 Viewer、角色通配和兼容规则均无法取得名单。
+3. FS 管理员按现行超级角色访问，普通 Viewer、角色通配和兼容规则均无法取得名单。只有当前授权明确要求给现有 FS 账号开放时，才配置 `fc-audience` 的账号级显式 `view`。IAM 路径为 `/opt/auth-portal/data/fs-iam/policy.json` 的 `bindings[实际账号].grants`，新增 `{"resources":["fc-audience"],"actions":["view"]}`，沿用 `rbac.save_policy` 带管理员身份和审计备注保存。保留账号原角色、授权和拒绝条目。
 4. 安装独立依赖目录并核对版本。服务只从该目录导入 `phonenumberslite`。号码库包哈希见 [fc-audience-requirements.txt](fc-audience-requirements.txt)。
 
    ```sh
    /opt/python39/bin/python3 -m pip install --no-deps --require-hashes --only-binary=:all: \
      --target /opt/fs-hermes-fc/fc-audience-deps -r fc-audience-requirements.txt
-   systemd-analyze calendar 'Mon *-*-* 06..23:00,15,30,45:00 Asia/Shanghai'
+   cmp /etc/localtime /usr/share/zoneinfo/Asia/Shanghai
+   systemd-analyze verify /etc/systemd/system/fs-fc-audience.timer /etc/systemd/system/fs-fc-audience.service
    ```
+
+### 已部署 #1462 后的 systemd 219 修复
+
+187 使用 systemd 219。日历表达式使用上海本地时间及显式小时列表，服务启动前用 `install` 创建 root 所有的 `0700` 名单目录。
+
+已经部署 #1462 时，私有 `--capture` 只需 `sha256.json`，记录两个现役单位及 `PROTECTED` 的 SHA-256。使用 `prepare --systemd-compat --previous 4efa9b905faec0741b5b7f38ff77bd5c849aaf81`，其余参数与正常发布相同。审核两项载荷后用同一适配器执行 `inspect` 和 `apply`。适配器核对两个旧单位与 #1462 的 Git 字节并只替换这两个单位，执行 `daemon-reload`。启用后通过 `systemctl list-timers --all` 检查下次触发时间，并读回 timer 和 service 的 `LoadState=loaded`。
 
 ## 一次性历史回填与启用
 
@@ -41,8 +48,10 @@
    ```
 
 2. 联系方式表 `fc_audience_contacts` 位于 `/var/lib/fs-user-analytics/customers.sqlite3`，沿用该库和备份的私有权限；历史回填涉及站点的现行全状态读取，表只存 FC26/27 联系观察。原始订单正文、回放版本和用户分析接口保持原字段。新产物是 `0700` 目录 `/var/lib/fs-fc-audience` 中 `0600` 的 `editions.sqlite3`。新一期和清理旧期在同一事务中提交，保留最近 8 期。普通日志只有汇总回执和受限错误码。
-3. 回填后启用 `systemctl enable --now fs-fc-audience.timer`。周一 06:00（上海）首触发，同日每 15 分钟重试缺失回执或缺失联系方式观察的发行；成功后同一期只复用。发生缺口时保留上期可下载。核预期周日截止日、发布版本、各分类数和手机号人数，使用管理员、实际白名单账号及一个普通账号分别回读页面、最新期、历史期和 GET 方法权限。确认匿名入口执行门户认证，响应头无缓存，核现有 v4 明细和连接器明细字段。确认下一个真实周一自然轮入库。
+3. 回填后启用 `systemctl enable --now fs-fc-audience.timer`。周一 06:00（上海）首触发，同日每 15 分钟重试缺失回执或缺失联系方式观察的发行；成功后同一期只复用。发生缺口时保留上期可下载。核预期周日截止日、发布版本、各分类数和手机号人数，使用管理员、已明确授权的白名单账号（如有）及一个普通账号分别回读页面、最新期、历史期和 GET 方法权限。确认匿名入口执行门户认证，响应头无缓存，核现有 v4 明细和连接器明细字段。确认下一个真实周一自然轮入库。
 
 ## 回退
 
 先禁用并停止 `fs-fc-audience.timer`，若服务正在生成，等其结束。用 IAM 的原子保存和审计入口撤销本批账号的 `fc-audience` 授权后，使用同一适配器 `rollback --backup <原发布备份目录> --approved-manifest-sha <原批准SHA>`。旧 IAM 校验器要求策略中的资源均可识别，先移除新资源授权。验证原用户分析和门户入口，保留私有订单库、名单库、备份及审计供回查。
+
+已应用兼容修复时，先按兼容修复的备份目录和批准 SHA 回退两份单位，再按原发布备份和批准 SHA 回退整项功能。仅回退兼容修复后定时器保持禁用，直到兼容单位恢复。

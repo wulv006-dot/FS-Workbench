@@ -13,6 +13,7 @@ MODULE = 'releases/fs-dashboard/user-analytics-20261022'
 BASE = 'releases/fs-dashboard/channel-effects-20261021/deploy/release_navigation_base.py'
 BASE_SHA = '1d070ee806caf850ffbbd4f4a884acd2d98a39b6f464f562c1fbb3548707f2de'
 SCOPE = 'fs-fc-audience-20261205'
+FIRST_DEPLOYMENT = '4efa9b905faec0741b5b7f38ff77bd5c849aaf81'
 ROUTES = '/etc/nginx/fs-navigation-formal-analytics-20261006.locations.conf'
 RUNTIME = {unit: {'ActiveState': 'active'} for unit in (
     'fs-business-range.service', 'auth-portal.service', 'fs-user-analytics.timer')}
@@ -34,6 +35,7 @@ SOURCES = {
 }
 TARGETS = {name: target for name, (_, target) in SOURCES.items()}
 NEW = frozenset(name for name in TARGETS if name.startswith(('source/fc_audience', 'units/')))
+UNITS = frozenset(name for name in TARGETS if name.startswith('units/'))
 ACTIVE_BASELINE_SHA256 = {
     'integration/range_api.py': 'acded378e7e8218c3e206df3fdbda7e3535ea8f68305e090f41c5dfa9ff4ac3d',
     'ui/index.html': 'e8a052586c8e8223df5a97555efad4e6cef40c6f75ac03b3d7bd6b6494fd0d24',
@@ -44,31 +46,35 @@ def sha(payload):
     return hashlib.sha256(payload).hexdigest()
 
 
-def prepare(repo, commit, previous, capture, stage):
+def prepare(repo, commit, previous, capture, stage, *, systemd_compat=False):
     if stage.exists() or any(not re.fullmatch(r'[a-f0-9]{40}', value) for value in (commit, previous)):
         raise ValueError('new_stage_and_exact_commits_required')
 
     def blob(revision, path):
         return subprocess.check_output(['git', '-C', str(repo), 'cat-file', 'blob', f'{revision}:{path}'], timeout=20)
 
+    if systemd_compat and previous != FIRST_DEPLOYMENT:
+        raise ValueError('audience_systemd_compat_requires_first_deployment')
+    sources = {name: source for name, source in SOURCES.items() if not systemd_compat or name in UNITS}
+    new = frozenset() if systemd_compat else NEW
     before = json.loads((capture / 'sha256.json').read_bytes())
-    if set(before) != set(TARGETS.values()) | set(PROTECTED):
+    if set(before) != {TARGETS[name] for name in sources} | set(PROTECTED):
         raise ValueError('audience_capture_targets')
-    for target in set(before) - {TARGETS[name] for name in NEW}:
+    for target in set(before) - {TARGETS[name] for name in new}:
         if not re.fullmatch(r'[a-f0-9]{64}', before[target] or ''):
             raise ValueError('audience_existing_target_hash_required: ' + target)
-    active_routes = (capture / 'navigation.conf').read_bytes()
-    if sha(active_routes) != before[ROUTES] or b'/dashboard/users/fc-audience/' in active_routes:
-        raise ValueError('audience_route_baseline_changed')
     base = blob(commit, BASE)
     if sha(base) != BASE_SHA:
         raise ValueError('navigation_publisher_drift')
     rows, files = [], {}
-    for name, (source, target) in SOURCES.items():
+    for name, (source, target) in sources.items():
         candidate = blob(commit, source)
         if target == ROUTES:
+            active_routes = (capture / 'navigation.conf').read_bytes()
+            if sha(active_routes) != before[ROUTES] or b'/dashboard/users/fc-audience/' in active_routes:
+                raise ValueError('audience_route_baseline_changed')
             candidate = active_routes.rstrip(b'\r\n') + b'\n\n' + candidate
-        elif name in NEW:
+        elif name in new:
             if before[target] is not None:
                 raise ValueError('audience_new_target_exists: ' + target)
         else:
@@ -83,6 +89,8 @@ def prepare(repo, commit, previous, capture, stage):
     manifest = dict(schemaVersion=1, scope=SCOPE, sourceCommit=commit, releaseReady=False,
                     businessWrites=False, timersChanged=True, runtimeRequired=RUNTIME, files=rows,
                     unchangedRequired=[dict(path=path, sha256=before[path]) for path in PROTECTED])
+    if systemd_compat:
+        manifest['systemdCompat'] = True
     files.update({'release_fc_audience.py': blob(commit, f'{MODULE}/deploy/release_fc_audience.py'),
                   'release_navigation_base.py': base,
                   'fc-audience-requirements.txt': blob(commit, f'{MODULE}/deploy/fc-audience-requirements.txt'),
@@ -105,9 +113,14 @@ def publisher(stage=HERE):
     base.DEEP_SCOPE, base.DEEP_TARGETS = SCOPE, TARGETS
     validation_scope = SCOPE + '-validate'
     # Rollback re-reads the approved manifest, whose scope is the real release scope.
-    base.expected_files = lambda manifest: set(TARGETS) if manifest.get('scope') in (SCOPE, validation_scope) else set()
+    def expected_files(manifest):
+        if manifest.get('scope') not in (SCOPE, validation_scope):
+            return set()
+        return UNITS if manifest.get('systemdCompat') is True else set(TARGETS)
+
+    base.expected_files = expected_files
     base.target_for = TARGETS.__getitem__
-    original_validate, original_restart = base.validate, base.restart_for
+    original_validate, original_guards, original_restart = base.validate, base.guards, base.restart_for
 
     def validate(manifest, candidate_stage):
         if (manifest.get('scope') != SCOPE or manifest.get('timersChanged') is not True
@@ -116,15 +129,25 @@ def publisher(stage=HERE):
                 or {row['path'] for row in manifest['unchangedRequired']} != set(PROTECTED)):
             raise ValueError('audience_exact_release_scope_required')
         files = original_validate(dict(manifest, scope=validation_scope), candidate_stage)
+        new = frozenset() if manifest.get('systemdCompat') is True else NEW
         for row in files:
-            if ((row.get('beforeSha256') is None) != (row['candidate'] in NEW)
+            if ((row.get('beforeSha256') is None) != (row['candidate'] in new)
                     or row.get('owner') != '0:0' or row.get('mode') != '0o644'):
                 raise ValueError('audience_release_file_contract')
         return files
 
+    def guards(manifest, root, reader_stopped=False):
+        if (base.rooted(root, '/etc/localtime').read_bytes()
+                != base.rooted(root, '/usr/share/zoneinfo/Asia/Shanghai').read_bytes()):
+            raise ValueError('audience_server_timezone_must_be_asia_shanghai')
+        original_guards(manifest, root, reader_stopped)
+
     def restart(manifest, admission_fence=None):
         if manifest.get('scope') != SCOPE:
             raise ValueError('audience_exact_release_scope_required')
+        if manifest.get('systemdCompat') is True:
+            subprocess.run(['systemctl', 'daemon-reload'], check=True, timeout=20)
+            return
         subprocess.run(['nginx', '-t'], check=True, timeout=20)
         subprocess.run(['systemctl', 'daemon-reload'], check=True, timeout=20)
         subprocess.run(['systemctl', 'restart', 'auth-portal.service'], check=True, timeout=30)
@@ -132,7 +155,7 @@ def publisher(stage=HERE):
         original_restart(manifest, admission_fence)
         subprocess.run(['systemctl', 'reload', 'nginx'], check=True, timeout=20)
 
-    base.validate, base.restart_for = validate, restart
+    base.validate, base.guards, base.restart_for = validate, guards, restart
     return base
 
 
@@ -145,7 +168,10 @@ if __name__ == '__main__':
         parser.add_argument('--commit', required=True)
         parser.add_argument('--previous', required=True,
                             help='exact active-source baseline commit documented in FC-AUDIENCE.md')
+        parser.add_argument('--systemd-compat', action='store_true',
+                            help='replace only the two units deployed by the first release')
         args = parser.parse_args()
-        print(json.dumps(prepare(args.repo, args.commit, args.previous, args.capture, args.stage)))
+        print(json.dumps(prepare(args.repo, args.commit, args.previous, args.capture, args.stage,
+                                 systemd_compat=args.systemd_compat)))
     else:
         publisher().main()

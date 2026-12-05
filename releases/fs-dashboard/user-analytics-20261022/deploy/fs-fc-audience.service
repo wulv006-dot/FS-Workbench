@@ -6,8 +6,7 @@ Type=oneshot
 User=root
 Group=root
 UMask=0077
-StateDirectory=fs-fc-audience
-StateDirectoryMode=0700
+ExecStartPre=/usr/bin/install -d -m 0700 -o root -g root /var/lib/fs-fc-audience
 Environment=PYTHONPATH=/opt/fs-hermes-fc/fc-audience-deps
 ExecStart=/opt/python39/bin/python3 -B /opt/fs-hermes-fc/fc_audience_archive.py
 TimeoutStartSec=300
