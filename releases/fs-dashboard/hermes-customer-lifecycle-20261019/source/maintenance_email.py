@@ -18,6 +18,7 @@ CHANNEL_DIR = Path('/opt/marketing-worker/_email_private')
 CHANNEL_SOURCE = CHANNEL_DIR.parent / 'email_channels.py'
 SEND_URL = 'https://sending.mambasms.com/open/api/international/email/batch/send'
 TEMPLATES = Path(__file__).with_name('coupon-email-templates')
+SIGNUP_URL = 'https://www.mmoexp.com/events/fc27-coupon-signup.html'
 MODE = 'maintenance_coupon'
 SUPPRESSED = {'spam_complaint', 'list_unsubscribe', 'link_unsubscribe', 'bounce'}
 SAMPLE = dict(mode_type=2, reduce='90', max_reduce='30', days=7)
@@ -70,6 +71,7 @@ def selected_message(tier, stage, state, coupon, dispatch_at=None):
             preheader = 'An FC 27 coupon is reserved for this email address.'
             instructions = 'Register with this exact email to load your coupon into My Coupons, then select it at checkout.'
             cta = 'Register & Claim Coupon'
+            values['coupons_url'] = SIGNUP_URL
             html = html.replace('>View My Coupon</', '>' + escape(cta) + '</')
             plain = plain.replace('View My Coupon:', cta + ':')
         html = re.sub(r'<title>[^<]+</title>', '<title>' + escape(subject) + '</title>', html, count=1)

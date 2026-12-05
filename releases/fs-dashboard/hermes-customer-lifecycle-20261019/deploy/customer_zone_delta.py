@@ -37,6 +37,7 @@ PREVIEW_SCOPE = 'customer-zone-email-preview-20261205'
 LAYOUT_SCOPE = 'customer-zone-table-layout-20261205'
 RENDER_SCOPE = 'customer-zone-email-rendering-20261205'
 EMAIL_WIDTH_SCOPE = 'customer-zone-email-width-20261205'
+EMAIL_SIGNUP_SCOPE = 'customer-zone-email-signup-20261205'
 EMAIL_ART_TARGETS = {name: target for name, target in EMAIL_TARGETS.items() if name.endswith('.html')
                      and name.startswith('source/coupon-email-templates/')}
 EMAIL_RENDER_TARGETS = {name: target for name, target in EMAIL_TARGETS.items()
@@ -54,6 +55,7 @@ SCOPES = {SCOPE: (TARGETS, NEW_FILES), EMAIL_SCOPE: (EMAIL_TARGETS, EMAIL_FILES)
           FINALIZE_SCOPE: ({**EMAIL_ART_TARGETS, **{name: SYNC_TARGETS[name] for name in SYNC_FILES}}, set()),
           RENDER_SCOPE: (EMAIL_RENDER_TARGETS, set()),
           EMAIL_WIDTH_SCOPE: (EMAIL_ART_TARGETS, set()),
+          EMAIL_SIGNUP_SCOPE: ({'source/maintenance_email.py': EMAIL_TARGETS['source/maintenance_email.py']}, set()),
           PREVIEW_SCOPE: ({name: TARGETS[name] for name in ('frontend/index.html', 'frontend/phase.js')}, set()),
           LAYOUT_SCOPE: ({**{name: TARGETS[name] for name in ('frontend/index.html', 'frontend/page.css', 'frontend/phase.js')},
                           'frontend/reconcile.html': STATIC + '/reconcile.html'}, set())}
