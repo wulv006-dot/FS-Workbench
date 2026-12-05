@@ -180,3 +180,18 @@ class AudienceProjection(unittest.TestCase):
             self.assertEqual(corrected['data_version'], original['data_version'])
             _, csv_bytes = build_issue(orders, read_contacts(store, '2026-12-01', cutoff), cutoff, segment_config)
             self.assertIn(b'buyer@example.test,,GB,500,2026-12-06', csv_bytes)
+
+class ReleaseAdapter(unittest.TestCase):
+    def test_rollback_accepts_the_real_release_scope(self):
+        import shutil
+        sys.path.insert(0, str(ROOT / 'deploy'))
+        import release_fc_audience as release
+
+        repo = ROOT.parents[2]
+        with tempfile.TemporaryDirectory() as tmp:
+            stage = Path(tmp)
+            shutil.copyfile(repo / release.BASE, stage / 'release_navigation_base.py')
+            base = release.publisher(stage)
+            self.assertEqual(base.expected_files({'scope': release.SCOPE}), set(release.TARGETS))
+            self.assertEqual(base.expected_files({'scope': release.SCOPE + '-validate'}), set(release.TARGETS))
+            self.assertEqual(base.expected_files({'scope': 'other-release'}), set())

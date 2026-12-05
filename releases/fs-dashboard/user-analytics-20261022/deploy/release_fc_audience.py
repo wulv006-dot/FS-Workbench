@@ -96,7 +96,8 @@ def publisher(stage=HERE):
     exec(compile(raw, base.__file__, 'exec'), base.__dict__)
     base.DEEP_SCOPE, base.DEEP_TARGETS = SCOPE, TARGETS
     validation_scope = SCOPE + '-validate'
-    base.expected_files = lambda manifest: set(TARGETS) if manifest.get('scope') == validation_scope else set()
+    # Rollback re-reads the approved manifest, whose scope is the real release scope.
+    base.expected_files = lambda manifest: set(TARGETS) if manifest.get('scope') in (SCOPE, validation_scope) else set()
     base.target_for = TARGETS.__getitem__
     original_validate, original_restart = base.validate, base.restart_for
 
