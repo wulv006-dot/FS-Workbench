@@ -120,8 +120,8 @@ class MambaAudience:
 
     def write(self, event):
         result = self._request(EVENTS, event)
-        code = result.get('code')
-        if code not in (200, 304):
+        code = result.get('code', result.get('state'))
+        if code not in (200, 304) or (code == 200 and result.get('success') is False):
             raise ValueError('mamba_event_not_accepted')
         return 'replayed' if code == 304 else 'accepted'
 
