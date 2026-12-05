@@ -11,11 +11,14 @@
 
 ## 发布清单与配置
 
-1. 用 [release_fc_audience.py](release_fc_audience.py) 生成已合并提交的候选。适配器复用 FS 现有导航 publisher 的 SHA、发布锁、CAS、备份、回退和 Range 健康检查。准备私有 `--capture` 目录，`sha256.json` 键为脚本 `TARGETS` 与 `PROTECTED` 的绝对路径，值为现有文件 SHA-256，新目标填 `null`，`navigation.conf` 放当前 Nginx include 原字节。`--previous` 填本次改动前、与四份活动文件匹配的源码提交。遇活动源码漂移，按捕获版本移植本 PR 的差异并复核；候选生成器会阻止直接覆盖。
+1. 用 [release_fc_audience.py](release_fc_audience.py) 生成已合并提交的候选。适配器复用 FS 现有导航 publisher 的 SHA、发布锁、CAS、备份、回退和 Range 健康检查。准备私有 `--capture` 目录，`sha256.json` 键为脚本 `TARGETS` 与 `PROTECTED` 的绝对路径，值为现有文件 SHA-256，新目标填 `null`，`navigation.conf` 放当前 Nginx include 原字节。
+
+   `--previous` 填 `0546de91bf4793b3882e235f70fe7a4b801902de`。此提交原样导入 187 的现役 Range 与用户分析页，并复用 #1460 合并前与现场匹配的 `user_store.py` 和 `rbac.py`。发布 checkout 须可读取该提交。适配器校验 Range 与用户分析页的固定 SHA-256，再将四份现役源码的 Git 字节与捕获哈希逐项比较。若报 `audience_previous_baseline_mismatch`，核对 `--previous`。若报 `audience_active_source_drift`，重新捕获当前源码并确认应移植的变更后再制包。
 
    ```sh
    python3 -B release_fc_audience.py prepare --repo <checkout> --commit <merged-commit> \
-     --previous <active-source-before-commit> --capture <private-capture> --stage <new-stage>
+     --previous 0546de91bf4793b3882e235f70fe7a4b801902de \
+     --capture <private-capture> --stage <new-stage>
    ```
 
 2. 候选 `approved-manifest.json` 默认 `releaseReady=false`。按 FS 发布流程锁定实际载荷与批准 SHA，再在 stage 运行 `release_fc_audience.py inspect`、`apply --approved-manifest-sha <sha256> --release-id <nav-UTC-id>`。载荷是用户分析订单投影代码、四份名单代码、Range 路由、IAM 资源、用户分析导航链接、Nginx include 和两份新 systemd 单元。激活动作只重启 `auth-portal.service`、`fs-business-range.service`，校验并重载 Nginx，重新加载 systemd。

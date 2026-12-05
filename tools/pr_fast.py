@@ -432,6 +432,8 @@ def selfcheck():
             raise RuntimeError("customer_segments_checks_missing:"+path)
     if select(["releases/fs-dashboard/user-analytics-20261022/source/user_query.py"]) != ["user-analytics"]:
         raise RuntimeError("user_analytics_checks_missing")
+    if select(["releases/fs-dashboard/daily-archive-20261021/source/range_api.py"]) != ["daily-archive", "user-analytics"]:
+        raise RuntimeError("range_user_analytics_checks_missing")
     for path in ("source/date_policy.py","source/eviction_policy.py","scripts/backup_inventory.py","scripts/eviction_dry_run.py","tests/test_query_checkpoint.py","schema/query-v2.json"):
         if select(["releases/fs-dashboard/tiered-data-access-20261101/"+path]) != ["tiered-data-access"]:
             raise RuntimeError("tiered_data_access_checks_missing:"+path)
@@ -806,6 +808,8 @@ RELEASE_CHECK_GROUPS = {
 def select(paths):
     groups=set();unmapped=[]
     for name in paths:
+        if name == "releases/fs-dashboard/daily-archive-20261021/source/range_api.py":
+            groups.add("user-analytics")
         if name in ('tools/knowledge_directory.py', 'tools/knowledge_directory_topics.py', 'tools/knowledge_external.py',
                     'tests/test_knowledge_directory.py', 'tests/test_knowledge_external.py'):
             groups.add('knowledge-directory');continue
@@ -1373,7 +1377,10 @@ def main():
         elif group=="customer-segments":
             units("releases/fs-dashboard/customer-segments-20261124/tests",["test_customer_segments"])
         elif group=="user-analytics":
-            units("releases/fs-dashboard/user-analytics-20261022/tests",["test_users","test_integration","test_deploy","test_period","test_search_http","test_targeted_refresh","test_storage_recipe","test_backup_retention","test_weekly","test_a2_query_context","test_missing_store","test_revision_range","test_member_keyset","test_archive_publication","test_shared_es_facts","test_cohort_v4","test_fc_audience"])
+            units("releases/fs-dashboard/user-analytics-20261022/tests",["test_users","test_integration","test_deploy","test_period","test_search_http","test_targeted_refresh","test_storage_recipe","test_backup_retention","test_weekly","test_a2_query_context","test_missing_store","test_revision_range","test_member_keyset","test_archive_publication","test_shared_es_facts","test_cohort_v4","test_fc_audience","test_range_routes"])
+            # prepare reads Git objects, so run it outside the unit subprocess guard.
+            subprocess.run([sys.executable, "-I", "-B", str(ROOT/"releases/fs-dashboard/user-analytics-20261022/tests/test_fc_audience_prepare.py")],
+                           check=True, timeout=60, cwd=ROOT)
             node("releases/fs-dashboard/user-analytics-20261022/tests/test_weekly_dates.cjs")
         elif group=="tiered-data-access":
             units("releases/fs-dashboard/tiered-data-access-20261101/tests",["test_backup_inventory","test_date_policy","test_query_planner","test_daily_facts","test_range_jobs","test_query_checkpoint","test_eviction_policy","test_admin_orders_adapter","test_admin_live_page","test_admin_site_authorizer","test_admin_supervised_transport","test_admin_live_worker","test_admin_live_dispatch","test_admin_live_host","test_admin_live_admission","test_admin_live_session","test_live_global_authorization","test_admin_live_nginx","test_secure_live_route","test_live_order_pagination","test_live_order_consumer","test_live_customer_lookup","test_admin_order_email_export","test_admin_email_export_source"])
