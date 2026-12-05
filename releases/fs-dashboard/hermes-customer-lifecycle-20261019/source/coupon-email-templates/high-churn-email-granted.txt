@@ -9,9 +9,7 @@ Valid for: {coupon_valid_days} days
 How to use: Sign in or register with this same email to load it in My Coupons.
 ----------------------------------------
 
-If you already have an account with this email, log in and it is waiting in My Coupons. If you have not registered yet, sign up with this same email and the coupon loads automatically.
-
-Open My Coupons: {coupons_url}
+View My Coupon: {coupons_url}
 
 MMOEXP Team
 MMOEXP.COM - Fast Delivery | Secure Checkout | 24/7 Support
@@ -19,4 +17,4 @@ MMOEXP.COM - Fast Delivery | Secure Checkout | 24/7 Support
 ---
 You received this message because of your previous FC 27 order with MMOEXP.
 Unsubscribe: {{{user_defined_unsubscribe_link}}}
-(c) 2026 MMOEXP.COM. All rights reserved.
+(c) 2026 MMOEXP. All rights reserved.

@@ -62,13 +62,13 @@
         padding: 16px 12px 24px 12px !important;
       }
       .header-pad {
-        padding: 20px 20px !important;
+        padding: 20px 16px !important;
       }
       .body-pad {
-        padding: 26px 20px 28px 20px !important;
+        padding: 26px 16px 28px !important;
       }
       .coupon-pad {
-        padding: 18px 16px !important;
+        padding: 18px 12px !important;
       }
       .coupon-mascot-col {
         width: 64px !important;
@@ -122,7 +122,9 @@
       }
       .coupon-card {
         background-color: #211738 !important;
-        border-color: #3C2A66 !important;
+        border-top-color: #3C2A66 !important;
+        border-right-color: #3C2A66 !important;
+        border-bottom-color: #3C2A66 !important;
         border-left-color: #9B5CFF !important;
       }
       .coupon-eyebrow {
@@ -176,7 +178,9 @@
     }
     [data-ogsc] .coupon-card {
       background-color: #211738 !important;
-      border-color: #3C2A66 !important;
+      border-top-color: #3C2A66 !important;
+      border-right-color: #3C2A66 !important;
+      border-bottom-color: #3C2A66 !important;
       border-left-color: #9B5CFF !important;
     }
     [data-ogsc] .coupon-value {
@@ -191,14 +195,14 @@
   <!-- Hidden Preheader Text (90-140 chars, complements subject) -->
   <div style="display:none;font-size:1px;line-height:1px;max-height:0px;max-width:0px;opacity:0;overflow:hidden;mso-hide:all;">Save up to ${coupon_cap_usd} on your next FC 27 Coins order within {coupon_valid_days} days. No code needed, tied directly to this email.&#847;&zwnj;&nbsp;&#847;&zwnj;&nbsp;&#847;&zwnj;&nbsp;&#847;&zwnj;&nbsp;&#847;&zwnj;&nbsp;&#847;&zwnj;&nbsp;&#847;&zwnj;&nbsp;&#847;&zwnj;&nbsp;&#847;&zwnj;&nbsp;&#847;&zwnj;&nbsp;&#847;&zwnj;&nbsp;&#847;&zwnj;&nbsp;&#847;&zwnj;&nbsp;&#847;&zwnj;&nbsp;&#847;&zwnj;&nbsp;&#847;&zwnj;&nbsp;&#847;&zwnj;&nbsp;&#847;&zwnj;&nbsp;</div>
 
-  <table role="presentation" cellpadding="0" cellspacing="0" border="0" width="100%" class="email-bg" style="background-color:#F4F2F8;">
+  <table role="presentation" cellpadding="0" cellspacing="0" border="0" width="100%" class="email-bg" style="table-layout:fixed;background-color:#F4F2F8;">
     <tr>
       <td align="center" class="outer-pad" style="padding:28px 16px 36px 16px;">
         <!--[if mso]>
         <table role="presentation" cellpadding="0" cellspacing="0" border="0" width="600" align="center">
         <tr><td>
         <![endif]-->
-        <table role="presentation" cellpadding="0" cellspacing="0" border="0" width="100%" class="email-container email-card" style="max-width:600px;background-color:#FFFFFF;border:1px solid #E5E0F0;border-radius:14px;overflow:hidden;">
+        <table role="presentation" cellpadding="0" cellspacing="0" border="0" width="100%" class="email-container email-card" style="table-layout:fixed;max-width:600px;background-color:#FFFFFF;border:1px solid #E5E0F0;border-radius:14px;overflow:hidden;">
           <!-- Brand Top Accent Strip (MMOEXP 7.1 VI: #6115EE + #D829FC + #F5AC0F) -->
           <tr>
             <td style="padding:0;font-size:0;line-height:0;height:3px;">
@@ -219,7 +223,7 @@
                 <tr>
                   <td align="left" valign="middle">
                     <a href="https://www.mmoexp.com/" target="_blank" style="display:inline-block;text-decoration:none;">
-                      <img src="https://www.mmoexp.com/events/assets/edm-7-1-mmoexp-logo-darkbg.png" alt="MMOEXP - Max My Online Exp" width="164" height="33" style="display:block;border:0;width:164px;height:33px;font-family:'Roboto',Arial,sans-serif;font-size:18px;font-weight:700;color:#FFFFFF;letter-spacing:0.04em;">
+                      <img src="https://www.mmoexp.com/events/assets/edm-7-1-mmoexp-logo-darkbg.png" alt="MMOEXP" width="164" height="33" style="display:block;border:0;width:164px;max-width:100%;height:auto;font-family:'Roboto',Arial,sans-serif;font-size:18px;font-weight:700;color:#FFFFFF;letter-spacing:0.04em;">
                     </a>
                   </td>
                   <td align="right" valign="middle">
@@ -249,7 +253,7 @@
                 <!-- Optional Coupon Card Block (omit when coupon=none) -->
                                 <tr>
                   <td style="padding:4px 0 22px 0;">
-                    <table role="presentation" cellpadding="0" cellspacing="0" border="0" width="100%" class="coupon-card" bgcolor="#F7F3FF" style="background-color:#F7F3FF;border:1px solid #DFD2FA;border-left:4px solid #6100C2;border-radius:12px;">
+                    <table role="presentation" cellpadding="0" cellspacing="0" border="0" width="100%" class="coupon-card" bgcolor="#F7F3FF" style="background-color:#F7F3FF;table-layout:fixed;border-top:1px solid #dfd2fa;border-right:1px solid #dfd2fa;border-bottom:1px solid #dfd2fa;border-left:4px solid #6100c2;border-radius:12px;">
                       <tr>
                         <td class="coupon-pad" style="padding:20px 22px;">
                           <table role="presentation" cellpadding="0" cellspacing="0" border="0" width="100%">
@@ -276,11 +280,6 @@
                     </table>
                   </td>
                 </tr>
-                <tr>
-                  <td style="padding:0 0 18px 0;">
-                    <p class="text-body" style="margin:0;font-size:15px;line-height:1.68;color:#37304A;">No code is needed. If you already have an MMOEXP account under this email, the coupon is waiting inside My Coupons. If you have not registered yet, create an account with this same email and the coupon will appear automatically.</p>
-                  </td>
-                </tr>
 
                 <!-- Single Primary Bulletproof CTA Button -->
                 <tr>
@@ -291,11 +290,11 @@
                           <!--[if mso]>
                           <v:roundrect xmlns:v="urn:schemas-microsoft-com:vml" xmlns:w="urn:schemas-microsoft-com:office:word" href="{coupons_url}" style="height:46px;v-text-anchor:middle;width:236px;" arcsize="17%" strokecolor="#6100C2" fillcolor="#6100C2">
                             <w:anchorlock/>
-                            <center style="color:#FFFFFF;font-family:Arial,sans-serif;font-size:15px;font-weight:bold;">Open My Coupons</center>
+                            <center style="color:#FFFFFF;font-family:Arial,sans-serif;font-size:15px;font-weight:bold;">View My Coupon</center>
                           </v:roundrect>
                           <![endif]-->
                           <!--[if !mso]><!-->
-                          <a href="{coupons_url}" target="_blank" class="btn-primary" style="display:inline-block;padding:13px 28px;background-color:#6100C2;border:1px solid #6100C2;border-radius:8px;color:#FFFFFF;font-family:'Roboto',-apple-system,BlinkMacSystemFont,'Segoe UI','Helvetica Neue',Arial,sans-serif;font-size:15px;font-weight:600;line-height:1.2;letter-spacing:0.01em;text-decoration:none;">Open My Coupons</a>
+                          <a href="{coupons_url}" target="_blank" class="btn-primary" style="display:inline-block;padding:13px 28px;background-color:#6100C2;border:1px solid #6100C2;border-radius:8px;color:#FFFFFF;font-family:'Roboto',-apple-system,BlinkMacSystemFont,'Segoe UI','Helvetica Neue',Arial,sans-serif;font-size:15px;font-weight:600;line-height:1.2;letter-spacing:0.01em;text-decoration:none;">View My Coupon</a>
                           <!--<![endif]-->
                         </td>
                       </tr>
@@ -316,11 +315,11 @@
         </table>
 
         <!-- Footer -->
-        <table role="presentation" cellpadding="0" cellspacing="0" border="0" width="100%" class="email-container" style="max-width:600px;">
+        <table role="presentation" cellpadding="0" cellspacing="0" border="0" width="100%" class="email-container" style="table-layout:fixed;max-width:600px;">
           <tr>
             <td align="center" style="padding:20px 20px 8px 20px;">
               <p class="text-muted" style="margin:0 0 6px 0;font-size:12px;line-height:1.6;color:#6B6280;">You received this message because of your previous FC 27 order with MMOEXP.</p>
-              <p class="text-muted" style="margin:0 0 8px 0;font-size:12px;line-height:1.6;color:#6B6280;">&copy; 2026 MMOEXP.COM. All rights reserved.</p>
+              <p class="text-muted" style="margin:0 0 8px 0;font-size:12px;line-height:1.6;color:#6B6280;">&copy; 2026 MMOEXP. All rights reserved.</p>
               <p class="text-muted" style="margin:0;font-size:12px;line-height:1.6;color:#6B6280;">
                 <a href="{{{user_defined_unsubscribe_link}}}" target="_blank" class="footer-link" style="color:#5E5278;text-decoration:underline;">Unsubscribe</a>
               </p>

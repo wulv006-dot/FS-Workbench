@@ -62,20 +62,22 @@ def selected_message(tier, stage, state, coupon, dispatch_at=None):
         if state == 'issued':
             subject = 'Your {coupon_percent}% FC 27 coupon is in My Coupons'
             intro = 'Your {coupon_percent}% off FC 27 coupon (up to ${coupon_cap_usd} off) is available in My Coupons ' + validity + '.'
+            preheader = 'Your account coupon is ready for your next FC 27 order.'
             instructions = 'Sign in with this email and select the coupon at checkout. No code is needed.'
         else:
             subject = 'Register to claim your {coupon_percent}% FC 27 coupon'
             intro = 'We reserved a {coupon_percent}% off FC 27 coupon (up to ${coupon_cap_usd} off) for this email. It is valid ' + validity + '.'
+            preheader = 'An FC 27 coupon is reserved for this email address.'
             instructions = 'Register with this exact email to load your coupon into My Coupons, then select it at checkout.'
+            cta = 'Register & Claim Coupon'
+            html = html.replace('>View My Coupon</', '>' + escape(cta) + '</')
+            plain = plain.replace('View My Coupon:', cta + ':')
         html = re.sub(r'<title>[^<]+</title>', '<title>' + escape(subject) + '</title>', html, count=1)
-        html = re.sub(r'(mso-hide:all;">)[^<&]+(?=&#847;)', lambda match: match[1] + escape(instructions), html, count=1)
+        html = re.sub(r'(mso-hide:all;">)[^<&]+(?=&#847;)', lambda match: match[1] + escape(preheader), html, count=1)
         html = re.sub(r'(<p class="text-body"[^>]*>)[^<]+', lambda match: match[1] + escape(intro), html, count=1)
         html = re.sub(r'(<p class="coupon-note"[^>]*>)[^<]+', lambda match: match[1] + escape(instructions), html, count=1)
-        html = re.sub(r'(<p class="text-body"[^>]*>)[^<]*If you already registered[^<]+',
-                      lambda match: match[1] + escape(instructions), html)
         plain = re.sub(r'(?m)^Hi there,\n\n[^\n]+', 'Hi there,\n\n' + intro, plain, count=1)
         plain = re.sub(r'(?m)^How to use: .+', 'How to use: ' + instructions, plain, count=1)
-        plain = re.sub(r'(?m)^[^\n]*If you already registered[^\n]+', instructions, plain)
         html = html.replace('Valid for: {coupon_valid_days} days', escape(card))
         html = html.replace('Valid for:</span>', escape(card_label) + '</span>')
         html = html.replace('{coupon_valid_days} days', escape(card_value))
