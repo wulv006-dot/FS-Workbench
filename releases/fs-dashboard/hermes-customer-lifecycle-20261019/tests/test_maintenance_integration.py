@@ -1,17 +1,22 @@
 """Exercise the stage-maintenance entry points with offline source adapters."""
 from contextlib import closing, contextmanager
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta, timezone
 import hashlib
 import json
+import io
+import logging
 from pathlib import Path
 import sqlite3
 import subprocess
 import tracemalloc
 import sys
 from tempfile import TemporaryDirectory
+from threading import Barrier
 from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
+from urllib.error import HTTPError
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path[:0] = [
@@ -67,6 +72,9 @@ class Admin:
         self.issues = []
 
     def logs(self, start, stop):
+        return []
+
+    def contact_orders(self, filters, limit):
         return []
 
     def exceptions(self, orders):
@@ -245,6 +253,222 @@ class Integration(unittest.TestCase):
                             and 'owner' in row and 'last_contact_date' in row for row in response['items']))
         view = controller.post('admin', view_query)[1]
         self.assertEqual(0, view['ready_count'])
+
+    def test_private_outreach_resolves_authorized_phone_and_customer_time(self):
+        self.source.orders = [dict(order(), amount_usd='750')]
+        self.tick(20)
+        self.service.save_rule('admin', dict(id='lost', expected_version=0, tier='high', stage='lost',
+            customer_type='new', enabled=True, priority=0, daily_quota=2, coupon_id=123, alert=False, owner='admin'))
+        self.service.update()
+        self.admin.contact_orders = lambda filters, limit: [
+            dict(order_no='a', email='buyer@example.net', site_id='266', gid='1327',
+                 paytime='2026-10-01T12:00:00+08:00', telephone='020 7946 0958', country_code='GB')
+        ]
+        controller = TrackingController(self.path.parent / 'contact-auth', lambda user: user == 'admin',
+                                        auto_start=False)
+        controller.maintenance = self.service
+        request = dict(kind='hermes_customer_tracking', action='phase_outreach_export', limit=10)
+        row, = controller.post('admin', request)[1]['items']
+        self.assertEqual(('+442079460958', 'GB', 'whatsapp', 'none'),
+                         (row['phone'], row['country'], row['channel'], row['coupon_status']))
+        self.assertEqual('2026-11-03T00:00+00:00', row['local_time'])
+        self.assertEqual('暂无文案', row['body'])
+
+    def test_outreach_handles_consent_conflicting_numbers_and_local_time(self):
+        self.source.orders = [order(f'order-{i}', f'c-{i}', i+100, f'person-{i}@example.net') for i in range(4)]
+        self.tick(2)
+        def contact_rows(filters, limit):
+            self.assertEqual(('order_no', 'IN', 'order-0,order-1,order-2,order-3'), filters[-1])
+            self.assertIn(('site_id', '=', '266'), filters)
+            self.assertIn(('gid', '=', '1327'), filters)
+            return [
+                dict(order_no=f'order-{i}', email=f'person-{i}@example.net', site_id=266, gid=1327,
+                     paytime='2026-10-01 12:00:00', country_code=country, telephone=number)
+                for i, country, number in [(0, 'US', ''), (1, 'GB', '02079460958'), (1, 'GB', '02079460959'),
+                                            (2, 'ZZ', '123'), (3, 'FR', '33612345678')]
+            ]
+        self.admin.contact_orders = contact_rows
+        self.service.outreach.path = ROOT / 'outreach-templates.example.json'
+        rows = {row['customer_id']: row for row in self.service.recommendations(None, export=True)['items']}
+        self.assertEqual(('no_consent', 'email', True),
+                         (rows['c-0']['phone_status'], rows['c-0']['channel'], rows['c-0']['local_time_approximate']))
+        self.assertEqual('Example only: FC 27 check-in', rows['c-0']['subject'])
+        self.assertEqual(('conflict', '', 'email'), (rows['c-1']['phone_status'], rows['c-1']['phone'], rows['c-1']['channel']))
+        self.assertEqual(('needs_review', '123'), (rows['c-2']['phone_status'], rows['c-2']['phone']))
+        self.assertEqual('+33612345678', rows['c-3']['phone'])
+
+    def test_outreach_exact_email_fallback_retries_429_and_sanitizes_failures(self):
+        self.tick(2)
+        observed = []
+        sensitive = '02079460958'
+        capture = io.StringIO()
+        handler = logging.StreamHandler(capture)
+        logging.getLogger().addHandler(handler)
+        self.addCleanup(logging.getLogger().removeHandler, handler)
+        def contact_rows(filters, limit):
+            observed.append(filters[-1])
+            if len(observed) == 1:
+                raise HTTPError('', 429, sensitive, {}, None)
+            if len(observed) == 2:
+                return []
+            if len(observed) == 3:
+                raise OSError(sensitive)
+            return [dict(email='buyer@example.net', site_id=266, gid=1327, country_code='GB',
+                         telephone=sensitive, paytime='2026-10-01 12:00:00')]
+        self.admin.contact_orders = contact_rows
+        failed, = self.service.recommendations(None, export=True)['items']
+        self.assertEqual(['order_no', 'order_no', 'email'], [field for field, *_ in observed])
+        self.assertEqual(('unavailable', '', 'email'), (failed['phone_status'], failed['phone'], failed['channel']))
+        self.assertNotIn(sensitive, json.dumps(failed))
+        self.admin.contact_orders = lambda filters, limit: [] if filters[-1][0] == 'order_no' else contact_rows(filters, limit)
+        fetched, = self.service.recommendations(None, export=True)['items']
+        self.assertEqual('+442079460958', fetched['phone'])
+        self.assertNotIn(sensitive, capture.getvalue())
+
+    def test_phase_feedback_counts_unique_whatsapp_customers_today(self):
+        store = Store(self.path.parent / 'contact-store')
+        self.path = store.path
+        self.vip = VipMaintenance(store, clock=lambda: self.now)
+        self.service = Maintenance(store, source=self.source, admin=self.admin, bridge=self.bridge,
+                                   config_path=self.path.with_name('segments.json'), clock=lambda: self.now)
+        self.create(owner='admin')
+        controller = TrackingController(self.path.parent / 'daily-contact-auth', lambda user: user == 'admin',
+                                        auto_start=False)
+        controller.maintenance, controller.vip = self.service, self.vip
+        case = self.service.customer_view('customer-A')['case']['case_id']
+        request = dict(kind='hermes_customer_tracking', action='phase_feedback', event='contacted',
+                       customer_id='customer-A', case_id=case, channel='whatsapp',
+                       contacted_at=self.now.isoformat())
+        for request_id in ('1'*32, '2'*32):
+            controller.post('admin', dict(request, request_id=request_id))
+        self.assertEqual('whatsapp', self.service.customer_view('customer-A')['contacts'][-1]['channel'])
+        self.assertEqual(dict(count=1, limit=20), self.service.group_view()['whatsapp_today'])
+
+    def test_manual_grant_uses_admin_actor_and_original_batch(self):
+        self.tick()
+        self.bridge.detail = lambda coupon: dict(TEMPLATE, id=1539)
+        self.service.save_rule('admin', dict(id='approved', expected_version=0, tier='high', stage='silent',
+            customer_type='new', enabled=True, priority=0, daily_quota=1, coupon_id=1539, alert=False, owner=None))
+        controller = TrackingController(self.path.parent / 'manual-grant-auth', lambda user: user == 'admin',
+                                        auto_start=False)
+        controller.maintenance = self.service
+        option, = self.service.customer_view('customer-A')['manual_coupons']
+        request = dict(kind='hermes_customer_tracking', action='phase_manual_grant', customer_id='customer-A',
+                       coupon_id=1539, template_revision=option['template_revision'], request_id='original')
+        with self.assertRaises(PermissionError):
+            controller.post('viewer', request)
+        result = controller.post('admin', request)[1]
+        self.assertEqual('issued', result['state'])
+        self.assertEqual('manual', result['source'])
+        self.assertEqual('admin', result['actor'])
+        self.assertRegex(result['batch'], r'^FCSM_[A-F0-9]{32}$')
+        self.assertEqual(result, controller.post('admin', request)[1])
+        self.assertEqual([(1539, 'buyer@example.net', result['batch'])], self.bridge.sent)
+
+    def approved_rule(self, *, stage='silent'):
+        self.bridge.detail = lambda coupon: dict(TEMPLATE, id=coupon, mode_type=2, reduce='85.00', max_reduce='80')
+        return self.service.save_rule('admin', dict(id='approved', expected_version=0, tier='high', stage=stage,
+            customer_type='new', enabled=True, priority=0, daily_quota=1, coupon_id=1539, alert=False, owner=None))
+
+    def manual_request(self, customer_id, request_id):
+        option, = self.service.customer_view(customer_id)['manual_coupons']
+        return dict(customer_id=customer_id, coupon_id=option['id'],
+                    template_revision=option['template_revision'], request_id=request_id)
+
+    def test_manual_grant_result_states_keep_original_identity_and_quota(self):
+        self.source.orders = [order(f'order-{i}', f'c-{i}', i+100, f'person-{i}@example.net') for i in range(6)]
+        self.tick()
+        self.approved_rule()
+        cases = [
+            (dict(state='confirmed', member_coupon_id='345'), 'issued', True),
+            (dict(state='pending', job_id='job-original'), 'dispatching', True),
+            (dict(state='pending_register'), 'pending_register', True),
+            (dict(state='limit'), 'limited', False),
+            (dict(state='rejected'), 'rejected', False),
+            (TimeoutError(), 'unknown', True),
+        ]
+        for i, (reply, expected, reserved) in enumerate(cases):
+            with self.subTest(expected=expected):
+                def grant(coupon, email, batch):
+                    self.bridge.sent.append((coupon, email, batch))
+                    if isinstance(reply, Exception):
+                        raise reply
+                    return reply
+                self.bridge.grant = grant
+                customer = f'c-{i}'
+                request = self.manual_request(customer, f'manual-{i}')
+                result = self.service.manual_grant('admin', request)
+                self.assertEqual(expected, result['state'])
+                self.assertEqual(reserved, bool(self.service.ledger.active_customer(customer, self.now)))
+                self.assertEqual(result, self.service.manual_grant('admin', request))
+                self.assertEqual(result, self.service.manual_grant_receipt('admin', request['request_id']))
+                with self.assertRaises(PermissionError):
+                    self.service.manual_grant_receipt('other-admin', request['request_id'])
+        self.assertEqual(6, len(self.bridge.sent))
+
+    def test_manual_grant_transaction_shares_customer_quota_with_rule_dispatch(self):
+        self.approved_rule()
+        self.tick()
+        self.tick(2)
+        ready, = self.service.queue_view('ready')['items']
+        self.service.ledger.decide(ready['id'], 'confirmed', 'admin', self.now)
+        request = self.manual_request('customer-A', 'manual-vs-rule')
+        barrier = Barrier(2, timeout=10)
+        original_detail = self.bridge.detail
+        def concurrent_detail(coupon):
+            barrier.wait()
+            return original_detail(coupon)
+        self.bridge.detail = concurrent_detail
+        with ThreadPoolExecutor(max_workers=2) as runners:
+            manual = runners.submit(self.service.manual_grant, 'admin', request)
+            automatic = runners.submit(self.service.dispatch)
+            automatic.result(timeout=20)
+            manual_result = manual.result(timeout=20)
+        auto_result = self.service.ledger.entry(ready['id'])
+        self.assertEqual(1, len(self.bridge.sent))
+        self.assertEqual(1, [manual_result['state'], auto_result['state']].count('issued'))
+        self.assertEqual(1, len(self.service.ledger.active_customer('customer-A', self.now)))
+
+    def test_manual_quota_is_twenty_per_shanghai_day_and_separate_from_rule(self):
+        self.source.orders = [order(f'order-{i:02d}', f'c-{i:02d}', i+100, f'person-{i:02d}@example.net')
+                              for i in range(22)]
+        self.approved_rule()
+        self.tick()
+        self.tick(2)
+        for i in range(21):
+            result = self.service.manual_grant('admin', self.manual_request(f'c-{i:02d}', f'manual-{i}'))
+            if i < 20:
+                self.assertEqual('issued', result['state'])
+            else:
+                self.assertEqual(('limited', 'manual_daily_quota', None),
+                                 (result['state'], result['reason'], result['batch']))
+        ready = next(row for row in self.service.ledger.queue(('ready',)) if row['customer_id'] == 'c-21')
+        self.service.ledger.decide(ready['id'], 'confirmed', 'admin', self.now)
+        self.service.dispatch()
+        self.assertEqual('issued', self.service.ledger.entry(ready['id'])['state'])
+        self.tick(1, run=False)
+        next_day = self.service.manual_grant('admin', self.manual_request('c-20', 'manual-next-day'))
+        self.assertEqual('issued', next_day['state'])
+
+    def test_outreach_granted_wording_uses_actual_coupon_for_issued_and_pending_registration(self):
+        self.source.orders = [order('a', 'c-a'), order('b', 'c-b', 101, 'b@example.net')]
+        self.tick(20)
+        self.approved_rule(stage='lost')
+        self.service.outreach.path = ROOT / 'outreach-templates.example.json'
+        for customer, status in [('c-a', 'confirmed'), ('c-b', 'pending_register')]:
+            self.bridge.grant = lambda *args: dict(state=status, member_coupon_id='345')
+            self.service.manual_grant('admin', self.manual_request(customer, customer))
+        self.admin.contact_orders = lambda filters, limit: [
+            dict(order_no=ident, email=email, site_id=266, gid=1327, paytime='2026-10-01 12:00:00',
+                 country_code='GB', telephone='02079460958')
+            for ident, email in [('a', 'buyer@example.net'), ('b', 'b@example.net')]
+        ]
+        issued, pending = self.service.recommendations(None, export=True)['items']
+        self.assertEqual(('confirmed', 'pending_register'), (issued['coupon_status'], pending['coupon_status']))
+        self.assertEqual(issued['body'], pending['body'])
+        for part in ('15%', '$80', '7-day', 'https://www.mmoexp.com/Ucenter/coupon.html',
+                     'https://www.mmoexp.com/Fc-27/Coins.html'):
+            self.assertIn(part, issued['body'])
 
     def test_daily_dispatch_read_uses_shanghai_ledger_day_and_includes_all_receipted_rows(self):
         # Today is Oct 14 in Shanghai, while the same instant is still Oct 13 in UTC.

@@ -553,13 +553,15 @@ class VipMaintenance:
                        (request_id, '', actor, encoded(payload), stamp, encoded(receipt)))
             return receipt
 
-    def feedback(self, actor, body):
+    def feedback(self, actor, body, *, maintenance_customer=None):
         now = self.clock().astimezone(SHANGHAI)
         if not isinstance(actor, str) or not re.fullmatch(r'[A-Za-z0-9_.-]{1,64}', actor):
             raise PermissionError('vip_owner_required')
         common = {'case_id', 'request_id', 'event'}
         fields = {'claim': set(), 'contacted': {'contacted_at', 'reason', 'notes', 'next_review_day'},
                   'feedback': {'reason', 'notes', 'next_review_day'}, 'close': {'reason', 'notes'}}
+        if maintenance_customer is not None:
+            fields['contacted'].add('channel')
         if (type(body) is not dict or not common <= set(body) or not isinstance(body['event'], str)
                 or body['event'] not in EVENTS or set(body) - common - fields[body['event']] - {'scope'}
                 or not all(isinstance(body[key], str) and ID.fullmatch(body[key]) for key in ('case_id', 'request_id'))):
@@ -582,6 +584,11 @@ class VipMaintenance:
         contacted_at = None
         payload = {key: value for key, value in body.items() if key not in ('request_id', 'case_id')}
         if event == 'contacted':
+            if maintenance_customer is not None:
+                channel = body.get('channel', 'other')
+                if channel not in ('whatsapp', 'email', 'other'):
+                    raise ValueError('maintenance_contact_channel')
+                payload.update(channel=channel, maintenance_customer_id=maintenance_customer)
             try:
                 contacted_at = datetime.fromisoformat(body.get('contacted_at', '').replace('Z', '+00:00'))
                 if contacted_at.utcoffset() is None:
@@ -595,7 +602,11 @@ class VipMaintenance:
             if prior:
                 if prior['actor'] != actor:
                     raise PermissionError('vip_owner_required')
-                if prior['case_id'] != case_id or json.loads(prior['payload']) != payload:
+                previous = json.loads(prior['payload'])
+                if 'channel' not in previous and body.get('channel') is None:
+                    payload = {key: value for key, value in payload.items()
+                               if key not in ('channel', 'maintenance_customer_id')}
+                if prior['case_id'] != case_id or previous != payload:
                     raise ValueError('vip_feedback_conflict')
                 return dict(json.loads(prior['receipt']), reused=True)
             if db.execute('SELECT 1 FROM requests WHERE request_id=?', (request_id,)).fetchone():

@@ -7,6 +7,9 @@
   const status = get('phase-status');
   const overview = get('phase-overview');
   const recommendations = get('phase-recommendations');
+  const outreach = get('phase-outreach');
+  const outreachStatus = get('phase-outreach-status');
+  const grantRequests = new Map();
   let recommendationLimit = '5';
   let outreachLimit = '10';
   const moneyFormat = new Intl.NumberFormat('en-US', {style: 'currency', currency: 'USD'});
@@ -47,7 +50,9 @@
     email_case_conflict: '案件归属待核：邮箱关联到另一未结案件',
     multiple_open_cases: '案件归属待核：同一邮箱存在多个未结案件',
     customer_quota: '客户 30 天内已占用额度', daily_quota: '当日规则额度已满',
-    owner_conflict: '当前负责人已变化'
+    owner_conflict: '当前负责人已变化',
+    manual_confirmed: '待复核派发', manual_daily_quota: '手动发券日额度已满',
+    manual_coupon: '手动发券', whatsapp: 'WhatsApp', email: 'Email', other: '其他'
   };
   const label = value => labels[value] || value || '—';
   let offset = 0;
@@ -82,10 +87,10 @@
     if (!answer.ok) throw Object.assign(Error(data.error || 'maintenance_request_failed'), {httpStatus: answer.status});
     return data;
   }
-  function post(action, fields) {
+  function post(action, fields, options = {}) {
     return fetchJson(API, {method: 'POST',
       headers: {'Content-Type': 'application/json', 'X-FS-Advisor-Action': 'submit'},
-      body: JSON.stringify({kind: 'hermes_customer_tracking', action: 'phase_' + action, ...fields})});
+      body: JSON.stringify({kind: 'hermes_customer_tracking', action: 'phase_' + action, ...fields}), ...options});
   }
   async function write(control, action, fields, after = load) {
     if (busy.size) return;
@@ -343,16 +348,20 @@
     content.replaceChildren(table(['价值档', '阶段', '新老客', '人数'], groups, '分组名单'), results);
     showPage(data);
   }
-  async function customer(id) {
-    const target = content.querySelector('.phase-detail');
+  async function customer(id, target = content.querySelector('.phase-detail')) {
+    target.dataset.customer = id;
+    const active = sequence;
     try {
       const data = await read('customer', {id});
+      if (active !== sequence || !target.isConnected || target.dataset.customer !== id) return;
       const row = data.customer;
+      const refresh = () => customer(id, target);
       target.replaceChildren(node('h3', row.email || row.customer_id),
         table(['事件时间', '阶段', '配置', '状态'], data.timeline.map(e =>
           [e.at, label(e.stage), 'v' + e.config_version, e.status])),
-        table(['记录时间', '操作人', '跟进记录'], data.contacts.map(e =>
-          [e.at, e.actor, e.notes || e.reason || label(e.event)])));
+        table(['记录时间', '操作人', '联系渠道', '跟进记录'], data.contacts.map(e =>
+          [e.at, e.actor, e.channel ? label(e.channel) : '—', e.notes || e.reason || label(e.event)])));
+      if (row.email && data.viewer) target.append(manualGrantForm(row, data.manual_coupons || [], data.viewer));
       const c = data.case;
       if (c?.case_id) {
         const form = node('form', undefined, 'phase-form');
@@ -360,31 +369,43 @@
         owner.maxLength = 64;
         formRun(form, '改派', submit => write(submit, 'owner',
           {request_id: requestId(), customer_id: id, expected: c.owner, value: owner.value.trim() || null},
-          () => customer(id)));
+          refresh));
         target.append(form);
         const follow = node('form', undefined, 'phase-form');
         const notes = control(follow, '跟进备注', 'notes', 'text', '');
         notes.required = true;
         notes.maxLength = 1000;
         const touched = control(follow, '已联系客户', 'contacted', 'checkbox', false);
+        const channel = control(follow, '联系渠道', 'channel', 'text', 'other',
+          [['whatsapp', 'WhatsApp'], ['email', 'Email'], ['other', '其他']]);
+        channel.disabled = true;
+        touched.addEventListener('change', () => { channel.disabled = !touched.checked; });
         formRun(follow, '保存跟进', submit => write(submit, 'feedback', {
           request_id: requestId(), customer_id: id, case_id: c.case_id, notes: notes.value,
           event: touched.checked ? 'contacted' : 'feedback',
-          ...(touched.checked ? {contacted_at: new Date().toISOString()} : {})
-        }, () => customer(id)));
+          ...(touched.checked ? {contacted_at: new Date().toISOString(), channel: channel.value} : {})
+        }, async () => {
+          if (target.id === 'phase-outreach-detail' && touched.checked) {
+            get('phase-outreach-rows').replaceChildren();
+            outreachStatus.textContent = '已记录联系。请重新查看名单。';
+          }
+          const groups = await read('groups');
+          if (active === sequence) whatsappToday(groups.whatsapp_today);
+          await refresh();
+        }));
         target.append(follow, button('领取给我', event => write(event.currentTarget, 'feedback', {
           request_id: requestId(), customer_id: id, case_id: c.case_id, event: 'claim'
-        }, () => customer(id))));
+        }, refresh)));
       } else if (row.email_conflict) {
         target.append(node('p', '多个客户记录共用同一邮箱，身份待核。', 'phase-alert'));
-      } else if (c?.status === 'pending_identity') {
-        target.append(node('p', '案件归属待核，联系证据缺失。', 'phase-alert'));
+      } else if (c?.status === 'pending_identity' || (c?.status === 'unlinked' && Number(row.amount_usd) >= 500)) {
+        if (c.status === 'pending_identity') target.append(node('p', '案件归属待核，联系证据缺失。', 'phase-alert'));
         const form = node('form', undefined, 'phase-form');
         const choices = data.matching_cases.length ? data.matching_cases.map(value => [value, value]) : [['', '为已核邮箱新建案件']];
         const selection = control(form, '按已核邮箱选择案件', 'case', 'text', choices[0][0], choices);
-        formRun(form, '确认案件归属', submit => write(submit, 'case', {
+        formRun(form, c.status === 'unlinked' ? '开启跟进' : '确认案件归属', submit => write(submit, 'case', {
           request_id: requestId(), customer_id: id, case_id: selection.value || null
-        }, () => customer(id)));
+        }, refresh));
         target.append(form);
       }
       const tier = node('form', undefined, 'phase-form');
@@ -392,12 +413,82 @@
         [['', '使用系统档位'], ['high', '高'], ['ultra', '超高']]);
       formRun(tier, '保存展示档位', submit => write(submit, 'tier', {
         request_id: requestId(), customer_id: id, expected: data.display_tier, value: value.value || null
-      }, () => customer(id)));
+      }, refresh));
       target.append(tier);
       target.scrollIntoView({block: 'nearest'});
     } catch (error) {
       status.textContent = '客户详情读取失败。' + error.message;
     }
+  }
+  function manualGrantForm(row, options, viewer) {
+    const slot = node('div');
+    const form = node('form', undefined, 'phase-form');
+    const feedback = node('p');
+    feedback.setAttribute('role', 'status');
+    const key = 'fs-maintenance-manual:' + viewer + ':' + row.customer_id;
+    let previous = grantRequests.get(key);
+    try { previous ||= JSON.parse(sessionStorage.getItem(key)); } catch { /* in-page recovery */ }
+    function remember(request) {
+      if (request) grantRequests.set(key, request);
+      else grantRequests.delete(key);
+      try {
+        if (request) sessionStorage.setItem(key, JSON.stringify(request));
+        else sessionStorage.removeItem(key);
+      } catch { /* in-page recovery */ }
+      previous = request;
+    }
+    const recover = button('核对上次发券', async () => submitGrant(previous, true));
+    recover.hidden = !previous;
+    const select = options.length ? control(form, '维护券', 'manual_coupon', 'text', String(options[0].id),
+      options.map(offer => [String(offer.id), (offer.title || '券 ' + offer.id) + '（' + couponText(offer.coupon) + '）'])) : null;
+    if (select) formRun(form, '发券', () => {
+      if (busy.size || previous) return;
+      const offer = options.find(item => String(item.id) === select.value);
+      const dialog = get('phase-grant-dialog');
+      get('phase-grant-copy').textContent = row.email + '，' + (offer.title || '券 ' + offer.id)
+        + '（' + couponText(offer.coupon) + '）';
+      dialog.returnValue = '';
+      dialog.onclose = () => {
+        if (dialog.returnValue === 'grant') submitGrant({
+          customer_id: row.customer_id, coupon_id: offer.id,
+          template_revision: offer.template_revision, request_id: requestId()
+        });
+        get('phase-grant-copy').textContent = '';
+      };
+      dialog.showModal();
+    });
+    const controls = [...form.elements];
+    for (const item of controls) item.disabled = Boolean(previous);
+    async function submitGrant(request, recoverFirst = false) {
+      if (!request || busy.size) return;
+      busy.add(recover);
+      remember(request);
+      for (const item of [...controls, recover]) item.disabled = true;
+      feedback.textContent = '正在核对发券请求…';
+      try {
+        let result = recoverFirst ? await post('manual_grant_receipt', {request_id: request.request_id}) : null;
+        if (!result || result.status === 'missing' || result.state === 'manual_confirmed') {
+          result = await post('manual_grant', request, {signal: AbortSignal.timeout(180000)});
+        }
+        if (result.state !== 'manual_confirmed') remember(null);
+        feedback.textContent = result.state === 'manual_confirmed' ? '复核数据暂不可用，可通过原请求继续核对。'
+          : [label(result.state), result.reason && label(result.reason), result.batch].filter(Boolean).join(' · ');
+        if (result.batch) {
+          get('phase-outreach-rows').replaceChildren();
+          outreachStatus.textContent = '发券状态已更新。请重新查看名单。';
+        }
+      } catch (error) {
+        if (error.httpStatus && error.httpStatus < 500) remember(null);
+        feedback.textContent = previous ? '结果待核，请核对上次发券。' : '无法提交发券，请刷新客户详情再试。';
+      } finally {
+        busy.delete(recover);
+        recover.disabled = false;
+        recover.hidden = !previous;
+        for (const item of controls) item.disabled = Boolean(previous);
+      }
+    }
+    if (select || previous) slot.append(form, recover, feedback);
+    return slot;
   }
   function reviewDecisionForm(row) {
     const form = node('form', undefined, 'phase-form');
@@ -491,9 +582,11 @@
         });
         receipt.append(checked, lookup);
       }
-      return [row.email, row.rule_id, state, decision || '尚无审核记录', display.review_day || '—', receipt, row.batch || '—', evidence, actions];
+      const source = row.source === 'manual' ? [label('manual_coupon'), row.actor].filter(Boolean).join(' · ')
+        : '规则 ' + row.rule_id;
+      return [row.email, source, state, decision || '尚无审核记录', display.review_day || '—', receipt, row.batch || '—', evidence, actions];
     });
-    content.replaceChildren(table(['收件邮箱', '规则', '当前状态', '最近审核决定及原因', '最早重审日', '原任务登记（北京时间）', '原批次', '复核依据', '操作'], rows));
+    content.replaceChildren(table(['收件邮箱', '发券来源', '当前状态', '最近审核决定及原因', '最早重审日', '原任务登记（北京时间）', '原批次', '复核依据', '操作'], rows));
   }
   function ruleForm(rule = {}) {
     const form = node('form', undefined, 'phase-form');
@@ -572,7 +665,7 @@
       (data.season || '') + ' · ' + (data.season_note || '') + (data.status === 'partial' ? ' · 用券记录暂不可用' : '');
     content.replaceChildren(form, table(['规则', '成熟触发条目', '触发回购率', '成熟发放条目', '发放回购率',
       '归属回购订单', '用券', '用券并付款', '基准回购率', 'UNKNOWN', '顺延'], data.items.map(row =>
-      [row.rule_id, row.trigger_events, percent(row.trigger_rate), row.issued_events, percent(row.issued_rate),
+      [label(row.rule_id), row.trigger_events, percent(row.trigger_rate), row.issued_events, percent(row.issued_rate),
         row.issued_orders, row.coupon_uses, row.coupon_paid_uses, percent(row.baseline?.rate), row.unknown, row.deferred])));
   }
   const validNumber = value => (typeof value === 'number' || (typeof value === 'string' && value.trim())) &&
@@ -887,30 +980,97 @@
     };
     dialog.showModal();
   }
-  async function exportOutreach(control) {
+  const phoneLabels = {no_consent: '未授权', conflict: '号码待核', needs_review: '号码需核', unavailable: '号码未取到'};
+  const couponLabels = {confirmed: '已到账', pending_register: '待注册', none: '无', unknown: '结果不明'};
+  function whatsappToday(value) {
+    const target = get('phase-whatsapp-today');
+    if (!target || !value) return;
+    const exceeded = value.count > value.limit;
+    target.textContent = '今日 WhatsApp 已联系 ' + count(value.count) + ' / ' + count(value.limit)
+      + (exceeded ? '，已超过每日联系上限' : '');
+    target.classList.toggle('phase-alert', exceeded);
+  }
+  function localTime(row) {
+    return row.local_time ? (row.local_time_approximate ? '约 ' : '') + row.local_time.replace('T', ' ') : '';
+  }
+  function copyContact(text, success) {
+    return async () => {
+      try {
+        await navigator.clipboard.writeText(text);
+        if (!outreach.hidden) outreachStatus.textContent = success;
+      } catch {
+        if (!outreach.hidden) outreachStatus.textContent = '无法访问剪贴板，请选中文字手动复制。';
+      }
+    };
+  }
+  function renderOutreach(items) {
+    const detail = get('phase-outreach-detail');
+    const list = items.map(row => {
+      const phone = node('div');
+      phone.append(node('span', row.phone || phoneLabels[row.phone_status] || '—'));
+      if (row.phone) {
+        if (row.phone_status === 'needs_review') phone.append(node('p', phoneLabels.needs_review, 'hint'));
+        phone.append(button('复制号码', copyContact(row.phone, '已复制号码。')));
+      }
+      const message = node('div');
+      if (row.body && row.body !== '暂无文案') {
+        const details = node('details');
+        details.append(node('summary', '查看文案'));
+        if (row.subject) details.append(node('p', row.subject));
+        details.append(node('p', row.body, 'phase-outreach-body'));
+        message.append(details, button('复制文案', copyContact(
+          [row.subject, row.body].filter(Boolean).join('\n\n'), '已复制文案。')));
+      } else message.textContent = '暂无文案';
+      return [button(row.email, () => customer(row.customer_id, detail)), phone, row.country,
+        localTime(row), label(row.channel), row.strategy_zh, message, couponLabels[row.coupon_status],
+        row.owner, row.last_contact_date];
+    });
+    delete detail.dataset.customer;
+    detail.replaceChildren();
+    get('phase-outreach-rows').replaceChildren(...(list.length ? [
+      table(['邮箱', '手机号', '国家', '客户当地时间', '推荐渠道', '召回策略', '文案', '券状态',
+        '负责人', '上次联系日'], list, '人工触达名单', true)
+    ] : []));
+  }
+  async function exportOutreach(control, download = true) {
     control.disabled = true;
     const active = sequence;
-    status.textContent = '正在核对本周联系名单…';
+    const feedback = download ? status : outreachStatus;
+    if (!download) {
+      outreach.hidden = false;
+      outreach.setAttribute('aria-busy', 'true');
+      renderOutreach([]);
+    }
+    feedback.textContent = '正在核对本周联系名单…';
     try {
       const data = await post('outreach_export', {limit: outreachLimit === 'all' ? 'all' : Number(outreachLimit)});
       if (active !== sequence || document.hidden || get('app').hidden || get('phase-panel').hidden) return;
       const headers = ['档位', '阶段', '新老客', '档内排名', '推荐分', '理由', '邮箱', 'FC27 累计消费 USD',
-        '购买日数', '距末单天数', '末单时间（北京时间）', '拟发券', '状态', '负责人', '上次联系日', '来源'];
-      const sources = {recommendation: '四档推荐', stock: '存量重点', decision: '需你判断'};
+        '购买日数', '距末单天数', '末单时间（北京时间）', '拟发券', '状态', '负责人', '上次联系日', '来源',
+        '手机号（E.164 或待核）', '号码状态', '国家', '客户当地时间', '推荐渠道', '召回策略', '邮件标题', '文案', '券状态'];
+      if (!download) {
+        renderOutreach(data.items);
+        feedback.textContent = data.items.length ? '共 ' + count(data.items.length) + ' 人。' : '暂无符合条件的客户。';
+        return;
+      }
+      const sources = {recommendation: '规则推荐', stock: '存量重点', decision: '需你判断', granted: '原发券回执'};
       const rows = data.items.map(row => [label(row.tier), label(row.stage), label(row.customer_type), row.rank,
         row.score, row.reason, row.email, row.amount_usd, row.purchase_days, row.days_since_last_paid,
         shanghaiTime(row.last_paid_at), couponText(row.coupon), row.state === 'stock' ? '尚未入队' : label(row.state),
-        row.owner, row.last_contact_date, sources[row.source]]);
+        row.owner, row.last_contact_date, sources[row.source], row.phone, phoneLabels[row.phone_status] || '已核',
+        row.country, localTime(row), label(row.channel), row.strategy_zh, row.subject, row.body, couponLabels[row.coupon_status]]);
       window.fsTrackingDownloadCsv(headers, rows, 'FC27-人工触达-' + data.week + '.csv');
       status.textContent = '已导出 ' + count(rows.length) + ' 人。';
     } catch {
-      if (active === sequence) status.textContent = '暂时无法核对人工触达名单，请稍后重试。';
+      if (active === sequence) feedback.textContent = '暂时无法核对人工触达名单，请稍后重试。';
     } finally {
       control.disabled = false;
+      if (!download && active === sequence) outreach.setAttribute('aria-busy', 'false');
     }
   }
   function renderRecommendations(data) {
     showDecisionRecovery(data.viewer);
+    whatsappToday(data.whatsapp_today);
     const banner = node('a', undefined, 'phase-rec-banner');
     banner.href = '#phase-rec-grid';
     banner.append(node('span', '今天待你确认 ' + count(data.ready_count) + ' 人'),
@@ -931,11 +1091,12 @@
       () => confirmRecommendations(data.bands, disable, data.viewer), 'fs-btn fs-btn--primary');
     confirm.disabled = !shown;
     filters.append(confirm);
-    const csvSize = control(filters, '导出每档', 'outreach-limit', 'text', outreachLimit,
+    const csvSize = control(filters, '人工触达每档', 'outreach-limit', 'text', outreachLimit,
       [['10', '前 10 人'], ['20', '前 20 人'], ['all', '全部']]);
     csvSize.onchange = () => { outreachLimit = csvSize.value; };
+    const preview = button('查看人工触达名单', event => exportOutreach(event.currentTarget, false));
     const csv = button('导出本周人工触达 CSV', event => exportOutreach(event.currentTarget));
-    filters.append(csv);
+    filters.append(preview, csv);
     if (data.coupon_verification === 'unavailable') {
       panel.append(node('p', '暂时无法核对近期发券记录，四档确认已暂停。', 'phase-alert'));
     }
@@ -1182,12 +1343,19 @@
       sequence++;
       showDecisionRecovery(null);
       clearInterval(readyTimer);
-      for (const id of ['phase-confirm-dialog', 'phase-remove-dialog']) {
+      for (const id of ['phase-confirm-dialog', 'phase-remove-dialog', 'phase-grant-dialog']) {
         const dialog = get(id);
         dialog.onclose = null;
         if (dialog.open) dialog.close();
       }
       get('phase-confirm-offers').replaceChildren();
+      get('phase-grant-copy').textContent = '';
+      get('phase-whatsapp-today').textContent = '';
+      outreach.hidden = true;
+      outreach.removeAttribute('aria-busy');
+      outreachStatus.textContent = '';
+      renderOutreach([]);
+      grantRequests.clear();
       recommendations.replaceChildren();
       overview.replaceChildren();
       content.replaceChildren();

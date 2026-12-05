@@ -3,7 +3,7 @@ import json
 from pathlib import Path
 import subprocess
 
-from maintenance_ledger import AWAITING
+from maintenance_ledger import CLAIMABLE
 from maintenance_review import coupon_time, valid_email
 
 
@@ -50,7 +50,7 @@ class Dispatcher:
 
     def once(self, ident):
         row = self.ledger.entry(ident)
-        if not row or row['state'] not in AWAITING:
+        if not row or row['state'] not in CLAIMABLE:
             return
         snapshot = row['rule_body']['template']
         coupon = snapshot['id']
@@ -75,4 +75,5 @@ class Dispatcher:
             receipt = self.bridge.grant(coupon, claimed['email'].lower(), claimed['batch'])
         except (OSError, ValueError, subprocess.SubprocessError) as error:
             receipt = dict(state='unknown', error_code=type(error).__name__)
-        self.ledger.result(ident, 'dispatching', receipt, self.clock())
+        actor = claimed['rule_body'].get('manual_actor', 'system-maintenance-dispatch')
+        self.ledger.result(ident, 'dispatching', receipt, self.clock(), actor)

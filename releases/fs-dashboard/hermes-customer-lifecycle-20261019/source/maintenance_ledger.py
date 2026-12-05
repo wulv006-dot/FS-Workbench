@@ -12,7 +12,11 @@ from maintenance_review import REVIEW_ACTOR, canonical, digest
 
 SHANGHAI = timezone(timedelta(hours=8))
 AWAITING = ('confirmed', 'auto_confirmed', 'deferred')
-REVOCABLE = ('reviewing', 'needs_decision', 'ready') + AWAITING
+MANUAL_RULE = 'manual_coupon'
+MANUAL_WAITING = 'manual_confirmed'
+MANUAL_DAILY_QUOTA = 20
+CLAIMABLE = AWAITING + (MANUAL_WAITING,)
+REVOCABLE = ('reviewing', 'needs_decision', 'ready') + CLAIMABLE
 RESERVED = ('dispatching', 'issued', 'pending_register', 'unknown')
 IN_FLIGHT = ('dispatching', 'pending_register', 'unknown')
 DISPATCHED_PENDING = "state='pending_register' AND length(batch)>0 AND length(job_id)>0 AND length(dispatch_at)>0"
@@ -22,6 +26,7 @@ ALLOWED = {
     'ready': {'confirmed', 'removed', 'expired', 'auto_confirmed', 'void'},
     **{state: {'dispatching', 'deferred', 'recheck_failed', 'void', 'held', 'skipped', 'needs_decision'}
        for state in AWAITING},
+    MANUAL_WAITING: {'dispatching', 'limited', 'recheck_failed', 'void'},
     'dispatching': {'dispatching', 'issued', 'pending_register', 'limited', 'rejected', 'unknown'},
     'pending_register': {'issued', 'limited', 'rejected', 'manually_closed', 'unknown'},
     'unknown': {'issued', 'limited', 'rejected', 'manually_closed', 'unknown'},
@@ -136,14 +141,14 @@ def apply_review(db, row, result, at, actor):
                       ready_at=stamp(at) if state == 'ready' else None, deferred_day=day)
 
 
-def enqueue_entry(db, event, customer, email, rule, at):
+def enqueue_entry(db, event, customer, email, rule, at, *, state='reviewing'):
     ident = 'm_' + digest([customer, rule['id'], event])
     if not db.execute('SELECT 1 FROM maintenance_entries WHERE customer_id=? AND rule_id=? AND event_id=?',
                       (customer, rule['id'], event)).fetchone():
         db.execute('INSERT INTO maintenance_entries '
                    '(id,event_id,customer_id,email,rule_id,rule_version,rule_body,state,created_at) '
-                   "VALUES(?,?,?,?,?,?,?,'reviewing',?)",
-                   (ident, event, customer, email, rule['id'], rule['version'], canonical(rule), stamp(at)))
+                   'VALUES(?,?,?,?,?,?,?,?,?)',
+                   (ident, event, customer, email, rule['id'], rule['version'], canonical(rule), state, stamp(at)))
     return ident
 
 
@@ -397,9 +402,13 @@ class Ledger:
         actor = 'system-maintenance-dispatch'
         with self.db(write=True) as db:
             row = fetch_entry(db, ident)
-            if not row or row['state'] not in AWAITING:
+            if not row or row['state'] not in CLAIMABLE:
                 return None
-            rule = fetch_rule(db, row['rule_id'])
+            manual = row['state'] == MANUAL_WAITING
+            snapshot = row['rule_body']
+            if manual:
+                actor = snapshot['manual_actor']
+            rule = fetch_rule(db, snapshot['approved_rule_id'] if manual else row['rule_id'])
             reason = recheck(db, row) if recheck is not None else None
             if not rule or not rule['enabled'] or rule['version'] != row['rule_version']:
                 reason = 'rule_changed'
@@ -410,14 +419,20 @@ class Ledger:
             if not reason and validate is not None:
                 reason = validate(row, at)
             if isinstance(reason, dict):
-                apply_review(db, row, reason, at, actor)
+                if manual:
+                    transition(db, row, 'recheck_failed', actor, at, dict(reason, reason=reason['reasons'][0]))
+                else:
+                    apply_review(db, row, reason, at, actor)
                 return None
             if reason:
                 transition(db, row, 'recheck_failed', actor, at, {'reason': reason})
                 return None
             occupied = quota_used(db, row['rule_id'], day)
-            if occupied >= rule['daily_quota']:
-                transition(db, row, 'deferred', actor, at, {'reason': 'daily_quota'}, deferred_day=day)
+            if occupied >= (MANUAL_DAILY_QUOTA if manual else rule['daily_quota']):
+                if manual:
+                    transition(db, row, 'limited', actor, at, {'reason': 'manual_daily_quota'})
+                else:
+                    transition(db, row, 'deferred', actor, at, {'reason': 'daily_quota'}, deferred_day=day)
                 return None
             if active_customer(db, row['customer_id'], at):
                 transition(db, row, 'recheck_failed', actor, at, {'reason': 'customer_quota'})

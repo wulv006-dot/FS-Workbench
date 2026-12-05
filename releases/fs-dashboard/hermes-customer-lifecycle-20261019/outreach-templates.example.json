@@ -1,0 +1,36 @@
+{
+  "version": 1,
+  "placeholders": ["coupon_percent", "coupon_cap_usd", "coupon_valid_days", "shop_url", "coupons_url"],
+  "templates": [
+    {
+      "id": "example-high-churn-whatsapp-none",
+      "tier": "high",
+      "stage": "churn",
+      "channel": "whatsapp",
+      "coupon": "none",
+      "strategy_zh": "示例：主动了解回归需求",
+      "subject": "",
+      "body": "Example only. Are you planning to return to FC 27? Browse {shop_url}."
+    },
+    {
+      "id": "example-high-churn-whatsapp-granted",
+      "tier": "high",
+      "stage": "churn",
+      "channel": "whatsapp",
+      "coupon": "granted",
+      "strategy_zh": "示例：提醒查看定向券",
+      "subject": "",
+      "body": "Example only. A {coupon_percent}% coupon (up to ${coupon_cap_usd}) is reserved for this email. Check {coupons_url} for your coupon and its {coupon_valid_days}-day validity. Shop at {shop_url}."
+    },
+    {
+      "id": "example-high-silent-email-none",
+      "tier": "high",
+      "stage": "silent",
+      "channel": "email",
+      "coupon": "none",
+      "strategy_zh": "示例：邮件了解近期需求",
+      "subject": "Example only: FC 27 check-in",
+      "body": "Example only. See the FC 27 shop at {shop_url}."
+    }
+  ]
+}

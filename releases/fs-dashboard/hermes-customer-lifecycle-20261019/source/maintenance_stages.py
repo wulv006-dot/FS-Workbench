@@ -93,8 +93,8 @@ def coupon_terms(rule):
     return {key: value for key, value in (rule.get('template') or {}).items() if key in COUPON_FIELDS}
 
 
-def rank_customers(customers):
-    ranked = {band: [] for band in BANDS}
+def rank_customers(customers, *, bands=BANDS):
+    ranked = {band: [] for band in bands}
     for customer in customers:
         band = customer['tier'], customer['stage']
         if band not in ranked:
@@ -104,12 +104,13 @@ def rank_customers(customers):
         total = Decimal(customer['amount_usd'])
         days = customer['purchase_days']
         ceiling = 3000 if customer['tier'] == 'ultra' else 1000
-        start, span = (30, 30) if customer['stage'] == 'lost' else (60, 90)
+        start, span, phase = {'silent': (14, 16, '沉默'), 'lost': (30, 30, '流失'),
+                              'long_lost': (60, 90, '长期流失')}[customer['stage']]
         freshness = max(0, start + span - overdue)
         score = min(100, min(total / ceiling, 1) * 50 + Decimal(min(days, 10)) * 25 / 10
                     + Decimal(freshness) * 25 / span)
         spend = '已知累计' if customer.get('unknown_amount_orders') else '累计'
-        reason = f"{spend} ${total:,.2f}，{days} 个购买日，{('流失' if start == 30 else '长期流失')}第 {overdue} 天"
+        reason = f"{spend} ${total:,.2f}，{days} 个购买日，{phase}第 {overdue} 天"
         key = (-score, -total, overdue, customer['customer_id'])
         ranked[band].append((key, dict(customer, score=float(round(score, 2)),
                                        days_since_last_paid=overdue, reason=reason)))

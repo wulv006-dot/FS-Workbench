@@ -28,7 +28,8 @@ TARGETS = {
         'tracking_controller.py', 'vip_maintenance.py', 'maintenance_coupon_bridge.cjs', 'maintenance_coupon_reconcile.cjs',
         'maintenance_dispatch.py', 'maintenance_effects.py', 'maintenance_ledger.py',
         'maintenance_reconcile.py', 'maintenance_review.py', 'maintenance_service.py',
-        'maintenance_sources.py', 'maintenance_stages.py')},
+        'maintenance_sources.py', 'maintenance_stages.py', 'maintenance_outreach.py',
+        'maintenance_contact_countries.json')},
     **{f'{RELEASE}/frontend/{name}': STATIC + '/' + name for name in (
         'index.html', 'page.js', 'page.css', 'phase.js', 'reconcile.html')},
 }

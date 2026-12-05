@@ -10,6 +10,7 @@ import json
 from pathlib import Path
 import sqlite3
 from urllib.parse import urlencode
+from urllib.error import HTTPError, URLError
 from urllib.request import HTTPRedirectHandler, build_opener
 
 from customer_segments import tier
@@ -39,27 +40,54 @@ class AdminFacts:
 
     def __init__(self, read=None):
         self.read = read or self._read
+        self.contact_read = read or self._contact_read
 
     @staticmethod
-    def _read(path, query):
+    def _read(path, query, *, port=8911, timeout=25):
         opener = build_opener(NoRedirect())
-        url = 'http://127.0.0.1:8911' + path + '?' + urlencode(query)
-        with opener.open(url, timeout=25) as response:
+        url = f'http://127.0.0.1:{port}' + path + '?' + urlencode(query)
+        with opener.open(url, timeout=timeout) as response:
             body = response.read(4 * 1024 * 1024 + 1)
         if len(body) > 4 * 1024 * 1024:
             raise ValueError('maintenance_admin_response_budget')
         value = json.loads(body)
+        if isinstance(value, dict) and str(value.get('code')) == '429':
+            raise HTTPError('', 429, 'maintenance_admin_rate_limited', {}, None)
         if not isinstance(value, dict) or value.get('code') != 1 or not isinstance(value.get('data'), dict):
             raise ValueError('maintenance_admin_read_failed')
         return value['data']
 
-    def pages(self, kind, filters):
-        params = {'limit': 100, 'order': 'id,desc'}
+    @staticmethod
+    def _contact_read(path, query):
+        try:
+            return AdminFacts._read(path, query, port=8912, timeout=2)
+        except HTTPError as error:
+            if error.code not in (500, 502, 503, 504):
+                raise
+        except (URLError, TimeoutError):
+            pass
+        return AdminFacts._read(path, query, port=8911, timeout=2)
+
+    @staticmethod
+    def _params(filters, limit):
+        params = {'limit': limit, 'order': 'id,desc'}
         for index, (field, op, value, *render) in enumerate(filters):
             if render:
                 params[f'search[{index}][render]'] = render[0]
             for name, item in (('field', field), ('operator', op), ('val', value)):
                 params[f'search[{index}][{name}]'] = item
+        return params
+
+    def contact_orders(self, filters, limit):
+        payload = self.contact_read(self.ROUTES['orders'], dict(self._params(filters, limit), page=1))
+        rows, total = payload.get('list'), payload.get('total')
+        if (not isinstance(rows, list) or str(total) != str(len(rows)) or len(rows) > limit
+                or any(not isinstance(row, dict) for row in rows)):
+            raise ValueError('maintenance_contact_read_incomplete')
+        return rows
+
+    def pages(self, kind, filters):
+        params = self._params(filters, 100)
         previous_total, found = None, {}
         for page in range(1, 201):
             payload = self.read(self.ROUTES[kind], dict(params, page=page))
