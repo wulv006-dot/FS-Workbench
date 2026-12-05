@@ -34,6 +34,7 @@ EMAIL_TARGETS = {**{name: '/opt/fs-hermes-fc/' + name.removeprefix('source/') fo
                                                      'frontend/index.html', 'frontend/phase.js', 'frontend/page.css')}}
 FINALIZE_SCOPE = 'customer-zone-finalize-20261205'
 PREVIEW_SCOPE = 'customer-zone-email-preview-20261205'
+LAYOUT_SCOPE = 'customer-zone-table-layout-20261205'
 RENDER_SCOPE = 'customer-zone-email-rendering-20261205'
 EMAIL_WIDTH_SCOPE = 'customer-zone-email-width-20261205'
 EMAIL_ART_TARGETS = {name: target for name, target in EMAIL_TARGETS.items() if name.endswith('.html')
@@ -53,7 +54,9 @@ SCOPES = {SCOPE: (TARGETS, NEW_FILES), EMAIL_SCOPE: (EMAIL_TARGETS, EMAIL_FILES)
           FINALIZE_SCOPE: ({**EMAIL_ART_TARGETS, **{name: SYNC_TARGETS[name] for name in SYNC_FILES}}, set()),
           RENDER_SCOPE: (EMAIL_RENDER_TARGETS, set()),
           EMAIL_WIDTH_SCOPE: (EMAIL_ART_TARGETS, set()),
-          PREVIEW_SCOPE: ({name: TARGETS[name] for name in ('frontend/index.html', 'frontend/phase.js')}, set())}
+          PREVIEW_SCOPE: ({name: TARGETS[name] for name in ('frontend/index.html', 'frontend/phase.js')}, set()),
+          LAYOUT_SCOPE: ({**{name: TARGETS[name] for name in ('frontend/index.html', 'frontend/page.css', 'frontend/phase.js')},
+                          'frontend/reconcile.html': STATIC + '/reconcile.html'}, set())}
 PROTECTED = ('/var/www/dashboard/index.html', '/etc/nginx/fs-navigation-formal-analytics-20261006.locations.conf',
              '/opt/fs-exact-range-20261001/range_api.py')
 NAV_REV = re.compile(rb'(/__hub/(?:hubnav|nav)\.js\?v=)([A-Za-z0-9_-]+)')
@@ -152,7 +155,7 @@ def publisher(stage=HERE):
     def restart(manifest, admission_fence=None):
         if manifest.get('scope') != scope:
             raise ValueError('customer_zone_exact_release_scope')
-        if scope not in (PREVIEW_SCOPE, EMAIL_WIDTH_SCOPE):
+        if scope not in (PREVIEW_SCOPE, EMAIL_WIDTH_SCOPE, LAYOUT_SCOPE):
             subprocess.run(['systemctl', 'restart', UNIT], check=True, timeout=30)
         subprocess.run(['systemctl', 'is-active', '--quiet', UNIT], check=True, timeout=20)
 

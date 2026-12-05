@@ -112,13 +112,14 @@
       control.disabled = false;
     }
   }
-  function table(headings, rows, name = headings.join('、'), rowHeaders = false) {
+  function table(headings, rows, name = headings.join('、'), rowHeaders = false, layout = '') {
     if (!rows.length) return node('p', '暂无条目', 'hint');
     const wrapper = node('div', undefined, 'phase-table');
     wrapper.tabIndex = 0;
     wrapper.setAttribute('role', 'region');
     wrapper.setAttribute('aria-label', name);
     const grid = node('table');
+    if (layout) grid.className = layout;
     const thead = node('thead');
     const header = node('tr');
     for (const title of headings) {
@@ -143,6 +144,18 @@
     wrapper.append(grid);
     return wrapper;
   }
+  function rowExcerpt(preview, full = preview) {
+    if (!preview) return '—';
+    const snippet = node('span', preview, 'phase-excerpt-preview');
+    if (preview === full && preview.length <= 24) return snippet;
+    const details = node('details', undefined, 'phase-excerpt');
+    const summary = node('summary');
+    snippet.setAttribute('aria-hidden', 'true');
+    summary.append(snippet, node('span', '展开全文', 'phase-expand-open'), node('span', '收起全文', 'phase-expand-close'));
+    details.append(summary, full);
+    return details;
+  }
+  const shortCell = value => node('span', value ?? '—', 'phase-short');
   function control(form, title, name, kind, val, options = []) {
     const label = node('label', title);
     const input = node(options.length ? 'select' : 'input');
@@ -280,9 +293,9 @@
         (page.total ? '，第 ' + current + ' / ' + last + ' 页' : '');
       const list = page.items.map(row => {
         const open = button(row.email || row.customer_id, () => customer(row.customer_id));
-        return [open, label(row.override_tier || row.tier), label(row.stage), label(row.customer_type),
+        return [open, shortCell(label(row.override_tier || row.tier)), shortCell(label(row.stage)), shortCell(label(row.customer_type)),
           '$' + row.amount_usd + (row.unknown_amount_orders ? ' · ' + row.unknown_amount_orders + ' 笔金额未知' : ''),
-          row.case_status === 'pending_identity' ? '身份待核' : row.owner || '未分配',
+          shortCell(row.case_status === 'pending_identity' ? '身份待核' : row.owner || '未分配'),
           row.alert ? node('span', '待跟进', 'phase-alert') : '—'];
       });
       const heading = node('h3', title);
@@ -363,9 +376,9 @@
       const refresh = () => customer(id, target, purpose, sources);
       target.replaceChildren(node('h3', row.email || row.customer_id),
         table(['事件时间', '阶段', '配置', '状态'], data.timeline.map(e =>
-          [e.at, label(e.stage), 'v' + e.config_version, e.status])),
+          [shortCell(e.at), shortCell(label(e.stage)), 'v' + e.config_version, shortCell(e.status)])),
         table(['记录时间', '操作人', '联系渠道', '跟进记录'], data.contacts.map(e =>
-          [e.at, e.actor, e.channel ? label(e.channel) : '—', e.notes || e.reason || label(e.event)])));
+          [shortCell(e.at), shortCell(e.actor), e.channel ? label(e.channel) : '—', e.notes || e.reason || label(e.event)])));
       if (row.email && data.viewer && purpose !== 'contact') {
         const options = data.manual_coupons || [];
         target.append(manualGrantForm(row, options, data.viewer));
@@ -559,6 +572,7 @@
   }
   function pageQueue(data) {
     const current = view();
+    const showActions = current !== 'delivery';
     const rows = data.items.map(row => {
       const evidence = node('div');
       if (row.review?.manual_coupon_notice) evidence.append(node('div', row.review.manual_coupon_notice));
@@ -584,10 +598,11 @@
         actions.append(form);
       }
       const display = row.display || {};
-      let state = label(display.state || row.state);
+      const state = node('div', undefined, 'phase-queue-state');
+      state.append(node('span', label(display.state || row.state), 'phase-chip'));
       if (row.identity_status === 'pending_identity') {
-        state += ' · ' + label(row.identity_status);
-        if (row.identity_reason) state += '：' + label(row.identity_reason);
+        state.append(node('span', label(row.identity_status), 'phase-chip phase-chip-alert'));
+        if (row.identity_reason) evidence.prepend(node('div', label(row.identity_status) + '：' + label(row.identity_reason)));
         if (current === 'review' && row.identity_checked_at) {
           const shown = new Date(row.identity_checked_at).toLocaleString('zh-CN',
             {timeZone: 'Asia/Shanghai', hour12: false});
@@ -598,6 +613,7 @@
       }
       const decision = [display.decision && label(display.decision), ...(display.reasons || []).map(label)].filter(Boolean).join(' · ');
       const receipt = node('div');
+      if (row.batch) receipt.append(node('div', '原批次 ' + row.batch));
       if (row.job_id) receipt.append(node('div', '原任务 ' + row.job_id));
       if (display.receipt?.state) receipt.append(node('div', '登记回执 ' + label(display.receipt.state)));
       const timestamp = t => new Date(t).toLocaleString('zh-CN', {timeZone:'Asia/Shanghai', hour12:false});
@@ -618,11 +634,16 @@
         });
         receipt.append(checked, lookup);
       }
-      const source = row.source === 'manual' ? [label('manual_coupon'), row.actor].filter(Boolean).join(' · ')
-        : '规则 ' + row.rule_id;
-      return [row.email, source, state, decision || '尚无审核记录', display.review_day || '—', receipt, row.batch || '—', evidence, actions];
+      const source = node('div', row.source === 'manual' ? label('manual_coupon') : '规则 ' + row.rule_id);
+      if (row.source === 'manual' && row.actor) source.append(node('small', row.actor, 'hint'));
+      const details = node('details', undefined, 'phase-receipt');
+      if (receipt.childNodes.length) details.append(node('summary', '原任务与批次'), receipt);
+      const preview = [...evidence.children].map(item => item.textContent).join(' · ');
+      return [row.email, source, state, rowExcerpt(decision || '尚无审核记录'), display.review_day || '—',
+        rowExcerpt(preview, evidence), receipt.childNodes.length ? details : '—', ...(showActions ? [actions] : [])];
     });
-    const listing = table(['收件邮箱', '发券来源', '当前状态', '最近审核决定及原因', '最早重审日', '原任务登记（北京时间）', '原批次', '复核依据', '操作'], rows);
+    const listing = table(['收件邮箱', '发券来源', '当前状态', '最近审核决定及原因', '最早重审日',
+      '复核依据', '详情', ...(showActions ? ['操作'] : [])], rows, undefined, true, 'phase-queue-table');
     if (current === 'delivery') {
       const filters = node('div', undefined, 'phase-form zone-modes');
       const source = control(filters, '发券来源', 'source', 'text', deliverySource,
@@ -965,8 +986,9 @@
         }
         const previewRows = rows.map(([email, dispatched, registration, ...details]) => {
           const recipient = node('div');
-          recipient.append(node('span', email), node('div', dispatched + '，' + registration, 'hint'));
-          return [recipient, ...details];
+          recipient.append(node('div', email), node('span', dispatched + '，' + registration, 'phase-chip'));
+          const [date, tier, ...other] = details;
+          return [recipient, shortCell(date), shortCell(tier), ...other];
         });
         results.replaceChildren(table(['邮箱与状态', ...headers.slice(3)], previewRows, day + ' 已派发客户名单', true));
         if (event.submitter === download) {
@@ -1053,17 +1075,35 @@
   }
   function renderOutreach(items) {
     const detail = get('phase-outreach-detail');
-    const list = items.map(row => {
-      const phone = node('div');
-      phone.append(node('span', row.phone || phoneLabels[row.phone_status] || '—'));
+    const list = items.map((row, index) => {
+      const phone = node('div', undefined, 'zone-phone');
+      const number = node('div', undefined, 'zone-button-group');
+      number.append(node('span', row.phone || phoneLabels[row.phone_status] || '—'));
       if (row.phone) {
-        if (row.phone_status === 'needs_review') phone.append(node('p', phoneLabels.needs_review, 'hint'));
-        phone.append(button('复制号码', copyContact(row.phone, '已复制号码。')));
+        const copy = button('', copyContact(row.phone, '已复制号码。'), 'fs-btn zone-copy-number');
+        copy.setAttribute('aria-label', '复制号码');
+        copy.title = '复制号码';
+        number.append(copy);
       }
+      phone.append(number);
+      if (row.phone_status === 'needs_review' && row.phone) phone.append(node('small', phoneLabels.needs_review, 'hint'));
+      const location = [row.country, localTime(row)].filter(Boolean).join(' · ');
+      if (location) phone.append(node('small', location, 'hint'));
       const message = node('div');
-      const actions = node('div', undefined, 'phase-actions zone-row-actions');
+      const actions = node('div', undefined, 'zone-button-group');
       const verified = /^\+[1-9][0-9]{6,14}$/.test(row.phone || '') && row.phone_status === 'verified';
       const hasCopy = Boolean(row.body && row.body !== '暂无文案');
+      const story = node('div', undefined, 'zone-message');
+      story.id = 'outreach-message-' + index;
+      story.hidden = true;
+      const show = button('查看文案', () => toggleMessage(story.hidden));
+      show.setAttribute('aria-controls', story.id);
+      show.setAttribute('aria-expanded', 'false');
+      function toggleMessage(open) {
+        story.hidden = !open;
+        show.textContent = open ? '收起文案' : '查看文案';
+        show.setAttribute('aria-expanded', String(open));
+      }
       const directLabel = verified ? '打开 WhatsApp' : '查看 Email 文案';
       if (verified && !row.wait_for_coupon && hasCopy) {
         const link = node('a', directLabel, 'fs-btn fs-btn--primary');
@@ -1073,21 +1113,20 @@
         actions.append(link);
       } else {
         const open = button(directLabel, () => {
-          const story = message.querySelector('details');
-          story.open = true;
-          story.querySelector('summary').focus();
+          toggleMessage(true);
+          show.focus();
         });
         open.disabled = row.wait_for_coupon || !hasCopy;
         actions.append(open);
       }
       if (row.wait_for_coupon) message.textContent = '等待发券回执';
-      else if (row.body && row.body !== '暂无文案') {
-        const details = node('details');
-        details.append(node('summary', '查看文案'));
-        if (row.subject) details.append(node('p', row.subject));
-        details.append(node('p', row.body, 'phase-outreach-body'));
-        message.append(details, button('复制文案', copyContact(
+      else if (hasCopy) {
+        if (row.subject) story.append(node('strong', row.subject));
+        story.append(node('p', row.body));
+        const controls = node('div', undefined, 'zone-button-group');
+        controls.append(show, button('复制文案', copyContact(
           [row.subject, row.body].filter(Boolean).join('\n\n'), '已复制文案。')));
+        message.append(controls, story);
       } else message.textContent = '暂无文案';
       const sources = row.sources || [];
       const contact = button('记录已联系', () => customer(row.customer_id, detail, 'contact', sources));
@@ -1097,15 +1136,16 @@
       const person = node('div');
       person.append(button(row.email, () => customer(row.customer_id, detail, '', sources), 'zone-person'),
         node('small', [label(row.tier), label(row.stage), label(row.customer_type)].join(' / '), 'hint'),
-        ...sources.map(source => node('small', sourceLabels[source], 'phase-chip')), actions);
-      return [person, phone, row.country, localTime(row), label(row.channel), couponStatus(row),
-        row.strategy_zh, message, row.owner, row.last_contact_date];
+        ...sources.map(source => node('small', sourceLabels[source], 'phase-chip')));
+      const coupon = couponStatus(row);
+      return [person, actions, phone, label(row.channel), coupon ? node('span', coupon, 'phase-chip') : '—',
+        rowExcerpt(row.strategy_zh), message, row.owner, row.last_contact_date];
     });
     delete detail.dataset.customer;
     detail.replaceChildren();
     get('phase-outreach-rows').replaceChildren(...(list.length ? [
-      table(['客户与操作', '手机号', '国家', '客户当地时间', '推荐渠道', '券状态', '召回策略', '文案',
-        '负责人', '上次联系日'], list, '人工触达名单', true)
+      table(['客户', '触达操作', '号码与当地时间', '推荐渠道', '券状态', '召回策略', '文案',
+        '负责人', '上次联系日'], list, '人工触达名单', true, 'zone-outreach-table')
     ] : []));
   }
   async function exportOutreach(control, download = true) {
@@ -1316,7 +1356,8 @@
           countdowns.push([row, clock]);
           timing.append(date, clock);
           const spend = amount(row.amount_usd) + (row.unknown_amount_orders ? ' · 含 ' + count(row.unknown_amount_orders) + ' 笔金额未知' : '');
-          return [customer, label(row.tier), label(row.stage), spend, evidence, couponDetails(row.coupon, row.rule_id), timing];
+          return [customer, shortCell(label(row.tier)), shortCell(label(row.stage)), spend,
+            evidence, couponDetails(row.coupon, row.rule_id), timing];
         }), '待发区客户名单', true) : node('p', rows.length ? '当前筛选暂无条目。' : '暂无条目。复核通过的客户将出现在这里。', 'hint'));
       syncSelection();
       updateClocks();
@@ -1533,9 +1574,10 @@
       render();
       weekly.append(controls, chart, node('p', '虚线为未联系同档参考（非随机）。空心点表示观察中或数据待齐。', 'hint'));
     }
-    weekly.append(table(['联系周', ...columns], data.weeks.map(item => [item.week, ...stats(item)])));
+    weekly.append(table(['联系周', ...columns], data.weeks.map(item => [shortCell(item.week), ...stats(item)])));
     const breakdown = board('渠道与档位明细', '');
-    breakdown.append(table(['实际渠道', '档位', ...columns], data.items.map(item => [label(item.channel), label(item.tier), ...stats(item)])));
+    breakdown.append(table(['实际渠道', '档位', ...columns], data.items.map(item =>
+      [shortCell(label(item.channel)), shortCell(label(item.tier)), ...stats(item)])));
     content.replaceChildren(panel, weekly, breakdown);
   }
   let effectFields = () => ({days: 14});
