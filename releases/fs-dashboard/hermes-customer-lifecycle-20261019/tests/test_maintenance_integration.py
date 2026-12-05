@@ -450,6 +450,21 @@ class Integration(unittest.TestCase):
                         self.assertEqual(1, message['html'].count(instructions))
                         self.assertEqual(1, message['text'].count(instructions))
 
+    def test_coupon_notification_uses_registration_url_only_for_pending_registration(self):
+        from maintenance_email import SAMPLE, selected_message
+
+        for tier in ('high', 'ultra'):
+            for stage in ('silent', 'lost', 'long_lost'):
+                for state, label, url in (
+                    ('issued', 'View My Coupon', 'https://www.mmoexp.com/Ucenter/coupon.html'),
+                    ('pending_register', 'Register & Claim Coupon',
+                     'https://www.mmoexp.com/events/fc27-coupon-signup.html'),
+                ):
+                    with self.subTest(tier=tier, stage=stage, state=state):
+                        message = selected_message(tier, stage, state, SAMPLE)
+                        self.assertEqual(2, message['html'].count(f'href="{url}"'))
+                        self.assertIn(f'{label}: {url}', message['text'])
+
     def test_coupon_notification_trips_on_exact_mamba_threshold_before_any_send(self):
         from maintenance_email import CouponMail
         metrics = dict(available=True, recent={'accepted': 100, 'bounce': 1})

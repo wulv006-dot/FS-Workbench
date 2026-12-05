@@ -4,6 +4,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import http from 'node:http';
+import {runInNewContext} from 'node:vm';
 import {randomUUID} from 'node:crypto';
 import {createCommerce,createIntegrationTestAdapter} from '../commerce.mjs';
 import {createPublicServer} from '../server.mjs';
@@ -112,6 +113,29 @@ test('static whitelist rejects management/docs/traversal, hashes and symlinks',t
   assert.throws(()=>loadStatic(root,{'index.html':'0'.repeat(64)}),{code:'STATIC_HASH_MISMATCH'});
   const link=path.join(root,'assets');try {fs.symlinkSync(root,link,process.platform==='win32'?'junction':'dir');}catch(error){if(error.code==='EPERM')return;throw error;}
   assert.throws(()=>loadStatic(root,{'assets/picture.png':digest('public')}),{code:'INVALID_PUBLIC_PATH'});
+});
+test('coupon signup page serves a same-origin registration handoff', async t => {
+  const name = 'fc27-coupon-signup.html';
+  const source = fs.readFileSync(new URL('../../' + name, import.meta.url));
+  const root = temp(t);
+  fs.writeFileSync(path.join(root, name), source);
+  const server = createPublicServer({assetRoot: root, staticManifest: {[name]: digest(source)},
+    snapshot: snapshot(), dir: temp(t), origin: 'http://127.0.0.1'});
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+  t.after(() => new Promise(resolve => server.close(resolve)));
+
+  const response = await fetch(`http://127.0.0.1:${server.address().port}/events/${name}`);
+  assert.equal(response.status, 200);
+  const html = await response.text();
+  assert.match(html, /<meta name="robots" content="noindex">/);
+  assert.match(html, /<noscript>[\s\S]*https:\/\/www\.mmoexp\.com\/#login[\s\S]*Click Sign Up in the panel[\s\S]*<\/noscript>/);
+  const [, script] = html.match(/<script>([\s\S]*?)<\/script>/);
+  const calls = [];
+  const location = {replace: value => calls.push(value)};
+  runInNewContext(script, {location, sessionStorage: {setItem: (...args) => calls.push(args)}});
+  assert.deepEqual(calls, [['fsid_open_signup', '1'], '/']);
+  runInNewContext(script, {location, sessionStorage: {setItem() { throw new Error('Storage blocked'); }}});
+  assert.equal(calls.at(-1), '/');
 });
 test('HTTP boundary requires exact Origin, never exposes internal files and freezes release/static bytes',async t=>{
   const root=temp(t);fs.writeFileSync(path.join(root,'index.html'),'public');
