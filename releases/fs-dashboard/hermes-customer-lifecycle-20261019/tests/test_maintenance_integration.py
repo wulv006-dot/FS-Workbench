@@ -436,6 +436,20 @@ class Integration(unittest.TestCase):
         for surface in ('html', 'text'):
             self.assertIn('2026-12-05 11:30 UTC', pending[surface])
 
+    def test_coupon_notification_includes_checkout_instructions_once(self):
+        from maintenance_email import SAMPLE, selected_message
+        variants = (
+            ('issued', 'Sign in with this email and select the coupon at checkout. No code is needed.'),
+            ('pending_register', 'Register with this exact email to load your coupon into My Coupons, then select it at checkout.'),
+        )
+        for tier in ('high', 'ultra'):
+            for stage in ('silent', 'lost', 'long_lost'):
+                for state, instructions in variants:
+                    with self.subTest(tier=tier, stage=stage, state=state):
+                        message = selected_message(tier, stage, state, SAMPLE)
+                        self.assertEqual(1, message['html'].count(instructions))
+                        self.assertEqual(1, message['text'].count(instructions))
+
     def test_coupon_notification_trips_on_exact_mamba_threshold_before_any_send(self):
         from maintenance_email import CouponMail
         metrics = dict(available=True, recent={'accepted': 100, 'bounce': 1})

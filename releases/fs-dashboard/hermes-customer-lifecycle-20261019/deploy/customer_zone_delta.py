@@ -34,8 +34,12 @@ EMAIL_TARGETS = {**{name: '/opt/fs-hermes-fc/' + name.removeprefix('source/') fo
                                                      'frontend/index.html', 'frontend/phase.js', 'frontend/page.css')}}
 FINALIZE_SCOPE = 'customer-zone-finalize-20261205'
 PREVIEW_SCOPE = 'customer-zone-email-preview-20261205'
+RENDER_SCOPE = 'customer-zone-email-rendering-20261205'
 EMAIL_ART_TARGETS = {name: target for name, target in EMAIL_TARGETS.items() if name.endswith('.html')
                      and name.startswith('source/coupon-email-templates/')}
+EMAIL_RENDER_TARGETS = {name: target for name, target in EMAIL_TARGETS.items()
+                        if name in EMAIL_ART_TARGETS or name.endswith('-granted.txt')
+                        or name == 'source/maintenance_email.py'}
 SYNC_SCOPE = 'customer-zone-sync-20261205'
 SYNC_FILES = {'source/maintenance_mamba_sync.py'}
 SYNC_TARGETS = {'source/maintenance_mamba_sync.py': '/opt/fs-hermes-fc/maintenance_mamba_sync.py',
@@ -46,6 +50,7 @@ SYNC_TARGETS = {'source/maintenance_mamba_sync.py': '/opt/fs-hermes-fc/maintenan
 SCOPES = {SCOPE: (TARGETS, NEW_FILES), EMAIL_SCOPE: (EMAIL_TARGETS, EMAIL_FILES),
           SYNC_SCOPE: (SYNC_TARGETS, SYNC_FILES),
           FINALIZE_SCOPE: ({**EMAIL_ART_TARGETS, **{name: SYNC_TARGETS[name] for name in SYNC_FILES}}, set()),
+          RENDER_SCOPE: (EMAIL_RENDER_TARGETS, set()),
           PREVIEW_SCOPE: ({name: TARGETS[name] for name in ('frontend/index.html', 'frontend/phase.js')}, set())}
 PROTECTED = ('/var/www/dashboard/index.html', '/etc/nginx/fs-navigation-formal-analytics-20261006.locations.conf',
              '/opt/fs-exact-range-20261001/range_api.py')
