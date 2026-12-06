@@ -1306,6 +1306,18 @@ class Integration(unittest.TestCase):
         restarted.run()
         self.assertEqual({'b0@example.invalid','b1@example.invalid'}, set(contacts))
 
+    def test_mamba_weekly_counts_unverified_first_purchase_once_and_updates_matched_contact(self):
+        from maintenance_mamba_sync import WeeklySync
+        self.source.orders = [dict(order(str(i), f'customer-{i}', i, f'b{i}@example.invalid'),
+                                   paid_at='2026-10-10T10:00:00+08:00', new_customer_flag=None) for i in range(2)]
+        contacts = {'b0@example.invalid': dict(origin='fixture', tags=[], subscribed=True)}
+        sync = WeeklySync(self.service, SimpleNamespace(audience=lambda _: contacts))
+        sync.preview()
+        sync.run()
+        result, = sync.state()['runs']
+        self.assertEqual((0, 1, 1), tuple(result['counts'][key] for key in ('new','update','skip')))
+        self.assertEqual({'new_customer_unverified': 1}, result['exclusions'])
+
     def test_mamba_blacklist_import_is_admin_only_and_append_only(self):
         import maintenance_email as email
         directory = self.path.with_name('campaign-mail')

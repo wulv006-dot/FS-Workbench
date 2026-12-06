@@ -31,10 +31,8 @@ def buyers(facts, day, config, excluded, *, first=None):
         order_key = lambda row: (payment(row), row['order_key'])
         last = max(fc, key=order_key)
         initial = min(paid, key=order_key) if start else last
-        new = start is not None and str(initial['gid']) == GID and payment(initial) >= start
-        if new and initial.get('new_customer_flag') != 'new':
-            excluded['new_customer_unverified'] += 1
-            new = False
+        first_this_week = start is not None and str(initial['gid']) == GID and payment(initial) >= start
+        verified_new = initial.get('new_customer_flag') == 'new'
         address = email_key(last.get('email'))
         if not valid_email(address) or facts.email_conflict(ident, address):
             excluded['identity_unverified'] += 1
@@ -45,7 +43,8 @@ def buyers(facts, day, config, excluded, *, first=None):
                       facts.covered(day_start(last_paid.date() + timedelta(days=1)), stop))
         platform = last.get('platform')
         country = str(last.get('country') or '').strip().upper()
-        yield dict(id=ident, email=address, new=new, initial_key=initial['order_key'],
+        yield dict(id=ident, email=address, new=first_this_week and verified_new,
+                   new_unverified=first_this_week and not verified_new, initial_key=initial['order_key'],
                    created=int(payment(initial).timestamp()),
                    tier=tier(amount, GID, config) or 'other', stage=phase, amount=amount,
                    updated=last_paid, days=(day - last_paid.date()).days,

@@ -190,7 +190,8 @@ def plan_changes(facts, first, stop, config, audience, carryover=None):
         deferred_identity = None
         if address not in contacts:
             if not buyer['new'] and address not in carried:
-                excluded['absent_existing_buyer'] += 1
+                reason = 'new_customer_unverified' if buyer['new_unverified'] else 'absent_existing_buyer'
+                excluded[reason] += 1
                 continue
             counts['new'] += 1
             counts['carried'] += address in carried
