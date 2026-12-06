@@ -397,11 +397,22 @@ class Integration(unittest.TestCase):
     def test_recovered_email_uses_order_at_acceptance_but_payment_matches_original_coupon(self):
         from maintenance_email import MambaOutbox
 
+        store = Store(self.path.parent / 'recovered-effects-store')
+        self.path = store.path
+        self.vip = VipMaintenance(store, clock=lambda: self.now)
+        self.service = Maintenance(store, source=self.source, admin=self.admin, bridge=self.bridge,
+                                   config_path=self.path.with_name('segments.json'), clock=lambda: self.now)
         ledger = self.receipt_ledger()
-        entry = self.create(owner='admin')
+        self.create(owner='admin')
         batch = 'FCSM_' + '8'*32
         self.receipt_grant('customer-A', batch, self.now)
+        dispatched = self.now
         accepted = self.now + timedelta(hours=2)
+        purchase = dict(order('before-acceptance'), paid_at=(accepted - timedelta(hours=1)).isoformat())
+        invalid = dict(order('invalid-before-acceptance', valid=False), paid_at=(accepted - timedelta(minutes=30)).isoformat())
+        other_game = dict(order('other-game-before-acceptance'), gid='99',
+                          paid_at=(accepted - timedelta(minutes=15)).isoformat())
+        self.source.orders.extend([purchase, invalid, other_game])
         with patch('maintenance_email.time', return_value=accepted.timestamp()), patch.object(
             ledger, 'read', return_value=dict(mamba=dict(secret='fixture', from_email='sender@example.invalid',
                 from_name='FS', reply_to='reply@example.invalid'))
@@ -409,32 +420,69 @@ class Integration(unittest.TestCase):
             batch_id='recovered-provider', status='all_success', total_accepted_recipients=1
         ))):
             state = MambaOutbox(lambda: ledger).send(dict(batch=batch, email='buyer@example.net'),
-                dict(revision='fixture', subject='Coupon', html='Coupon'), self.now)
+                dict(revision='fixture', subject='Coupon', html='Coupon'), dispatched)
         self.assertEqual('accepted', state)
-        purchase = dict(order('before-acceptance'), paid_at=(accepted - timedelta(hours=1)).isoformat())
-        paid = dict(order('paid-with-original'), paid_at=(accepted + timedelta(days=3)).isoformat(), amount_usd='25.50')
-        invalid = dict(order('invalid-before-acceptance', valid=False), paid_at=(accepted - timedelta(minutes=30)).isoformat())
-        other_game = dict(order('other-game-before-acceptance'), gid='99',
-                          paid_at=(accepted - timedelta(minutes=15)).isoformat())
-        self.source.orders.extend([purchase, invalid, other_game, paid])
+        controller = TrackingController(self.path.parent / 'recovered-effect-auth', lambda user: user == 'admin',
+                                        auto_start=False)
+        controller.maintenance, controller.vip = self.service, self.vip
         case = self.service.customer_view('customer-A')['case']['case_id']
-        contacted = (accepted + timedelta(hours=1)).isoformat()
+        self.now = accepted + timedelta(hours=1)
+        request = '9'*32
+        status, _ = controller.post('admin', dict(kind='hermes_customer_tracking', action='phase_feedback',
+            event='contacted', channel='whatsapp', customer_id='customer-A', case_id=case,
+            contacted_at=self.now.isoformat(), request_id=request))
+        self.assertEqual(200, status)
         with self.db() as db:
-            event = json.loads(db.execute('SELECT body FROM maintenance_events WHERE id=?', (entry['event_id'],)).fetchone()[0])
-            event['last_order_key'] = purchase['order_key']
-            record_event(db, '9'*32, case, 'admin', dict(event='contacted', channel='whatsapp',
-                         maintenance_customer_id='customer-A', contact_snapshot=event, contacted_at=contacted), contacted)
+            event = json.loads(db.execute('SELECT payload FROM vip_events WHERE request_id=?', (request,)).fetchone()[0])
+        self.assertEqual('admin:266:a', event['contact_snapshot']['last_order_key'])
+        paid = dict(order('paid-with-original'), paid_at=(accepted + timedelta(days=3)).isoformat(), amount_usd='25.50')
+        self.source.orders.append(paid)
         self.admin.logs = lambda start, end: [
             dict(order_no=paid['order_no'], use_time=paid['paid_at'], memberCoupon={'grant_batch_no': batch})
         ] if start <= datetime.fromisoformat(paid['paid_at']) < end else []
         self.tick(10, run=False)
         self.service.update_effects()
-        result = self.service.contact_effect_view(7, {})
-        channel, = result['channels']
-        self.assertEqual(('email_auto', 1, '25.50', 1), tuple(
-            channel[key] for key in ('channel', 'returned', 'paid_usd', 'coupon_paid')))
+        query = dict(mode=['hermes'], structure=['customer_tracking'], view=['phase_contact_effect'], days=['7'])
+        result = controller.get('admin', query)[1]
+        paid_by_channel = {row['channel']: row['paid_usd'] for row in result['channels']}
+        self.assertEqual('25.50', paid_by_channel.get('email_auto', '0.00'))
+        self.assertEqual('0.00', paid_by_channel.get('whatsapp', '0.00'))
+        self.assertEqual({'email_auto'}, set(paid_by_channel))
         self.assertEqual(1, result['email_auto_whatsapp_followup'])
-        self.assertEqual(1, self.service.email_funnel_view(7, {})['counts']['coupon_paid'])
+        funnel = controller.get('admin', dict(query, view=['phase_email_funnel']))[1]
+        self.assertEqual(1, funnel['counts']['coupon_paid'])
+
+    def test_old_manual_email_and_whatsapp_snapshots_do_not_merge_distinct_purchase_cycles(self):
+        store = Store(self.path.parent / 'historical-manual-contact-store')
+        self.path = store.path
+        self.vip = VipMaintenance(store, clock=lambda: self.now)
+        self.service = Maintenance(store, source=self.source, admin=self.admin, bridge=self.bridge,
+                                   config_path=self.path.with_name('segments.json'), clock=lambda: self.now)
+        self.source.orders.append(order('b', 'customer-B', 101, 'b@example.invalid'))
+        self.receipt_ledger()
+        self.create(owner='admin')
+        controller = TrackingController(self.path.parent / 'historical-manual-contact-auth',
+                                        lambda user: user == 'admin', auto_start=False)
+        controller.maintenance, controller.vip = self.service, self.vip
+        initial = self.now
+        customers = (('customer-A', 'whatsapp', 'a', 100, 'buyer@example.net'),
+                     ('customer-B', 'email', 'b', 101, 'b@example.invalid'))
+        for days in (0, 3):
+            self.now = initial + timedelta(days=days)
+            for customer, channel, key, uid, address in customers:
+                if days:
+                    self.source.orders.append(dict(order(key + '-repeat', customer, uid, address),
+                        paid_at=(self.now - timedelta(hours=1)).isoformat(), amount_usd='50.00'))
+                case = self.service.customer_view(customer)['case']['case_id']
+                code, _ = controller.post('admin', dict(kind='hermes_customer_tracking', action='phase_feedback',
+                    event='contacted', channel=channel, customer_id=customer, case_id=case,
+                    contacted_at=self.now.isoformat(), request_id=f'{days:01x}{key * 31}'))
+                self.assertEqual(200, code)
+        self.now = initial
+        self.tick(13, run=False)
+        self.service.update_effects()
+        result = self.service.contact_effect_view(7, dict(start_week='2026-10-19'))
+        self.assertEqual({'whatsapp': 1, 'email': 1}, {row['channel']: row['mature'] for row in result['channels']})
 
     def test_unavailable_receipts_keep_last_complete_effects_and_funnel_or_wait_on_first_run(self):
         import maintenance_email as email

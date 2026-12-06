@@ -184,7 +184,10 @@ def install(page, *, admin=True, bulk=False, weekly=True, late_phase=False, heal
                             exported = [row for row in exported if row['email_auto']['priority_reason']]
                         if selected == 'clicked':
                             exported = [row for row in exported if row['email_auto']['status'] == 'clicked']
-                    return request.fulfill(json=dict(week=WEEK, items=exported, email_auto_available=retention))
+                    available = retention and not state.get('outreach_receipts_missing')
+                    if body.get('email_auto_filter') and not available:
+                        exported = []
+                    return request.fulfill(json=dict(week=WEEK, items=exported, email_auto_available=available))
                 done = {ident for post in state['phase_posts'] if post['action'] == 'phase_decide' for ident in post['ids']}
                 decisions = []
                 if candidates and not any(post['action'] == 'phase_review_decide' for post in state['phase_posts']):
@@ -1096,6 +1099,13 @@ def check_retention_email(browser):
             assert (whatsapp['推荐渠道'], whatsapp['邮件标题'], whatsapp['文案']) == ('WhatsApp', '', 'Example outreach text.')
             if (width, theme) == (390, 'dark'):
                 capture(outreach, 'priority')
+                state['outreach_receipts_missing'] = True
+                downloads = []
+                page.on('download', lambda download: downloads.append(download))
+                outreach.get_by_role('button', name='导出 CSV').click()
+                expect(outreach.get_by_text('暂时无法读取自动邮件状态，请稍后重试。', exact=True)).to_be_visible()
+                assert not downloads
+                state['outreach_receipts_missing'] = False
             outreach.get_by_role('button', name='邮件已点击', exact=True).click()
             expect(table.get_by_text('已点击', exact=True)).to_be_visible()
             expect(table.get_by_role('rowheader')).to_have_count(1)

@@ -77,11 +77,9 @@ def index_contacts(events, config, facts, orders):
             if snapshot and snapshot['stage'] not in FOLLOW_UP:
                 snapshot = None
         snapshot = snapshot or {}
-        last_order = snapshot.get('last_order_key')
-        if event['channel'] == 'email_auto':
-            # The grant identifies the coupon, while the last purchase at acceptance identifies the contact cycle.
-            last_order = latest_fc_order_keys(row for row in orders[customer]
-                                              if str(row['gid']) == GID and payment(row) <= at).get(customer)
+        # The snapshot identifies the cohort. The last purchase at contact time identifies the cycle.
+        last_order = latest_fc_order_keys(row for row in orders[customer]
+                                          if str(row['gid']) == GID and payment(row) <= at).get(customer)
         cycle = customer, last_order or ('unknown', day)
         indexed.append(dict(event, snapshot=snapshot, cycle=cycle, week=week_of(at),
                             tier=snapshot.get('tier', 'unverified')))
@@ -121,7 +119,7 @@ def refresh_contact_effects(maintenance, facts, now):
         previous = db.execute('SELECT body FROM maintenance_contact_outcomes WHERE days=7').fetchone()
     receipts = {row['id']: dict(at=row['at'].isoformat(), events={
         kind: occurred.isoformat() for kind, occurred in sends[row['id']]['events'].items()}) for row in automatic}
-    fingerprint = digest(['contact_effect_receipts', list(facts.token), now.astimezone(SHANGHAI).date().isoformat(),
+    fingerprint = digest(['contact_effect_receipts_v2', list(facts.token), now.astimezone(SHANGHAI).date().isoformat(),
                           [event['id'] for event in raw], [list(row) for row in grants], receipts])
     if previous and json.loads(previous['body']).get('fingerprint') == fingerprint:
         return

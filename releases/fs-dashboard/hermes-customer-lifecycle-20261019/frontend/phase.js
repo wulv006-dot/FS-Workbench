@@ -1216,18 +1216,22 @@
     }
     feedback.textContent = '正在核对人工触达名单…';
     try {
+      const filters = outreachQuery();
       const data = await post(download ? 'outreach_export' : 'outreach_list', {
         limit: outreachLimit === 'all' ? 'all' : Number(outreachLimit),
-        ...outreachQuery()
+        ...filters
       });
       if (!current() || document.hidden || get('app').hidden || get('phase-panel').hidden) return;
+      if (!data.email_auto_available && filters.email_auto_filter) {
+        feedback.textContent = '暂时无法读取自动邮件状态，请稍后重试。';
+        return;
+      }
       const headers = ['档位', '阶段', '新老客', '档内排名', '推荐分', '理由', '邮箱', 'FC27 累计消费 USD',
         '购买日数', '距末单天数', '末单时间（北京时间）', '拟发券', '状态', '负责人', '上次联系日', '来源',
         '手机号（E.164 或待核）', '号码状态', '国家', '客户当地时间', '推荐渠道', '召回策略', '邮件标题', '文案', '券状态'];
       if (!download) {
         renderOutreach(data.items);
-        feedback.textContent = !data.email_auto_available && outreachFilter ? '暂时无法读取自动邮件状态，请稍后重试。' :
-          data.items.length ? '共 ' + count(data.items.length) + ' 人。' : '暂无符合条件的客户。';
+        feedback.textContent = data.items.length ? '共 ' + count(data.items.length) + ' 人。' : '暂无符合条件的客户。';
         return;
       }
       const sources = {recommendation: '规则推荐', stock: '存量重点', decision: '需你判断', granted: '原发券回执'};
