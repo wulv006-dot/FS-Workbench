@@ -22,6 +22,7 @@ UTM = 'FS 订单投影没有 utm_campaign 字段'
 SLUG = re.compile(r'[a-z0-9]+(?:-[a-z0-9]+)*')
 TAG = re.compile(r'CAMP-[0-9]{8}-[a-z0-9]+(?:-[a-z0-9]+)*')
 RECEIPTS = ('delivered', 'opened', 'clicked', 'unsubscribed', 'bounced')
+UNRESOLVED = {'unknown','submitting'}
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS maintenance_campaigns (
     tag TEXT PRIMARY KEY, name TEXT NOT NULL, count INTEGER NOT NULL, fingerprint TEXT NOT NULL,
@@ -169,11 +170,15 @@ class Campaigns:
     def now(self):
         return self.maintenance.clock().astimezone(SHANGHAI)
 
-    def _activity(self, now, *, engagement=False):
-        since = now - timedelta(days=90)
-        activity = self.activity(engagement=engagement, suppressions=True, engagement_since=since)
+    def _receipt_activity(self, **options):
+        activity = self.activity(suppressions=True, **options)
         if activity is None:
             raise LookupError('campaign_email_ledger_unavailable')
+        return activity
+
+    def _activity(self, now, *, engagement=False):
+        since = now - timedelta(days=90)
+        activity = self._receipt_activity(engagement=engagement, engagement_since=since)
         recent, engaged = set(), set()
         for send in activity['sends'].values():
             address = email_key(send['recipient'])
@@ -279,6 +284,11 @@ class Campaigns:
             'SELECT customer_id,email,state FROM maintenance_campaign_members WHERE tag=? ORDER BY email',
             (tag,)) if row['state'] in states]
 
+    @staticmethod
+    def _unresolved_count(db, tag):
+        return db.execute("""SELECT count(*) FROM maintenance_campaign_members
+                             WHERE tag=? AND state IN ('unknown','submitting')""", (tag,)).fetchone()[0]
+
     def _save_states(self, tag, states):
         with self.ledger.db(write=True) as db:
             db.executemany('UPDATE maintenance_campaign_members SET state=? WHERE tag=? AND email=?',
@@ -288,7 +298,7 @@ class Campaigns:
     def retry_import(self, tag):
         with self.ledger.db(write=True) as db:
             campaign = self._load(db, tag)
-            if campaign['state'] != 'attention' or campaign['actual_at']:
+            if campaign['state'] != 'attention' or (campaign['actual_at'] and not self._unresolved_count(db, tag)):
                 raise ValueError('campaign_retry_unavailable')
             db.execute("UPDATE maintenance_campaigns SET state='queued',updated_at=? WHERE tag=?",
                        (self.now().isoformat(), tag))
@@ -301,17 +311,20 @@ class Campaigns:
                           WHERE state='importing' AND updated_at<?""", ((now - timedelta(minutes=20)).isoformat(),))
             if db.execute("SELECT 1 FROM maintenance_campaigns WHERE state='importing'").fetchone():
                 return
-            row = db.execute("SELECT tag,method FROM maintenance_campaigns WHERE state='queued' ORDER BY updated_at LIMIT 1").fetchone()
+            row = db.execute("SELECT tag,method,actual_at FROM maintenance_campaigns WHERE state='queued' ORDER BY updated_at LIMIT 1").fetchone()
             if row is None:
                 return
             tag = row['tag']
             db.execute("UPDATE maintenance_campaigns SET state='importing',updated_at=? WHERE tag=?", (now.isoformat(), tag))
-            members = self._members(db, tag, {'pending','unknown','submitting'})
+            states = UNRESOLVED if row['actual_at'] else UNRESOLVED | {'pending'}
+            members = self._members(db, tag, states)
             requests = {row['email']: dict(row) for row in db.execute(
                 'SELECT * FROM maintenance_campaign_requests WHERE tag=?', (tag,))}
         state, issue = 'ready', None
         try:
-            if self._import(tag, row['method'], members, requests):
+            unresolved = (self._reconcile_sent(tag, members, requests) if row['actual_at']
+                          else self._import(tag, row['method'], members, requests))
+            if unresolved:
                 state, issue = 'attention', 'campaign_event_unknown'
         except (LookupError, OSError, ValueError, TypeError, sqlite3.Error) as error:
             state, issue = 'attention', (str(error) if str(error) == 'campaign_email_ledger_unavailable'
@@ -319,6 +332,21 @@ class Campaigns:
         with self.ledger.db(write=True) as db:
             db.execute('UPDATE maintenance_campaigns SET state=?,issue=?,updated_at=? WHERE tag=?',
                        (state, issue, self.now().isoformat(), tag))
+
+    def _reconcile_sent(self, tag, members, requests):
+        wanted = {member['email'] for member in members if member['email'] in requests}
+        contacts = self.adapter.audience(wanted, scan_suppressions=False) if wanted else {}
+        confirmed = [email for email in wanted if (contact := contacts.get(email))
+                     and contact['origin'] == requests[email]['origin_id'] and tag in contact['tags']]
+        if confirmed:
+            with self.ledger.db(write=True) as db:
+                db.executemany("UPDATE maintenance_campaign_members SET state='accepted' WHERE tag=? AND email=?",
+                               ((tag, email) for email in confirmed))
+                db.execute("""UPDATE maintenance_campaign_delivery SET final_count=(
+                                  SELECT count(*) FROM maintenance_campaign_members
+                                  WHERE tag=? AND state IN ('accepted','exported')
+                              ) WHERE tag=?""", (tag, tag))
+        return len(confirmed) != len(members)
 
     def _submit_event(self, tag, email, event):
         with self.ledger.db(write=True) as db:
@@ -366,7 +394,7 @@ class Campaigns:
                 contact = contacts.get(email)
                 if email in suppressed or email in recent or (contact and not contact['subscribed']):
                     result = 'excluded'
-                elif member['state'] in ('unknown','submitting'):
+                elif member['state'] in UNRESOLVED:
                     result = self._recover_event(tag, email, contact, requests.get(email), blocked)
                 elif email in contacts and contact is None:
                     result = 'excluded'
@@ -393,18 +421,19 @@ class Campaigns:
                 raise ValueError('campaign_export_unavailable')
             members = self._members(db, tag, {'manual','exported'})
             rows = []
-            newly_excluded = 0
+            filtered_count = 0
             for item in members:
                 email = item['email']
                 if email in suppressed or email in recent:
-                    db.execute("UPDATE maintenance_campaign_members SET state='excluded' WHERE tag=? AND email=?",
-                               (tag, email))
-                    newly_excluded += 1
+                    if item['state'] == 'manual':
+                        db.execute("UPDATE maintenance_campaign_members SET state='excluded' WHERE tag=? AND email=?",
+                                   (tag, email))
+                    filtered_count += 1
                     continue
                 db.execute("UPDATE maintenance_campaign_members SET state='exported' WHERE tag=? AND email=?",
                            (tag, email))
                 rows.append(dict(email=email, tags=[tag]))
-            return dict(items=rows, newly_excluded=newly_excluded)
+            return dict(items=rows, filtered_count=filtered_count)
 
     def record_sent(self, actor, tag, actual_at, mamba_id, sent_count, *, coupon_id=None, coupon_batch=None, receipts=None):
         now, actual = self.now(), timestamp(actual_at)
@@ -412,7 +441,6 @@ class Campaigns:
                             (not isinstance(mamba_id, str) or not re.fullmatch(r'[A-Za-z0-9_.:-]{1,128}', mamba_id))):
             raise ValueError('campaign_sent_details')
         details = delivery_details(sent_count, coupon_id, coupon_batch, receipts)
-        suppressed, _, _ = self._activity(now)
         with self.ledger.db(write=True) as db:
             campaign = self._load(db, tag)
             if campaign['state'] not in ('ready','attention'):
@@ -424,13 +452,9 @@ class Campaigns:
                     return dict(tag=tag, actual_at=actual.isoformat())
                 raise ValueError('campaign_sent_already_recorded')
             members = self._members(db, tag, {'accepted','exported'})
-            blocked = [item['email'] for item in members if item['email'] in suppressed]
-            final_count = len(members) - len(blocked)
             if sent_count > campaign['count']:
                 raise ValueError('campaign_sent_count')
-            db.executemany("UPDATE maintenance_campaign_members SET state='excluded' WHERE tag=? AND email=?",
-                           ((tag, email) for email in blocked))
-            db.execute('INSERT INTO maintenance_campaign_delivery VALUES(?,?,?,?,?,?)', (tag, final_count, *details))
+            db.execute('INSERT INTO maintenance_campaign_delivery VALUES(?,?,?,?,?,?)', (tag, len(members), *details))
             db.execute('UPDATE maintenance_campaigns SET actual_at=?,mamba_id=?,sent_by=?,updated_at=? WHERE tag=?',
                        (actual.isoformat(), mamba_id, actor, now.isoformat(), tag))
         return dict(tag=tag, actual_at=actual.isoformat())
@@ -439,10 +463,11 @@ class Campaigns:
         with self.ledger.db() as db:
             campaign = self._load(db, tag)
             members = self._members(db, tag, {'accepted','exported'})
+            pending_members = self._unresolved_count(db, tag)
             delivery = db.execute('SELECT coupon_id,coupon_batch FROM maintenance_campaign_delivery WHERE tag=?',
                                   (tag,)).fetchone()
         start = timestamp(campaign['actual_at']) if campaign['actual_at'] else None
-        result = dict(tag=tag, utm_orders=None, utm_scope=UTM)
+        result = dict(tag=tag, utm_orders=None, utm_scope=UTM, pending_members=pending_members)
         if start is None:
             return dict(result, state='unsent')
         end = start + timedelta(days=7)
@@ -452,7 +477,11 @@ class Campaigns:
             return dict(result, state='observing')
         if not facts.covered(start, end):
             return dict(result, state='coverage_missing')
-        suppressed, _, _ = self._activity(self.now())
+        activity = self._receipt_activity(suppression_times=True)
+        suppressed = activity['suppressed']
+        first_seen = activity.get('suppression_first_seen', {})
+        post_send_suppressed = sum(first_seen[email] >= start.timestamp()
+                                   for item in members if (email := item['email']) in first_seen)
         orders = {row['order_key']: row for row in
                   facts.campaign_orders({item['customer_id'] for item in members if item['email'] not in suppressed}, start, end)
                   if row['valid'] and str(row['gid']) == GID and start <= payment(row) < end}
@@ -465,4 +494,5 @@ class Campaigns:
                     amount_usd=f"{sum((Decimal(str(value)) for value in amounts if value is not None), Decimal(0)):.2f}",
                     unknown_amount_orders=amounts.count(None), coupon_orders=uses,
                     coupon_scope='campaign_coupon' if specific else 'any_coupon',
-                    unknown_coupon_orders=None if specific else coupons.count(None))
+                    unknown_coupon_orders=None if specific else coupons.count(None),
+                    post_send_suppressed=post_send_suppressed)

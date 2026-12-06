@@ -171,16 +171,16 @@ def coupon_receipts_available():
     return True
 
 
-def read_coupon_activity(*, engagement=False, suppressions=False, engagement_since=None):
+def read_coupon_activity(*, engagement=False, suppressions=False, engagement_since=None, suppression_times=False):
     try:
         with closing(_coupon_receipt_db()) as db:
             db.execute('BEGIN')
-            return _read_coupon_activity(db, engagement, suppressions, engagement_since)
+            return _read_coupon_activity(db, engagement, suppressions, engagement_since, suppression_times)
     except (OSError, sqlite3.Error):
         return None
 
 
-def _read_coupon_activity(db, engagement, suppressions, engagement_since=None):
+def _read_coupon_activity(db, engagement, suppressions, engagement_since=None, suppression_times=False):
     # Legacy receipts only record when the request started.
     clock = 's.created'
     join = ''
@@ -200,18 +200,26 @@ def _read_coupon_activity(db, engagement, suppressions, engagement_since=None):
                              GROUP BY s.id,e.status""", (MODE, engagement_since.timestamp() if engagement_since else 0))
         for ident, status, occurred in rows:
             sends[ident]['events'][status] = datetime.fromtimestamp(occurred, timezone.utc)
-    return dict(sends=sends, suppressed=_mailbox_suppressions(db) if suppressions else {})
+    first_seen = {} if suppression_times else None
+    suppressed = _mailbox_suppressions(db, first_seen) if suppressions else {}
+    result = dict(sends=sends, suppressed=suppressed)
+    if suppression_times:
+        result['suppression_first_seen'] = first_seen
+    return result
 
 
-def _mailbox_suppressions(db):
-    rows = db.execute("""SELECT recipient,status FROM events WHERE status IN (?,?,?,?)
-                         UNION SELECT email,
+def _mailbox_suppressions(db, first_seen=None):
+    rows = db.execute("""SELECT recipient,status,occurred FROM events WHERE status IN (?,?,?,?)
+                         UNION ALL SELECT email,
                              CASE WHEN source='mamba_callback' AND reason IN ('list_unsubscribe','link_unsubscribe')
-                                  THEN 'mamba_unsubscribe' ELSE reason END
+                                  THEN 'mamba_unsubscribe' ELSE reason END,recorded_at
                          FROM external_suppressions""", CALLBACK_SUPPRESSIONS)
     suppressed = {}
-    for address, status in rows:
-        suppressed.setdefault(email_key(address), set()).add(status)
+    for address, status, at in rows:
+        key = email_key(address)
+        suppressed.setdefault(key, set()).add(status)
+        if first_seen is not None:
+            first_seen[key] = min(at, first_seen.get(key, at))
     return suppressed
 
 

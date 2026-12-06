@@ -2185,6 +2185,8 @@
       const report = await post('campaign_review', {tag: reviewTag.value.trim()});
       const state = {unsent: '待回填实际发送时间。', observing: '发送后 7 天还未结束。',
         coverage_missing: 'FS 订单数据尚未完整覆盖这 7 天。'};
+      if (report.pending_members) outcome.append(node('p',
+        count(report.pending_members) + ' 人待核，未计入复盘。', 'hint'));
       if (report.state !== 'ready') {
         outcome.append(node('p', state[report.state], 'hint'));
         return;
@@ -2201,6 +2203,8 @@
       metrics.append(kpi('有效订单', report.orders, '名单内 FC27 订单'), sales,
         kpi(isCampaignCoupon ? '使用活动券的订单' : '名单内使用任意券的订单', report.coupon_orders, couponNote));
       outcome.append(metrics, node('p', report.utm_scope + '，按名单与时间窗口统计。', 'hint'));
+      if (report.post_send_suppressed) outcome.append(node('p',
+        '发送后拉黑 ' + count(report.post_send_suppressed) + ' 人，已从复盘排除。', 'hint'));
     }));
     review.append(reviewForm, outcome);
     const refresh = async () => renderLedger((await read('campaigns')).items);
@@ -2234,9 +2238,10 @@
           pending.append(node('summary', '查看待核原请求'), ids);
           entry.append(pending);
         }
-        if (item.state === 'attention' && !item.actual_at) {
-          entry.append(node('p', '继续时会先核对 Mamba 的原联系人和原请求。', 'hint'),
-            button('继续核对与导入', event => campaignAction(event.currentTarget, async () => {
+        if (item.state === 'attention' && (!item.actual_at || item.unresolved)) {
+          const sent = Boolean(item.actual_at);
+          entry.append(node('p', sent ? '实发后可只读核对 Mamba 原联系人标签。' : '继续时会先核对 Mamba 的原联系人和原请求。', 'hint'),
+            button(sent ? '只读核对原请求' : '继续核对与导入', event => campaignAction(event.currentTarget, async () => {
               await post('campaign_retry', {tag: item.tag});
               await refresh();
               status.textContent = '已加入队列，请刷新活动账查看结果。';
@@ -2246,7 +2251,7 @@
           if (item.manual) entry.append(button('下载待导入 CSV', event => campaignAction(event.currentTarget, async () => {
             const response = await post('campaign_export', {tag: item.tag});
             downloadMambaTags(response.items, item.tag + '.csv');
-            if (response.newly_excluded) status.textContent += ' 本次新排除 ' + count(response.newly_excluded) + ' 人。';
+            if (response.filtered_count) status.textContent += ' 本次过滤 ' + count(response.filtered_count) + ' 人。';
             await refresh();
           })));
           const sent = node('form', undefined, 'phase-form phase-campaign-form');

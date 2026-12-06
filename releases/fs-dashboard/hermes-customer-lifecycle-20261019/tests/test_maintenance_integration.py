@@ -1425,7 +1425,7 @@ class Integration(unittest.TestCase):
                          ('tag','count','state','accepted','manual')))
         event, = writes
         self.assertEqual(dict(id='mamba-0', tags=['VIP','FC27-high',tag], ignore_flow='Y'), event['data'])
-        self.assertEqual(dict(items=[dict(email='b4@example.invalid', tags=[tag])], newly_excluded=0),
+        self.assertEqual(dict(items=[dict(email='b4@example.invalid', tags=[tag])], filtered_count=0),
                          campaigns.export(tag))
         self.now = send_at + timedelta(days=8)
         self.source.current = self.now.replace(hour=0)
@@ -1493,15 +1493,15 @@ class Integration(unittest.TestCase):
         campaigns.run()
         blocked['b4@example.invalid'] = {'mamba_blacklist'}
         first_csv = campaigns.export(tag)
-        self.assertEqual((4, 1), (len(first_csv['items']), first_csv['newly_excluded']))
+        self.assertEqual((4, 1), (len(first_csv['items']), first_csv['filtered_count']))
         blocked['b3@example.invalid'] = {'list_unsubscribe'}
         second_csv = campaigns.export(tag)
-        self.assertEqual((3, 1), (len(second_csv['items']), second_csv['newly_excluded']))
+        self.assertEqual((3, 1), (len(second_csv['items']), second_csv['filtered_count']))
         row, = campaigns.list()
-        self.assertEqual((6, 3, 2, 1), tuple(row[key] for key in ('count','final_count','excluded','unresolved')))
+        self.assertEqual((6, 4, 1, 1), tuple(row[key] for key in ('count','final_count','excluded','unresolved')))
         campaigns.record_sent('admin', tag, sent_at.isoformat(), None, 2, coupon_id='812')
         row, = campaigns.list()
-        self.assertEqual((3, 2, '812', {}), tuple(row[key] for key in ('final_count','sent_count','coupon_id','receipts')))
+        self.assertEqual((4, 2, '812', {}), tuple(row[key] for key in ('final_count','sent_count','coupon_id','receipts')))
         blocked['b2@example.invalid'] = {'spam_complaint'}
         self.now = sent_at + timedelta(days=8)
         self.source.current = self.now.replace(hour=0)
@@ -1543,6 +1543,79 @@ class Integration(unittest.TestCase):
         restarted.run()
         self.assertEqual((1, 0, 'ready'),
                          tuple(restarted.list()[0][key] for key in ('accepted','unresolved','state')))
+
+    def test_campaign_reconciles_unknown_after_recording_send_without_writing_again(self):
+        from maintenance_campaigns import Campaigns
+        sent_at = self.now
+        self.source.orders = [order()]
+        contact = dict(origin='original', tags=['VIP'], subscribed=True)
+        reads, writes = [], []
+
+        def audience(wanted, *, scan_suppressions=True):
+            reads.append(scan_suppressions)
+            self.assertEqual({'buyer@example.net'}, wanted)
+            return {'buyer@example.net': contact}
+
+        def write(event):
+            self.assertFalse(writes)
+            writes.append(event['source_id'])
+            contact['tags'] = event['data']['tags']
+            raise OSError('fixture timed out after tagging')
+
+        campaigns = Campaigns(self.service, SimpleNamespace(audience=audience, write=write),
+                              lambda **_: dict(suppressed={}, sends={}))
+        preview = campaigns.preview({})
+        tag = campaigns.prepare('admin', dict(name='Unknown', slug='unknown', planned_at=sent_at.isoformat(),
+            filters={}, fingerprint=preview['fingerprint'], method='events'))['tag']
+        campaigns.run()
+        campaigns.record_sent('admin', tag, sent_at.isoformat(), None, 1)
+        self.source.orders.append(dict(order('paid'), amount_usd='25',
+                                       paid_at=(sent_at + timedelta(hours=2)).isoformat()))
+        self.now = sent_at + timedelta(days=8)
+        self.source.current = self.now.replace(hour=0)
+        self.source.revision = '2'
+        before = campaigns.review(tag)
+        self.assertEqual(0, before['orders'])
+        contact['origin'] = 'different-origin'
+        campaigns.retry_import(tag)
+        campaigns.run()
+        self.assertEqual(1, before['pending_members'])
+        self.assertEqual(1, campaigns.review(tag)['pending_members'])
+        contact['origin'] = 'original'
+        campaigns.retry_import(tag)
+        campaigns.run()
+        self.assertEqual([True, False, False], reads)
+        self.assertEqual(1, len(writes))
+        entry, = campaigns.list()
+        self.assertEqual((1, 1, 0), tuple(entry[key] for key in ('final_count','sent_count','unresolved')))
+        report = campaigns.review(tag)
+        self.assertEqual((1, '25.00', 0), tuple(report[key] for key in ('orders','amount_usd','pending_members')))
+
+    def test_campaign_post_send_unsubscribe_keeps_export_history_and_excludes_orders(self):
+        from maintenance_campaigns import Campaigns
+        ledger = self.receipt_ledger()
+        sent_at = self.now
+        self.source.orders = [order()]
+        campaigns = Campaigns(self.service, SimpleNamespace(audience=lambda _: {}))
+        preview = campaigns.preview({})
+        tag = campaigns.prepare('admin', dict(name='Export history', slug='export-history', planned_at=sent_at.isoformat(),
+            filters={}, fingerprint=preview['fingerprint'], method='csv'))['tag']
+        campaigns.run()
+        self.assertEqual([dict(email='buyer@example.net', tags=[tag])], campaigns.export(tag)['items'])
+        with ledger.connect() as db:
+            db.execute('INSERT INTO external_suppressions VALUES(?,?,?,?)',
+                       ('BUYER@example.net', 'list_unsubscribe', 'mamba_callback',
+                        (sent_at + timedelta(hours=1)).timestamp()))
+        self.now = sent_at + timedelta(days=8)
+        self.source.current = self.now.replace(hour=0)
+        self.source.revision = '2'
+        self.source.orders.append(dict(order('paid'), amount_usd='25',
+                                       paid_at=(sent_at + timedelta(hours=2)).isoformat()))
+        campaigns.record_sent('admin', tag, sent_at.isoformat(), None, 1)
+        entry, = campaigns.list()
+        self.assertEqual((1, 1, 1, 0), tuple(entry[key] for key in ('final_count','manual','sent_count','excluded')))
+        report = campaigns.review(tag)
+        self.assertEqual((0, '0.00', 1), tuple(report[key] for key in ('orders','amount_usd','post_send_suppressed')))
 
     def test_campaign_batch_review_counts_exact_matching_payment_once(self):
         from maintenance_campaigns import coupon_orders

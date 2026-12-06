@@ -120,14 +120,18 @@ def install(page, *, admin=True, bulk=False, weekly=True, late_phase=False, heal
             if body['action'] == 'phase_campaign_prepare':
                 assert body['fingerprint'] == 'fixture' and body['planned_at'] == '2026-12-20T18:00+08:00'
                 state['campaign'] = dict(tag='CAMP-20261220-winter-sale', name=body['name'],
-                    planned_at=body['planned_at'], actual_at=None, count=14, state='attention', accepted=12,
-                    final_count=12, manual=2, excluded=0, unresolved=0, issue='campaign_event_unknown')
+                    planned_at=body['planned_at'], actual_at=None, count=14, state='attention', accepted=11,
+                    final_count=11, manual=2, excluded=0, unresolved=1, issue='campaign_event_unknown')
                 return request.fulfill(json=dict(tag=state['campaign']['tag'], state='queued'))
             if body['action'] == 'phase_campaign_export':
                 assert body['tag'] == state['campaign']['tag']
-                state['campaign'].update(final_count=13, manual=1, excluded=1)
-                return request.fulfill(json=dict(newly_excluded=1,
+                state['campaign'].update(final_count=12, manual=1, excluded=1)
+                return request.fulfill(json=dict(filtered_count=1,
                     items=[dict(email='campaign-fixture@example.invalid', tags=[body['tag']])]))
+            if body['action'] == 'phase_campaign_retry':
+                assert body['tag'] == state['campaign']['tag'] and state['campaign']['actual_at']
+                state['campaign'].update(state='ready', accepted=12, final_count=13, unresolved=0, issue=None)
+                return request.fulfill(json=dict(tag=body['tag'], state='queued'))
             if body['action'] == 'phase_campaign_sent':
                 assert body['mamba_id'] == 'fixture-campaign'
                 assert (body['sent_count'], body['coupon_id'], body['coupon_batch']) == (12, '812', None)
@@ -139,7 +143,8 @@ def install(page, *, admin=True, bulk=False, weekly=True, late_phase=False, heal
                 assert body['tag'] == state['campaign']['tag']
                 return request.fulfill(json=dict(state='ready', start=NOW, end='2026-11-27T02:00:00Z',
                     orders=5, amount_usd='500.23', coupon_orders=2, unknown_amount_orders=0, unknown_coupon_orders=0,
-                    utm_orders=None, utm_scope='FS 订单投影没有 utm_campaign 字段', coupon_scope='campaign_coupon'))
+                    utm_orders=None, utm_scope='FS 订单投影没有 utm_campaign 字段', coupon_scope='campaign_coupon',
+                    pending_members=state['campaign']['unresolved'], post_send_suppressed=1))
             if body['action'] == 'phase_email_simulate':
                 html = ''.join(f'<img src="https://www.mmoexp.com/events/assets/{name}" alt="{name}">'
                                for name in EMAIL_IMAGES)
@@ -1185,8 +1190,8 @@ def check_campaigns(browser):
             settings.get_by_role('button', name='下载待导入 CSV').click()
         csv_rows = list(csv.DictReader(io.StringIO(Path(exported.value.path()).read_bytes().decode('utf-8-sig'))))
         assert csv_rows == [{'Email': 'campaign-fixture@example.invalid', 'Tags': 'CAMP-20261220-winter-sale'}]
-        expect(settings.get_by_text('已导入或导出 13 人', exact=False)).to_be_visible()
-        expect(page.locator('#phase-status')).to_contain_text('本次新排除 1 人')
+        expect(settings.get_by_text('已导入或导出 12 人', exact=False)).to_be_visible()
+        expect(page.locator('#phase-status')).to_contain_text('本次过滤 1 人')
         settings.get_by_label('实际发送').fill('2026-12-20T18:00')
         settings.get_by_label('Mamba 活动 ID').fill('fixture-campaign')
         settings.get_by_label('实发人数').fill('12')
@@ -1201,6 +1206,13 @@ def check_campaigns(browser):
         settings.get_by_role('button', name='查询复盘').click()
         expect(settings.get_by_text('$500.23')).to_be_visible()
         expect(settings.get_by_text('使用活动券的订单')).to_be_visible()
+        expect(settings.get_by_text('1 人待核，未计入复盘。')).to_be_visible()
+        expect(settings.get_by_text('发送后拉黑 1 人', exact=False)).to_be_visible()
+        settings.get_by_role('button', name='只读核对原请求').click()
+        expect(settings.get_by_text('已导入或导出 13 人', exact=False)).to_be_visible()
+        settings.get_by_role('button', name='查询复盘').click()
+        expect(settings.get_by_text('$500.23')).to_be_visible()
+        expect(settings.get_by_text('1 人待核，未计入复盘。')).to_have_count(0)
         expect(settings.get_by_text('FS 订单投影没有 utm_campaign 字段', exact=False)).to_be_visible()
         assert page.evaluate('document.documentElement.scrollWidth === innerWidth'), (width, theme)
         assert not state['errors'], state['errors']
