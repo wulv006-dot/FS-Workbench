@@ -384,11 +384,16 @@ class TrackingController:
             return phase.customer_view(fields['id'], self._phase_sources(phase, scopes))
         if view == 'phase_effect' and set(fields) <= {'days'} and fields.get('days', '30') in ('7', '30', '60'):
             return phase.effect_view(int(fields.get('days', '30')))
-        if view == 'phase_contact_effect':
+        if view in ('phase_contact_effect', 'phase_email_funnel'):
+            from maintenance_contact_effects import CHANNELS
+
             days = fields.pop('days', '14')
-            if (set(fields) - {'tier', 'channel', 'start_week', 'end_week'} or days not in ('7', '14', '30')
+            filters = {'tier', 'start_week', 'end_week'}
+            if view == 'phase_contact_effect':
+                filters.add('channel')
+            if (set(fields) - filters or days not in ('7', '14', '30')
                     or fields.get('tier', 'high') not in ('high', 'ultra', 'unverified')
-                    or fields.get('channel', 'other') not in ('whatsapp', 'email', 'other')):
+                    or fields.get('channel', 'other') not in CHANNELS):
                 raise ValueError('maintenance_contact_effect_query')
             for bound in ('start_week', 'end_week'):
                 if bound in fields:
@@ -397,6 +402,8 @@ class TrackingController:
                         raise ValueError('maintenance_contact_effect_week')
             if fields.get('start_week', '') > fields.get('end_week', '9999-12-31'):
                 raise ValueError('maintenance_contact_effect_week')
+            if view == 'phase_email_funnel':
+                return phase.email_funnel_view(int(days), fields)
             return phase.contact_effect_view(int(days), fields)
         if fields:
             raise ValueError('maintenance_query')
@@ -459,7 +466,8 @@ class TrackingController:
             scopes = self._phase_sources(phase, data.pop('sources', [])) if export else None
             choices_by_filter = dict(channel=('whatsapp', 'email'), tier=('high', 'ultra', 'unverified'),
                                      stage=('silent', 'lost', 'long_lost'),
-                                     coupon_status=('none', 'confirmed', 'pending_register', 'unknown'))
+                                     coupon_status=('none', 'confirmed', 'pending_register', 'unknown'),
+                                     email_auto_filter=('unopened_48h', 'clicked'))
             filters = {key: data.pop(key) for key in choices_by_filter if export and key in data}
             if any(value not in choices_by_filter[key] for key, value in filters.items()):
                 raise ValueError('maintenance_outreach_filter')

@@ -12,7 +12,7 @@ import subprocess
 from threading import Lock
 
 from customer_segments import ConfigCommitUnknown, load_config, thresholds, write_config
-from maintenance_contact_effects import read_contact_effects, refresh_contact_effects
+from maintenance_contact_effects import outreach_mail, read_contact_effects, read_email_funnel, refresh_contact_effects
 from maintenance_dispatch import Bridge, Dispatcher, checked_template
 from maintenance_effects import effects
 from maintenance_ledger import (AWAITING, DISPATCHED_PENDING, IN_FLIGHT, MANUAL_RULE, MANUAL_WAITING,
@@ -628,7 +628,10 @@ class Maintenance:
         if export:
             if filters:
                 result['items'] = [row for row in result['items'] if all(row[key] == value
-                    for key, value in filters.items() if key != 'channel')]
+                    for key, value in filters.items() if key not in ('channel', 'email_auto_filter'))]
+            with self.ledger.db() as db:
+                result['email_auto_available'], result['items'] = outreach_mail(
+                    db, result['items'], at, (filters or {}).get('email_auto_filter'))
             self.outreach.enrich(result['items'], at)
             if filters:
                 buckets = Counter()
@@ -1361,6 +1364,10 @@ class Maintenance:
     def contact_effect_view(self, days, filters):
         with self.ledger.db() as db:
             return read_contact_effects(db, days, filters)
+
+    def email_funnel_view(self, days, filters):
+        with self.ledger.db() as db:
+            return read_email_funnel(db, days, filters, self.clock())
 
     def _baselines(self, entries, facts, days):
         rules = {(e['rule_id'], e['rule_version'], e['config_version']): e for e in entries

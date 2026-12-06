@@ -62,8 +62,17 @@ RETENTION_TARGETS = {**{name: SYNC_TARGETS[name] for name in (
     'frontend/index.html', 'frontend/phase.js')},
     RETENTION_NEW: '/opt/fs-hermes-fc/maintenance_alerts.py',
     'frontend/page.css': TARGETS['frontend/page.css']}
+RETENTION_EFFECTS_SCOPE = 'customer-zone-retention-effects-20261206'
+COUPON_COPY = 'source/coupon-email-templates/coupon-copy.json'
+RETENTION_EFFECTS_TARGETS = {
+    **{name: (TARGETS | EMAIL_TARGETS)[name] for name in (
+        'source/tracking_controller.py', 'source/maintenance_service.py',
+        'source/maintenance_contact_effects.py', 'source/maintenance_email.py')},
+    COUPON_COPY: '/opt/fs-hermes-fc/' + COUPON_COPY.removeprefix('source/'),
+}
 SCOPES = {SCOPE: (TARGETS, NEW_FILES), EMAIL_SCOPE: (EMAIL_TARGETS, EMAIL_FILES),
           RETENTION_SCOPE: (RETENTION_TARGETS, {RETENTION_NEW}),
+          RETENTION_EFFECTS_SCOPE: (RETENTION_EFFECTS_TARGETS, {COUPON_COPY}),
           SYNC_SCOPE: (SYNC_TARGETS, SYNC_FILES),
           FINALIZE_SCOPE: ({**EMAIL_ART_TARGETS, **{name: SYNC_TARGETS[name] for name in SYNC_FILES}}, set()),
           RENDER_SCOPE: (EMAIL_RENDER_TARGETS, set()),
