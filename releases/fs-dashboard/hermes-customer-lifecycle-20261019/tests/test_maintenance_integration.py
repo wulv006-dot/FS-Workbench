@@ -3,6 +3,7 @@ from contextlib import closing, contextmanager
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta, timezone
 import hashlib
+from html import unescape
 import json
 import io
 import logging
@@ -18,6 +19,7 @@ from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 from urllib.error import HTTPError
+from urllib.parse import parse_qs, urlsplit
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path[:0] = [
@@ -163,6 +165,363 @@ class Integration(unittest.TestCase):
                         'issued', at, at, dispatched.date().isoformat(), batch))
         return batch
 
+    def receipt_ledger(self):
+        import maintenance_email as email
+
+        directory = self.path.with_name('mail')
+        module = ROOT.parent / 'email-channels-20261103' / 'source' / 'email_channels.py'
+        patcher = patch.object(email, 'CHANNEL_DIR', directory)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        with patch.object(email, 'CHANNEL_SOURCE', module):
+            return email.channel()
+
+    def receipt_grant(self, customer, batch, at, *, state='issued'):
+        with self.db() as db:
+            db.execute("""UPDATE maintenance_entries SET batch=?,dispatch_at=?,state=?
+                          WHERE customer_id=?""", (batch, at.isoformat(), state, customer))
+
+    def receipt_send(self, ledger, batch, at, *, state='accepted', address='buyer@example.net', events=()):
+        provider_batch = 'mamba-' + batch
+        with ledger.connect() as db:
+            db.execute('INSERT INTO sends VALUES (?,?,?,?,?,?,?,?,?)',
+                       (batch, 'fixture', 'mamba', address, state, provider_batch,
+                        at.timestamp(), 'customer-maintenance', 'maintenance_coupon'))
+            db.executemany('INSERT INTO events VALUES (?,?,?,?,?)',
+                           ((f'{provider_batch}-{i}', provider_batch, address, status, int(when.timestamp()))
+                            for i, (status, when) in enumerate(events)))
+
+    def test_first_contact_owns_repeat_purchase_and_later_whatsapp_is_counted_separately(self):
+        store = Store(self.path.parent / 'auto-effects-store')
+        self.path = store.path
+        self.vip = VipMaintenance(store, clock=lambda: self.now)
+        self.service = Maintenance(store, source=self.source, admin=self.admin, bridge=self.bridge,
+                                   config_path=self.path.with_name('segments.json'), clock=lambda: self.now)
+        self.source.orders.append(order('b', 'customer-B', 101, 'b@example.invalid'))
+        ledger = self.receipt_ledger()
+        self.create(owner='admin')
+        controller = TrackingController(self.path.parent / 'auto-effects', lambda user: user == 'admin',
+                                        auto_start=False)
+        controller.maintenance, controller.vip = self.service, self.vip
+        case = self.service.customer_view('customer-A')['case']['case_id']
+        controller.post('admin', dict(kind='hermes_customer_tracking', action='phase_feedback',
+                        event='contacted', customer_id='customer-A', case_id=case, channel='email',
+                        contacted_at=self.now.isoformat(), request_id='5'*32))
+        at = self.now + timedelta(hours=2)
+        batch = 'FCSM_' + 'A'*32
+        self.receipt_grant('customer-A', batch, at)
+        self.receipt_send(ledger, batch, at)
+        batch_b = 'FCSM_' + 'B'*32
+        self.receipt_grant('customer-B', batch_b, at)
+        self.receipt_send(ledger, batch_b, at, address='b@example.invalid')
+        self.now = at + timedelta(hours=1)
+        case_b = self.service.customer_view('customer-B')['case']['case_id']
+        controller.post('admin', dict(kind='hermes_customer_tracking', action='phase_feedback',
+                        event='contacted', customer_id='customer-B', case_id=case_b, channel='whatsapp',
+                        contacted_at=self.now.isoformat(), request_id='6'*32))
+        effect_query = dict(mode=['hermes'], structure=['customer_tracking'], view=['phase_contact_effect'], days=['7'])
+        funnel_query = dict(effect_query, view=['phase_email_funnel'])
+        self.service.update_effects()
+        self.assertEqual(0, controller.get('admin', effect_query)[1]['email_auto_whatsapp_followup'])
+        immature = controller.get('admin', funnel_query)[1]
+        self.assertEqual((0, 0), (immature['counts']['accepted'], immature['email_auto_whatsapp_followup']))
+        weekly = controller.get('admin', dict(funnel_query, period=['week']))[1]
+        self.assertEqual((2, 1), (weekly['counts']['accepted'], weekly['email_auto_whatsapp_followup']))
+        paid = (at + timedelta(days=3)).isoformat()
+        self.source.orders.extend([dict(order('return-a'), paid_at=paid),
+                                   dict(order('return-b', 'customer-B', 101, 'b@example.invalid'), paid_at=paid)])
+        self.tick(9, run=False)
+        self.service.update_effects()
+        result = controller.get('admin', effect_query)[1]
+        self.assertEqual({'email': 1, 'email_auto': 1},
+                         {row['channel']: row['returned'] for row in result['items']})
+        self.assertEqual(2, result['summary']['mature'])
+        auto = controller.get('admin', dict(effect_query, channel=['email_auto']))[1]
+        self.assertEqual(1, auto['summary']['returned'])
+        self.assertEqual(1, auto['email_auto_whatsapp_followup'])
+        self.assertEqual(2, len(auto['channels']))
+        self.assertEqual(1, controller.get('admin', funnel_query)[1]['email_auto_whatsapp_followup'])
+        self.assertEqual(2, controller.get('admin', dict(effect_query, days=['14']))[1]['summary']['observing'])
+
+    def test_automatic_email_funnel_uses_mature_sends_unique_people_and_the_exact_coupon_batch(self):
+        ledger = self.receipt_ledger()
+        entry = self.create()
+        at = self.now + timedelta(hours=2)
+        paid = at + timedelta(hours=6)
+        batch, other, rejected = ('FCSM_' + prefix*32 for prefix in ('A', 'B', 'C'))
+        self.receipt_grant('customer-A', batch, at)
+        with self.db() as db:
+            for alternate in (other, rejected):
+                db.execute("""INSERT INTO maintenance_entries
+                              (id,event_id,customer_id,email,rule_id,rule_version,rule_body,state,created_at,dispatch_at,batch)
+                              SELECT ?,event_id,customer_id,email,?,rule_version,rule_body,state,created_at,dispatch_at,?
+                              FROM maintenance_entries WHERE id=?""", (alternate, alternate, alternate, entry['id']))
+            db.executemany('INSERT INTO maintenance_transitions VALUES (?,?,?,?,?,?)',
+                           [(entry['id'], 'dispatching', 'pending_register', 'fixture', self.now.isoformat(), '{}'),
+                            (entry['id'], 'pending_register', 'issued', 'fixture', (at + timedelta(days=1)).isoformat(), '{}')])
+        self.receipt_send(ledger, batch, at, events=[
+            ('delivery', at), ('open', at + timedelta(hours=1)), ('open', at + timedelta(hours=2)),
+            ('click', at + timedelta(days=1)),
+        ])
+        self.receipt_send(ledger, other, at, events=[
+            ('delivery', at), ('open', at + timedelta(hours=1)), ('click', at + timedelta(days=8)),
+        ])
+        self.receipt_send(ledger, rejected, at, state='rejected')
+        self.receipt_send(ledger, 'standalone', at)
+        controller = TrackingController(self.path.parent / 'email-funnel', lambda user: user == 'admin',
+                                        auto_start=False)
+        controller.maintenance = self.service
+        query = dict(mode=['hermes'], structure=['customer_tracking'], view=['phase_email_funnel'])
+        previous = self.now
+        self.now = at + timedelta(days=1, hours=1)
+        _, weekly = controller.get('admin', dict(query, days=['7'], period=['week']))
+        self.assertEqual('2026-10-12', weekly['week'])
+        self.assertEqual((2, 2, 1, 2), (weekly['counts']['accepted'], weekly['counts']['delivered'],
+                                        weekly['counts']['clicked'], weekly['observing']))
+        self.assertEqual(1, weekly['accepted_people'])
+        self.assertEqual('partial', weekly['status'])
+        self.source.orders.append(dict(order('paid-with-coupon'), paid_at=paid.isoformat(), amount_usd='25.50'))
+        self.admin.logs = lambda start, stop: [
+            dict(order_no='paid-with-coupon', use_time=paid.isoformat(), memberCoupon={'grant_batch_no': batch})
+        ] if start <= paid < stop else []
+        earlier_cutoff = self.source.current
+        self.source.current = self.now.replace(hour=0, minute=0)
+        self.source.revision = str(int(self.source.revision) + 1)
+        self.service.update_effects()
+        _, weekly = controller.get('admin', dict(query, days=['7'], period=['week']))
+        self.assertEqual('ready', weekly['status'])
+        self.assertEqual(1, weekly['counts']['coupon_paid'])
+        self.source.current, self.now = earlier_cutoff, previous
+        self.tick(10, run=False)
+        self.service.update_effects()
+        with self.assertRaises(PermissionError):
+            controller.get('guest', query)
+        _, result = controller.get('admin', dict(query, days=['7']))
+        self.assertEqual('ready', result['status'])
+        self.assertEqual(dict(accepted=2, delivered=2, opened=1, clicked=1, pending_register=1,
+                              registered=1, coupon_paid=1), result['counts'])
+        self.assertEqual(0, result['coupon_paid_missing'])
+        _, result = controller.get('admin', query)
+        self.assertEqual(0, result['counts']['accepted'])
+        self.assertEqual(2, result['observing'])
+        _, outside = controller.get('admin', dict(query, days=['7'], start_week=['2026-10-19']))
+        self.assertEqual(0, outside['counts']['accepted'])
+        self.tick(5, run=False)
+        self.service.update_effects()
+        _, longer = controller.get('admin', query)
+        self.assertEqual(1, longer['counts']['clicked'])
+
+    def test_outreach_filters_latest_automatic_email_at_the_48_hour_boundary(self):
+        ledger = self.receipt_ledger()
+        entry = self.create()
+        controller = TrackingController(self.path.parent / 'email-outreach', lambda user: user == 'admin',
+                                        auto_start=False)
+        controller.maintenance = self.service
+        query = dict(kind='hermes_customer_tracking', action='phase_outreach_list', limit=10)
+
+        def outreach(**filters):
+            return controller.post('admin', dict(query, **filters))[1]['items']
+
+        older, latest = 'FCSM_' + 'D'*32, 'FCSM_' + 'E'*32
+        sent_at = self.now - timedelta(hours=48)
+        self.receipt_grant('customer-A', latest, sent_at)
+        never, = outreach()
+        self.assertEqual(dict(status='not_sent', sent_at=None), never['email_auto'])
+        with self.db() as db:
+            db.execute("""INSERT INTO maintenance_entries
+                          (id,event_id,customer_id,email,rule_id,rule_version,rule_body,state,created_at,dispatch_at,batch)
+                          SELECT ?,event_id,customer_id,email,?,rule_version,rule_body,state,created_at,dispatch_at,?
+                          FROM maintenance_entries WHERE id=?""", (older, older, older, entry['id']))
+        earlier = sent_at - timedelta(hours=2)
+        self.receipt_send(ledger, older, earlier, events=[('click', earlier)])
+        self.receipt_send(ledger, latest, sent_at)
+        present = self.now
+        self.now = present - timedelta(seconds=1)
+        self.assertEqual([], outreach(email_auto_filter='unopened_48h'))
+        self.now = present
+        row, = outreach(email_auto_filter='unopened_48h')
+        self.assertEqual('sent_unopened', row['email_auto']['status'])
+        self.assertEqual(sent_at, datetime.fromisoformat(row['email_auto']['sent_at']))
+        self.assertEqual([], outreach(email_auto_filter='clicked'))
+        self.assertEqual('unopened_48h', outreach(email_auto_filter='priority')[0]['email_auto']['priority_reason'])
+
+        with ledger.connect() as db:
+            db.execute('INSERT INTO events VALUES (?,?,?,?,?)',
+                       ('latest-open', 'mamba-' + latest, 'buyer@example.net', 'open', int(self.now.timestamp())))
+        self.assertEqual('opened', outreach()[0]['email_auto']['status'])
+        self.assertEqual([], outreach(email_auto_filter='unopened_48h'))
+        with ledger.connect() as db:
+            db.execute('INSERT INTO events VALUES (?,?,?,?,?)',
+                       ('latest-click', 'mamba-' + latest, 'buyer@example.net', 'click', int(self.now.timestamp())))
+        self.assertEqual('clicked', outreach(email_auto_filter='clicked')[0]['email_auto']['status'])
+        with ledger.connect() as db:
+            db.execute('INSERT INTO external_suppressions VALUES (?,?,?,?)',
+                       ('buyer@example.net', 'mamba_unsubscribe', 'mamba_contact', self.now.timestamp()))
+        self.assertEqual('unsubscribed', outreach()[0]['email_auto']['status'])
+        self.assertEqual('unsubscribed', outreach(email_auto_filter='priority')[0]['email_auto']['priority_reason'])
+        self.assertEqual([], outreach(email_auto_filter='clicked'))
+
+
+    def test_suppressed_mailbox_uses_verified_whatsapp_or_has_no_copy_in_list_and_export(self):
+        ledger = self.receipt_ledger()
+        self.create()
+        self.receipt_grant('customer-A', 'FCSM_' + 'F'*32, self.now)
+        controller = TrackingController(self.path.parent / 'suppressed-outreach', lambda user: user == 'admin',
+                                        auto_start=False)
+        controller.maintenance = self.service
+        query = dict(kind='hermes_customer_tracking', action='phase_outreach_list', limit=10)
+        for reason, status, priority_count in [
+            ('mamba_unsubscribe', 'unsubscribed', 1), ('list_unsubscribe', 'unsubscribed', 1),
+            ('link_unsubscribe', 'unsubscribed', 1), ('bounce', 'bounced', 0), ('spam_complaint', 'complained', 0),
+        ]:
+            with self.subTest(reason=reason), ledger.connect() as db:
+                db.execute('DELETE FROM external_suppressions')
+                db.execute('INSERT INTO external_suppressions VALUES (?,?,?,?)',
+                           ('buyer@example.net', reason, 'mamba_callback', self.now.timestamp()))
+            row, = controller.post('admin', query)[1]['items']
+            self.assertEqual(status, row['email_auto']['status'])
+            self.assertEqual(('unavailable', '', ''), (row['channel'], row['subject'], row['body']))
+            self.assertEqual(priority_count, len(controller.post('admin', dict(query, email_auto_filter='priority'))[1]['items']))
+            self.assertEqual([], controller.post('admin', dict(query, channel='email'))[1]['items'])
+            _, exported = controller.post('admin', dict(query, action='phase_outreach_export'))
+            self.assertEqual(('unavailable', '', ''),
+                             tuple(exported['items'][0][key] for key in ('channel', 'subject', 'body')))
+        with patch.object(self.admin, 'contact_orders', return_value=[
+            dict(order_no='a', email='buyer@example.net', site_id='266', gid='1327',
+                 paytime='2026-10-01T12:00:00+08:00', telephone='020 7946 0958', country_code='GB')
+        ]):
+            self.service.outreach.cache.clear()
+            row, = controller.post('admin', dict(query, action='phase_outreach_export'))[1]['items']
+        self.assertEqual(('whatsapp', ''), (row['channel'], row['subject']))
+
+    def test_recovered_email_uses_order_at_acceptance_but_payment_matches_original_coupon(self):
+        from maintenance_email import MambaOutbox
+
+        store = Store(self.path.parent / 'recovered-effects-store')
+        self.path = store.path
+        self.vip = VipMaintenance(store, clock=lambda: self.now)
+        self.service = Maintenance(store, source=self.source, admin=self.admin, bridge=self.bridge,
+                                   config_path=self.path.with_name('segments.json'), clock=lambda: self.now)
+        ledger = self.receipt_ledger()
+        self.create(owner='admin')
+        batch = 'FCSM_' + '8'*32
+        self.receipt_grant('customer-A', batch, self.now)
+        dispatched = self.now
+        accepted = self.now + timedelta(hours=2)
+        purchase = dict(order('before-acceptance'), paid_at=(accepted - timedelta(hours=1)).isoformat())
+        invalid = dict(order('invalid-before-acceptance', valid=False), paid_at=(accepted - timedelta(minutes=30)).isoformat())
+        other_game = dict(order('other-game-before-acceptance'), gid='99',
+                          paid_at=(accepted - timedelta(minutes=15)).isoformat())
+        self.source.orders.extend([purchase, invalid, other_game])
+        with patch('maintenance_email.time', return_value=accepted.timestamp()), patch.object(
+            ledger, 'read', return_value=dict(mamba=dict(secret='fixture', from_email='sender@example.invalid',
+                from_name='FS', reply_to='reply@example.invalid'))
+        ), patch.object(ledger, 'sender', return_value=(200, dict(
+            batch_id='recovered-provider', status='all_success', total_accepted_recipients=1
+        ))):
+            state = MambaOutbox(lambda: ledger).send(dict(batch=batch, email='buyer@example.net'),
+                dict(revision='fixture', subject='Coupon', html='Coupon'), dispatched)
+        self.assertEqual('accepted', state)
+        controller = TrackingController(self.path.parent / 'recovered-effect-auth', lambda user: user == 'admin',
+                                        auto_start=False)
+        controller.maintenance, controller.vip = self.service, self.vip
+        case = self.service.customer_view('customer-A')['case']['case_id']
+        self.now = accepted + timedelta(hours=1)
+        request = '9'*32
+        status, _ = controller.post('admin', dict(kind='hermes_customer_tracking', action='phase_feedback',
+            event='contacted', channel='whatsapp', customer_id='customer-A', case_id=case,
+            contacted_at=self.now.isoformat(), request_id=request))
+        self.assertEqual(200, status)
+        with self.db() as db:
+            event = json.loads(db.execute('SELECT payload FROM vip_events WHERE request_id=?', (request,)).fetchone()[0])
+        self.assertEqual('admin:266:a', event['contact_snapshot']['last_order_key'])
+        paid = dict(order('paid-with-original'), paid_at=(accepted + timedelta(days=3)).isoformat(), amount_usd='25.50')
+        self.source.orders.append(paid)
+        self.admin.logs = lambda start, end: [
+            dict(order_no=paid['order_no'], use_time=paid['paid_at'], memberCoupon={'grant_batch_no': batch})
+        ] if start <= datetime.fromisoformat(paid['paid_at']) < end else []
+        self.tick(10, run=False)
+        self.service.update_effects()
+        query = dict(mode=['hermes'], structure=['customer_tracking'], view=['phase_contact_effect'], days=['7'])
+        result = controller.get('admin', query)[1]
+        paid_by_channel = {row['channel']: row['paid_usd'] for row in result['channels']}
+        self.assertEqual('25.50', paid_by_channel.get('email_auto', '0.00'))
+        self.assertEqual('0.00', paid_by_channel.get('whatsapp', '0.00'))
+        self.assertEqual({'email_auto'}, set(paid_by_channel))
+        self.assertEqual(1, result['email_auto_whatsapp_followup'])
+        funnel = controller.get('admin', dict(query, view=['phase_email_funnel']))[1]
+        self.assertEqual(1, funnel['counts']['coupon_paid'])
+
+    def test_old_manual_email_and_whatsapp_snapshots_do_not_merge_distinct_purchase_cycles(self):
+        store = Store(self.path.parent / 'historical-manual-contact-store')
+        self.path = store.path
+        self.vip = VipMaintenance(store, clock=lambda: self.now)
+        self.service = Maintenance(store, source=self.source, admin=self.admin, bridge=self.bridge,
+                                   config_path=self.path.with_name('segments.json'), clock=lambda: self.now)
+        self.source.orders.append(order('b', 'customer-B', 101, 'b@example.invalid'))
+        self.receipt_ledger()
+        self.create(owner='admin')
+        controller = TrackingController(self.path.parent / 'historical-manual-contact-auth',
+                                        lambda user: user == 'admin', auto_start=False)
+        controller.maintenance, controller.vip = self.service, self.vip
+        initial = self.now
+        customers = (('customer-A', 'whatsapp', 'a', 100, 'buyer@example.net'),
+                     ('customer-B', 'email', 'b', 101, 'b@example.invalid'))
+        for days in (0, 3):
+            self.now = initial + timedelta(days=days)
+            for customer, channel, key, uid, address in customers:
+                if days:
+                    self.source.orders.append(dict(order(key + '-repeat', customer, uid, address),
+                        paid_at=(self.now - timedelta(hours=1)).isoformat(), amount_usd='50.00'))
+                case = self.service.customer_view(customer)['case']['case_id']
+                code, _ = controller.post('admin', dict(kind='hermes_customer_tracking', action='phase_feedback',
+                    event='contacted', channel=channel, customer_id=customer, case_id=case,
+                    contacted_at=self.now.isoformat(), request_id=f'{days:01x}{key * 31}'))
+                self.assertEqual(200, code)
+        self.now = initial
+        self.tick(13, run=False)
+        self.service.update_effects()
+        result = self.service.contact_effect_view(7, dict(start_week='2026-10-19'))
+        self.assertEqual({'whatsapp': 1, 'email': 1}, {row['channel']: row['mature'] for row in result['channels']})
+
+    def test_unavailable_receipts_keep_last_complete_effects_and_funnel_or_wait_on_first_run(self):
+        import maintenance_email as email
+
+        with patch.object(email, 'CHANNEL_DIR', self.path.with_name('missing-mail')):
+            self.service.update_effects()
+            cold = self.service.contact_effect_view(7, {})
+            self.assertEqual('waiting', cold['status'])
+            self.assertIsNone(cold['summary'])
+            self.assertTrue(cold['email_receipts_missing'])
+            self.assertIsNone(self.service.email_funnel_view(7, {})['counts'])
+        ledger = self.receipt_ledger()
+        self.create()
+        batch = 'FCSM_' + '7'*32
+        at = self.now + timedelta(hours=1)
+        self.receipt_grant('customer-A', batch, at)
+        self.receipt_send(ledger, batch, at, events=[('delivery', at)])
+        self.tick(10, run=False)
+        self.service.update_effects()
+        previous = self.service.contact_effect_view(7, {})
+        funnel = self.service.email_funnel_view(7, {})
+        self.assertEqual(1, previous['summary']['mature'])
+        self.assertEqual(1, funnel['counts']['delivered'])
+        self.tick(1, run=False)
+        damaged = self.path.with_name('damaged-mail')
+        damaged.mkdir()
+        (damaged / 'tests.sqlite3').write_bytes(b'not a sqlite database')
+        with patch.object(email, 'CHANNEL_DIR', damaged):
+            self.service.update_effects()
+            result = self.service.contact_effect_view(7, {})
+            cached = self.service.email_funnel_view(7, {})
+            self.assertTrue(result['email_receipts_missing'])
+            self.assertEqual((previous['summary'], previous['updated_at']), (result['summary'], result['updated_at']))
+            self.assertEqual('partial', cached['status'])
+            self.assertTrue(cached['email_receipts_missing'])
+            self.assertEqual(funnel['counts'], cached['counts'])
+        self.service.update_effects()
+        self.assertFalse(self.service.contact_effect_view(7, {})['email_receipts_missing'])
+
     def test_stock_recommendations_rank_before_limiting_and_confirm_only_displayed_ids(self):
         self.source.orders = [
             dict(order('late', 'customer-b', 101, 'b@example.net'), amount_usd='900'),
@@ -293,6 +652,7 @@ class Integration(unittest.TestCase):
         self.assertEqual('暂无文案', row['body'])
 
     def test_outreach_handles_consent_conflicting_numbers_and_local_time(self):
+        self.receipt_ledger()
         self.source.orders = [order(f'order-{i}', f'c-{i}', i+100, f'person-{i}@example.net') for i in range(4)]
         self.tick(2)
         def contact_rows(filters, limit):
@@ -316,6 +676,7 @@ class Integration(unittest.TestCase):
         self.assertEqual('+33612345678', rows['c-3']['phone'])
 
     def test_outreach_exact_email_fallback_retries_429_and_sanitizes_failures(self):
+        self.receipt_ledger()
         self.tick(2)
         observed = []
         sensitive = '02079460958'
@@ -368,6 +729,7 @@ class Integration(unittest.TestCase):
         self.vip = VipMaintenance(store, clock=lambda: self.now)
         self.service = Maintenance(store, source=self.source, admin=self.admin, bridge=self.bridge,
                                    config_path=self.path.with_name('segments.json'), clock=lambda: self.now)
+        self.receipt_ledger()
         self.source.orders.append(order('baseline', 'customer-B', 101, 'baseline@example.net'))
         self.create(owner='admin')
         controller = TrackingController(self.path.parent / 'effect-auth', lambda user: user == 'admin',
@@ -429,8 +791,9 @@ class Integration(unittest.TestCase):
                 action='phase_email_template_preview', tier='high', stage='silent', state=state))[1]
         issued = preview('issued')
         pending = preview('pending_register')
-        self.assertIn('available in My Coupons', issued['text'])
-        self.assertIn('Register with this exact email', pending['text'])
+        self.assertIn('View My Coupon:', issued['text'])
+        self.assertIn('Register & Claim Coupon:', pending['text'])
+        self.assertIn('2026-10-21 00:00 UTC', pending['text'])
         self.assertNotEqual(issued['subject'], pending['subject'])
         self.assertIn('{{{user_defined_unsubscribe_link}}}', pending['html'])
         for message in (issued, pending):
@@ -454,34 +817,84 @@ class Integration(unittest.TestCase):
         for surface in ('html', 'text'):
             self.assertIn('2026-12-05 11:30 UTC', pending[surface])
 
-    def test_coupon_notification_includes_checkout_instructions_once(self):
-        from maintenance_email import SAMPLE, selected_message
-        variants = (
-            ('issued', 'Sign in with this email and select the coupon at checkout. No code is needed.'),
-            ('pending_register', 'Register with this exact email to load your coupon into My Coupons, then select it at checkout.'),
-        )
-        for tier in ('high', 'ultra'):
-            for stage in ('silent', 'lost', 'long_lost'):
-                for state, instructions in variants:
-                    with self.subTest(tier=tier, stage=stage, state=state):
-                        message = selected_message(tier, stage, state, SAMPLE)
-                        self.assertEqual(1, message['html'].count(instructions))
-                        self.assertEqual(1, message['text'].count(instructions))
+    def test_all_twelve_approved_coupon_variants_render_copy_expiry_and_tracked_cta(self):
+        from maintenance_email import COPY_TABLE, COUPONS, SAMPLE, SIGNUP_URL, selected_message
 
-    def test_coupon_notification_uses_registration_url_only_for_pending_registration(self):
+        table = json.loads(COPY_TABLE.read_text('utf-8'))
+        subjects = set()
+        for tier in ('high', 'ultra'):
+            for stage, template_stage in (('silent', 'silent'), ('lost', 'churn'), ('long_lost', 'long_churn')):
+                for state, url in (('issued', COUPONS), ('pending_register', SIGNUP_URL)):
+                    with self.subTest(tier=tier, stage=stage, state=state):
+                        copy = table[f'{tier}-{template_stage}-{state}']
+                        message = selected_message(tier, stage, state, SAMPLE, now=INIT)
+                        subjects.add(message['subject'])
+                        terms = dict(coupon_percent='10', coupon_cap_usd='30', expiry_utc='2026-10-21 00:00 UTC')
+                        self.assertEqual(copy['subject'].format(**terms), message['subject'])
+                        link = next(line.split(': ', 1)[1] for line in message['text'].splitlines()
+                                    if line.startswith(copy['cta'] + ': '))
+                        self.assertEqual(url, link.split('?')[0])
+                        self.assertEqual(2, unescape(message['html']).count(f'href="{link}"'))
+                        self.assertEqual(dict(utm_source=['fs_email'], utm_medium=['retention'],
+                            utm_campaign=[f'coupon_{state}_{tier}_{template_stage}']), parse_qs(urlsplit(link).query))
+                        for body in (unescape(message['html']), message['text']):
+                            self.assertEqual(1, body.count(copy['instructions'].format(**terms)))
+                            self.assertIn(terms['expiry_utc'], body)
+                            self.assertNotRegex(body, r'\{(?:coupon_\w+|expiry_utc|shop_url|coupons_url)\}')
+                        self.assertIn(copy['preheader'].format(**terms), unescape(message['html']))
+        self.assertEqual(12, len(table))
+        self.assertGreater(len(subjects), 2)
+
+    def test_coupon_email_button_utm_preserves_query_and_fragment_in_all_renderers(self):
         from maintenance_email import SAMPLE, selected_message
 
-        for tier in ('high', 'ultra'):
-            for stage in ('silent', 'lost', 'long_lost'):
-                for state, label, url in (
-                    ('issued', 'View My Coupon', 'https://www.mmoexp.com/Ucenter/coupon.html'),
-                    ('pending_register', 'Register & Claim Coupon',
-                     'https://www.mmoexp.com/events/fc27-coupon-signup.html'),
-                ):
-                    with self.subTest(tier=tier, stage=stage, state=state):
-                        message = selected_message(tier, stage, state, SAMPLE)
-                        self.assertEqual(2, message['html'].count(f'href="{url}"'))
-                        self.assertIn(f'{label}: {url}', message['text'])
+        with patch('maintenance_email.COUPONS', 'https://www.mmoexp.com/Ucenter/coupon.html?tab=active#mine'):
+            message = selected_message('ultra', 'lost', 'issued', SAMPLE)
+        link = next(line.split(': ', 1)[1] for line in message['text'].splitlines()
+                    if line.startswith('Use My Coupon: '))
+        self.assertEqual(dict(tab=['active'], utm_source=['fs_email'], utm_medium=['retention'],
+                              utm_campaign=['coupon_issued_ultra_churn']), parse_qs(urlsplit(link).query))
+        self.assertEqual('mine', urlsplit(link).fragment)
+        self.assertEqual(2, unescape(message['html']).count(f'href="{link}"'))
+        self.assertIn('&amp;utm_source=fs_email', message['html'])
+        self.assertIn('{{{user_defined_unsubscribe_link}}}', message['html'])
+
+    def test_coupon_email_uses_copy_for_the_selected_value_tier_and_stage(self):
+        import maintenance_email as email
+
+        copy = self.path.with_name('coupon-copy.json')
+        copy.write_text(json.dumps({'ultra-churn-issued': dict(
+            subject='{coupon_percent}% for your return', preheader='A different preview',
+            intro='Save up to ${coupon_cap_usd} until {expiry_utc}.',
+            instructions='Use the coupon at checkout.', cta='Open & Use Coupon')}), 'utf-8')
+        with patch.object(email, 'COPY_TABLE', copy, create=True):
+            message = email.selected_message('ultra', 'lost', 'issued', dict(email.SAMPLE, time_effect=2),
+                                             '2026-12-01T12:00:00+08:00')
+        self.assertEqual('10% for your return', message['subject'])
+        self.assertIn('A different preview', message['html'])
+        for body in (unescape(message['html']), message['text']):
+            self.assertIn('Save up to $30 until 2026-12-08 04:00 UTC.', body)
+            self.assertIn('Use the coupon at checkout.', body)
+            self.assertIn('Open & Use Coupon', body)
+
+    def test_coupon_mail_rejects_missing_copy_and_unresolved_variables_before_transport(self):
+        import maintenance_email as email
+
+        measured = dict(available=True, recent={}, suppressed={}, sent=set(), today=0)
+        outbox = SimpleNamespace(state=lambda now: measured, send=lambda *_: self.fail('unexpected email transport'))
+        mail = email.CouponMail(self.service, outbox)
+        mail.save('admin', 0, True, 20)
+        self.record_coupon_for_email('copy-validation', self.now, dict(email.SAMPLE, time_effect=2))
+        copy = self.path.with_name('coupon-copy.json')
+        base = dict(subject='Coupon', preheader='Preview', intro='Intro', instructions='Instructions', cta='Open')
+        with patch.object(email, 'COPY_TABLE', copy, create=True):
+            for invalid in ({}, {'high-silent-issued': {key: value for key, value in base.items() if key != 'cta'}},
+                            {'high-silent-issued': dict(base, intro='{unknown}')},
+                            {'high-silent-issued': dict(base, cta='{{coupon_percent}}')}):
+                with self.subTest(copy=invalid):
+                    copy.write_text(json.dumps(invalid), 'utf-8')
+                    self.assertEqual({'template_unavailable': 1}, mail.simulate()['counts'])
+                    mail.run()
 
     def test_dispatched_coupon_card_labels_the_utc_expiry(self):
         from maintenance_email import SAMPLE, selected_message

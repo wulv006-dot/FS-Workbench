@@ -1,5 +1,6 @@
 """Maintenance coupon notifications backed by the existing Mamba send ledger."""
 from collections import Counter
+from contextlib import closing
 from datetime import datetime, timedelta, timezone
 from decimal import Decimal, InvalidOperation
 from hashlib import sha256
@@ -8,7 +9,9 @@ import importlib.util
 import json
 from pathlib import Path
 import re
+import sqlite3
 from time import time
+from urllib.parse import parse_qsl, urlencode, urlsplit
 
 from maintenance_alerts import DingTalkAlerts
 from maintenance_ledger import SHANGHAI
@@ -21,6 +24,7 @@ CHANNEL_DIR = Path('/opt/marketing-worker/_email_private')
 CHANNEL_SOURCE = CHANNEL_DIR.parent / 'email_channels.py'
 SEND_URL = 'https://sending.mambasms.com/open/api/international/email/batch/send'
 TEMPLATES = Path(__file__).with_name('coupon-email-templates')
+COPY_TABLE = TEMPLATES / 'coupon-copy.json'
 SIGNUP_URL = 'https://www.mmoexp.com/events/fc27-coupon-signup.html'
 MODE = 'maintenance_coupon'
 SUPPRESSION_GROUPS = {
@@ -30,7 +34,7 @@ SUPPRESSION_GROUPS = {
     'bounce': {'bounce'},
 }
 CALLBACK_SUPPRESSIONS = ('bounce', 'spam_complaint', 'list_unsubscribe', 'link_unsubscribe')
-SAMPLE = dict(mode_type=2, reduce='90', max_reduce='30', days=7)
+SAMPLE = dict(mode_type=2, reduce='90', max_reduce='30', time_effect=2, days=7)
 SCHEMA = """CREATE TABLE IF NOT EXISTS maintenance_email_policy (
     id INTEGER PRIMARY KEY CHECK(id=1), revision INTEGER NOT NULL, enabled INTEGER NOT NULL,
     daily_limit INTEGER NOT NULL, changed_at TEXT, actor TEXT, reason TEXT, enabled_at TEXT
@@ -48,7 +52,30 @@ def mail_validity(terms, dispatch_at, now, recovering):
             (not recovering or coupon_expiry(terms, dispatch_at) - now >= timedelta(hours=48)))
 
 
-def selected_message(tier, stage, state, coupon, dispatch_at=None):
+def campaign_url(url, campaign):
+    parts = urlsplit(url)
+    utm = dict(utm_source='fs_email', utm_medium='retention', utm_campaign=campaign)
+    query = [(key, value) for key, value in parse_qsl(parts.query, keep_blank_values=True) if key not in utm]
+    query.extend(utm.items())
+    return parts._replace(query=urlencode(query)).geturl()
+
+
+def coupon_copy(key, values):
+    table = json.loads(COPY_TABLE.read_text('utf-8'))
+    fields = ('subject', 'preheader', 'intro', 'instructions', 'cta')
+    try:
+        entry = table[key]
+        if not all(isinstance(entry[field], str) and entry[field].strip() for field in fields):
+            raise ValueError('maintenance_email_copy')
+        content = [entry[field].format_map(values) for field in fields]
+    except (KeyError, TypeError, ValueError, AttributeError, IndexError):
+        raise ValueError('maintenance_email_copy') from None
+    if any('{' in value or '}' in value for value in content):
+        raise ValueError('maintenance_email_template_values')
+    return content
+
+
+def selected_message(tier, stage, state, coupon, dispatch_at=None, *, now=None):
     if tier not in ('high', 'ultra') or stage not in FOLLOW_UP or state not in ('none', 'issued', 'pending_register'):
         raise ValueError('maintenance_email_template')
     variant = 'none' if state == 'none' else 'granted'
@@ -65,54 +92,46 @@ def selected_message(tier, stage, state, coupon, dispatch_at=None):
                 raise ValueError('maintenance_email_coupon_terms')
             if dispatch_at:
                 end = coupon_expiry(coupon, dispatch_at)
-                expiry = end.astimezone(timezone.utc).strftime('%Y-%m-%d %H:%M UTC')
-                validity = 'until ' + expiry
-                card = 'Expires: ' + expiry
-                card_label, card_value = 'Expires:', expiry
             else:
                 days = int(coupon['days'])
                 if days <= 0:
                     raise ValueError('maintenance_email_coupon_terms')
-                validity = f'for {days} days'
-                card = f'Valid for: {days} days'
-                card_label, card_value = 'Valid for:', f'{days} days'
+                end = (now or datetime.now(timezone.utc)) + timedelta(days=days)
+            expiry = end.astimezone(timezone.utc).strftime('%Y-%m-%d %H:%M UTC')
         except (InvalidOperation, KeyError, TypeError, OverflowError):
             raise ValueError('maintenance_email_coupon_terms') from None
-        values.update(coupon_percent=format(percent.normalize(), 'f'), coupon_cap_usd=format(cap.normalize(), 'f'))
-        if state == 'issued':
-            subject = 'Your {coupon_percent}% FC 27 coupon is in My Coupons'
-            intro = 'Your {coupon_percent}% off FC 27 coupon (up to ${coupon_cap_usd} off) is available in My Coupons ' + validity + '.'
-            preheader = 'Your account coupon is ready for your next FC 27 order.'
-            instructions = 'Sign in with this email and select the coupon at checkout. No code is needed.'
-        else:
-            subject = 'Register to claim your {coupon_percent}% FC 27 coupon'
-            intro = 'We reserved a {coupon_percent}% off FC 27 coupon (up to ${coupon_cap_usd} off) for this email. It is valid ' + validity + '.'
-            preheader = 'An FC 27 coupon is reserved for this email address.'
-            instructions = 'Register with this exact email to load your coupon into My Coupons, then select it at checkout.'
-            cta = 'Register & Claim Coupon'
+        terms = dict(coupon_percent=format(percent.normalize(), 'f'), coupon_cap_usd=format(cap.normalize(), 'f'))
+        key = f'{tier}-{STAGES[stage]}-{state}'
+        subject, preheader, intro, instructions, cta = coupon_copy(key, dict(terms, expiry_utc=expiry))
+        values.update(terms)
+        if state == 'pending_register':
             values['coupons_url'] = SIGNUP_URL
-            html = html.replace('>View My Coupon</', '>' + escape(cta) + '</')
-            plain = plain.replace('View My Coupon:', cta + ':')
-        html = re.sub(r'<title>[^<]+</title>', '<title>' + escape(subject) + '</title>', html, count=1)
-        html = re.sub(r'(mso-hide:all;">)[^<&]+(?=&#847;)', lambda match: match[1] + escape(preheader), html, count=1)
+        html = html.replace('>View My Coupon</', '>' + escape(cta) + '</')
+        plain = plain.replace('View My Coupon: ', cta + ': ')
+        html = re.sub(r'<title>[^<]+</title>', lambda _: '<title>' + escape(subject) + '</title>', html, count=1)
+        html = re.sub(r'(mso-hide:all;">).*?(?=&#847;)', lambda match: match[1] + escape(preheader), html, count=1)
         html = re.sub(r'(<p class="text-body"[^>]*>)[^<]+', lambda match: match[1] + escape(intro), html, count=1)
         html = re.sub(r'(<p class="coupon-note"[^>]*>)[^<]+', lambda match: match[1] + escape(instructions), html, count=1)
-        plain = re.sub(r'(?m)^Hi there,\n\n[^\n]+', 'Hi there,\n\n' + intro, plain, count=1)
-        plain = re.sub(r'(?m)^How to use: .+', 'How to use: ' + instructions, plain, count=1)
-        html = html.replace('Valid for: {coupon_valid_days} days', escape(card))
-        html = html.replace('Valid for:</span>', escape(card_label) + '</span>')
-        html = html.replace('Valid for: <strong', escape(card_label) + ' <strong')
-        html = html.replace('{coupon_valid_days} days', escape(card_value))
-        plain = plain.replace('Valid for: {coupon_valid_days} days', card)
+        plain = re.sub(r'(?m)^Hi there,\n\n[^\n]+', lambda _: 'Hi there,\n\n' + intro, plain, count=1)
+        plain = re.sub(r'(?m)^How to use: .+', lambda _: 'How to use: ' + instructions, plain, count=1)
+        html = html.replace('Valid for: {coupon_valid_days} days', 'Expires: ' + expiry)
+        html = html.replace('Valid for:</span>', 'Expires:</span>')
+        html = html.replace('Valid for: <strong', 'Expires: <strong')
+        html = html.replace('{coupon_valid_days} days', expiry)
+        plain = plain.replace('Valid for: {coupon_valid_days} days', 'Expires: ' + expiry)
 
-    def render(content):
+    campaign = f'coupon_{state}_{tier}_{STAGES[stage]}'
+    for key in ('shop_url', 'coupons_url'):
+        values[key] = campaign_url(values[key], campaign)
+
+    def render(content, *, html=False):
         for key, value in values.items():
-            content = content.replace('{' + key + '}', value)
+            content = content.replace('{' + key + '}', escape(value) if html else value)
         if re.search(r'\{(?:coupon_\w+|shop_url|coupons_url)\}', content):
             raise ValueError('maintenance_email_template_values')
         return content
 
-    content, text = render(html), render(plain)
+    content, text = render(html, html=True), render(plain)
     return dict(template=name, revision=sha256((content + '\0' + text).encode()).hexdigest(),
                 subject=render(subject), html=content, text=text)
 
@@ -128,6 +147,63 @@ def channel(directory=None):
             email TEXT NOT NULL, reason TEXT NOT NULL, source TEXT NOT NULL, recorded_at REAL NOT NULL,
             PRIMARY KEY(email, reason, source))""")
     return service
+
+
+def _coupon_receipt_db():
+    path = CHANNEL_DIR / 'tests.sqlite3'
+    return sqlite3.connect(path.resolve().as_uri() + '?mode=ro', uri=True)
+
+
+def coupon_receipts_available():
+    try:
+        with closing(_coupon_receipt_db()) as db:
+            db.execute('SELECT 1 FROM sends, events LIMIT 0')
+    except (OSError, sqlite3.Error):
+        return False
+    return True
+
+
+def read_coupon_activity(*, engagement=False, suppressions=False):
+    try:
+        with closing(_coupon_receipt_db()) as db:
+            db.execute('BEGIN')
+            return _read_coupon_activity(db, engagement, suppressions)
+    except (OSError, sqlite3.Error):
+        return None
+
+
+def _read_coupon_activity(db, engagement, suppressions):
+    # Legacy receipts only record when the request started.
+    clock = 's.created'
+    join = ''
+    if db.execute("SELECT 1 FROM sqlite_master WHERE name='maintenance_coupon_acceptances'").fetchone():
+        clock = 'coalesce(a.accepted_at,s.created)'
+        join = 'LEFT JOIN maintenance_coupon_acceptances a ON a.send_id=s.id'
+    rows = db.execute(f"""SELECT s.id,s.recipient,{clock} FROM sends s {join}
+                          WHERE s.provider='mamba' AND s.mode=? AND s.state='accepted'""", (MODE,))
+    sends = {ident: dict(recipient=recipient, at=datetime.fromtimestamp(accepted, timezone.utc), events={})
+             for ident, recipient, accepted in rows}
+    if engagement:
+        rows = db.execute("""SELECT s.id,e.status,min(e.occurred) FROM events e JOIN sends s
+                             ON s.provider_id=e.batch_id AND s.recipient=e.recipient
+                             WHERE s.provider='mamba' AND s.mode=? AND s.state='accepted'
+                               AND e.status IN ('delivery','open','click') AND e.occurred>=CAST(s.created AS INTEGER)
+                             GROUP BY s.id,e.status""", (MODE,))
+        for ident, status, occurred in rows:
+            sends[ident]['events'][status] = datetime.fromtimestamp(occurred, timezone.utc)
+    return dict(sends=sends, suppressed=_mailbox_suppressions(db) if suppressions else {})
+
+
+def _mailbox_suppressions(db):
+    rows = db.execute("""SELECT recipient,status FROM events WHERE status IN (?,?,?,?)
+                         UNION SELECT email,
+                             CASE WHEN source='mamba_callback' AND reason IN ('list_unsubscribe','link_unsubscribe')
+                                  THEN 'mamba_unsubscribe' ELSE reason END
+                         FROM external_suppressions""", CALLBACK_SUPPRESSIONS)
+    suppressed = {}
+    for address, status in rows:
+        suppressed.setdefault(email_key(address), set()).add(status)
+    return suppressed
 
 
 def record_unsubscribed_contacts(service, addresses):
@@ -166,11 +242,7 @@ class MambaOutbox:
             events = db.execute("""SELECT s.id,e.status,s.created FROM events e JOIN sends s
                                    ON s.provider_id=e.batch_id AND s.recipient=e.recipient
                                    WHERE s.provider='mamba' AND s.mode=?""", (MODE,)).fetchall()
-            suppress = db.execute("""SELECT recipient,status FROM events WHERE status IN (?,?,?,?)
-                                     UNION SELECT email,
-                                         CASE WHEN source='mamba_callback' AND reason IN ('list_unsubscribe','link_unsubscribe')
-                                              THEN 'mamba_unsubscribe' ELSE reason END
-                                     FROM external_suppressions""", CALLBACK_SUPPRESSIONS).fetchall()
+            suppressed = _mailbox_suppressions(db)
             callback_daily = _callback_daily(db)
         statuses = Counter()
         recent = Counter()
@@ -185,9 +257,6 @@ class MambaOutbox:
         for prefix, counter in ((statuses, events), (recent, (item for item in events if item[2] >= since))):
             prefix['unsubscribe'] = len({ident for ident, status, _ in counter
                                          if status in ('list_unsubscribe', 'link_unsubscribe')})
-        suppressed = {}
-        for address, status in suppress:
-            suppressed.setdefault(email_key(address), set()).add(status)
         return dict(available=True, total=dict(statuses), recent=dict(recent), suppressed=suppressed, callback_daily=callback_daily,
                     sent={row[0] for row in sends}, today=sum(row[2] >= day_start for row in sends))
 
@@ -216,7 +285,7 @@ class MambaOutbox:
             db.execute('INSERT INTO sends VALUES (?,?,?,?,?,?,?,?,?)',
                        (request_id, message['revision'], 'mamba', recipient, 'sending', None,
                         now.timestamp(), 'customer-maintenance', MODE))
-        state, provider_id = 'unknown', None
+        state, provider_id, accepted_at = 'unknown', None, None
         try:
             http, body = service.sender(SEND_URL, canonical(payload).encode(),
                 {'Content-Type':'application/json', 'X-Mamba-Access-Token':config['secret']})
@@ -225,6 +294,7 @@ class MambaOutbox:
                 if (body.get('status') == 'all_success' and body.get('total_accepted_recipients') == 1
                         and isinstance(provider_id, str) and len(provider_id) <= 256):
                     state = 'accepted'
+                    accepted_at = time()
                 elif body.get('status') == 'fail' and body.get('total_accepted_recipients') == 0:
                     state = 'rejected'
                 elif (body.get('status') == 'fail' and
@@ -237,6 +307,10 @@ class MambaOutbox:
         with service.connect() as db:
             db.execute('UPDATE sends SET state=?,provider_id=? WHERE id=?',
                        (state, provider_id if isinstance(provider_id, str) else None, request_id))
+            if state == 'accepted':
+                db.execute("""CREATE TABLE IF NOT EXISTS maintenance_coupon_acceptances (
+                              send_id TEXT PRIMARY KEY, accepted_at REAL NOT NULL)""")
+                db.execute('INSERT INTO maintenance_coupon_acceptances VALUES(?,?)', (request_id, accepted_at))
             failures = ()
             if self.alerts and state in ('unknown', 'rejected'):
                 failures = db.execute("SELECT state FROM sends WHERE provider='mamba' AND mode=? "

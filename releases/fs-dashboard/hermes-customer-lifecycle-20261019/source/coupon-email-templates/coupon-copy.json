@@ -1,0 +1,86 @@
+{
+  "ultra-silent-issued": {
+    "subject": "We added your {coupon_percent}% FC 27 coupon to your account",
+    "preheader": "Up to ${coupon_cap_usd} off before {expiry_utc} — already in My Coupons.",
+    "intro": "Thanks for sticking with us on FC 27. We put a coupon for {coupon_percent}% off (up to ${coupon_cap_usd} off) straight into the MMOEXP account tied to this email, good until {expiry_utc}.",
+    "instructions": "No rush if your squad is all set right now. Whenever you plan your next coins top-up, just sign in with this email and pick the coupon at checkout — no promo code needed.",
+    "cta": "Use My Coupon"
+  },
+  "ultra-silent-pending_register": {
+    "subject": "Your {coupon_percent}% FC 27 coupon is reserved for this email",
+    "preheader": "Quick signup to load up to ${coupon_cap_usd} off before {expiry_utc}.",
+    "intro": "Thanks for your recent FC 27 order with us. We reserved a coupon for {coupon_percent}% off (up to ${coupon_cap_usd} off) under this email address, valid until {expiry_utc}.",
+    "instructions": "Since you checked out without an MMOEXP account, just complete a quick signup using this exact email address. Once registered, the coupon loads straight into My Coupons for checkout — no promo code needed.",
+    "cta": "Register & Claim Coupon"
+  },
+  "ultra-churn-issued": {
+    "subject": "Your {coupon_percent}% FC 27 coupon is ready (up to ${coupon_cap_usd} off)",
+    "preheader": "Added to your MMOEXP account. Valid until {expiry_utc} — no code needed.",
+    "intro": "It has been a while since your last FC 27 order with us. We put a coupon for {coupon_percent}% off (up to ${coupon_cap_usd} off) directly into the MMOEXP account tied to this email, available until {expiry_utc}.",
+    "instructions": "If you are jumping back into your squad soon, just sign in with this email and select it at checkout. No promo code needed, and no pressure if you are all set.",
+    "cta": "Use My Coupon"
+  },
+  "ultra-churn-pending_register": {
+    "subject": "We saved your {coupon_percent}% FC 27 coupon for your return",
+    "preheader": "Sign up with this email before {expiry_utc} for up to ${coupon_cap_usd} off.",
+    "intro": "It has been a while since your last FC 27 order with us, so we set aside a coupon for {coupon_percent}% off (up to ${coupon_cap_usd} off) under this email address. It stays valid until {expiry_utc}.",
+    "instructions": "Because you checked out as a guest before, just register an MMOEXP account with this exact email. Your coupon appears automatically in My Coupons and applies right at checkout.",
+    "cta": "Register & Claim Coupon"
+  },
+  "ultra-long_churn-issued": {
+    "subject": "Your {coupon_percent}% FC 27 coupon is sitting in your account",
+    "preheader": "Up to ${coupon_cap_usd} off until {expiry_utc}, whenever you are back on the pitch.",
+    "intro": "Hope everything has been going well. If you are getting back into FC 27, we dropped a coupon for {coupon_percent}% off (up to ${coupon_cap_usd} off) directly into the MMOEXP account linked to this email, valid until {expiry_utc}.",
+    "instructions": "No worries at all if you are taking a break from coins. If you decide to rebuild your squad, just sign in and select the coupon at checkout — no code required.",
+    "cta": "View My Coupon"
+  },
+  "ultra-long_churn-pending_register": {
+    "subject": "Whenever you're back on FC 27: {coupon_percent}% off is reserved",
+    "preheader": "Up to ${coupon_cap_usd} off with this email until {expiry_utc}.",
+    "intro": "Hope you have been doing well. In case you are heading back into FC 27, we reserved a coupon for {coupon_percent}% off (up to ${coupon_cap_usd} off) under this email address, valid until {expiry_utc}.",
+    "instructions": "No worries if you do not need coins right now. Whenever you want to use it, simply create an account with this exact email and the coupon loads into My Coupons automatically.",
+    "cta": "Register & Claim Coupon"
+  },
+  "high-silent-issued": {
+    "subject": "{coupon_percent}% off your next FC 27 order — already in your account",
+    "preheader": "Save up to ${coupon_cap_usd} before {expiry_utc}. Just select it at checkout.",
+    "intro": "We added an FC 27 coupon for {coupon_percent}% off (up to ${coupon_cap_usd} off) directly to the MMOEXP account linked to this email. It stays active until {expiry_utc}.",
+    "instructions": "Whenever you are ready for your next FC 27 Coins order, sign in with this email and pick the coupon at checkout. No promo code is needed, and you can use it on any eligible order.",
+    "cta": "View My Coupon"
+  },
+  "high-silent-pending_register": {
+    "subject": "Claim your {coupon_percent}% FC 27 coupon with a quick signup",
+    "preheader": "Reserved for this email: up to ${coupon_cap_usd} off until {expiry_utc}.",
+    "intro": "We reserved an FC 27 coupon for {coupon_percent}% off (up to ${coupon_cap_usd} off) under this email address. You can use it anytime before {expiry_utc}.",
+    "instructions": "Because your previous order was placed as a guest, finish a quick signup using this exact email address. As soon as your account is ready, the coupon loads into My Coupons automatically for checkout.",
+    "cta": "Register & Claim Coupon"
+  },
+  "high-churn-issued": {
+    "subject": "Your {coupon_percent}% FC 27 coupon is waiting in My Coupons",
+    "preheader": "Up to ${coupon_cap_usd} off your next FC 27 order. Expires {expiry_utc}.",
+    "intro": "It has been a little while since your last FC 27 order. We put a coupon for {coupon_percent}% off (up to ${coupon_cap_usd} off) into the MMOEXP account tied to this email, valid until {expiry_utc}.",
+    "instructions": "When you are ready to pick up coins again, sign in with this email and select the coupon at checkout. No promo code required — it is already loaded in My Coupons.",
+    "cta": "Use My Coupon"
+  },
+  "high-churn-pending_register": {
+    "subject": "Register to claim your {coupon_percent}% FC 27 coupon",
+    "preheader": "Up to ${coupon_cap_usd} off reserved for this email until {expiry_utc}.",
+    "intro": "It has been a little while since your last FC 27 order. We reserved a coupon for {coupon_percent}% off (up to ${coupon_cap_usd} off) under this email address, valid until {expiry_utc}.",
+    "instructions": "Just register an MMOEXP account using this exact email address to load the coupon into My Coupons. Once you are signed in, simply select it at checkout — no code needed.",
+    "cta": "Register & Claim Coupon"
+  },
+  "high-long_churn-issued": {
+    "subject": "Back on FC 27? You have {coupon_percent}% off in your account",
+    "preheader": "Up to ${coupon_cap_usd} off before {expiry_utc}. No promo code needed.",
+    "intro": "Just a quick note in case you are playing FC 27 again: we added a coupon for {coupon_percent}% off (up to ${coupon_cap_usd} off) to the MMOEXP account linked to this email, valid until {expiry_utc}.",
+    "instructions": "If you do not need coins right now, feel free to ignore this. If you are ready to top up, sign in with this email and choose the coupon at checkout.",
+    "cta": "View My Coupon"
+  },
+  "high-long_churn-pending_register": {
+    "subject": "Your {coupon_percent}% FC 27 coupon is reserved under your email",
+    "preheader": "Sign up with this email before {expiry_utc} to save up to ${coupon_cap_usd}.",
+    "intro": "Just a quick note in case you are back on FC 27: we reserved a coupon for {coupon_percent}% off (up to ${coupon_cap_usd} off) under this email address, valid until {expiry_utc}.",
+    "instructions": "Feel free to skip this if you are not buying coins right now. To use it before it expires, sign up with this exact email and your coupon loads straight into My Coupons.",
+    "cta": "Register & Claim Coupon"
+  }
+}

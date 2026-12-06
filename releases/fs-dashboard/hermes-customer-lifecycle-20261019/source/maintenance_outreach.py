@@ -201,10 +201,14 @@ class Outreach:
                     local_time = at.astimezone(ZoneInfo(zone)).isoformat(timespec='minutes')
                 except ZoneInfoNotFoundError:
                     pass
-            channel = 'whatsapp' if phone_status == 'verified' else 'email'
+            mail = row.get('email_auto')
+            channel = ('whatsapp' if phone_status == 'verified' else
+                       'email' if mail and mail['status'] not in ('unsubscribed', 'bounced', 'complained')
+                       else 'unavailable')
             choice = 'granted' if row['coupon_validity'] == 'active' else 'none'
-            wording = render(templates.get((row['tier'], STAGES.get(row['stage']), channel, choice)),
-                             row['contact_coupon'])
+            wording = (dict(strategy_zh='', subject='', body='') if channel == 'unavailable' else
+                       render(templates.get((row['tier'], STAGES.get(row['stage']), channel, choice)),
+                              row['contact_coupon']))
             row.update(phone=phone, country=country, phone_status=phone_status, local_time=local_time,
                        local_time_approximate=bool(local_time and approximate), channel=channel, **wording)
 
