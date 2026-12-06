@@ -23,14 +23,14 @@ def managed_tag(name):
 def buyers(facts, day, config, excluded, *, first=None):
     stop = day_start(day + timedelta(days=1))
     start = day_start(first) if first else None
-    for ident, orders in facts.customer_groups(audience_before=stop):
+    for ident, orders in facts.customer_groups(audience_before=stop, include_new_flags=first is not None):
         paid = [row for row in orders if row['valid'] and payment(row) < stop]
         fc = [row for row in paid if str(row['gid']) == GID]
         if not fc:
             continue
         order_key = lambda row: (payment(row), row['order_key'])
         last = max(fc, key=order_key)
-        initial = min(paid, key=order_key)
+        initial = min(paid, key=order_key) if start else last
         new = start is not None and str(initial['gid']) == GID and payment(initial) >= start
         if new and initial.get('new_customer_flag') != 'new':
             excluded['new_customer_unverified'] += 1
@@ -45,7 +45,8 @@ def buyers(facts, day, config, excluded, *, first=None):
                       facts.covered(day_start(last_paid.date() + timedelta(days=1)), stop))
         platform = last.get('platform')
         country = str(last.get('country') or '').strip().upper()
-        yield dict(id=ident, email=address, new=new, created=int(payment(initial).timestamp()),
+        yield dict(id=ident, email=address, new=new, initial_key=initial['order_key'],
+                   created=int(payment(initial).timestamp()),
                    tier=tier(amount, GID, config) or 'other', stage=phase, amount=amount,
                    updated=last_paid, days=(day - last_paid.date()).days,
                    platform=platform if platform in PLATFORMS else None,

@@ -1187,7 +1187,7 @@
     const [title, tone] = {
       not_sent: ['未发', 'neutral'], sent_unopened: ['已发未开', 'warn'],
       opened: ['已打开', 'info'], clicked: ['已点击', 'ok'], unsubscribed: ['邮箱已退订', 'danger'],
-      bounced: ['邮件退信', 'warn'], complained: ['邮件投诉', 'danger']
+      bounced: ['邮件退信', 'warn'], complained: ['邮件投诉', 'danger'], blacklisted: ['Mamba 黑名单', 'danger']
     }[mail?.status] || ['状态待核', 'neutral'];
     const badge = node('span', title, 'phase-chip');
     badge.dataset.tone = tone;
@@ -2024,6 +2024,8 @@
           pending.append(requests);
           state.append(pending);
         }
+        const newBuyers = node('div', count(item.counts?.new));
+        if (item.counts?.carried) newBuyers.append(node('small', '含上周延后 ' + count(item.counts.carried)));
         const changes = node('div', count(item.counts?.update));
         if (item.counts?.upgrade != null) changes.append(node('small',
           '升档 ' + count(item.counts.upgrade) + '，改阶段 ' + count(item.counts.stage_change)));
@@ -2037,7 +2039,7 @@
           skips.append(details);
         }
         return [shortCell(item.week), shortCell(item.end), item.mode === 'live' ? '正式' : 'dry-run', state,
-          count(item.counts?.new), changes, skips, count(item.counts?.written),
+          newBuyers, changes, skips, count(item.counts?.written),
           shortCell(shanghaiTime(item.updated_at))];
       }));
     const history = board('同步历史', 'dry-run 计数供启用前核对。');

@@ -267,7 +267,7 @@ class Facts(Coverage):
     def stage_cohort(self, day, config):
         return cohort(self.orders, day, config, self.covered)
 
-    def customer_groups(self, *, paid_window=None, audience_before=None):
+    def customer_groups(self, *, paid_window=None, audience_before=None, include_new_flags=True):
         if paid_window is None:
             return self.customers.items()
         start, end = paid_window
@@ -530,7 +530,7 @@ class ProjectionFacts(Coverage):
                     result.update(cohort(chain(fc_orders, first_orders), day, config, self.covered))
         return result
 
-    def customer_groups(self, *, paid_window=None, audience_before=None):
+    def customer_groups(self, *, paid_window=None, audience_before=None, include_new_flags=True):
         if paid_window is not None:
             start, end = paid_window
             flags = self.order_flags
@@ -548,8 +548,8 @@ class ProjectionFacts(Coverage):
             customers = {row['customer_id'] for row in self._rows(db, end=audience_before, fc=True,
                          valid=True, columns='customer_id')
                          if row['customer_id']}
+        flags = self.order_flags if customers and include_new_flags else {}
         for batch in batches(customers):
-            flags = self.order_flags
             grouped = defaultdict(list)
             with self.snapshot() as db:
                 for row in self._details(db, end=audience_before, customers=batch, valid=True, flags=flags):

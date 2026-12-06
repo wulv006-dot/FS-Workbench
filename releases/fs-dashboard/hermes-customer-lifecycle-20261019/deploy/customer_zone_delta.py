@@ -78,6 +78,7 @@ CAMPAIGN_TARGETS = {
     **{name: (TARGETS | SYNC_TARGETS | RETENTION_TARGETS)[name] for name in (
         'source/maintenance_alerts.py', 'source/maintenance_email.py', 'source/maintenance_mamba_sync.py',
         'source/maintenance_service.py', 'source/maintenance_sources.py', 'source/tracking_controller.py',
+        'source/maintenance_contact_effects.py', 'source/maintenance_outreach.py',
         'frontend/index.html', 'frontend/page.css', 'frontend/phase.js')},
     **{name: '/opt/fs-hermes-fc/' + name.removeprefix('source/') for name in CAMPAIGN_NEW},
 }

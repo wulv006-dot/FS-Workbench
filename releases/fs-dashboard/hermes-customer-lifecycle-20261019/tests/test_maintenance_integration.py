@@ -373,6 +373,7 @@ class Integration(unittest.TestCase):
         for reason, status, priority_count in [
             ('mamba_unsubscribe', 'unsubscribed', 1), ('list_unsubscribe', 'unsubscribed', 1),
             ('link_unsubscribe', 'unsubscribed', 1), ('bounce', 'bounced', 0), ('spam_complaint', 'complained', 0),
+            ('mamba_blacklist', 'blacklisted', 0),
         ]:
             with self.subTest(reason=reason), ledger.connect() as db:
                 db.execute('DELETE FROM external_suppressions')
@@ -1284,6 +1285,27 @@ class Integration(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, 'mamba_audience_coverage'):
                 adapter.audience(set(), scan_suppressions=False)
 
+    def test_mamba_weekly_carries_deferred_new_buyer_into_next_week(self):
+        from maintenance_mamba_sync import WeeklySync
+        self.source.orders = [dict(order(str(i), f'customer-{i}', i, f'b{i}@example.invalid'),
+                                   paid_at='2026-10-10T10:00:00+08:00') for i in range(2)]
+        contacts = {}
+        def write(event):
+            body = event['data']
+            contacts[body['email']] = dict(origin=body['id'], tags=body['tags'], subscribed=True)
+            return 'accepted'
+        adapter = SimpleNamespace(audience=lambda _: contacts, write=write)
+        sync = WeeklySync(self.service, adapter, limit=1)
+        sync.preview()
+        sync.run()
+        sync.configure('admin', True, 0)
+        sync.run()
+        self.assertEqual({'b0@example.invalid'}, set(contacts))
+        self.tick(7, run=False)
+        restarted = WeeklySync(self.service, adapter, limit=1)
+        restarted.run()
+        self.assertEqual({'b0@example.invalid','b1@example.invalid'}, set(contacts))
+
     def test_mamba_blacklist_import_is_admin_only_and_append_only(self):
         import maintenance_email as email
         directory = self.path.with_name('campaign-mail')
@@ -1845,8 +1867,8 @@ class Integration(unittest.TestCase):
                 db.execute('INSERT INTO shared_es_native VALUES(?,?,?,?,?,?)',
                            ('2026-10-09', version,'266','1327',key,json.dumps(body)))
         facts = UserProjection(path).read(self.now, latest=True)
-        with patch.object(UserProjection, '_flags', return_value={}):
-            _, (latest,) = next(facts.customer_groups(audience_before=self.source.current))
+        with patch.object(UserProjection, '_flags', side_effect=AssertionError('campaign does not need flags')):
+            _, (latest,) = next(facts.customer_groups(audience_before=self.source.current, include_new_flags=False))
         self.assertEqual(('GB', 'XBOX'), (latest['country'], latest['platform']))
         start = datetime(2026, 10, 9, 0, tzinfo=SH)
         matched, = facts.campaign_orders({'buyer-a'}, start, start + timedelta(days=1))
