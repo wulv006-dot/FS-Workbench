@@ -12,7 +12,8 @@ PLATFORMS = ('PS', 'XBOX', 'PC')
 COUNTRY = re.compile(r'[A-Z]{2}')
 STAGE_TAGS = dict(recent='FC27-active', silent='FC27-silent',
                   lost='FC27-churn', long_lost='FC27-longchurn')
-VALUE_TAGS = {'FC27-high', 'FC27-other', 'FC27-ultra'}
+VALUE_RANK = {'FC27-other': 0, 'FC27-high': 1, 'FC27-ultra': 2}
+VALUE_TAGS = set(VALUE_RANK)
 FIXED_TAGS = VALUE_TAGS | set(STAGE_TAGS.values()) | {'FC27-' + name for name in PLATFORMS}
 
 
@@ -53,6 +54,6 @@ def buyers(facts, day, config, excluded, *, first=None):
 
 
 def target_tags(buyer):
-    return ['FC27-other' if buyer['tier'] == 'other' else 'FC27-high', STAGE_TAGS[buyer['stage']],
+    return ['FC27-' + buyer['tier'], STAGE_TAGS[buyer['stage']],
             *(['FC27-' + buyer['platform']] if buyer['platform'] else []),
             *(['CTRY-' + buyer['country']] if buyer['country'] else [])]

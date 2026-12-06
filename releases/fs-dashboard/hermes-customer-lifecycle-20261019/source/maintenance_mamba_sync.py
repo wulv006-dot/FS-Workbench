@@ -10,8 +10,8 @@ from urllib.request import Request, build_opener
 
 from customer_segments import SHANGHAI, load_config
 from maintenance_alerts import DingTalkAlerts
-from maintenance_audience import STAGE_TAGS, VALUE_TAGS, buyers, managed_tag, target_tags
-from maintenance_email import CHANNEL_DIR, channel, record_unsubscribed_contacts
+from maintenance_audience import STAGE_TAGS, VALUE_RANK, VALUE_TAGS, buyers, managed_tag, target_tags
+from maintenance_email import CHANNEL_DIR, channel, read_coupon_activity, record_unsubscribed_contacts
 from maintenance_review import canonical, digest, email_key, valid_email
 from maintenance_sources import NoRedirect
 from maintenance_stages import day_start
@@ -21,7 +21,7 @@ AUDIENCE = 'https://front-api.mambasms.com/api/v1/audience'
 EVENTS = 'https://api.mambasms.com/api/v1/events'
 PAGE_SIZE = 5000
 WEEKLY_LIMIT = 3000
-TAG_POLICY = 'fc27-tag-v2'
+TAG_POLICY = 'fc27-tag-v3'
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS maintenance_mamba_sync_config (
     id INTEGER PRIMARY KEY CHECK(id=1), enabled INTEGER NOT NULL, revision INTEGER NOT NULL,
@@ -44,6 +44,7 @@ CREATE TABLE IF NOT EXISTS maintenance_mamba_manual (
 CREATE TABLE IF NOT EXISTS maintenance_mamba_deferred_new (
     customer_id TEXT PRIMARY KEY, initial_key TEXT NOT NULL
 );
+CREATE TABLE IF NOT EXISTS maintenance_mamba_deferred_updates (customer_id TEXT PRIMARY KEY);
 """
 FAILED_STATES = {'unavailable', 'needs_review', 'stopped', 'interrupted'}
 
@@ -169,33 +170,33 @@ def event_for(week, buyer, existing, tags):
     return dict(endpoint=endpoint, source_id=source_id, data=data)
 
 
-def plan_changes(facts, first, stop, config, audience, carryover=None):
+def plan_changes(facts, first, stop, config, audience, carryover=None, deferred_updates=()):
     if not facts.covered(day_start(first), day_start(stop)):
         raise ValueError('mamba_sync_order_coverage')
     excluded = Counter()
     cohort = {row['email']: row for row in buyers(facts, stop - timedelta(days=1), config, excluded, first=first)}
     contacts = audience(set(cohort))
     carryover = carryover or {}
-    carried = {email for email, buyer in cohort.items() if carryover.get(buyer['id']) == buyer['initial_key']}
-    counts = dict(new=0, update=0, upgrade=0, stage_change=0, carried=0)
+    carried_new = {email for email, buyer in cohort.items() if carryover.get(buyer['id']) == buyer['initial_key']}
+    carried_updates = {email for email, buyer in cohort.items() if buyer['id'] in deferred_updates}
+    counts = dict(new=0, update=0, upgrade=0, stage_change=0, carried=0, carried_updates=0)
     manual, pending = {}, []
-    # Clear the existing backlog before taking new buyers, then update contacts.
-    for address in sorted(cohort, key=lambda item: (item not in carried, not cohort[item]['new'], item)):
+    # The previous week's updates come first, followed by the two new-buyer groups.
+    for address in sorted(cohort, key=lambda item: (item not in carried_updates, item not in carried_new,
+                                                   not cohort[item]['new'], item)):
         buyer = cohort[address]
         existing = contacts.get(address)
         if buyer['stage'] not in STAGE_TAGS:
             excluded['stage_unverified'] += 1
             continue
         tags = target_tags(buyer)
-        deferred_identity = None
         if address not in contacts:
-            if not buyer['new'] and address not in carried:
+            if not buyer['new'] and address not in carried_new:
                 reason = 'new_customer_unverified' if buyer['new_unverified'] else 'absent_existing_buyer'
                 excluded[reason] += 1
                 continue
             counts['new'] += 1
-            counts['carried'] += address in carried
-            deferred_identity = (buyer['id'], buyer['initial_key'])
+            counts['carried'] += address in carried_new
         elif existing is None:
             excluded['audience_identity_unverified'] += 1
             continue
@@ -209,9 +210,13 @@ def plan_changes(facts, first, stop, config, audience, carryover=None):
                 manual[address] = tags
                 continue
             counts['update'] += 1
-            counts['upgrade'] += current & VALUE_TAGS == {'FC27-other'} and tags[0] == 'FC27-high'
+            counts['carried_updates'] += address in carried_updates
+            current_values = current & VALUE_TAGS
+            if current_values and VALUE_RANK[tags[0]] > max(VALUE_RANK[tag] for tag in current_values):
+                counts['upgrade'] += 1
             counts['stage_change'] += current.intersection(STAGE_TAGS.values()) != {tags[1]}
-        pending.append((address, tags, event_for(first.isoformat(), buyer, existing, tags), deferred_identity))
+        pending.append((address, tags, event_for(first.isoformat(), buyer, existing, tags),
+                        (buyer['id'], None if existing else buyer['initial_key'])))
     return counts, excluded, manual, pending
 
 
@@ -306,9 +311,11 @@ class WeeklySync:
                 raise ValueError('mamba_sync_request_needs_review')
             db.execute('INSERT INTO maintenance_mamba_sync_requests VALUES(?,?,?,?,?)',
                        (source_id, week, payload, 'submitting', timestamp))
-            if deferred_identity:
+            if deferred_identity[1] is not None:
                 db.execute('DELETE FROM maintenance_mamba_deferred_new WHERE customer_id=? AND initial_key=?',
                            deferred_identity)
+            else:
+                db.execute('DELETE FROM maintenance_mamba_deferred_updates WHERE customer_id=?', deferred_identity[:1])
         state = 'unknown'
         try:
             state = self.adapter.write(event)
@@ -328,9 +335,15 @@ class WeeklySync:
         if (not isinstance(week, str) or len(week) != 10 or date.fromisoformat(week).weekday() != 0
                 or mode not in ('dry_run', 'live')):
             raise ValueError('mamba_sync_export')
+        activity = read_coupon_activity(suppressions=True)
+        if activity is None:
+            raise LookupError('mamba_sync_suppression_unavailable')
+        suppressed = activity['suppressed']
         with self.maintenance.ledger.db() as db:
-            return [dict(email=email, tags=json.loads(tags)) for email, tags in db.execute(
-                'SELECT email,tags FROM maintenance_mamba_manual WHERE week=? AND mode=? ORDER BY email', (week, mode))]
+            rows = db.execute('SELECT email,tags FROM maintenance_mamba_manual WHERE week=? AND mode=? ORDER BY email',
+                              (week, mode))
+            return [dict(email=email_key(email), tags=json.loads(tags)) for email, tags in rows
+                    if email_key(email) not in suppressed]
 
     def run(self):
         now, first, stop = self.window()
@@ -366,8 +379,10 @@ class WeeklySync:
                 raise ValueError('mamba_sync_waiting_for_week_end')
             with self.maintenance.ledger.db() as db:
                 carryover = dict(db.execute('SELECT customer_id,initial_key FROM maintenance_mamba_deferred_new'))
+                deferred_updates = {customer for (customer,) in db.execute('SELECT customer_id FROM maintenance_mamba_deferred_updates')}
             changes, excluded, manual, pending = plan_changes(
-                facts, first, stop, load_config(self.maintenance.config_path)[0], self.adapter.audience, carryover)
+                facts, first, stop, load_config(self.maintenance.config_path)[0], self.adapter.audience,
+                carryover, deferred_updates)
             counts.update(changes, deferred=max(0, len(pending) - self.limit))
             coverage.update(order_revision=list(facts.token), suppression_scanned=True, update_limit=self.limit,
                             tag_policy=TAG_POLICY)
@@ -375,7 +390,10 @@ class WeeklySync:
                 with self.maintenance.ledger.db(write=True) as db:
                     db.execute('DELETE FROM maintenance_mamba_deferred_new')
                     db.executemany('INSERT INTO maintenance_mamba_deferred_new VALUES(?,?)',
-                                   (identity for _, _, _, identity in pending if identity))
+                                   (identity for _, _, _, identity in pending if identity[1] is not None))
+                    db.execute('DELETE FROM maintenance_mamba_deferred_updates')
+                    db.executemany('INSERT INTO maintenance_mamba_deferred_updates VALUES(?)',
+                                   (identity[:1] for _, _, _, identity in pending if identity[1] is None))
                 for address, tags, event, identity in pending[:self.limit]:
                     result = self.submit(week, event, settings['revision'], identity)
                     if result == 'stopped':

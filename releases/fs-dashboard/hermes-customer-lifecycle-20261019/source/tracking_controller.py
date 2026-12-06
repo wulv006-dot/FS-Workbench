@@ -462,10 +462,13 @@ class TrackingController:
             return phase.campaigns.prepare(user, data)
         if action == 'phase_campaign_export':
             keys(data, 'tag')
-            return dict(items=phase.campaigns.export(data['tag']))
+            return phase.campaigns.export(data['tag'])
+        if action == 'phase_campaign_retry':
+            keys(data, 'tag')
+            return phase.campaigns.retry_import(data['tag'])
         if action == 'phase_campaign_sent':
-            keys(data, 'tag actual_at mamba_id')
-            return phase.campaigns.record_sent(user, data['tag'], data['actual_at'], data['mamba_id'])
+            keys(data, 'tag actual_at mamba_id sent_count coupon_id coupon_batch receipts')
+            return phase.campaigns.record_sent(user, **data)
         if action == 'phase_campaign_review':
             keys(data, 'tag')
             return phase.campaigns.review(data['tag'])

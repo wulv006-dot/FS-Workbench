@@ -2003,7 +2003,7 @@
     const manualGuide = node('details', undefined, 'phase-guide');
     manualGuide.append(node('summary', '待导入 CSV 怎么处理？'),
       node('p', '按邮箱打开 Mamba 联系人资料，在「标签」里移除 CSV 目标标签中没有的原受管标签。保留活动标签和其它标签。'),
-      node('p', '受管标签包括 FC27-high、FC27-other、旧 FC27-ultra，FC27-active、FC27-silent、FC27-churn、FC27-longchurn，FC27-PS、FC27-XBOX、FC27-PC，以及 CTRY- 两位国家码。'),
+      node('p', '受管标签包括 FC27-ultra、FC27-high、FC27-other，FC27-active、FC27-silent、FC27-churn、FC27-longchurn，FC27-PS、FC27-XBOX、FC27-PC，以及 CTRY- 两位国家码。'),
       node('p', '按目标标签覆盖导入并叠加标签，关闭「设置为订阅」。导入后核对，确保每人只保留 CSV 列出的受管标签。'));
     panel.append(actions, settings, node('p', '保留订阅状态，跳过 Mamba 自动流程。', 'hint'), manualGuide);
     const states = {queued:'排队中', running:'执行中', ready:'完成', unavailable:'读取失败',
@@ -2015,7 +2015,7 @@
         if (item.reason) state.append(node('div', item.reason));
         if (item.counts?.deferred) state.append(node('p',
           '超过单周 ' + count(item.update_limit) + ' 条上限，延后 ' + count(item.counts.deferred) + ' 条。'));
-        if (item.counts?.manual) state.append(button('导出待导入 ' + count(item.counts.manual) + ' 人', event =>
+        if (item.counts?.manual) state.append(button('下载待导入 CSV', event =>
           campaignAction(event.currentTarget, async () => {
             const result = await post('mamba_sync_export', {week: item.week, mode: item.mode});
             downloadMambaTags(result.items, 'FC27-' + item.week + '-待导入.csv');
@@ -2033,6 +2033,7 @@
         const changes = node('div', count(item.counts?.update));
         if (item.counts?.upgrade != null) changes.append(node('small',
           '升档 ' + count(item.counts.upgrade) + '，改阶段 ' + count(item.counts.stage_change)));
+        if (item.counts?.carried_updates) changes.append(node('small', '含上周延后 ' + count(item.counts.carried_updates)));
         const skips = node('div', count(item.counts?.skip));
         if (item.exclusions && Object.keys(item.exclusions).length) {
           const details = node('details');
@@ -2056,6 +2057,8 @@
     already_tagged: '标签一致', missing_origin_id: '缺少 originId', event_412: 'Mamba 拒绝（412）'
   };
   const campaignStates = {queued: '等待处理', importing: '正在处理', ready: '名单已准备', attention: '导入待核对'};
+  const campaignReceipts = [['delivered','送达'], ['opened','打开'], ['clicked','点击'],
+    ['unsubscribed','退订'], ['bounced','退信']];
   const campaignReasons = {identity_unverified: '邮箱身份待核', blacklisted: '在拉黑名单',
     recent_auto_email: '近 7 天已收自动邮件', not_engaged: '近 90 天未见互动'};
   function downloadMambaTags(items, filename) {
@@ -2075,7 +2078,7 @@
       status.textContent = ({
         campaign_preview_changed: '名单已变化，请重新预览人数。',
         campaign_tag_exists: '同一天已有这个活动标签，请核对活动账。',
-        campaign_csv_not_exported: '请先下载并导入待处理的 CSV。',
+        campaign_sent_count: '实发人数应为非负整数，且不超过候选人数。',
         campaign_email_ledger_unavailable: '邮件回执暂时不可用，无法排除近 7 天收件人。',
         invalid_tracking_request: '请求条件或状态有误，请核对表单和活动记录。',
         mamba_blacklist_csv: 'CSV 格式或单行大小超出限制。'
@@ -2168,9 +2171,9 @@
     planned.required = true;
     const method = control(details, '导入方式', 'method', 'select', 'events',
       [['events','Events API + 补充 CSV'],['csv','全部导出为 CSV']]);
-    const ledger = board('活动账', '在 Mamba 完成发送后，回填实际发送时间。');
+    const ledger = board('活动账', '发送时在 Mamba 后台同时选择活动标签和「近 90 天打开/点击」分组。发送后回填实际人数和活动汇总回执。');
     const history = node('div', undefined, 'phase-campaign-history');
-    const review = board('发送后复盘', '以名单内客户为范围，从实际发送时间起观察 7 天的有效 FC27 订单。');
+    const review = board('发送后复盘', '统计最终导入或导出名单中未被拉黑的客户，观察实发后 7 天内的有效 FC27 订单。');
     const reviewForm = node('form', undefined, 'phase-form phase-campaign-form');
     const reviewTag = control(reviewForm, '活动标签', 'tag', 'text');
     reviewTag.required = true;
@@ -2190,9 +2193,13 @@
       const metrics = node('div', undefined, 'phase-kpis');
       const sales = kpi('实付', null, report.unknown_amount_orders ? '另有 ' + count(report.unknown_amount_orders) + ' 单金额缺失' : '有效订单');
       sales.querySelector('strong').textContent = amount(report.amount_usd);
+      const isCampaignCoupon = report.coupon_scope === 'campaign_coupon';
+      const couponNote = isCampaignCoupon
+        ? (report.coupon_orders == null ? '活动券核销数据未取得' : '按活动券核销与有效订单核对')
+        : (report.unknown_coupon_orders ? '另有 ' + count(report.unknown_coupon_orders) + ' 单用券数据缺失。' : '') +
+          '不可归因到本活动';
       metrics.append(kpi('有效订单', report.orders, '名单内 FC27 订单'), sales,
-        kpi('用券订单', report.coupon_orders, report.unknown_coupon_orders
-          ? '另有 ' + count(report.unknown_coupon_orders) + ' 单用券数据缺失' : '以订单用券记录为准'));
+        kpi(isCampaignCoupon ? '使用活动券的订单' : '名单内使用任意券的订单', report.coupon_orders, couponNote));
       outcome.append(metrics, node('p', report.utm_scope + '，按名单与时间窗口统计。', 'hint'));
     }));
     review.append(reviewForm, outcome);
@@ -2204,24 +2211,71 @@
         const entry = node('article', undefined, 'phase-campaign-entry');
         entry.append(node('h4', item.name), node('p', item.tag, 'hint'),
           node('p', '计划 ' + shanghaiTime(item.planned_at) + '（北京时间）'),
-          node('p', (item.actual_at ? '实际发送 ' + shanghaiTime(item.actual_at) : campaignStates[item.state]) +
-            '，名单 ' + count(item.count) + ' 人'), node('p', 'API 已受理 ' + count(item.accepted) +
-            '，CSV ' + count(item.manual) + '，排除 ' + count(item.excluded)));
+          node('p', item.actual_at ? '实际发送 ' + shanghaiTime(item.actual_at) : campaignStates[item.state]),
+          node('p', '候选 ' + count(item.count) + ' 人，已导入或导出 ' + count(item.final_count) +
+            ' 人，实发 ' + (item.sent_count == null ? '未回填' : count(item.sent_count) + ' 人')),
+          node('p', 'API 已受理 ' + count(item.accepted) + '，CSV ' + count(item.manual) +
+            '，排除 ' + count(item.excluded) + (item.unresolved ? '，待核原请求 ' + count(item.unresolved) : '')));
         if (item.mamba_id) entry.append(node('p', 'Mamba 活动 ID ' + item.mamba_id, 'hint'));
-        if (item.issue) entry.append(node('p', '请到 Mamba 核对原标签和导入结果。', 'hint'));
-        if (item.state === 'ready' && !item.actual_at) {
+        if (item.actual_at) {
+          if (item.coupon_id) entry.append(node('p', '活动券 ID ' + item.coupon_id, 'hint'));
+          if (item.coupon_batch) entry.append(node('p', '活动券批次 ' + item.coupon_batch, 'hint'));
+          const receipts = node('ul');
+          for (const [key, title] of campaignReceipts) {
+            const value = item.receipts?.[key];
+            receipts.append(node('li', title + ' ' + (value == null ? '未取得' : count(value))));
+          }
+          entry.append(receipts);
+        }
+        if (item.pending_requests?.length) {
+          const pending = node('details', undefined, 'phase-guide');
+          const ids = node('ul');
+          for (const request of item.pending_requests) ids.append(node('li', request.source_id));
+          pending.append(node('summary', '查看待核原请求'), ids);
+          entry.append(pending);
+        }
+        if (item.state === 'attention' && !item.actual_at) {
+          entry.append(node('p', '继续时会先核对 Mamba 的原联系人和原请求。', 'hint'),
+            button('继续核对与导入', event => campaignAction(event.currentTarget, async () => {
+              await post('campaign_retry', {tag: item.tag});
+              await refresh();
+              status.textContent = '已加入队列，请刷新活动账查看结果。';
+            })));
+        }
+        if (['ready','attention'].includes(item.state) && !item.actual_at) {
           if (item.manual) entry.append(button('下载待导入 CSV', event => campaignAction(event.currentTarget, async () => {
             const response = await post('campaign_export', {tag: item.tag});
             downloadMambaTags(response.items, item.tag + '.csv');
+            if (response.newly_excluded) status.textContent += ' 本次新排除 ' + count(response.newly_excluded) + ' 人。';
+            await refresh();
           })));
           const sent = node('form', undefined, 'phase-form phase-campaign-form');
           const actual = control(sent, '实际发送（北京时间）', 'actual_at', 'datetime-local');
           actual.required = true;
           const mamba = control(sent, 'Mamba 活动 ID（选填）', 'mamba_id', 'text');
           mamba.maxLength = 128;
-          formRun(sent, '回填发送时间', submit => campaignAction(submit, async () => {
+          const sentCount = control(sent, '实发人数', 'sent_count', 'number');
+          sentCount.required = true;
+          sentCount.max = String(item.count);
+          const couponId = control(sent, '活动券 ID（选填）', 'coupon_id', 'text');
+          couponId.pattern = '[1-9][0-9]{0,19}';
+          couponId.inputMode = 'numeric';
+          const couponBatch = control(sent, '活动券批次（选填）', 'coupon_batch', 'text');
+          couponBatch.maxLength = 128;
+          const receiptPanel = node('details', undefined, 'phase-guide phase-campaign-receipts');
+          receiptPanel.append(node('summary', '回填 Mamba 活动回执（选填）'));
+          const receiptFields = node('div', undefined, 'phase-form phase-campaign-form');
+          const inputs = campaignReceipts.map(([key, title]) =>
+            control(receiptFields, title + '（选填）', key, 'number'));
+          for (const field of [sentCount, ...inputs]) field.min = '0';
+          receiptPanel.append(receiptFields);
+          sent.append(receiptPanel);
+          formRun(sent, '回填发送结果', submit => campaignAction(submit, async () => {
+            const receipts = Object.fromEntries(inputs.filter(input => input.value !== '')
+              .map(input => [input.name, input.valueAsNumber]));
             await post('campaign_sent', {tag: item.tag, actual_at: actual.value + '+08:00',
-              mamba_id: mamba.value.trim() || null});
+              mamba_id: mamba.value.trim() || null, sent_count: sentCount.valueAsNumber,
+              coupon_id: couponId.value.trim() || null, coupon_batch: couponBatch.value.trim() || null, receipts});
             await refresh();
           }));
           entry.append(sent);
@@ -2262,9 +2316,9 @@
       const answer = await post('campaign_preview', {filters: selection});
       if (version !== filterVersion) return;
       preview = {selection, fingerprint: answer.fingerprint};
-      result.append(node('h4', count(answer.count) + ' 人符合条件'), node('p',
+      result.append(node('h4', '候选人数 ' + count(answer.count) + ' 人'), node('p',
         '订单数据截止 ' + shanghaiTime(answer.as_of) + '（北京时间）', 'hint'));
-      if (answer.engagement) result.append(node('p', answer.engagement, 'hint'));
+      if (answer.engagement) result.append(node('p', 'FS 互动近似口径为' + answer.engagement + '。', 'hint'));
       const reasons = Object.entries(answer.excluded);
       if (reasons.length) {
         const list = node('ul');

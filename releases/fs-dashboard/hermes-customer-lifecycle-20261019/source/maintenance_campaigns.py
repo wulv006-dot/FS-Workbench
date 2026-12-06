@@ -4,6 +4,7 @@ import csv
 from datetime import datetime, timedelta
 from decimal import Decimal, InvalidOperation
 from io import StringIO
+import json
 import re
 import sqlite3
 from time import time
@@ -12,7 +13,7 @@ from customer_segments import SHANGHAI, load_config
 from maintenance_audience import COUNTRY, PLATFORMS, STAGE_TAGS, buyers
 from maintenance_email import channel, read_coupon_activity
 from maintenance_mamba_sync import MambaAudience, MambaEventRejected
-from maintenance_review import digest, email_key, valid_email
+from maintenance_review import canonical, coupon_time, digest, email_key, valid_email
 from maintenance_stages import GID, payment
 
 
@@ -20,6 +21,7 @@ ENGAGEMENT = '近 90 天有 FS 邮件打开或点击回执，或有 FC27 有效�
 UTM = 'FS 订单投影没有 utm_campaign 字段'
 SLUG = re.compile(r'[a-z0-9]+(?:-[a-z0-9]+)*')
 TAG = re.compile(r'CAMP-[0-9]{8}-[a-z0-9]+(?:-[a-z0-9]+)*')
+RECEIPTS = ('delivered', 'opened', 'clicked', 'unsubscribed', 'bounced')
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS maintenance_campaigns (
     tag TEXT PRIMARY KEY, name TEXT NOT NULL, count INTEGER NOT NULL, fingerprint TEXT NOT NULL,
@@ -30,6 +32,14 @@ CREATE TABLE IF NOT EXISTS maintenance_campaigns (
 CREATE TABLE IF NOT EXISTS maintenance_campaign_members (
     tag TEXT NOT NULL, customer_id TEXT NOT NULL, email TEXT NOT NULL, state TEXT NOT NULL,
     PRIMARY KEY(tag,email)
+);
+CREATE TABLE IF NOT EXISTS maintenance_campaign_requests (
+    tag TEXT NOT NULL, email TEXT NOT NULL, source_id TEXT NOT NULL UNIQUE, origin_id TEXT NOT NULL,
+    payload TEXT NOT NULL, PRIMARY KEY(tag,email)
+);
+CREATE TABLE IF NOT EXISTS maintenance_campaign_delivery (
+    tag TEXT PRIMARY KEY, final_count INTEGER NOT NULL, sent_count INTEGER NOT NULL,
+    coupon_id TEXT, coupon_batch TEXT, receipts TEXT NOT NULL
 );
 """
 
@@ -107,6 +117,43 @@ def timestamp(value):
     return at.astimezone(SHANGHAI)
 
 
+def delivery_details(sent_count, coupon_id, coupon_batch, receipts):
+    if type(sent_count) is not int or sent_count < 0:
+        raise ValueError('campaign_sent_count')
+    if coupon_id is not None and (not isinstance(coupon_id, str) or not re.fullmatch(r'[1-9][0-9]{0,19}', coupon_id)):
+        raise ValueError('campaign_coupon_id')
+    if coupon_batch is not None and (not isinstance(coupon_batch, str) or
+                                     not re.fullmatch(r'[A-Za-z0-9_.:-]{1,128}', coupon_batch)):
+        raise ValueError('campaign_coupon_batch')
+    if receipts is None:
+        receipts = {}
+    if (not isinstance(receipts, dict) or set(receipts) - set(RECEIPTS)
+            or any(type(value) is not int or value < 0 for value in receipts.values())):
+        raise ValueError('campaign_receipt_counts')
+    return sent_count, coupon_id, coupon_batch, canonical(receipts)
+
+
+def coupon_orders(admin, orders, start, end, coupon_id, coupon_batch):
+    numbers = {str(row['order_no']) for row in orders}
+    if not numbers:
+        return 0
+    try:
+        matched = set()
+        for row in admin.logs(start, end):
+            number = str(row.get('order_no') or '')
+            if number not in numbers or not start <= coupon_time(row.get('use_time')) < end:
+                continue
+            coupon = row.get('memberCoupon') or {}
+            if coupon_id is not None and str(row.get('coupon_id') or coupon.get('coupon_id')) != coupon_id:
+                continue
+            if coupon_batch is not None and coupon.get('grant_batch_no') != coupon_batch:
+                continue
+            matched.add(number)
+        return len(matched)
+    except (LookupError, OSError, TypeError, ValueError, sqlite3.Error):
+        return None
+
+
 class Campaigns:
     def __init__(self, maintenance, adapter=None, activity=None):
         self.maintenance = maintenance
@@ -169,13 +216,26 @@ class Campaigns:
     def list(self):
         with self.ledger.db() as db:
             rows = db.execute("""SELECT c.tag,c.name,c.count,c.state,c.planned_at,c.actual_at,c.mamba_id,c.issue,
+                                  d.sent_count,d.coupon_id,d.coupon_batch,d.receipts,
+                                  coalesce(d.final_count,sum(CASE WHEN m.state IN ('accepted','exported')
+                                                                 THEN 1 ELSE 0 END)) AS final_count,
                                   sum(CASE WHEN m.state='accepted' THEN 1 ELSE 0 END) AS accepted,
                                   sum(CASE WHEN m.state IN ('manual','exported') THEN 1 ELSE 0 END) AS manual,
+                                  sum(CASE WHEN m.state IN ('unknown','submitting') THEN 1 ELSE 0 END) AS unresolved,
                                   sum(CASE WHEN m.state='excluded' THEN 1 ELSE 0 END) AS excluded
                                   FROM (SELECT * FROM maintenance_campaigns ORDER BY planned_at DESC LIMIT 100) c
                                   LEFT JOIN maintenance_campaign_members m ON m.tag=c.tag
+                                  LEFT JOIN maintenance_campaign_delivery d ON d.tag=c.tag
                                   GROUP BY c.tag ORDER BY c.planned_at DESC,c.tag""")
-            return [dict(row) for row in rows]
+            items = [dict(row, receipts=json.loads(row['receipts']) if row['receipts'] else {}) for row in rows]
+            for item in items:
+                if item['unresolved']:
+                    item['pending_requests'] = [dict(row) for row in db.execute(
+                        """SELECT r.source_id,m.state FROM maintenance_campaign_requests r
+                           JOIN maintenance_campaign_members m ON m.tag=r.tag AND m.email=r.email
+                           WHERE r.tag=? AND m.state IN ('unknown','submitting') ORDER BY r.source_id""",
+                        (item['tag'],))]
+            return items
 
     def prepare(self, actor, data):
         name, slug, method = data['name'], data['slug'], data['method']
@@ -225,6 +285,15 @@ class Campaigns:
                            ((state, tag, email) for email, state in states))
             db.execute('UPDATE maintenance_campaigns SET updated_at=? WHERE tag=?', (self.now().isoformat(), tag))
 
+    def retry_import(self, tag):
+        with self.ledger.db(write=True) as db:
+            campaign = self._load(db, tag)
+            if campaign['state'] != 'attention' or campaign['actual_at']:
+                raise ValueError('campaign_retry_unavailable')
+            db.execute("UPDATE maintenance_campaigns SET state='queued',updated_at=? WHERE tag=?",
+                       (self.now().isoformat(), tag))
+        return dict(tag=tag, state='queued')
+
     def run(self):
         now = self.now()
         with self.ledger.db(write=True) as db:
@@ -237,20 +306,56 @@ class Campaigns:
                 return
             tag = row['tag']
             db.execute("UPDATE maintenance_campaigns SET state='importing',updated_at=? WHERE tag=?", (now.isoformat(), tag))
-            members = self._members(db, tag, {'pending'})
+            members = self._members(db, tag, {'pending','unknown','submitting'})
+            requests = {row['email']: dict(row) for row in db.execute(
+                'SELECT * FROM maintenance_campaign_requests WHERE tag=?', (tag,))}
         state, issue = 'ready', None
         try:
-            self._import(tag, row['method'], members)
+            if self._import(tag, row['method'], members, requests):
+                state, issue = 'attention', 'campaign_event_unknown'
         except (LookupError, OSError, ValueError, TypeError, sqlite3.Error) as error:
-            state, issue = 'attention', str(error) if str(error) in ('campaign_email_ledger_unavailable',
-                'campaign_event_unknown') else 'campaign_import_interrupted'
+            state, issue = 'attention', (str(error) if str(error) == 'campaign_email_ledger_unavailable'
+                                         else 'campaign_import_interrupted')
         with self.ledger.db(write=True) as db:
             db.execute('UPDATE maintenance_campaigns SET state=?,issue=?,updated_at=? WHERE tag=?',
                        (state, issue, self.now().isoformat(), tag))
 
-    def _import(self, tag, method, members):
+    def _submit_event(self, tag, email, event):
+        with self.ledger.db(write=True) as db:
+            payload = canonical(event)
+            prior = db.execute('SELECT payload FROM maintenance_campaign_requests WHERE tag=? AND email=?',
+                               (tag, email)).fetchone()
+            if prior is None:
+                db.execute('INSERT INTO maintenance_campaign_requests VALUES(?,?,?,?,?)',
+                           (tag, email, event['source_id'], event['data']['id'], payload))
+            elif prior['payload'] != payload:
+                raise ValueError('campaign_event_identity')
+            db.execute("UPDATE maintenance_campaign_members SET state='submitting' WHERE tag=? AND email=?", (tag, email))
+            db.execute('UPDATE maintenance_campaigns SET updated_at=? WHERE tag=?', (self.now().isoformat(), tag))
+        try:
+            self.adapter.write(event)
+            state = 'accepted'
+        except MambaEventRejected:
+            state = 'manual'
+        except (ValueError, OSError):
+            state = 'unknown'
+        self._save_states(tag, [(email, state)])
+        return state
+
+    def _recover_event(self, tag, email, contact, request, blocked):
+        if not request or not contact or contact['origin'] != request['origin_id']:
+            return 'unknown'
+        if tag in contact['tags']:
+            return 'accepted'
+        event = json.loads(request['payload'])
+        if blocked or set(contact['tags']) != set(event['data']['tags']) - {tag}:
+            return 'unknown'
+        return self._submit_event(tag, email, event)
+
+    def _import(self, tag, method, members, requests):
         wanted = {member['email'] for member in members}
         contacts = self.adapter.audience(wanted)
+        blocked = False
         # The audience scan imports Mamba opt-outs. Check after the scan and
         # during long imports so FS receipts can continue arriving.
         for offset in range(0, len(members), 128):
@@ -259,64 +364,73 @@ class Campaigns:
             for member in members[offset:offset + 128]:
                 email = member['email']
                 contact = contacts.get(email)
-                if (email in suppressed or email in recent or (email in contacts and contact is None)
-                        or (contact and not contact['subscribed'])):
+                if email in suppressed or email in recent or (contact and not contact['subscribed']):
+                    result = 'excluded'
+                elif member['state'] in ('unknown','submitting'):
+                    result = self._recover_event(tag, email, contact, requests.get(email), blocked)
+                elif email in contacts and contact is None:
                     result = 'excluded'
                 elif method == 'csv' or not contact or not contact['origin']:
                     result = 'manual'
                 elif tag in contact['tags']:
                     result = 'accepted'
+                elif blocked:
+                    continue
                 else:
                     event = dict(endpoint='customers/update', source_id='fs-camp-' + digest([tag, contact['origin']])[:32],
                                  data=dict(id=contact['origin'], tags=[*contact['tags'], tag], ignore_flow='Y'))
-                    self._save_states(tag, [(email, 'submitting')])
-                    try:
-                        self.adapter.write(event)
-                        self._save_states(tag, [(email, 'accepted')])
-                        continue
-                    except MambaEventRejected:
-                        result = 'manual'
-                    except (ValueError, OSError) as error:
-                        self._save_states(tag, [(email, 'unknown'), *results])
-                        raise ValueError('campaign_event_unknown') from error
+                    result = self._submit_event(tag, email, event)
+                blocked = blocked or result == 'unknown'
                 results.append((email, result))
             self._save_states(tag, results)
+        return blocked
 
     def export(self, tag):
         suppressed, recent, _ = self._activity(self.now())
         with self.ledger.db(write=True) as db:
             campaign = self._load(db, tag)
-            if campaign['state'] != 'ready' or campaign['actual_at']:
+            if campaign['state'] not in ('ready','attention') or campaign['actual_at']:
                 raise ValueError('campaign_export_unavailable')
             members = self._members(db, tag, {'manual','exported'})
             rows = []
+            newly_excluded = 0
             for item in members:
                 email = item['email']
                 if email in suppressed or email in recent:
-                    # A prior download may already have been imported in Mamba.
-                    if item['state'] == 'manual':
-                        db.execute("UPDATE maintenance_campaign_members SET state='excluded' WHERE tag=? AND email=?",
-                                   (tag, email))
+                    db.execute("UPDATE maintenance_campaign_members SET state='excluded' WHERE tag=? AND email=?",
+                               (tag, email))
+                    newly_excluded += 1
                     continue
                 db.execute("UPDATE maintenance_campaign_members SET state='exported' WHERE tag=? AND email=?",
                            (tag, email))
                 rows.append(dict(email=email, tags=[tag]))
-            return rows
+            return dict(items=rows, newly_excluded=newly_excluded)
 
-    def record_sent(self, actor, tag, actual_at, mamba_id):
+    def record_sent(self, actor, tag, actual_at, mamba_id, sent_count, *, coupon_id=None, coupon_batch=None, receipts=None):
         now, actual = self.now(), timestamp(actual_at)
         if actual > now or (mamba_id is not None and
                             (not isinstance(mamba_id, str) or not re.fullmatch(r'[A-Za-z0-9_.:-]{1,128}', mamba_id))):
             raise ValueError('campaign_sent_details')
+        details = delivery_details(sent_count, coupon_id, coupon_batch, receipts)
+        suppressed, _, _ = self._activity(now)
         with self.ledger.db(write=True) as db:
             campaign = self._load(db, tag)
-            if campaign['state'] != 'ready':
+            if campaign['state'] not in ('ready','attention'):
                 raise ValueError('campaign_not_ready')
-            if db.execute("SELECT 1 FROM maintenance_campaign_members WHERE tag=? AND state='manual' LIMIT 1",
-                          (tag,)).fetchone():
-                raise ValueError('campaign_csv_not_exported')
-            if campaign['actual_at'] and (campaign['actual_at'], campaign['mamba_id']) != (actual.isoformat(), mamba_id):
+            if campaign['actual_at']:
+                prior = db.execute('SELECT sent_count,coupon_id,coupon_batch,receipts FROM maintenance_campaign_delivery WHERE tag=?',
+                                   (tag,)).fetchone()
+                if (campaign['actual_at'], campaign['mamba_id']) == (actual.isoformat(), mamba_id) and prior and tuple(prior) == details:
+                    return dict(tag=tag, actual_at=actual.isoformat())
                 raise ValueError('campaign_sent_already_recorded')
+            members = self._members(db, tag, {'accepted','exported'})
+            blocked = [item['email'] for item in members if item['email'] in suppressed]
+            final_count = len(members) - len(blocked)
+            if sent_count > campaign['count']:
+                raise ValueError('campaign_sent_count')
+            db.executemany("UPDATE maintenance_campaign_members SET state='excluded' WHERE tag=? AND email=?",
+                           ((tag, email) for email in blocked))
+            db.execute('INSERT INTO maintenance_campaign_delivery VALUES(?,?,?,?,?,?)', (tag, final_count, *details))
             db.execute('UPDATE maintenance_campaigns SET actual_at=?,mamba_id=?,sent_by=?,updated_at=? WHERE tag=?',
                        (actual.isoformat(), mamba_id, actor, now.isoformat(), tag))
         return dict(tag=tag, actual_at=actual.isoformat())
@@ -325,6 +439,8 @@ class Campaigns:
         with self.ledger.db() as db:
             campaign = self._load(db, tag)
             members = self._members(db, tag, {'accepted','exported'})
+            delivery = db.execute('SELECT coupon_id,coupon_batch FROM maintenance_campaign_delivery WHERE tag=?',
+                                  (tag,)).fetchone()
         start = timestamp(campaign['actual_at']) if campaign['actual_at'] else None
         result = dict(tag=tag, utm_orders=None, utm_scope=UTM)
         if start is None:
@@ -336,12 +452,17 @@ class Campaigns:
             return dict(result, state='observing')
         if not facts.covered(start, end):
             return dict(result, state='coverage_missing')
+        suppressed, _, _ = self._activity(self.now())
         orders = {row['order_key']: row for row in
-                  facts.campaign_orders({item['customer_id'] for item in members}, start, end)
+                  facts.campaign_orders({item['customer_id'] for item in members if item['email'] not in suppressed}, start, end)
                   if row['valid'] and str(row['gid']) == GID and start <= payment(row) < end}
         amounts = [row['amount_usd'] for row in orders.values()]
         coupons = [row.get('coupons') for row in orders.values()]
+        specific = delivery and any(delivery)
+        uses = (coupon_orders(self.maintenance.admin, orders.values(), start, end, *delivery)
+                if specific else sum(bool(value) for value in coupons))
         return dict(result, state='ready', orders=len(orders),
                     amount_usd=f"{sum((Decimal(str(value)) for value in amounts if value is not None), Decimal(0)):.2f}",
-                    unknown_amount_orders=amounts.count(None), coupon_orders=sum(bool(value) for value in coupons),
-                    unknown_coupon_orders=coupons.count(None))
+                    unknown_amount_orders=amounts.count(None), coupon_orders=uses,
+                    coupon_scope='campaign_coupon' if specific else 'any_coupon',
+                    unknown_coupon_orders=None if specific else coupons.count(None))
