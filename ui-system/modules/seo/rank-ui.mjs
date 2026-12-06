@@ -1,4 +1,4 @@
-import {value, brandBoard, rankLabel, landingCheck, latestRow} from './model.mjs';
+import {value, brandBoard, rankLabel, landingCheck, latestRow, latestEstimate} from './model.mjs';
 
 const devices={mobile:'移动端',desktop:'桌面端',both:'双端对比'};
 const filters={device:'mobile',country:'',group:'',keyword:'',window:'30'};
@@ -71,23 +71,56 @@ export function rankView(view,ui) {
     const history=shared(()=>load('history'));
     fill(search,history,rows=>{ui.coverageStrip(rows);const r=latestRow(rows,'gsc');search.append(elem('strong',value(r?.metrics.gsc.clicks),'chain-value'),elem('p',`${value(r?.metrics.gsc.impressions)} 次展示带来这些点击。`),elem('small',r?.source_date??'暂无已发布日'),chart(rows,v=>v.metrics.gsc?.clicks,'近 30 天自然搜索点击','search'));});
     fill(visit,history,rows=>{const r=rows.at(-1);visit.append(elem('strong',value(r?.metrics.ga4?.sessions),'chain-value'),elem('p',`自然搜索会话，记录 ${value(r?.metrics.ga4?.purchase_events)} 次购买。`),elem('small',r?.source_date),chart(rows,v=>v.metrics.ga4?.sessions,'近 30 天自然搜索会话','search'));});
-    fill(sales,history,rows=>{const r=rows.at(-1);sales.append(elem('strong',r?.estimate?.revenue_usd==null?'—':'$'+value(r.estimate.revenue_usd),'chain-value'),elem('p',r?.estimate?.revenue_usd==null?'缺少同日来源，不能估算。':'这是预估值。'),chart(rows,v=>v.estimate?.revenue_usd,'近 30 天预估成交额（美元）','sales'),viewButton('orders','核对成交明细'));});
+    fill(sales,history,rows=>{
+      const targetDay=client.meta.report_date, target=rows.find(r=>r.source_date===targetDay);
+      const estimate=latestEstimate(rows);
+      sales.append(elem('strong',estimate?'$'+value(estimate.estimate.revenue_usd):'—','chain-value'));
+      if(estimate) sales.append(elem('small',estimate.source_date));
+      if(estimate?.source_date!==targetDay){
+        const missing=[];
+        if(target?.metrics.ga4?.purchase_events==null) missing.push('GA4 购买次数');
+        if(target?.metrics.admin?.admin_customer_price_usd==null) missing.push('后台客单价');
+        sales.append(elem('p',missing.length?`${targetDay} 缺少${missing.join('和')}，暂无法估算。`:`${targetDay} 暂无可用估算。`));
+      }
+      sales.append(chart(rows,v=>v.estimate?.revenue_usd,'近 30 天预估成交额（美元）','sales'),viewButton('orders','核对成交明细'));
+    });
     const matrix=box('哪些国家和词组进了前十？','每格是一个国家、词组和设备。深色表示更多有效词进前十；灰色提示失败。选择格子可核对两端、落地页及竞品。');
     fill(matrix,()=>load('rank-matrix'),rows=>{
       const selected=rows.filter(r=>allDevices().includes(r.device));if(!selected.length)return message(matrix,'尚无国家 × 分组观测。');
       matrix.append(elem('p',`最近观测 ${selected[0].source_date}，共 ${new Set(selected.map(r=>r.country)).size} 个国家。`));
       const drill=elem('div',null,'rank-drill');drill.tabIndex=-1;
+      const groupNames=[...new Set(selected.map(r=>r.group))].sort();
       for(const c of [...new Set(selected.map(r=>r.country))]){
-        const band=elem('div',null,'heat-row');band.append(elem('h3',c.toUpperCase()));
-        for(const group of [...new Set(selected.map(r=>r.group))].sort())for(const device of allDevices()){
-          const r=selected.find(s=>s.country===c&&s.group===group&&s.device===device);
-          if(!r){band.append(elem('span',`${name(group)} / ${devices[device]}：缺样本`,'heat-cell heat-empty'));continue;}
-          const cell=button('',()=>{const content=elem('div');drill.replaceChildren(elem('h3',`${c.toUpperCase()} / ${name(r.group)} · 两端词表`),content);drill.focus();fill(content,()=>load('rank-keywords',{country:c,group:r.group}),words=>keywordDetail(content,words));},'heat-cell '+(r.failed?'heat-failed':!r.valid?'heat-empty':r.top10/r.valid>=.5?'heat-high':r.top10?'heat-mid':'heat-low'));
-          cell.append(elem('span',name(r.group)+' / '+devices[r.device]),elem('strong',r.valid?`前十 ${r.top10} 词`:'无有效样本'),elem('small',`最佳 ${r.best_rank==null?'—':'#'+r.best_rank}，前十较上周 ${r.week_comparable_top10?`${signed(r.week_change.top10)}（${r.week_comparable_top10} 个可比词）`:'样本不足'}`));if(r.failed)cell.append(elem('small',`${r.failed} 条失败`));band.append(cell);
-        }matrix.append(band);
-      }matrix.append(drill);
-      const countries=elem('div');matrix.append(details('核对各国能见度与前 3 / 10 / 20 覆盖',countries));
-      fill(countries,()=>load('rank-overview'),rs=>countries.append(table(['国家','设备','有效 / 监控','能见度','较上周','前 3','前 10','前 20'],rs.filter(r=>allDevices().includes(r.device)).map(r=>[r.country.toUpperCase(),devices[r.device],`${r.valid} / ${r.monitored}`,value(r.visibility),signed(r.week_change?.visibility),r.valid?r.top3:'—',r.valid?r.top10:'—',r.valid?r.top20:'—']),'各国排名概览')));
+        const band=elem('div',null,'heat-row'), grid=elem('div',null,'heat-groups');
+        band.append(elem('h3',c.toUpperCase()),grid);
+        for(const group of groupNames){
+          const pair=elem('div',null,'heat-group');
+          for(const device of allDevices()){
+            const label=name(group)+' / '+devices[device];
+            const r=selected.find(s=>s.country===c&&s.group===group&&s.device===device);
+            if(!r){
+              const missing=elem('div',null,'heat-cell heat-empty heat-placeholder');
+              missing.append(elem('span',label),elem('small','缺样本'));
+              pair.append(missing);
+              continue;
+            }
+            const cell=button('',()=>{const content=elem('div');drill.replaceChildren(elem('h3',`${c.toUpperCase()} / ${name(r.group)} · 两端词表`),content);drill.focus();fill(content,()=>load('rank-keywords',{country:c,group:r.group}),words=>keywordDetail(content,words));},'heat-cell '+(r.failed?'heat-failed':!r.valid?'heat-empty':r.top10/r.valid>=.5?'heat-high':r.top10?'heat-mid':'heat-low'));
+            cell.append(elem('span',label),elem('strong',r.valid?`前十 ${r.top10} 词`:'无有效样本'),elem('small',`最佳 ${r.best_rank==null?'—':'#'+r.best_rank}，前十较上周 ${r.week_comparable_top10?`${signed(r.week_change.top10)}（${r.week_comparable_top10} 个可比词）`:'样本不足'}`));
+            if(r.failed)cell.append(elem('small',`${r.failed} 条失败`));
+            pair.append(cell);
+          }
+          grid.append(pair);
+        }
+        matrix.append(band);
+      }
+      matrix.append(drill);
+      const countries=elem('div');
+      const disclosure=details('核对各国能见度与前 3 / 10 / 20 覆盖',countries);
+      disclosure.ontoggle=()=>{
+        if(!disclosure.open||countries.hasChildNodes()) return;
+        fill(countries,()=>load('rank-overview'),rs=>countries.append(table(['国家','设备','有效 / 监控','能见度','较上周','前 3','前 10','前 20'],rs.filter(r=>allDevices().includes(r.device)).map(r=>[r.country.toUpperCase(),devices[r.device],`${r.valid} / ${r.monitored}`,value(r.visibility),signed(r.week_change?.visibility),r.valid?r.top3:'—',r.valid?r.top10:'—',r.valid?r.top20:'—']),'各国排名概览')));
+      };
+      matrix.append(disclosure);
     });
     const alerts=box('今天先查什么？','先查掉出前十和落地页变化。同步迟到和采集失败是数据提醒，不是掉排。');
     fill(alerts,()=>load('alerts'),rows=>{const a=rows.filter(r=>!r.device||allDevices().includes(r.device));if(!a.length)return message(alerts,'本快照在所选设备没有触发提醒。');alerts.append(elem('p',`有 ${a.length} 条待核对。`),table(['提醒','国家 / 词组','词','设备','证据日期','之前 → 之后','找谁核实'],a.map(r=>[r.rule+' '+ruleText[r.rule],[r.country,r.group].filter(Boolean).join(' / '),r.keyword,devices[r.device],r.evidence_dates?.join(' / '),`${r.before??'—'} → ${r.after??'—'}`,r.owner]),'快照告警'));});return;

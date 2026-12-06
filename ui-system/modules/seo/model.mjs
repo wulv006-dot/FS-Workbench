@@ -1,5 +1,6 @@
 export const GAMES = ['FC27', 'D4', 'AION2', 'WOW_FOREVER'];
 export class SnapshotClient {
+  #pages = new Map();
   constructor(read = globalThis.fetch.bind(globalThis)) { this.fetch = read; }
   async get(path, options = {}) {
     const response = await this.fetch('/dashboard/analytics/seo/api/v1/' + path, {credentials: 'same-origin', cache: 'no-store', redirect: 'error', ...options});
@@ -10,18 +11,42 @@ export class SnapshotClient {
     if (id && !/^seo-\d{4}-\d{2}-\d{2}(?:-manual-[a-f0-9]{12})?$/.test(id)) throw Error('快照版本无效');
     this.meta = await this.get(id ? `snapshots/${id}/manifest` : 'snapshots/current');
     this.id = this.meta.snapshot_id;
+    this.#pages.clear();
     return this.meta;
   }
   async all(kind, game, filters = {}) {
-    let cursor=0; const rows=[];
-    do { const page=await this.load(kind,game,cursor,filters);rows.push(...page.rows);cursor=page.next_cursor; } while(cursor!=null);
+    const meta = this.meta;
+    let cursor = 0;
+    const rows = [];
+    do {
+      const page = await this.load(kind, game, cursor, filters);
+      if (meta !== this.meta) throw Error('数据版本不一致，请重新打开当前视图');
+      rows.push(...page.rows);
+      cursor = page.next_cursor;
+    } while (cursor != null);
     return rows;
   }
   async load(kind, game, cursor = 0, filters = {}) {
     if (!this.id || !this.meta.games.includes(game)) throw Error('游戏范围不可用');
-    const result = await this.get(`snapshots/${this.id}/${kind}?` + new URLSearchParams({...filters, game, cursor}));
-    if (result.snapshot_id !== this.id || result.facts_hash !== this.meta.facts_hash) throw Error('数据版本不一致，请重新打开当前视图');
-    return result;
+    const meta = this.meta, id = this.id;
+    const params = new URLSearchParams({...filters, game, cursor});
+    params.sort();
+    const path = `snapshots/${id}/${kind}?${params}`;
+    // Frozen pages can be shared in this tab. Live reads and writes still go through get().
+    const cached = this.#pages.get(path);
+    if (cached) return cached;
+    const pending = this.get(path).then(result => {
+      if (this.meta !== meta || result.snapshot_id !== id || result.facts_hash !== meta.facts_hash) {
+        throw Error('数据版本不一致，请重新打开当前视图');
+      }
+      return result;
+    }).catch(error => {
+      if (this.#pages.get(path) === pending) this.#pages.delete(path);
+      throw error;
+    });
+    this.#pages.set(path, pending);
+    if (this.#pages.size > 64) this.#pages.delete(this.#pages.keys().next().value);
+    return pending;
   }
   exportURL(game) {
     if (!this.id || !this.meta.games.includes(game)) throw Error('游戏范围不可用');
@@ -41,6 +66,8 @@ export function landingCheck(r) {
   try {const path=new URL(r.url).pathname;return /^\/(?:[a-z]{2}\/)?fc-27\/coins(?:\.html)?\/?$/i.test(path)?'主金币页':'偏离主金币页';}catch{return '无法判断';}
 }
 export const latestRow = (rows, source) => [...rows].reverse().find(row => row.metrics[source] != null);
+export const latestEstimate = rows => rows.findLast(row => row.estimate?.revenue_usd != null);
+
 export function chartSegments(rows, extract) {
   const segments = []; let current;
   rows.forEach((row, index) => {
