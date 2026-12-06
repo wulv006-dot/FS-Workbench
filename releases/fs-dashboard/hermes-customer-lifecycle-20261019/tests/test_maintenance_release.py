@@ -1,8 +1,10 @@
 """Offline verification for the customer-maintenance delta builder."""
+from contextlib import closing
 from datetime import datetime, timezone
 import json
 import os
 from pathlib import Path
+import sqlite3
 import stat
 from types import SimpleNamespace
 import sys
@@ -14,6 +16,7 @@ ROOT = Path(__file__).resolve().parents[1]
 REPO = ROOT.parents[2]
 sys.path.insert(0, str(ROOT / 'deploy'))
 import maintenance_release as release
+import customer_zone_delta as delta
 
 
 def exercise_rollback_runtime(root):
@@ -91,6 +94,55 @@ def exercise_rollback_runtime(root):
 
 
 class MaintenanceRelease(unittest.TestCase):
+    def test_retention_rollback_disables_coupon_mail_before_restoring_source(self):
+        with TemporaryDirectory() as directory:
+            root = Path(directory).resolve()
+            stage = root / 'stage'
+            backup = root / 'backup'
+            stage.mkdir()
+            backup.mkdir()
+            frozen = (REPO / delta.BASE).read_bytes()
+            (stage / 'release_navigation_base.py').write_bytes(frozen)
+            database = root / 'var/lib/fs-hermes-fc/fs/customer-tracking/tracking.db'
+            database.parent.mkdir(parents=True)
+            with closing(sqlite3.connect(database)) as db, db:
+                db.execute('CREATE TABLE maintenance_email_policy (id,revision,enabled,daily_limit,changed_at,actor,reason,enabled_at)')
+                db.execute("INSERT INTO maintenance_email_policy VALUES(1,3,1,20,'fixture','operator',NULL,'fixture')")
+
+            old, new = b'previous source', b'active source'
+            targets, added = delta.SCOPES[delta.RETENTION_SCOPE]
+            changed = 'source/maintenance_email.py'
+            files = []
+            for name, target in targets.items():
+                path = root / target.lstrip('/')
+                if name not in added:
+                    saved = backup / 'files' / name
+                    saved.parent.mkdir(parents=True, exist_ok=True)
+                    saved.write_bytes(old)
+                if name == changed:
+                    path.parent.mkdir(parents=True, exist_ok=True)
+                    path.write_bytes(new)
+                files.append(dict(candidate=name, target=target, beforeSha256=None if name in added else delta.sha(old),
+                                  sha256=delta.sha(new)))
+            manifest = dict(scope=delta.RETENTION_SCOPE, schemaVersion=1, files=files)
+            raw = json.dumps(manifest).encode()
+            (stage / 'approved-manifest.json').write_bytes(raw)
+            (backup / 'approved-manifest.json').write_bytes(raw)
+            journal = dict(manifest=manifest, approvedManifestSha256=delta.sha(raw),
+                           files=[dict(row, intent=row['candidate'] == changed, beforeMode=0o644) for row in files])
+            pub = delta.publisher(stage)
+            restored = root / targets[changed].lstrip('/')
+            def write(path, data, mode):
+                if path == restored:
+                    with closing(sqlite3.connect(database)) as db:
+                        state = db.execute('SELECT enabled,reason,enabled_at,revision FROM maintenance_email_policy').fetchone()
+                    self.assertEqual((0, 'rollback_external_suppression', None, 4), state)
+                path.write_bytes(data)
+            with patch.object(pub, 'atomic', side_effect=write):
+                pub.rollback_journal(backup, journal, root)
+            self.assertEqual(old, restored.read_bytes())
+            self.assertEqual(dict(enabled=False, reason='rollback_external_suppression'), journal['couponMailPolicy'])
+
     def test_old_path_redirects_and_every_new_static_route_retains_actual_guard(self):
         fixture = 'unrelated\n'
         for route, file in (('', 'index.html'), ('page.js', 'tracking-page.js'), ('page.css', 'page.css')):

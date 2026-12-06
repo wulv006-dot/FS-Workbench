@@ -68,7 +68,7 @@ SUMMARY = {
 }
 
 
-def install(page, *, admin=True, bulk=False, weekly=True, late_phase=False):
+def install(page, *, admin=True, bulk=False, weekly=True, late_phase=False, health=False):
     items = json.loads(json.dumps(CUSTOMERS))
     state = {"events": [], "receipt": {}, "queries": [], "deny_week": False, "errors": [],
              "viewer": "wulv", "bulk_requests": [], "phase_posts": [], "bad_bulk_read": False, "first_bulk_unknown": True, "deny_config": False}
@@ -256,11 +256,19 @@ def install(page, *, admin=True, bulk=False, weekly=True, late_phase=False):
                          whatsapp_today=dict(count=21, limit=20), dispatch=dict(issued=1),
                          contacts=dict(whatsapp=2, email=1, other=0))
         elif view == 'phase_email_config':
-            value = dict(enabled=False, daily_limit=20, revision=0)
+            anomaly = state.get('health_anomaly', False)
+            value = dict(enabled=health and not anomaly, daily_limit=20, revision=0,
+                         reason='circuit_bounce' if anomaly else None, alerts_configured=health,
+                         alerts_status='failed' if anomaly else 'configured' if health else 'unconfigured')
         elif view == 'phase_email_records':
-            value = dict(available=True, counts={}, recent={})
+            metrics = dict(accepted=20, delivery=16, open=8, click=2,
+                           bounce=3 if state.get('health_anomaly') else 1, spam_complaint=0)
+            value = dict(available=True, counts=metrics, recent=metrics,
+                         suppression_counts=dict(fs_unsubscribe=2, mamba_unsubscribe=3, complaint=1, bounce=4),
+                         callback_daily=[dict(day='2026-11-20', counts=dict(accepted=1, ignored=2, blocked=3, rejected=4))])
         elif view == 'phase_mamba_sync':
-            value = dict(enabled=False, revision=0, runs=[
+            value = dict(enabled=health, revision=0, last_success_at=NOW if health else None,
+                         health='anomaly' if state.get('health_anomaly') else 'ready' if health else 'pending', runs=[
                 dict(week='2026-11-09', end='2026-11-15', mode='dry_run', state='ready',
                      updated_at=NOW, counts=dict(new=3, update=2, skip=1, written=0))
             ])
@@ -528,7 +536,7 @@ def check_customer_zone_tabs(browser):
     expect(tabs.nth(3)).to_have_attribute('aria-selected', 'true')
     expect(page.get_by_role('button', name='待人工核对', exact=True)).to_have_attribute('aria-pressed', 'true')
     tabs.nth(4).click()
-    expect(page.get_by_text('未启用', exact=True)).to_be_visible()
+    expect(page.get_by_role('tabpanel', name='自动邮件').get_by_text('未启用', exact=True)).to_be_visible()
     page.get_by_role('button', name='生成模拟结果').click()
     page.locator('.zone-email-preview > summary').click()
     expect(page.locator('iframe[title="已到账邮件预览"]')).to_have_attribute('sandbox', '')
@@ -930,6 +938,47 @@ def check_daily_dispatch(browser):
     page.close()
 
 
+def check_maintenance_health(browser):
+    page = browser.new_page(viewport=dict(width=1920, height=900))
+    state = install(page, weekly=False, health=True)
+    health = page.get_by_role('list', name='自动维护健康状态')
+    expect(health).to_contain_text('正常')
+    expect(health.get_by_text('已配置', exact=True)).to_be_visible()
+    expect(health).to_contain_text('退信率 5%')
+    expect(health).to_contain_text('投诉率 0%')
+    assert len({round(item.bounding_box()['y']) for item in health.get_by_role('listitem').all()}) == 1
+    if CAPTURE:
+        health.screenshot(path=CAPTURE / 'maintenance-health-light.png')
+    state['health_anomaly'] = True
+    page.get_by_role('button', name='刷新', exact=True).click()
+    expect(health).to_contain_text('熔断')
+    expect(health).to_contain_text('同步异常')
+    expect(health).to_contain_text('最近一次发送失败')
+    for theme, width in [('dark', 1366), ('light', 390), ('dark', 390)]:
+        page.set_viewport_size(dict(width=width, height=900))
+        page.locator('#theme').select_option(theme)
+        expect(page.locator('html')).to_have_attribute('data-fs-theme', theme)
+        assert page.evaluate('document.documentElement.scrollWidth === innerWidth')
+        if CAPTURE:
+            health.screenshot(path=CAPTURE / f'maintenance-health-{theme}-{width}.png')
+    health.get_by_role('button', name='查看同步历史').click()
+    expect(page.get_by_role('heading', name='同步历史')).to_be_visible()
+    page.locator('#zone-tab-overview').click()
+    health.get_by_role('button', name='查看邮件回执').click()
+    receipts = page.get_by_role('region', name='发送回执')
+    expect(receipts.get_by_role('row', name='点击 2（10%） 2（10%）')).to_be_visible()
+    sources = page.get_by_role('region', name='拉黑名单来源')
+    expect(sources.get_by_role('row', name='Mamba 退订 3')).to_be_visible()
+    for table in (receipts, sources):
+        assert table.evaluate('(table) => table.scrollWidth === table.clientWidth')
+    assert page.evaluate('document.documentElement.scrollWidth === innerWidth')
+    if CAPTURE:
+        page.set_viewport_size(dict(width=390, height=1200))
+        page.locator('#zone-email-receipts').screenshot(path=CAPTURE / 'maintenance-receipts-dark-390.png')
+    assert not state['phase_posts'] and not state['errors'], state['errors']
+    page.close()
+
+
 if __name__ == "__main__":
     with sync_playwright() as playwright:
         browser = playwright.chromium.launch(executable_path=os.environ.get('FS_BROWSER_EXECUTABLE'))
@@ -943,5 +992,6 @@ if __name__ == "__main__":
         check_review_decisions(browser)
         check_four_tiers(browser)
         check_daily_dispatch(browser)
+        check_maintenance_health(browser)
         browser.close()
     print("VIP tracking browser checks passed")

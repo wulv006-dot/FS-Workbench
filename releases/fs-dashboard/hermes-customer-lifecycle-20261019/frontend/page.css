@@ -202,6 +202,34 @@ main{max-width:1280px;margin:auto;padding:24px 20px 64px}.intro{margin-bottom:18
 .zone-panel { min-width: 0; scroll-margin-top: 140px; }
 .zone-panel:focus-visible { outline: 2px solid var(--fs-focus); outline-offset: 4px; }
 .zone-heading { margin: 0 0 14px; }
+.zone-health:not([hidden]) {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  list-style: none;
+  border: 1px solid var(--fs-line);
+  border-radius: var(--fs-input-radius);
+  background: var(--fs-surface);
+  padding: 8px;
+  margin: 0 0 12px;
+}
+.zone-health li {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 8px;
+  min-inline-size: 0;
+  max-inline-size: 100%;
+  padding: 5px 8px;
+  border-radius: var(--fs-input-radius);
+}
+.zone-health li[data-tone="alert"] { background: var(--fs-danger-soft); }
+.zone-health-state { font-weight: 650; color: var(--fs-muted); }
+[data-tone="ok"] > .zone-health-state { color: var(--fs-ok); }
+[data-tone="alert"] > .zone-health-state { color: var(--fs-danger); }
+.zone-health small { color: var(--fs-muted); }
+.zone-health .fs-btn { min-block-size: 32px; }
 .zone-modes, .zone-search, #phase-outreach-filters { margin-block-end: 14px; }
 .zone-grid {
   display: grid;
@@ -231,6 +259,7 @@ main{max-width:1280px;margin:auto;padding:24px 20px 64px}.intro{margin-bottom:18
 .zone-email-preview { margin-block: 10px; }
 .zone-email-preview summary { cursor: pointer; color: var(--fs-brand); }
 .zone-email-preview iframe { display: block; width: 100%; min-height: 460px; border: 1px solid var(--fs-line); margin-block: 10px; }
+#zone-email-receipts .phase-table table { min-width: 0; }
 .zone-chart { display: block; width: min(100%, 640px); height: auto; margin-block: 10px; }
 .zone-chart text { fill: var(--fs-muted); font-size: 11px; }
 .zone-chart-grid { stroke: var(--fs-line); }
