@@ -1,4 +1,4 @@
-import {SnapshotClient, value, latestRow, chartSegments} from './model.mjs';
+import {SnapshotClient, value, latestRow, latestEstimate, chartSegments} from './model.mjs';
 import {rankView} from './rank-ui.mjs';
 const client = new SnapshotClient(), select = document.querySelector('#scope'), panel = document.querySelector('#panel'), status = document.querySelector('#status');
 const names = Object.fromEntries(Array.from(select.options, option => [option.value, option.label]));
@@ -69,13 +69,15 @@ function selectedURL() {
 }
 function overview(history, scope, request) {
   coverageStrip(history);panel.append(sectionHeading('全链路概览',null,'history'));
-  const grid=text('div',null,'journey-grid'),latest=history.at(-1),gsc=latestRow(history,'gsc');
+  const grid=text('div',null,'journey-grid'),gsc=latestRow(history,'gsc');
   const demand=card('上游 · 需求走势','GSC展示','demand');cardValue(demand,value(gsc?.metrics.gsc.impressions),'搜索展示');
   demand.append(text('p',gsc?'最近源日 '+gsc.source_date+' · 太平洋时间':'暂无有效GSC源日','source-caption'),chart(history,r=>r.metrics.gsc?.impressions,'近30日GSC搜索展示','demand'),text('p','用搜索展示观察需求；社区热度与Google Trends尚未接入。','card-note'));
   const search=card('中游 · 搜索表现','GSC','search');cardValue(search,value(gsc?.metrics.gsc.clicks),'自然搜索点击');
   search.append(keyValues([['点击率',value(gsc?.metrics.gsc.ctr,true)],['GSC平均位置',value(gsc?.metrics.gsc.position)]]),chart(history,r=>r.metrics.gsc?.clicks,'近30日GSC搜索点击','search'),text('p','GSC平均位置不作为固定条件的Google排名。','card-note'));
-  const sales=card('下游 · 成交预估','GA4 + Admin','sales');cardValue(sales,latest?.estimate?.revenue_usd==null?'—':'$'+value(latest.estimate.revenue_usd),'预估SEO成交额');
-    sales.append(text('p','业务统计日 '+(latest?.source_date??client.meta.report_date)+' · 北京时间','source-caption'),keyValues([['自然会话',value(latest?.metrics.ga4?.sessions)],['购买次数',value(latest?.metrics.ga4?.purchase_events)],['Admin客单价',latest?.metrics.admin?.admin_customer_price_usd==null?'—':'$'+value(latest.metrics.admin.admin_customer_price_usd)]],'sales-metrics'),viewButton('orders',client.meta.sources?.orders==='configured'?'查看后台归因与预估':'查看成交预估明细'),text('p','购买次数 × Admin现成客单价；金额为预估，无法逐单归因。','card-note warn'));
+  const estimate=latestEstimate(history), sales=card('下游 · 成交预估','GA4 + Admin','sales');
+  cardValue(sales,estimate?'$'+value(estimate.estimate.revenue_usd):'—','预估SEO成交额');
+    if(estimate?.source_date!==client.meta.report_date)sales.append(text('p',client.meta.report_date+' 缺少同日来源，暂无法估算。','source-caption'));
+    sales.append(text('p',estimate?'估算日期 '+estimate.source_date+' · 北京时间':'暂无可用估算','source-caption'),keyValues([['自然会话',value(estimate?.metrics.ga4?.sessions)],['购买次数',value(estimate?.metrics.ga4?.purchase_events)],['Admin客单价',estimate?.metrics.admin?.admin_customer_price_usd==null?'—':'$'+value(estimate.metrics.admin.admin_customer_price_usd)]],'sales-metrics'),viewButton('orders',client.meta.sources?.orders==='configured'?'查看后台归因与预估':'查看成交预估明细'),text('p','购买次数 × Admin现成客单价；金额为预估，无法逐单归因。','card-note warn'));
   grid.append(demand,search,sales);panel.append(grid);
   const matrix=text('section',null,'dashboard-section');matrix.append(sectionHeading('国家竞争矩阵','按国家、语言、设备与关键词分别观察真实竞争位置。','rankings'));panel.append(matrix);
   if(client.meta.sources?.serp==='not_configured')renderMarkets(matrix,scope);else loadOptional('markets',scope,request,matrix,result=>renderMarkets(matrix,scope,result.rows,result.source_state));
