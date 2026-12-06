@@ -278,6 +278,7 @@ class Integration(unittest.TestCase):
         self.assertEqual('2026-10-12', weekly['week'])
         self.assertEqual((2, 2, 1, 2), (weekly['counts']['accepted'], weekly['counts']['delivered'],
                                         weekly['counts']['clicked'], weekly['observing']))
+        self.assertEqual(1, weekly['accepted_people'])
         self.assertEqual('partial', weekly['status'])
         self.source.orders.append(dict(order('paid-with-coupon'), paid_at=paid.isoformat(), amount_usd='25.50'))
         self.admin.logs = lambda start, stop: [
@@ -359,6 +360,119 @@ class Integration(unittest.TestCase):
         self.assertEqual('unsubscribed', outreach()[0]['email_auto']['status'])
         self.assertEqual('unsubscribed', outreach(email_auto_filter='priority')[0]['email_auto']['priority_reason'])
         self.assertEqual([], outreach(email_auto_filter='clicked'))
+
+
+    def test_suppressed_mailbox_uses_verified_whatsapp_or_has_no_copy_in_list_and_export(self):
+        ledger = self.receipt_ledger()
+        self.create()
+        self.receipt_grant('customer-A', 'FCSM_' + 'F'*32, self.now)
+        controller = TrackingController(self.path.parent / 'suppressed-outreach', lambda user: user == 'admin',
+                                        auto_start=False)
+        controller.maintenance = self.service
+        query = dict(kind='hermes_customer_tracking', action='phase_outreach_list', limit=10)
+        for reason, status, priority_count in [
+            ('mamba_unsubscribe', 'unsubscribed', 1), ('list_unsubscribe', 'unsubscribed', 1),
+            ('link_unsubscribe', 'unsubscribed', 1), ('bounce', 'bounced', 0), ('spam_complaint', 'complained', 0),
+        ]:
+            with self.subTest(reason=reason), ledger.connect() as db:
+                db.execute('DELETE FROM external_suppressions')
+                db.execute('INSERT INTO external_suppressions VALUES (?,?,?,?)',
+                           ('buyer@example.net', reason, 'mamba_callback', self.now.timestamp()))
+            row, = controller.post('admin', query)[1]['items']
+            self.assertEqual(status, row['email_auto']['status'])
+            self.assertEqual(('unavailable', '', ''), (row['channel'], row['subject'], row['body']))
+            self.assertEqual(priority_count, len(controller.post('admin', dict(query, email_auto_filter='priority'))[1]['items']))
+            self.assertEqual([], controller.post('admin', dict(query, channel='email'))[1]['items'])
+            _, exported = controller.post('admin', dict(query, action='phase_outreach_export'))
+            self.assertEqual(('unavailable', '', ''),
+                             tuple(exported['items'][0][key] for key in ('channel', 'subject', 'body')))
+        with patch.object(self.admin, 'contact_orders', return_value=[
+            dict(order_no='a', email='buyer@example.net', site_id='266', gid='1327',
+                 paytime='2026-10-01T12:00:00+08:00', telephone='020 7946 0958', country_code='GB')
+        ]):
+            self.service.outreach.cache.clear()
+            row, = controller.post('admin', dict(query, action='phase_outreach_export'))[1]['items']
+        self.assertEqual(('whatsapp', ''), (row['channel'], row['subject']))
+
+    def test_recovered_email_uses_order_at_acceptance_but_payment_matches_original_coupon(self):
+        from maintenance_email import MambaOutbox
+
+        ledger = self.receipt_ledger()
+        entry = self.create(owner='admin')
+        batch = 'FCSM_' + '8'*32
+        self.receipt_grant('customer-A', batch, self.now)
+        accepted = self.now + timedelta(hours=2)
+        with patch('maintenance_email.time', return_value=accepted.timestamp()), patch.object(
+            ledger, 'read', return_value=dict(mamba=dict(secret='fixture', from_email='sender@example.invalid',
+                from_name='FS', reply_to='reply@example.invalid'))
+        ), patch.object(ledger, 'sender', return_value=(200, dict(
+            batch_id='recovered-provider', status='all_success', total_accepted_recipients=1
+        ))):
+            state = MambaOutbox(lambda: ledger).send(dict(batch=batch, email='buyer@example.net'),
+                dict(revision='fixture', subject='Coupon', html='Coupon'), self.now)
+        self.assertEqual('accepted', state)
+        purchase = dict(order('before-acceptance'), paid_at=(accepted - timedelta(hours=1)).isoformat())
+        paid = dict(order('paid-with-original'), paid_at=(accepted + timedelta(days=3)).isoformat(), amount_usd='25.50')
+        invalid = dict(order('invalid-before-acceptance', valid=False), paid_at=(accepted - timedelta(minutes=30)).isoformat())
+        other_game = dict(order('other-game-before-acceptance'), gid='99',
+                          paid_at=(accepted - timedelta(minutes=15)).isoformat())
+        self.source.orders.extend([purchase, invalid, other_game, paid])
+        case = self.service.customer_view('customer-A')['case']['case_id']
+        contacted = (accepted + timedelta(hours=1)).isoformat()
+        with self.db() as db:
+            event = json.loads(db.execute('SELECT body FROM maintenance_events WHERE id=?', (entry['event_id'],)).fetchone()[0])
+            event['last_order_key'] = purchase['order_key']
+            record_event(db, '9'*32, case, 'admin', dict(event='contacted', channel='whatsapp',
+                         maintenance_customer_id='customer-A', contact_snapshot=event, contacted_at=contacted), contacted)
+        self.admin.logs = lambda start, end: [
+            dict(order_no=paid['order_no'], use_time=paid['paid_at'], memberCoupon={'grant_batch_no': batch})
+        ] if start <= datetime.fromisoformat(paid['paid_at']) < end else []
+        self.tick(10, run=False)
+        self.service.update_effects()
+        result = self.service.contact_effect_view(7, {})
+        channel, = result['channels']
+        self.assertEqual(('email_auto', 1, '25.50', 1), tuple(
+            channel[key] for key in ('channel', 'returned', 'paid_usd', 'coupon_paid')))
+        self.assertEqual(1, result['email_auto_whatsapp_followup'])
+        self.assertEqual(1, self.service.email_funnel_view(7, {})['counts']['coupon_paid'])
+
+    def test_unavailable_receipts_keep_last_complete_effects_and_funnel_or_wait_on_first_run(self):
+        import maintenance_email as email
+
+        with patch.object(email, 'CHANNEL_DIR', self.path.with_name('missing-mail')):
+            self.service.update_effects()
+            cold = self.service.contact_effect_view(7, {})
+            self.assertEqual('waiting', cold['status'])
+            self.assertIsNone(cold['summary'])
+            self.assertTrue(cold['email_receipts_missing'])
+            self.assertIsNone(self.service.email_funnel_view(7, {})['counts'])
+        ledger = self.receipt_ledger()
+        self.create()
+        batch = 'FCSM_' + '7'*32
+        at = self.now + timedelta(hours=1)
+        self.receipt_grant('customer-A', batch, at)
+        self.receipt_send(ledger, batch, at, events=[('delivery', at)])
+        self.tick(10, run=False)
+        self.service.update_effects()
+        previous = self.service.contact_effect_view(7, {})
+        funnel = self.service.email_funnel_view(7, {})
+        self.assertEqual(1, previous['summary']['mature'])
+        self.assertEqual(1, funnel['counts']['delivered'])
+        self.tick(1, run=False)
+        damaged = self.path.with_name('damaged-mail')
+        damaged.mkdir()
+        (damaged / 'tests.sqlite3').write_bytes(b'not a sqlite database')
+        with patch.object(email, 'CHANNEL_DIR', damaged):
+            self.service.update_effects()
+            result = self.service.contact_effect_view(7, {})
+            cached = self.service.email_funnel_view(7, {})
+            self.assertTrue(result['email_receipts_missing'])
+            self.assertEqual((previous['summary'], previous['updated_at']), (result['summary'], result['updated_at']))
+            self.assertEqual('partial', cached['status'])
+            self.assertTrue(cached['email_receipts_missing'])
+            self.assertEqual(funnel['counts'], cached['counts'])
+        self.service.update_effects()
+        self.assertFalse(self.service.contact_effect_view(7, {})['email_receipts_missing'])
 
     def test_stock_recommendations_rank_before_limiting_and_confirm_only_displayed_ids(self):
         self.source.orders = [
@@ -490,6 +604,7 @@ class Integration(unittest.TestCase):
         self.assertEqual('暂无文案', row['body'])
 
     def test_outreach_handles_consent_conflicting_numbers_and_local_time(self):
+        self.receipt_ledger()
         self.source.orders = [order(f'order-{i}', f'c-{i}', i+100, f'person-{i}@example.net') for i in range(4)]
         self.tick(2)
         def contact_rows(filters, limit):
@@ -513,6 +628,7 @@ class Integration(unittest.TestCase):
         self.assertEqual('+33612345678', rows['c-3']['phone'])
 
     def test_outreach_exact_email_fallback_retries_429_and_sanitizes_failures(self):
+        self.receipt_ledger()
         self.tick(2)
         observed = []
         sensitive = '02079460958'
@@ -565,6 +681,7 @@ class Integration(unittest.TestCase):
         self.vip = VipMaintenance(store, clock=lambda: self.now)
         self.service = Maintenance(store, source=self.source, admin=self.admin, bridge=self.bridge,
                                    config_path=self.path.with_name('segments.json'), clock=lambda: self.now)
+        self.receipt_ledger()
         self.source.orders.append(order('baseline', 'customer-B', 101, 'baseline@example.net'))
         self.create(owner='admin')
         controller = TrackingController(self.path.parent / 'effect-auth', lambda user: user == 'admin',

@@ -149,25 +149,49 @@ def channel(directory=None):
     return service
 
 
-def read_coupon_activity(*, engagement=False, suppressions=False):
+def _coupon_receipt_db():
     path = CHANNEL_DIR / 'tests.sqlite3'
-    if not path.is_file():
+    return sqlite3.connect(path.resolve().as_uri() + '?mode=ro', uri=True)
+
+
+def coupon_receipts_available():
+    try:
+        with closing(_coupon_receipt_db()) as db:
+            db.execute('SELECT 1 FROM sends, events LIMIT 0')
+    except (OSError, sqlite3.Error):
+        return False
+    return True
+
+
+def read_coupon_activity(*, engagement=False, suppressions=False):
+    try:
+        with closing(_coupon_receipt_db()) as db:
+            db.execute('BEGIN')
+            return _read_coupon_activity(db, engagement, suppressions)
+    except (OSError, sqlite3.Error):
         return None
-    with closing(sqlite3.connect(path.resolve().as_uri() + '?mode=ro', uri=True)) as db:
-        db.execute('BEGIN')
-        rows = db.execute("""SELECT id,recipient,created FROM sends
-                             WHERE provider='mamba' AND mode=? AND state='accepted'""", (MODE,))
-        sends = {ident: dict(recipient=recipient, at=datetime.fromtimestamp(created, timezone.utc), events={})
-                 for ident, recipient, created in rows}
-        if engagement:
-            rows = db.execute("""SELECT s.id,e.status,min(e.occurred) FROM events e JOIN sends s
-                                 ON s.provider_id=e.batch_id AND s.recipient=e.recipient
-                                 WHERE s.provider='mamba' AND s.mode=? AND s.state='accepted'
-                                   AND e.status IN ('delivery','open','click') AND e.occurred>=CAST(s.created AS INTEGER)
-                                 GROUP BY s.id,e.status""", (MODE,))
-            for ident, status, occurred in rows:
-                sends[ident]['events'][status] = datetime.fromtimestamp(occurred, timezone.utc)
-        return dict(sends=sends, suppressed=_mailbox_suppressions(db) if suppressions else {})
+
+
+def _read_coupon_activity(db, engagement, suppressions):
+    # Legacy receipts only record when the request started.
+    clock = 's.created'
+    join = ''
+    if db.execute("SELECT 1 FROM sqlite_master WHERE name='maintenance_coupon_acceptances'").fetchone():
+        clock = 'coalesce(a.accepted_at,s.created)'
+        join = 'LEFT JOIN maintenance_coupon_acceptances a ON a.send_id=s.id'
+    rows = db.execute(f"""SELECT s.id,s.recipient,{clock} FROM sends s {join}
+                          WHERE s.provider='mamba' AND s.mode=? AND s.state='accepted'""", (MODE,))
+    sends = {ident: dict(recipient=recipient, at=datetime.fromtimestamp(accepted, timezone.utc), events={})
+             for ident, recipient, accepted in rows}
+    if engagement:
+        rows = db.execute("""SELECT s.id,e.status,min(e.occurred) FROM events e JOIN sends s
+                             ON s.provider_id=e.batch_id AND s.recipient=e.recipient
+                             WHERE s.provider='mamba' AND s.mode=? AND s.state='accepted'
+                               AND e.status IN ('delivery','open','click') AND e.occurred>=CAST(s.created AS INTEGER)
+                             GROUP BY s.id,e.status""", (MODE,))
+        for ident, status, occurred in rows:
+            sends[ident]['events'][status] = datetime.fromtimestamp(occurred, timezone.utc)
+    return dict(sends=sends, suppressed=_mailbox_suppressions(db) if suppressions else {})
 
 
 def _mailbox_suppressions(db):
@@ -261,7 +285,7 @@ class MambaOutbox:
             db.execute('INSERT INTO sends VALUES (?,?,?,?,?,?,?,?,?)',
                        (request_id, message['revision'], 'mamba', recipient, 'sending', None,
                         now.timestamp(), 'customer-maintenance', MODE))
-        state, provider_id = 'unknown', None
+        state, provider_id, accepted_at = 'unknown', None, None
         try:
             http, body = service.sender(SEND_URL, canonical(payload).encode(),
                 {'Content-Type':'application/json', 'X-Mamba-Access-Token':config['secret']})
@@ -270,6 +294,7 @@ class MambaOutbox:
                 if (body.get('status') == 'all_success' and body.get('total_accepted_recipients') == 1
                         and isinstance(provider_id, str) and len(provider_id) <= 256):
                     state = 'accepted'
+                    accepted_at = time()
                 elif body.get('status') == 'fail' and body.get('total_accepted_recipients') == 0:
                     state = 'rejected'
                 elif (body.get('status') == 'fail' and
@@ -282,6 +307,10 @@ class MambaOutbox:
         with service.connect() as db:
             db.execute('UPDATE sends SET state=?,provider_id=? WHERE id=?',
                        (state, provider_id if isinstance(provider_id, str) else None, request_id))
+            if state == 'accepted':
+                db.execute("""CREATE TABLE IF NOT EXISTS maintenance_coupon_acceptances (
+                              send_id TEXT PRIMARY KEY, accepted_at REAL NOT NULL)""")
+                db.execute('INSERT INTO maintenance_coupon_acceptances VALUES(?,?)', (request_id, accepted_at))
             failures = ()
             if self.alerts and state in ('unknown', 'rejected'):
                 failures = db.execute("SELECT state FROM sends WHERE provider='mamba' AND mode=? "

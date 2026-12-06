@@ -55,7 +55,8 @@
     customer_quota: '客户 30 天内已占用额度', daily_quota: '当日规则额度已满',
     owner_conflict: '当前负责人已变化',
     manual_confirmed: '待复核派发', manual_daily_quota: '手动发券日额度已满',
-    manual_coupon: '手动发券', whatsapp: 'WhatsApp', email: 'Email', email_auto: '自动邮件', other: '其他'
+    manual_coupon: '手动发券', whatsapp: 'WhatsApp', email: 'Email', email_auto: '自动邮件',
+    unavailable: '暂无可用渠道', other: '其他'
   };
   const label = value => labels[value] || value || '—';
   let offset = 0;
@@ -1116,8 +1117,8 @@
       if (location) phone.append(node('small', location, 'hint'));
       const message = node('div');
       const actions = node('div', undefined, 'zone-button-group');
-      const verified = /^\+[1-9][0-9]{6,14}$/.test(row.phone || '') && row.phone_status === 'verified';
-      const unsubscribed = row.email_auto?.status === 'unsubscribed';
+      const verified = row.channel === 'whatsapp' && /^\+[1-9][0-9]{6,14}$/.test(row.phone || '');
+      const unavailable = row.channel === 'unavailable';
       const hasCopy = Boolean(row.body && row.body !== '暂无文案');
       const story = node('div', undefined, 'zone-message');
       story.id = 'outreach-message-' + index;
@@ -1137,13 +1138,7 @@
         link.target = '_blank';
         link.rel = 'noopener noreferrer';
         actions.append(link);
-      } else if (unsubscribed && !verified) {
-        const unavailable = node('button', '号码待核', 'fs-btn');
-        unavailable.type = 'button';
-        unavailable.setAttribute('aria-label', '暂无已核 WhatsApp 号码');
-        unavailable.disabled = true;
-        actions.append(unavailable);
-      } else {
+      } else if (!unavailable) {
         const open = button(directLabel, () => {
           toggleMessage(true);
           show.focus();
@@ -1151,7 +1146,7 @@
         open.disabled = row.wait_for_coupon || !hasCopy;
         actions.append(open);
       }
-      if (unsubscribed && row.channel === 'email') message.textContent = '邮箱已退订，跳过邮件触达';
+      if (unavailable) message.textContent = label(row.channel);
       else if (row.wait_for_coupon) message.textContent = '等待发券回执';
       else if (hasCopy) {
         if (row.subject) story.append(node('strong', row.subject));
@@ -1176,7 +1171,7 @@
       const strategy = node('div', undefined, 'zone-outreach-strategy');
       strategy.append(rowExcerpt(row.strategy_zh), message);
       actions.classList.add('zone-outreach-actions');
-      phone.append(node('small', unsubscribed ? '仅限 WhatsApp' : '推荐 ' + label(row.channel), 'hint'));
+      if (!unavailable) phone.append(node('small', '推荐 ' + label(row.channel), 'hint'));
       return [person, amount(row.amount_usd), outreachMailStatus(row.email_auto),
         coupon ? node('span', coupon, 'phase-chip') : '—', phone, strategy, actions];
     });
@@ -1191,7 +1186,8 @@
     const box = node('div', undefined, 'zone-mail-status');
     const [title, tone] = {
       not_sent: ['未发', 'neutral'], sent_unopened: ['已发未开', 'warn'],
-      opened: ['已打开', 'info'], clicked: ['已点击', 'ok'], unsubscribed: ['邮箱已退订', 'danger']
+      opened: ['已打开', 'info'], clicked: ['已点击', 'ok'], unsubscribed: ['邮箱已退订', 'danger'],
+      bounced: ['邮件退信', 'warn'], complained: ['邮件投诉', 'danger']
     }[mail?.status] || ['状态待核', 'neutral'];
     const badge = node('span', title, 'phase-chip');
     badge.dataset.tone = tone;
@@ -1240,8 +1236,9 @@
         shanghaiTime(row.last_paid_at), couponText(row.coupon), row.state === 'stock' ? '尚未入队' : label(row.state),
         row.owner, row.last_contact_date, (row.sources || []).map(source => sourceLabels[source]).join(' / ') || sources[row.source],
         row.phone, phoneLabels[row.phone_status] || '已核',
-        row.country, localTime(row), label(row.channel), row.strategy_zh, row.wait_for_coupon ? '' : row.subject,
-        row.wait_for_coupon ? '等待发券回执' : row.body, couponStatus(row)]);
+        row.country, localTime(row), label(row.channel), row.strategy_zh,
+        row.channel === 'email' && !row.wait_for_coupon ? row.subject : '',
+        row.channel === 'unavailable' ? '' : row.wait_for_coupon ? '等待发券回执' : row.body, couponStatus(row)]);
       window.fsTrackingDownloadCsv(headers, rows, 'FC27-人工触达-' + data.week + '.csv');
       feedback.textContent = '已导出 ' + count(rows.length) + ' 人。';
     } catch {
@@ -1454,7 +1451,7 @@
     host.append(fields);
     return () => [...fields.querySelectorAll('input:checked')].map(input => input.name);
   }
-  let outreachQuery, loadOutreach;
+  let outreachQuery, loadOutreach, selectOutreachFilter;
   function setupOutreach() {
     const host = get('phase-outreach-filters');
     const filters = [
@@ -1468,14 +1465,18 @@
     size.onchange = () => { outreachLimit = size.value; };
     const sources = sourcePicker(host);
     const quick = get('phase-outreach-quick');
+    selectOutreachFilter = value => {
+      outreachFilter = value;
+      for (const control of quick.querySelectorAll('button')) {
+        control.setAttribute('aria-pressed', String(control.dataset.filter === value));
+      }
+    };
     for (const [value, title] of [['', '全部待联系'], ['priority', '优先补打'], ['clicked', '邮件已点击']]) {
       const choice = button(title, event => {
-        outreachFilter = value;
-        for (const control of quick.querySelectorAll('button')) {
-          control.setAttribute('aria-pressed', String(control === event.currentTarget));
-        }
+        selectOutreachFilter(value);
         exportOutreach(event.currentTarget, false);
       });
+      choice.dataset.filter = value;
       choice.setAttribute('aria-pressed', String(!value));
       quick.append(choice);
     }
@@ -1677,8 +1678,12 @@
     const panel = board(title, description, 'zone-email-funnel');
     panel.setAttribute('aria-label', title);
     if (!data || data.status === 'unavailable') {
-      panel.append(node('p', '自动邮件回执暂不可用，请稍后刷新。', 'hint'));
+      panel.append(node('p', '邮件回执证据缺口，自动邮件统计待核。', 'hint'));
       return panel;
+    }
+    if (data.email_receipts_missing) {
+      panel.append(node('p', '邮件回执证据缺口，显示上次完整统计（' +
+        shanghaiTime(data.email_receipts_as_of) + '，北京时间）。', 'hint'));
     }
     const layout = node('div', undefined, compact ? 'zone-email-funnel-compact' : 'zone-email-funnel-layout');
     layout.append(emailFunnelChart(data, compact));
@@ -1701,6 +1706,7 @@
     if (data.coupon_paid_through && compact) {
       panel.append(node('p', '付款数据截至 ' + shanghaiTime(data.coupon_paid_through) + '（北京时间）', 'hint'));
     }
+    if (!compact) panel.append(node('p', '漏斗用券付款按每封邮件关联的原券批次计，同一客户使用多张券可计多次。', 'hint'));
     if (data.coupon_paid_missing) {
       panel.append(node('p', count(data.coupon_paid_missing) + ' 封的用券付款证据待核。', 'hint'));
     }
@@ -1722,7 +1728,7 @@
         ['成熟样本', row ? count(row.mature) : '—'],
         ['回购率', row ? ratio(row.return_rate, row.returned, row.mature, metricState(row)) : '—'],
         ['用券率', row ? ratio(row.coupon_rate, row.coupon_used, row.coupon_eligible) : '—'],
-        ['用券并付款', count(row?.coupon_paid)],
+        ['首次联系后用券付款（人数）', count(row?.coupon_paid)],
         ['回购实付 USD', amount(row?.paid_usd)],
         ['未联系同档参考', percent(row?.baseline.rate)]
       ]) {
@@ -1739,10 +1745,15 @@
   }
 
   function overviewCards(data, effect, funnel) {
-    const contacts = board('本周联系用了哪些渠道？', data.week + ' 起，按实际登记渠道去重。');
+    const contacts = board('本周联系用了哪些渠道？', data.week + ' 起，每个渠道分别按客户去重。');
     const contactStats = node('div', undefined, 'zone-overview-metrics');
     for (const [channel, value] of Object.entries(data.contacts || {})) contactStats.append(kpi(label(channel), value, '位客户'));
-    contacts.append(contactStats);
+    const automatic = funnel?.week === data.week ? funnel.accepted_people : null;
+    contactStats.prepend(kpi('自动邮件', automatic, automatic == null ? '回执待核' : '位受理客户'));
+    contacts.append(contactStats, button('筛出补打名单', () => {
+      selectOutreachFilter('priority');
+      selectZone('outreach', 'outreach', true);
+    }));
     const grants = board('本周发券到哪一步？', data.week + ' 起，按原发券账本。');
     const grantStats = node('div', undefined, 'zone-overview-metrics');
     for (const [state, title] of [['issued', '已到账'], ['pending_register', '待注册'], ['unknown', '结果待核']]) {
@@ -1751,7 +1762,9 @@
     grants.append(grantStats);
     const returned = board('联系后的客户回来了吗？', '联系后 14 天，已满窗且数据完整的客户。');
     const row = effect?.summary;
-    returned.append(node('p', row ? ratio(row.return_rate, row.returned, row.mature, metricState(row)) : '数据待齐'));
+    returned.append(node('p', row && effect.status !== 'waiting' ?
+      ratio(row.return_rate, row.returned, row.mature, metricState(row)) : '数据待核'));
+    if (effect?.email_receipts_missing) returned.append(node('p', '邮件回执证据缺口。', 'hint'));
     if (row?.baseline) returned.append(node('p', '同档参考（非随机） ' +
       ratio(row.baseline.rate, row.baseline.returned, row.baseline.eligible, '数据待齐'), 'hint'));
     returned.append(button('查看追踪', () => selectZone('effects', 'contact_effect', true)));
@@ -1761,6 +1774,15 @@
     const row = data.summary;
     const panel = board('联系后，客户回来了吗？',
       '按实际联系时间起算 ' + data.days + ' 天。未联系同档参考为非随机比较。', 'zone-contact-report');
+    if (data.email_receipts_missing) {
+      panel.append(node('p', data.status === 'waiting' ? '邮件回执证据缺口，联系效果待核。' :
+        '邮件回执证据缺口，显示上次完整的联系效果。', 'zone-callout'));
+      if (data.status === 'waiting') {
+        if (effectChannel === 'email_auto') panel.append(emailFunnel(funnel));
+        content.replaceChildren(panel);
+        return;
+      }
+    }
     const focus = effectChannel ? contactNames[effectChannel] || label(effectChannel) : '全部渠道';
     panel.append(node('p', data.observation_date
       ? '订单截止 ' + data.observation_date + ' / 更新时间 ' + shanghaiTime(data.updated_at) + '（北京时间）'
@@ -1768,14 +1790,14 @@
     const compared = focus + '有 ' + count(row.mature) + ' 位成熟样本，' +
       count(row.returned) + ' 位客户回购，回购率 ' + percent(row.return_rate) + '。';
     const conclusion = row.mature ? compared : focus + '暂无覆盖完整的成熟样本。';
-    const mailConclusion = funnel?.counts.accepted ? ' 已满窗邮件受理 ' + count(funnel.counts.accepted) +
+    const mailConclusion = funnel?.counts?.accepted ? ' 已满窗邮件受理 ' + count(funnel.counts.accepted) +
       ' 封，送达 ' + count(funnel.counts.delivered) + ' 封，' + count(funnel.counts.clicked) + ' 位客户点击。' : '';
     panel.append(node('p', conclusion + mailConclusion, 'zone-callout'));
     const metrics = node('div', undefined, 'zone-grid zone-effect-kpis');
     for (const [title, text, note] of [
       ['回购率', ratio(row.return_rate, row.returned, row.mature, metricState(row)), '成熟且订单覆盖完整'],
       ['用券率', ratio(row.coupon_rate, row.coupon_used, row.coupon_eligible, row.coupon_missing ? '数据待齐' : metricState(row)), '有可匹配券的成熟客户'],
-      ['用券并付款', row.coupon_eligible ? count(row.coupon_paid) : '—', '按原批次关联已付款订单'],
+      ['用券并付款（人数）', row.coupon_eligible ? count(row.coupon_paid) : '—', '按首次联系渠道归因的客户'],
       ['回购实付 USD', row.paid_usd == null ? (row.unknown_amount_orders ? '数据待齐' : metricState(row)) : amount(row.paid_usd), '同笔有效订单只统计一次'],
     ]) {
       const card = node('div', undefined, 'phase-kpi');
@@ -1783,11 +1805,17 @@
       metrics.append(card);
     }
     const guide = node('details', undefined, 'phase-guide');
-    guide.append(node('summary', '这块怎么读？'), node('p', '同一末购周期由首次联系渠道归因。邮件后的 WhatsApp 补打单独计人。回购按有效 FC27 订单计算，用券并付款按原发券批次核验。'),
-      node('p', '漏斗的受理和送达按封计，打开和点击按客户去重，用券付款按券批次计。付款可直接在商城完成，各步使用实际回执。'));
-    if (funnel?.counts.accepted) {
+    guide.append(node('summary', '这块怎么读？'), node('p', '同一末购周期由首次联系渠道归因。邮件后的 WhatsApp 补打单独计人。回购按有效 FC27 订单计算。'),
+      node('p', '渠道卡的用券付款统计首次联系归到该渠道、且用券付款的客户人数。邮件漏斗统计每封邮件的原券批次，按券计。首次联系来自 WhatsApp 的客户后来用邮件对应的券付款，该券可计入邮件漏斗，客户会计入 WhatsApp 渠道卡。'),
+      node('p', '漏斗的受理和送达按封计，打开和点击按客户去重。各步使用实际回执，付款也可直接在商城完成。'));
+    if (funnel?.counts?.accepted) {
       guide.append(node('p', '当前范围内，' + count(funnel.counts.accepted) + ' 封已满窗邮件中，有 ' +
         count(funnel.counts.pending_register) + ' 封发给待注册客户，' + count(funnel.counts.registered) + ' 封对应的券已到账。'));
+      const automatic = data.channels?.find(row => row.channel === 'email_auto');
+      if (automatic && !funnel.coupon_paid_missing && !automatic.coupon_missing) {
+        guide.append(node('p', '当前邮件漏斗有 ' + count(funnel.counts.coupon_paid) +
+          ' 张券付款，自动邮件渠道卡有 ' + count(automatic.coupon_paid) + ' 位客户用券付款。'));
+      }
     }
     panel.append(metrics, node('p', '观察中 ' + count(row.observing) + ' / 数据待齐 ' + count(row.missing) +
       ' / 用券数据待核 ' + count(row.coupon_missing) + ' / 金额未知 ' + count(row.unknown_amount_orders) + ' 单', 'hint'),
