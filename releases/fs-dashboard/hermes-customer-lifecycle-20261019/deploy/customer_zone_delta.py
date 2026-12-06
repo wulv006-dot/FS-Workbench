@@ -67,7 +67,8 @@ COUPON_COPY = 'source/coupon-email-templates/coupon-copy.json'
 RETENTION_EFFECTS_TARGETS = {
     **{name: (TARGETS | EMAIL_TARGETS)[name] for name in (
         'source/tracking_controller.py', 'source/maintenance_service.py',
-        'source/maintenance_contact_effects.py', 'source/maintenance_email.py')},
+        'source/maintenance_contact_effects.py', 'source/maintenance_email.py',
+        'frontend/index.html', 'frontend/page.css', 'frontend/phase.js')},
     COUPON_COPY: '/opt/fs-hermes-fc/' + COUPON_COPY.removeprefix('source/'),
 }
 SCOPES = {SCOPE: (TARGETS, NEW_FILES), EMAIL_SCOPE: (EMAIL_TARGETS, EMAIL_FILES),

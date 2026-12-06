@@ -59,7 +59,6 @@ def automatic_contacts(db, sends):
 
 def index_contacts(events, config, facts):
     snapshots = {}
-    seen = set()
     indexed = []
     for event in events:
         at, customer = event['at'], event['customer']
@@ -79,13 +78,28 @@ def index_contacts(events, config, facts):
                 snapshot = None
         snapshot = snapshot or {}
         cycle = customer, snapshot.get('last_order_key') or ('unknown', day)
-        if event['channel'] != 'email_auto':
-            if cycle in seen:
-                continue
-            seen.add(cycle)
-        indexed.append(dict(event, snapshot=snapshot, week=(day-timedelta(days=day.weekday())).isoformat(),
+        indexed.append(dict(event, snapshot=snapshot, cycle=cycle, week=week_of(at),
                             tier=snapshot.get('tier', 'unverified')))
-    return indexed
+    first, next_whatsapp, mail = {}, {}, {}
+    for event in reversed(indexed):
+        cycle, channel = event['cycle'], event['channel']
+        first[cycle] = event
+        if channel == 'whatsapp':
+            next_whatsapp[cycle] = event['at']
+        if channel == 'email_auto':
+            following = next_whatsapp.get(cycle)
+            mail[event['id']] = dict(event, whatsapp_after=following if following and following > event['at'] else None)
+    return sorted(first.values(), key=lambda event: (event['at'], event['id'])), mail
+
+
+def week_of(at):
+    day = at.astimezone(SHANGHAI).date()
+    return (day - timedelta(days=day.weekday())).isoformat()
+
+
+def selected_cohort(tier, week, filters):
+    return (filters.get('tier', tier) == tier
+            and filters.get('start_week', week) <= week <= filters.get('end_week', week))
 
 
 def refresh_contact_effects(maintenance, facts, now):
@@ -98,14 +112,16 @@ def refresh_contact_effects(maintenance, facts, now):
         grants = db.execute("""SELECT customer_id,batch,state,dispatch_at FROM maintenance_entries
                                WHERE batch IS NOT NULL AND dispatch_at IS NOT NULL ORDER BY batch""").fetchall()
         previous = db.execute('SELECT body FROM maintenance_contact_outcomes WHERE days=7').fetchone()
-    fingerprint = digest([list(facts.token), now.astimezone(SHANGHAI).date().isoformat(),
+    fingerprint = digest(['first_contact_and_mail', list(facts.token), now.astimezone(SHANGHAI).date().isoformat(),
                           [event['id'] for event in raw], [list(row) for row in grants]])
     if previous and json.loads(previous['body']).get('fingerprint') == fingerprint:
         return
     config = load_config(maintenance.config_path)[0]
-    events = index_contacts(raw, config, facts)
-    start = min((event['at'] for event in events), default=facts.cutoff) - timedelta(seconds=1)
-    end = min(max((event['at'] + timedelta(days=max(WINDOWS)) for event in events), default=start), facts.cutoff)
+    events, mail = index_contacts(raw, config, facts)
+    # Sales attribution uses one contact per cycle. The mail funnel keeps every accepted send.
+    observed = events + list(mail.values())
+    start = min((event['at'] for event in observed), default=facts.cutoff) - timedelta(seconds=1)
+    end = min(max((event['at'] + timedelta(days=max(WINDOWS)) for event in observed), default=start), facts.cutoff)
     logs = []
     try:
         while start < end:
@@ -115,7 +131,7 @@ def refresh_contact_effects(maintenance, facts, now):
     except (OSError, ValueError, TypeError, KeyError):
         logs = None
     numbers = {str(log['order_no']) for log in logs or () if log.get('order_no')}
-    orders = list(facts.effect_orders({event['customer'] for event in events}, numbers))
+    orders = list(facts.effect_orders({event['customer'] for event in observed}, numbers))
     indexed = defaultdict(list)
     for order in orders:
         if order['valid'] and order.get('customer_id'):
@@ -132,8 +148,21 @@ def refresh_contact_effects(maintenance, facts, now):
     for days in WINDOWS:
         samples = contact_samples(events, days, facts, now, indexed, owner_index, matches, recorded,
                                   cohorts, config, maintenance.config_path)
+        email = {}
+        for batch, event in mail.items():
+            at = event['at']
+            end = at + timedelta(days=days)
+            # For this week's snapshot, evaluate the part covered by the published order source.
+            through = min(end, now, facts.cutoff)
+            paid = None
+            if at < through and facts.covered(at, through):
+                paid = contact_coupon(event, through, owner_index, indexed, matches)[2]
+            email[batch] = dict(customer=event['customer'], tier=event['tier'], week=event['week'],
+                                paid=paid if through == end else None, paid_to_date=paid,
+                                whatsapp_followup=bool(event['whatsapp_after'] and event['whatsapp_after'] < end))
         value = dict(days=days, samples=samples, updated_at=now.astimezone(timezone.utc).isoformat(),
                      observation_date=facts.day.isoformat(), revision=list(facts.token),
+                     email=email, coupon_paid_through=facts.cutoff.astimezone(timezone.utc).isoformat(),
                      fingerprint=fingerprint if logs is not None else None)
         stored.append((days, canonical(value)))
     with maintenance.ledger.db(write=True) as db:
@@ -199,9 +228,6 @@ def contact_samples(events, days, facts, now, orders, owner_index, grants, recor
         customer, at = event['customer'], event['at']
         end = at + horizon
         row = {key: event[key] for key in ('customer', 'tier', 'channel', 'week')}
-        automatic = row['channel'] == 'email_auto'
-        if automatic:
-            row['send_id'] = event['id']
         row['status'] = ('observing' if end > now else 'missing'
                          if not event['snapshot'] or not facts.covered(at, end) else 'ready')
         if row['status'] == 'ready':
@@ -209,17 +235,23 @@ def contact_samples(events, days, facts, now, orders, owner_index, grants, recor
             unique = [order for key, order in paid.items() if key not in attributed]
             attributed.update(paid)
             values = [order.get('amount_usd') for order in unique]
-            matching_grants = grants[customer]
-            if automatic:
-                matching_grants = [grant for grant in matching_grants if grant['batch'] == event['id']]
-            paid_numbers = {str(order.get('order_no')) for order in orders[customer]
-                            if at <= payment(order) < end and (not automatic or str(order['gid']) == GID)}
-            eligible, used, used_paid = coupon_outcome(customer, at, end, owner_index, matching_grants, paid_numbers)
+            eligible, used, used_paid = contact_coupon(event, end, owner_index, orders, grants)
             row.update(returned=bool(paid), amount=str(sum((Decimal(str(v)) for v in values if v is not None), Decimal(0))),
                        unknown_amount=values.count(None), coupon=eligible, used=used, used_paid=used_paid,
                        baseline=baseline(event, end, facts, recorded, cohorts, config, path))
         samples.append(row)
     return samples
+
+
+def contact_coupon(event, end, owner_index, orders, grants):
+    customer, at = event['customer'], event['at']
+    automatic = event['channel'] == 'email_auto'
+    matching = grants[customer]
+    if automatic:
+        matching = [grant for grant in matching if grant['batch'] == event['id']]
+    paid = {str(order.get('order_no')) for order in orders[customer]
+            if at <= payment(order) < end and (not automatic or str(order['gid']) == GID)}
+    return coupon_outcome(customer, at, end, owner_index, matching, paid)
 
 
 def summarize(samples):
@@ -250,37 +282,50 @@ def summarize(samples):
 def read_contact_effects(db, days, filters):
     row = db.execute('SELECT body FROM maintenance_contact_outcomes WHERE days=?', (days,)).fetchone()
     if not row:
-        return dict(status='waiting', days=days, items=[], weeks=[], summary=summarize([]))
+        return dict(status='waiting', days=days, items=[], weeks=[], channels=[],
+                    email_auto_whatsapp_followup=None, summary=summarize([]))
     result = json.loads(row['body'])
     result.pop('fingerprint', None)
-    items, weeks = defaultdict(list), defaultdict(list)
+    items, weeks, channels = defaultdict(list), defaultdict(list), defaultdict(list)
     selected = []
     for sample in result.pop('samples'):
-        week = sample['week']
-        if (filters.get('channel', sample['channel']) != sample['channel']
-                or filters.get('tier', sample['tier']) != sample['tier']
-                or not filters.get('start_week', week) <= week <= filters.get('end_week', week)):
+        week, tier, channel = sample['week'], sample['tier'], sample['channel']
+        if not selected_cohort(tier, week, filters):
+            continue
+        channels[channel].append(sample)
+        if filters.get('channel', channel) != channel:
             continue
         selected.append(sample)
-        items[sample['channel'], sample['tier']].append(sample)
+        items[channel, tier].append(sample)
         weeks[week].append(sample)
+    email = result.pop('email', None)
+    result.pop('coupon_paid_through', None)
+    followup = len({row['customer'] for row in email.values() if row['whatsapp_followup']
+                    and selected_cohort(row['tier'], row['week'], filters)}) if email is not None else None
     return dict(result, status='ready', summary=summarize(selected),
+                email_auto_whatsapp_followup=followup,
+                channels=[dict(channel=channel, **summarize(rows)) for channel, rows in sorted(channels.items())],
                 items=[dict(channel=k[0], tier=k[1], **summarize(rows)) for k, rows in sorted(items.items())],
                 weeks=[dict(week=week, **summarize(rows)) for week, rows in sorted(weeks.items())])
 
 
-def read_email_funnel(db, days, filters, now):
+def read_email_funnel(db, days, filters, now, *, current_week=False):
     activity = read_coupon_activity(engagement=True)
     counts = dict(accepted=0, delivered=0, opened=0, clicked=0, pending_register=0, registered=0, coupon_paid=0)
     result = dict(status='ready', channel='email_auto', days=days, counts=counts, observing=0,
-                  coupon_paid_missing=0, coupon_paid_updated_at=None)
+                  coupon_paid_missing=0, coupon_paid_updated_at=None, email_auto_whatsapp_followup=None)
+    if current_week:
+        week = week_of(now)
+        filters = dict(start_week=week, end_week=week)
+        result['week'] = week
     if activity is None:
         return dict(result, status='unavailable')
     sends = activity['sends']
     cached = db.execute('SELECT body FROM maintenance_contact_outcomes WHERE days=?', (days,)).fetchone()
     outcomes = json.loads(cached['body']) if cached else {}
     result['coupon_paid_updated_at'] = outcomes.get('updated_at')
-    paid = {row['send_id']: row.get('used_paid') for row in outcomes.get('samples', ()) if 'send_id' in row}
+    result['coupon_paid_through'] = outcomes.get('coupon_paid_through')
+    evidence = outcomes.get('email')
     transitions = _batch_rows(db, """SELECT e.batch,
                                         min(CASE WHEN t.next='pending_register' THEN t.at END),
                                         min(CASE WHEN t.next='issued' THEN t.at END)
@@ -289,19 +334,21 @@ def read_email_funnel(db, days, filters, now):
                                       AND t.next IN ('pending_register','issued') GROUP BY e.batch""", sends)
     registrations = {batch: (coupon_time(pending), coupon_time(issued) if issued else None)
                      for batch, pending, issued in transitions if pending}
-    opened, clicked = set(), set()
+    opened, clicked, followed = set(), set(), set()
     for row in automatic_contacts(db, sends):
         at, batch = row['at'], row['id']
-        day = at.astimezone(SHANGHAI).date()
-        week = (day - timedelta(days=day.weekday())).isoformat()
-        tier = (row['snapshot'] or {}).get('tier', 'unverified')
-        if (filters.get('tier', tier) != tier
-                or not filters.get('start_week', week) <= week <= filters.get('end_week', week)):
+        outcome = (evidence or {}).get(batch, {})
+        tier = outcome.get('tier', (row['snapshot'] or {}).get('tier', 'unverified'))
+        if not selected_cohort(tier, week_of(at), filters) or at > now:
             continue
+        if outcome.get('whatsapp_followup'):
+            followed.add(row['customer'])
         end = at + timedelta(days=days)
         if end > now:
             result['observing'] += 1
-            continue
+            if not current_week:
+                continue
+            end = now
         counts['accepted'] += 1
         events = sends[batch]['events']
         counts['delivered'] += events.get('delivery', end) < end
@@ -313,10 +360,12 @@ def read_email_funnel(db, days, filters, now):
         if pending and pending <= at and (issued is None or issued >= at):
             counts['pending_register'] += 1
             counts['registered'] += issued is not None and issued < end
-        payment_confirmed = paid.get(batch)
+        payment_confirmed = outcome.get('paid_to_date' if current_week else 'paid')
         counts['coupon_paid'] += payment_confirmed is True
         result['coupon_paid_missing'] += payment_confirmed is None
     counts.update(opened=len(opened), clicked=len(clicked))
+    if evidence is not None:
+        result['email_auto_whatsapp_followup'] = len(followed)
     if result['coupon_paid_missing']:
         result['status'] = 'partial'
     return result
@@ -347,8 +396,14 @@ def outreach_mail(db, rows, now, selected):
         else:
             status = 'sent_unopened'
         row['email_auto'] = dict(status=status, sent_at=send['at'].isoformat() if send else None)
+        reason = None
+        if status == 'unsubscribed' and row['manual_eligible']:
+            reason = 'unsubscribed'
+        elif status == 'sent_unopened' and send['at'] <= now - timedelta(hours=48):
+            reason = 'unopened_48h'
+        if reason:
+            row['email_auto']['priority_reason'] = reason
         if (not selected or selected == status == 'clicked'
-                or (selected == 'unopened_48h' and status == 'sent_unopened'
-                    and send['at'] <= now - timedelta(hours=48))):
+                or (selected == 'priority' and reason) or selected == reason):
             items.append(row)
     return True, items

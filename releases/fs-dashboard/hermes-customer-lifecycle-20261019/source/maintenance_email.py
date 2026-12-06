@@ -75,7 +75,7 @@ def coupon_copy(key, values):
     return content
 
 
-def selected_message(tier, stage, state, coupon, dispatch_at=None):
+def selected_message(tier, stage, state, coupon, dispatch_at=None, *, now=None):
     if tier not in ('high', 'ultra') or stage not in FOLLOW_UP or state not in ('none', 'issued', 'pending_register'):
         raise ValueError('maintenance_email_template')
     variant = 'none' if state == 'none' else 'granted'
@@ -92,16 +92,12 @@ def selected_message(tier, stage, state, coupon, dispatch_at=None):
                 raise ValueError('maintenance_email_coupon_terms')
             if dispatch_at:
                 end = coupon_expiry(coupon, dispatch_at)
-                expiry = end.astimezone(timezone.utc).strftime('%Y-%m-%d %H:%M UTC')
-                card = 'Expires: ' + expiry
-                card_label, card_value = 'Expires:', expiry
             else:
                 days = int(coupon['days'])
                 if days <= 0:
                     raise ValueError('maintenance_email_coupon_terms')
-                expiry = f'in {days} days'
-                card = f'Valid for: {days} days'
-                card_label, card_value = 'Valid for:', f'{days} days'
+                end = (now or datetime.now(timezone.utc)) + timedelta(days=days)
+            expiry = end.astimezone(timezone.utc).strftime('%Y-%m-%d %H:%M UTC')
         except (InvalidOperation, KeyError, TypeError, OverflowError):
             raise ValueError('maintenance_email_coupon_terms') from None
         terms = dict(coupon_percent=format(percent.normalize(), 'f'), coupon_cap_usd=format(cap.normalize(), 'f'))
@@ -118,11 +114,11 @@ def selected_message(tier, stage, state, coupon, dispatch_at=None):
         html = re.sub(r'(<p class="coupon-note"[^>]*>)[^<]+', lambda match: match[1] + escape(instructions), html, count=1)
         plain = re.sub(r'(?m)^Hi there,\n\n[^\n]+', lambda _: 'Hi there,\n\n' + intro, plain, count=1)
         plain = re.sub(r'(?m)^How to use: .+', lambda _: 'How to use: ' + instructions, plain, count=1)
-        html = html.replace('Valid for: {coupon_valid_days} days', escape(card))
-        html = html.replace('Valid for:</span>', escape(card_label) + '</span>')
-        html = html.replace('Valid for: <strong', escape(card_label) + ' <strong')
-        html = html.replace('{coupon_valid_days} days', escape(card_value))
-        plain = plain.replace('Valid for: {coupon_valid_days} days', card)
+        html = html.replace('Valid for: {coupon_valid_days} days', 'Expires: ' + expiry)
+        html = html.replace('Valid for:</span>', 'Expires:</span>')
+        html = html.replace('Valid for: <strong', 'Expires: <strong')
+        html = html.replace('{coupon_valid_days} days', expiry)
+        plain = plain.replace('Valid for: {coupon_valid_days} days', 'Expires: ' + expiry)
 
     campaign = f'coupon_{state}_{tier}_{STAGES[stage]}'
     for key in ('shop_url', 'coupons_url'):

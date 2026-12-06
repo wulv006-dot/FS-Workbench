@@ -237,8 +237,112 @@ main{max-width:1280px;margin:auto;padding:24px 20px 64px}.intro{margin-bottom:18
   gap: 12px;
 }
 .zone-grid > * { min-width: 0; }
+#zone-overview-cards { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; margin-block: 14px; }
+#zone-overview-cards > .phase-board { margin: 0; }
+#zone-overview-cards > .phase-board, .zone-contact-report, #zone-effect-filters form, #phase-outreach {
+  background: var(--fs-surface);
+}
+.zone-overview-metrics {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 7.5rem), 1fr));
+  gap: 8px;
+  margin-block-start: 10px;
+}
 .zone-grid .phase-kpi + .phase-kpi { margin-top: 6px; }
-.zone-effect-kpis .phase-kpi + .phase-kpi { margin-top: 0; }
+.zone-effect-kpis .phase-kpi + .phase-kpi, .zone-overview-metrics .phase-kpi + .phase-kpi { margin-top: 0; }
+.zone-effect-kpis { margin-block: 12px; }
+.zone-choices { align-items: center; margin-block: 10px; }
+.zone-choices .fs-btn { border-radius: 999px; }
+.zone-choices .fs-btn[aria-pressed="true"] {
+  color: var(--fs-brand);
+  border-color: var(--fs-brand);
+  background: var(--fs-brand-soft);
+  font-weight: 650;
+}
+.zone-channel-comparison { margin-block: 18px; }
+.zone-channel-comparison h4 { margin: 0 0 10px; font-size: 1.05rem; }
+.zone-channel-card, .zone-funnel-stat {
+  padding: 12px;
+  background: var(--fs-surface-2);
+  border: 1px solid var(--fs-line);
+  border-radius: var(--fs-input-radius);
+}
+.zone-channel-card[data-selected="true"], .zone-email-funnel { border-color: var(--fs-brand); }
+.zone-channel-card h5, .zone-funnel-stat h4 { font-size: 1rem; margin: 0; }
+.zone-channel-card dl {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 6px;
+  margin: 10px 0;
+}
+.zone-channel-card dl > div {
+  min-inline-size: 0;
+  padding: 7px 8px;
+  background: var(--fs-surface);
+  border: 1px solid var(--fs-line);
+  border-radius: var(--fs-input-radius);
+}
+.zone-channel-card dt { color: var(--fs-muted); font-size: .8rem; }
+.zone-channel-card dd { margin: 2px 0 0; font-size: .95rem; font-weight: 650; overflow-wrap: anywhere; }
+.zone-email-funnel-layout {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(12rem, .38fr);
+  gap: 12px;
+  align-items: start;
+  margin-block: 12px;
+}
+.zone-funnel-side { display: grid; gap: 8px; }
+.zone-funnel-stat strong { display: block; font-size: 1.35rem; margin-block: 3px; }
+.zone-funnel-stat p { margin: 0; }
+.zone-mail-funnel {
+  list-style: none;
+  display: grid;
+  grid-template-columns: repeat(5, minmax(0, 1fr));
+  gap: 8px;
+  padding: 0;
+  margin: 0;
+  font-variant-numeric: tabular-nums;
+}
+.zone-mail-funnel li {
+  --mail-fill: var(--fs-brand);
+  display: grid;
+  grid-template-rows: auto 104px auto;
+  gap: 6px;
+  text-align: center;
+  min-inline-size: 0;
+}
+.zone-mail-funnel li[data-step="opened"], .zone-mail-funnel li[data-step="clicked"] { --mail-fill: var(--fs-info); }
+.zone-mail-funnel li[data-step="coupon_paid"] { --mail-fill: var(--fs-ok); }
+.zone-mail-funnel svg { display: block; inline-size: 100%; block-size: 100%; border-radius: 6px; }
+.zone-mail-bar-track { fill: var(--fs-surface-2); }
+.zone-mail-bar-vertical, .zone-mail-bar-horizontal { fill: var(--mail-fill); }
+.zone-mail-bar-horizontal { display: none; }
+.zone-mail-funnel-compact {
+  margin-block: 12px;
+  grid-template-columns: minmax(0, 5rem) minmax(0, 1fr) max-content;
+  align-items: center;
+}
+.zone-mail-funnel-compact li {
+  display: grid;
+  grid-column: 1 / -1;
+  grid-template-columns: subgrid;
+  grid-template-rows: auto;
+  align-items: center;
+  text-align: start;
+}
+.zone-mail-funnel-compact svg { block-size: 9px; }
+.zone-mail-funnel-compact .zone-mail-bar-vertical { display: none; }
+.zone-mail-funnel-compact .zone-mail-bar-horizontal { display: initial; }
+.zone-mail-status { display: grid; gap: 3px; justify-items: start; }
+.zone-mail-status time { font-size: .78rem; }
+.zone-mail-status [data-tone="warn"] { color: var(--fs-warn); background: var(--fs-warn-soft); }
+.zone-mail-status [data-tone="info"] { color: var(--fs-info); background: var(--fs-info-soft); }
+.zone-mail-status [data-tone="ok"] { color: var(--fs-ok); background: var(--fs-ok-soft); }
+.zone-mail-status [data-tone="danger"] { color: var(--fs-danger); background: var(--fs-danger-soft); }
+.zone-priority-reason { color: var(--fs-muted); font-size: .78rem; }
+.zone-outreach-table td[data-label="负责人"] small { display: block; }
+.zone-outreach-table td[data-label="FC27 累计消费"] { white-space: nowrap; font-weight: 650; }
+.zone-outreach-strategy > :last-child { margin-block-start: 4px; }
 .zone-callout { background: var(--fs-brand-soft); border-radius: var(--fs-input-radius); padding: 10px 12px; }
 .zone-sources { flex-direction: row; flex-wrap: wrap; gap: 8px 14px; padding: 8px 10px; }
 .zone-sources label { display: flex; flex-direction: row-reverse; justify-content: flex-end; align-items: center; }
@@ -326,12 +430,9 @@ main{max-width:1280px;margin:auto;padding:24px 20px 64px}.intro{margin-bottom:18
 .zone-phone small { display: block; margin-block-start: 3px; }
 .phase-queue-state .phase-chip + .phase-chip { inline-size: fit-content; }
 .phase-queue-table td:nth-child(5),
-.zone-outreach-table td:nth-child(5),
-.zone-outreach-table td:nth-child(8),
-.zone-outreach-table td:nth-child(9) { white-space: nowrap; min-inline-size: 4.5rem; }
+.zone-outreach-table td[data-label="券状态"] { white-space: nowrap; min-inline-size: 4.5rem; }
 .phase-queue-table td:nth-child(2) { min-inline-size: 6rem; }
-.phase-queue-table td:nth-child(5),
-.zone-outreach-table td:nth-child(9) { min-inline-size: 6rem; }
+.phase-queue-table td:nth-child(5) { min-inline-size: 6rem; }
 .phase-queue-table td:last-child .phase-form { min-inline-size: 13rem; }
 .phase-excerpt, .phase-excerpt-preview { inline-size: 12rem; overflow-wrap: anywhere; }
 .phase-excerpt-preview {
@@ -356,6 +457,63 @@ main{max-width:1280px;margin:auto;padding:24px 20px 64px}.intro{margin-bottom:18
 .zone-outreach-table .zone-person + small { white-space: nowrap; }
 .zone-outreach-table .zone-message { inline-size: 12rem; margin-block-start: 6px; }
 .zone-outreach-table .zone-message p { margin-block: 4px 0; }
+@media (max-width: 700px) {
+  #zone-overview-cards, .zone-email-funnel-layout { grid-template-columns: minmax(0, 1fr); }
+  .zone-mail-funnel {
+    grid-template-columns: minmax(0, 5rem) minmax(0, 1fr) max-content;
+    align-items: center;
+  }
+  .zone-mail-funnel li {
+    grid-column: 1 / -1;
+    grid-template-columns: subgrid;
+    grid-template-rows: auto;
+    align-items: center;
+    text-align: start;
+  }
+  .zone-mail-funnel svg { block-size: 9px; }
+  .zone-mail-bar-vertical { display: none; }
+  .zone-mail-bar-horizontal { display: initial; }
+  .phase-table .zone-outreach-table, .zone-outreach-table tbody {
+    display: block;
+    min-inline-size: 0;
+  }
+  .zone-outreach-table thead {
+    position: absolute;
+    inline-size: 1px;
+    block-size: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+  }
+  .zone-outreach-table tbody tr {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 8px 10px;
+    border: 1px solid var(--fs-line);
+    border-radius: var(--fs-input-radius);
+    padding: 10px;
+    margin-block-end: 8px;
+  }
+  .zone-outreach-table tbody :is(th, td) {
+    min-inline-size: 0;
+    max-inline-size: none;
+    padding: 0;
+    border: 0;
+    overflow-wrap: anywhere;
+  }
+  .zone-outreach-table :is(th, td[data-label="触达操作"], td[data-label="召回策略与文案"]) { grid-column: 1 / -1; }
+  .zone-outreach-table td::before {
+    content: attr(data-label);
+    display: block;
+    color: var(--fs-muted);
+    margin-block-end: 3px;
+    font-size: .75rem;
+    font-weight: 400;
+  }
+  .zone-outreach-table .zone-mail-status time { white-space: normal; }
+  .zone-outreach-table .zone-outreach-actions { flex-wrap: wrap; white-space: normal; }
+  .zone-outreach-table .zone-message, .zone-outreach-table .phase-excerpt,
+  .zone-outreach-table .phase-excerpt-preview { inline-size: auto; }
+}
 .zone-button-group { display: inline-flex; align-items: center; gap: 4px; white-space: nowrap; }
 .zone-button-group .fs-btn { min-block-size: 30px; padding: 3px 7px; font-size: .75rem; }
 .zone-phone { white-space: nowrap; }

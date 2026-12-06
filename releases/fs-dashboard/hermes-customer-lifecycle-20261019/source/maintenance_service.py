@@ -1365,9 +1365,9 @@ class Maintenance:
         with self.ledger.db() as db:
             return read_contact_effects(db, days, filters)
 
-    def email_funnel_view(self, days, filters):
+    def email_funnel_view(self, days, filters, *, current_week=False):
         with self.ledger.db() as db:
-            return read_email_funnel(db, days, filters, self.clock())
+            return read_email_funnel(db, days, filters, self.clock(), current_week=current_week)
 
     def _baselines(self, entries, facts, days):
         rules = {(e['rule_id'], e['rule_version'], e['config_version']): e for e in entries

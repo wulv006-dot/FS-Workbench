@@ -12,6 +12,8 @@
   const grantRequests = new Map();
   let recommendationLimit = '5';
   let outreachLimit = '10';
+  let outreachFilter = '';
+  let outreachRequest = 0;
   const moneyFormat = new Intl.NumberFormat('en-US', {style: 'currency', currency: 'USD'});
   const numberFormat = new Intl.NumberFormat('zh-CN');
   const mailRateFormat = new Intl.NumberFormat('zh-CN', {style: 'percent', maximumFractionDigits: 2});
@@ -53,7 +55,7 @@
     customer_quota: '客户 30 天内已占用额度', daily_quota: '当日规则额度已满',
     owner_conflict: '当前负责人已变化',
     manual_confirmed: '待复核派发', manual_daily_quota: '手动发券日额度已满',
-    manual_coupon: '手动发券', whatsapp: 'WhatsApp', email: 'Email', other: '其他'
+    manual_coupon: '手动发券', whatsapp: 'WhatsApp', email: 'Email', email_auto: '自动邮件', other: '其他'
   };
   const label = value => labels[value] || value || '—';
   let offset = 0;
@@ -121,6 +123,7 @@
     wrapper.setAttribute('aria-label', name);
     const grid = node('table');
     if (layout) grid.className = layout;
+    const cardLayout = layout === 'zone-outreach-table';
     const thead = node('thead');
     const header = node('tr');
     for (const title of headings) {
@@ -130,11 +133,22 @@
     }
     thead.append(header);
     const body = node('tbody');
+    if (cardLayout) {
+      grid.setAttribute('role', 'table');
+      thead.setAttribute('role', 'rowgroup');
+      body.setAttribute('role', 'rowgroup');
+      header.setAttribute('role', 'row');
+    }
     for (const row of rows) {
       const tr = node('tr');
+      if (cardLayout) tr.setAttribute('role', 'row');
       for (const [index, value] of row.entries()) {
         const td = node(rowHeaders && index === 0 ? 'th' : 'td');
         if (td.tagName === 'TH') td.scope = 'row';
+        if (cardLayout) {
+          td.dataset.label = headings[index];
+          td.setAttribute('role', index === 0 ? 'rowheader' : 'cell');
+        }
         if (value instanceof Node && value.classList.contains('phase-cell')) td.className = 'phase-' + value.dataset.stage;
         td.append(value instanceof Node ? value : String(value ?? '—'));
         tr.append(td);
@@ -1103,6 +1117,7 @@
       const message = node('div');
       const actions = node('div', undefined, 'zone-button-group');
       const verified = /^\+[1-9][0-9]{6,14}$/.test(row.phone || '') && row.phone_status === 'verified';
+      const unsubscribed = row.email_auto?.status === 'unsubscribed';
       const hasCopy = Boolean(row.body && row.body !== '暂无文案');
       const story = node('div', undefined, 'zone-message');
       story.id = 'outreach-message-' + index;
@@ -1122,6 +1137,10 @@
         link.target = '_blank';
         link.rel = 'noopener noreferrer';
         actions.append(link);
+      } else if (unsubscribed && !verified) {
+        const unavailable = button('暂无已核 WhatsApp 号码', () => {});
+        unavailable.disabled = true;
+        actions.append(unavailable);
       } else {
         const open = button(directLabel, () => {
           toggleMessage(true);
@@ -1130,7 +1149,8 @@
         open.disabled = row.wait_for_coupon || !hasCopy;
         actions.append(open);
       }
-      if (row.wait_for_coupon) message.textContent = '等待发券回执';
+      if (unsubscribed && row.channel === 'email') message.textContent = '邮箱已退订，跳过邮件触达';
+      else if (row.wait_for_coupon) message.textContent = '等待发券回执';
       else if (hasCopy) {
         if (row.subject) story.append(node('strong', row.subject));
         story.append(node('p', row.body));
@@ -1149,19 +1169,48 @@
         node('small', [label(row.tier), label(row.stage), label(row.customer_type)].join(' / '), 'hint'),
         ...sources.map(source => node('small', sourceLabels[source], 'phase-chip')));
       const coupon = couponStatus(row);
-      return [person, actions, phone, label(row.channel), coupon ? node('span', coupon, 'phase-chip') : '—',
-        rowExcerpt(row.strategy_zh), message, row.owner, row.last_contact_date];
+      const strategy = node('div', undefined, 'zone-outreach-strategy');
+      strategy.append(rowExcerpt(row.strategy_zh), message);
+      const assignment = node('div');
+      assignment.append(node('span', row.owner || '—'));
+      if (row.last_contact_date) assignment.append(node('small', '上次 ' + row.last_contact_date, 'hint'));
+      actions.classList.add('zone-outreach-actions');
+      phone.append(node('small', unsubscribed ? '仅限 WhatsApp' : '推荐 ' + label(row.channel), 'hint'));
+      return [person, amount(row.amount_usd), outreachMailStatus(row.email_auto),
+        coupon ? node('span', coupon, 'phase-chip') : '—', phone, strategy, actions, assignment];
     });
     delete detail.dataset.customer;
     detail.replaceChildren();
     get('phase-outreach-rows').replaceChildren(...(list.length ? [
-      table(['客户', '触达操作', '号码与当地时间', '推荐渠道', '券状态', '召回策略', '文案',
-        '负责人', '上次联系日'], list, '人工触达名单', true, 'zone-outreach-table')
+      table(['客户', 'FC27 累计消费', '自动邮件动态', '券状态', '号码与当地时间', '召回策略与文案',
+        '触达操作', '负责人'], list, '人工触达名单', true, 'zone-outreach-table')
     ] : []));
+  }
+  function outreachMailStatus(mail) {
+    const box = node('div', undefined, 'zone-mail-status');
+    const [title, tone] = {
+      not_sent: ['未发', 'neutral'], sent_unopened: ['已发未开', 'warn'],
+      opened: ['已打开', 'info'], clicked: ['已点击', 'ok'], unsubscribed: ['邮箱已退订', 'danger']
+    }[mail?.status] || ['状态待核', 'neutral'];
+    const badge = node('span', title, 'phase-chip');
+    badge.dataset.tone = tone;
+    box.append(badge);
+    if (mail?.priority_reason) {
+      const note = mail.priority_reason === 'unopened_48h' ? '满 48 小时未打开' : '命中邮箱拉黑名单';
+      box.append(node('small', note, 'zone-priority-reason'));
+    }
+    if (mail?.sent_at) {
+      const time = node('time', shanghaiTime(mail.sent_at), 'hint');
+      time.dateTime = mail.sent_at;
+      box.append(time);
+    }
+    return box;
   }
   async function exportOutreach(control, download = true) {
     control.disabled = true;
     const active = sequence;
+    const request = download ? null : ++outreachRequest;
+    const current = () => active === sequence && (download || request === outreachRequest);
     const feedback = outreachStatus;
     if (!download) {
       outreach.hidden = false;
@@ -1174,13 +1223,14 @@
         limit: outreachLimit === 'all' ? 'all' : Number(outreachLimit),
         ...outreachQuery()
       });
-      if (active !== sequence || document.hidden || get('app').hidden || get('phase-panel').hidden) return;
+      if (!current() || document.hidden || get('app').hidden || get('phase-panel').hidden) return;
       const headers = ['档位', '阶段', '新老客', '档内排名', '推荐分', '理由', '邮箱', 'FC27 累计消费 USD',
         '购买日数', '距末单天数', '末单时间（北京时间）', '拟发券', '状态', '负责人', '上次联系日', '来源',
         '手机号（E.164 或待核）', '号码状态', '国家', '客户当地时间', '推荐渠道', '召回策略', '邮件标题', '文案', '券状态'];
       if (!download) {
         renderOutreach(data.items);
-        feedback.textContent = data.items.length ? '共 ' + count(data.items.length) + ' 人。' : '暂无符合条件的客户。';
+        feedback.textContent = !data.email_auto_available && outreachFilter ? '暂时无法读取自动邮件状态，请稍后重试。' :
+          data.items.length ? '共 ' + count(data.items.length) + ' 人。' : '暂无符合条件的客户。';
         return;
       }
       const sources = {recommendation: '规则推荐', stock: '存量重点', decision: '需你判断', granted: '原发券回执'};
@@ -1194,10 +1244,10 @@
       window.fsTrackingDownloadCsv(headers, rows, 'FC27-人工触达-' + data.week + '.csv');
       feedback.textContent = '已导出 ' + count(rows.length) + ' 人。';
     } catch {
-      if (active === sequence) feedback.textContent = '暂时无法核对人工触达名单，请稍后重试。';
+      if (current()) feedback.textContent = '暂时无法核对人工触达名单，请稍后重试。';
     } finally {
       control.disabled = false;
-      if (!download && active === sequence) outreach.setAttribute('aria-busy', 'false');
+      if (!download && current()) outreach.setAttribute('aria-busy', 'false');
     }
   }
   function renderRecommendations(data) {
@@ -1403,7 +1453,7 @@
     host.append(fields);
     return () => [...fields.querySelectorAll('input:checked')].map(input => input.name);
   }
-  let outreachQuery;
+  let outreachQuery, loadOutreach;
   function setupOutreach() {
     const host = get('phase-outreach-filters');
     const filters = [
@@ -1416,8 +1466,21 @@
       [['10', '前 10 人'], ['20', '前 20 人'], ['all', '全部']]);
     size.onchange = () => { outreachLimit = size.value; };
     const sources = sourcePicker(host);
+    const quick = get('phase-outreach-quick');
+    for (const [value, title] of [['', '全部待联系'], ['priority', '优先补打'], ['clicked', '邮件已点击']]) {
+      const choice = button(title, event => {
+        outreachFilter = value;
+        for (const control of quick.querySelectorAll('button')) {
+          control.setAttribute('aria-pressed', String(control === event.currentTarget));
+        }
+        exportOutreach(event.currentTarget, false);
+      });
+      choice.setAttribute('aria-pressed', String(!value));
+      quick.append(choice);
+    }
     outreachQuery = () => {
       const fields = Object.fromEntries(filters.filter(input => input.value).map(input => [input.name, input.value]));
+      if (outreachFilter) fields.email_auto_filter = outreachFilter;
       const selected = sources();
       if (selected.length) fields.sources = selected;
       return fields;
@@ -1428,7 +1491,9 @@
       renderOutreach([]);
       outreachStatus.textContent = '筛选已更新，请查看名单。';
     };
-    host.append(button('查看人工触达名单', event => exportOutreach(event.currentTarget, false), 'fs-btn fs-btn--primary'),
+    const refresh = button('查看人工触达名单', event => exportOutreach(event.currentTarget, false), 'fs-btn fs-btn--primary');
+    loadOutreach = () => exportOutreach(refresh, false);
+    host.append(refresh,
       button('导出 CSV', event => exportOutreach(event.currentTarget)));
   }
   function updateTodo(data) {
@@ -1572,28 +1637,139 @@
     list.hidden = false;
   }
 
-  function overviewCards(data, effect) {
-    const contacts = board('本周联系用了哪些渠道？', data.week + ' 起，按实际登记渠道去重。');
-    for (const [channel, value] of Object.entries(data.contacts || {})) contacts.append(kpi(label(channel), value, '位客户'));
-    const grants = board('本周发券到哪一步？', data.week + ' 起，按原发券账本。');
-    for (const [state, title] of [['issued', '已到账'], ['pending_register', '待注册'], ['unknown', '结果待核']]) {
-      grants.append(kpi(title, data.dispatch?.[state] ?? 0, '张券'));
+  const contactChannels = [['whatsapp', 'WhatsApp（人工）'], ['email_auto', '自动邮件'], ['email', '人工邮件']];
+  const contactNames = Object.fromEntries(contactChannels);
+  const mailStages = [['accepted', '受理', '封'], ['delivered', '送达', '封'], ['opened', '打开', '人'],
+    ['clicked', '点击', '人'], ['coupon_paid', '用券付款', '张券']];
+
+  function emailFunnelChart(data, compact) {
+    const steps = node('ol', undefined, 'zone-mail-funnel' + (compact ? ' zone-mail-funnel-compact' : ''));
+    const maximum = Math.max(1, ...mailStages.map(([key]) => data.counts[key]));
+    for (const [key, label, unit] of mailStages) {
+      const value = data.counts[key];
+      const partial = key === 'coupon_paid' && data.coupon_paid_missing;
+      const text = partial ? (value ? '≥ ' + count(value) + ' ' + unit : '待核') : count(value) + ' ' + unit;
+      const step = node('li');
+      step.dataset.step = key;
+      const bar = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+      bar.setAttribute('viewBox', '0 0 100 100');
+      bar.setAttribute('preserveAspectRatio', 'none');
+      bar.setAttribute('aria-hidden', 'true');
+      const scale = value / maximum * 100;
+      for (const [name, width, height, y] of [['track', 100, 100, 0],
+        ['vertical', 100, scale, 100 - scale], ['horizontal', scale, 100, 0]]) {
+        const rectangle = document.createElementNS(bar.namespaceURI, 'rect');
+        for (const [attr, val] of Object.entries({width, height, y})) rectangle.setAttribute(attr, val);
+        rectangle.classList.add('zone-mail-bar-' + name);
+        bar.append(rectangle);
+      }
+      step.append(node('span', label), bar, node('strong', text));
+      steps.append(step);
     }
+    return steps;
+  }
+
+  function emailFunnel(data, compact = false) {
+    const title = compact ? '自动邮件本周漏斗' : '自动邮件转化漏斗';
+    const description = compact ? (data?.week ? data.week + ' 起（北京时间），统计本周受理邮件截至当前的进度。' : '') :
+      (data ? '受理后 ' + data.days + ' 天已满窗邮件。' : '');
+    const panel = board(title, description, 'zone-email-funnel');
+    panel.setAttribute('aria-label', title);
+    if (!data || data.status === 'unavailable') {
+      panel.append(node('p', '自动邮件回执暂不可用，请稍后刷新。', 'hint'));
+      return panel;
+    }
+    const layout = node('div', undefined, compact ? 'zone-email-funnel-compact' : 'zone-email-funnel-layout');
+    layout.append(emailFunnelChart(data, compact));
+    if (compact) {
+      panel.append(layout, button('查看完整漏斗', () => focusEffectChannel('email_auto')));
+    } else {
+      const side = node('aside', undefined, 'zone-funnel-side');
+      const {pending_register: pending, registered} = data.counts;
+      const registration = node('section', undefined, 'zone-funnel-stat');
+      registration.append(node('h4', '待注册 → 已注册'), node('strong', count(registered) + ' / ' + count(pending)),
+        node('p', pending ? '待注册邮件中已到账 ' + percent(registered / pending) : '该范围内没有待注册邮件', 'hint'));
+      const followup = node('section', undefined, 'zone-funnel-stat');
+      followup.append(node('h4', '邮件后补打'), node('strong', count(data.email_auto_whatsapp_followup)),
+        node('p', '同一末购周期内，邮件后有人工 WhatsApp 登记的客户。', 'hint'));
+      side.append(registration, followup);
+      layout.append(side);
+      panel.append(layout);
+    }
+    if (data.observing && !compact) panel.append(node('p', count(data.observing) + ' 封尚未满窗。', 'hint'));
+    if (data.coupon_paid_through && compact) {
+      panel.append(node('p', '付款数据截至 ' + shanghaiTime(data.coupon_paid_through) + '（北京时间）', 'hint'));
+    }
+    if (data.coupon_paid_missing) {
+      panel.append(node('p', count(data.coupon_paid_missing) + ' 封的用券付款证据待核。', 'hint'));
+    }
+    return panel;
+  }
+
+  function compareContactChannels(data) {
+    const section = node('section', undefined, 'zone-channel-comparison');
+    section.append(node('h4', '分渠道横比'));
+    const cards = node('div', undefined, 'zone-grid zone-channel-grid');
+    const channels = new Map((data.channels || []).map(row => [row.channel, row]));
+    for (const [channel, title] of contactChannels) {
+      const row = channels.get(channel);
+      const card = node('article', undefined, 'zone-channel-card');
+      card.dataset.selected = String(effectChannel === channel);
+      card.append(node('h5', title));
+      const facts = node('dl');
+      for (const [name, value] of [
+        ['成熟样本', row ? count(row.mature) : '—'],
+        ['回购率', row ? ratio(row.return_rate, row.returned, row.mature, metricState(row)) : '—'],
+        ['用券率', row ? ratio(row.coupon_rate, row.coupon_used, row.coupon_eligible) : '—'],
+        ['用券并付款', count(row?.coupon_paid)],
+        ['回购实付 USD', amount(row?.paid_usd)],
+        ['未联系同档参考', percent(row?.baseline.rate)]
+      ]) {
+        const metric = node('div');
+        metric.append(node('dt', name), node('dd', value));
+        facts.append(metric);
+      }
+      card.append(facts, button(channel === 'email_auto' ? '查看邮件漏斗' : '聚焦' + title,
+        () => focusEffectChannel(channel)));
+      cards.append(card);
+    }
+    section.append(cards);
+    return section;
+  }
+
+  function overviewCards(data, effect, funnel) {
+    const contacts = board('本周联系用了哪些渠道？', data.week + ' 起，按实际登记渠道去重。');
+    const contactStats = node('div', undefined, 'zone-overview-metrics');
+    for (const [channel, value] of Object.entries(data.contacts || {})) contactStats.append(kpi(label(channel), value, '位客户'));
+    contacts.append(contactStats);
+    const grants = board('本周发券到哪一步？', data.week + ' 起，按原发券账本。');
+    const grantStats = node('div', undefined, 'zone-overview-metrics');
+    for (const [state, title] of [['issued', '已到账'], ['pending_register', '待注册'], ['unknown', '结果待核']]) {
+      grantStats.append(kpi(title, data.dispatch?.[state] ?? 0, '张券'));
+    }
+    grants.append(grantStats);
     const returned = board('联系后的客户回来了吗？', '联系后 14 天，已满窗且数据完整的客户。');
     const row = effect?.summary;
     returned.append(node('p', row ? ratio(row.return_rate, row.returned, row.mature, metricState(row)) : '数据待齐'));
     if (row?.baseline) returned.append(node('p', '同档参考（非随机） ' +
       ratio(row.baseline.rate, row.baseline.returned, row.baseline.eligible, '数据待齐'), 'hint'));
     returned.append(button('查看追踪', () => selectZone('effects', 'contact_effect', true)));
-    get('zone-overview-cards').replaceChildren(grants, contacts, returned);
+    get('zone-overview-cards').replaceChildren(emailFunnel(funnel, true), contacts, grants, returned);
   }
-  function showContactEffects(data) {
+  function showContactEffects(data, funnel) {
     const row = data.summary;
     const panel = board('联系后，客户回来了吗？',
-      '按实际联系时间起算 ' + data.days + ' 天。未联系同档参考为非随机比较。');
+      '按实际联系时间起算 ' + data.days + ' 天。未联系同档参考为非随机比较。', 'zone-contact-report');
+    const focus = effectChannel ? contactNames[effectChannel] || label(effectChannel) : '全部渠道';
     panel.append(node('p', data.observation_date
       ? '订单截止 ' + data.observation_date + ' / 更新时间 ' + shanghaiTime(data.updated_at) + '（北京时间）'
       : '数据待齐，等待首次统计。', 'hint'));
+    const compared = focus + '有 ' + count(row.mature) + ' 位成熟样本，' +
+      count(row.returned) + ' 位客户回购，回购率 ' + percent(row.return_rate) + '。';
+    const conclusion = row.mature ? compared : focus + '暂无覆盖完整的成熟样本。';
+    const mailConclusion = funnel?.counts.accepted ? ' 已满窗邮件受理 ' + count(funnel.counts.accepted) +
+      ' 封，送达 ' + count(funnel.counts.delivered) + ' 封，' + count(funnel.counts.clicked) + ' 位客户点击。' : '';
+    panel.append(node('p', conclusion + mailConclusion, 'zone-callout'));
     const metrics = node('div', undefined, 'zone-grid zone-effect-kpis');
     for (const [title, text, note] of [
       ['回购率', ratio(row.return_rate, row.returned, row.mature, metricState(row)), '成熟且订单覆盖完整'],
@@ -1606,11 +1782,18 @@
       metrics.append(card);
     }
     const guide = node('details', undefined, 'phase-guide');
-    guide.append(node('summary', '这块怎么读？'), node('p', '同一末购周期取首次登记。回购按有效含 FC27 订单计算。用券分母为有可匹配发券批次的客户，使用和已付款分别统计。'));
+    guide.append(node('summary', '这块怎么读？'), node('p', '同一末购周期由首次联系渠道归因。邮件后的 WhatsApp 补打单独计人。回购按有效 FC27 订单计算，用券并付款按原发券批次核验。'),
+      node('p', '漏斗的受理和送达按封计，打开和点击按客户去重，用券付款按券批次计。付款可直接在商城完成，各步使用实际回执。'));
+    if (funnel?.counts.accepted) {
+      guide.append(node('p', '当前范围内，' + count(funnel.counts.accepted) + ' 封已满窗邮件中，有 ' +
+        count(funnel.counts.pending_register) + ' 封发给待注册客户，' + count(funnel.counts.registered) + ' 封对应的券已到账。'));
+    }
     panel.append(metrics, node('p', '观察中 ' + count(row.observing) + ' / 数据待齐 ' + count(row.missing) +
       ' / 用券数据待核 ' + count(row.coupon_missing) + ' / 金额未知 ' + count(row.unknown_amount_orders) + ' 单', 'hint'),
       node('p', '未联系同档参考（非随机） ' + ratio(row.baseline.rate, row.baseline.returned, row.baseline.eligible, '数据待齐')),
-      guide);
+      compareContactChannels(data));
+    if (effectChannel === 'email_auto') panel.append(emailFunnel(funnel));
+    panel.append(guide);
     const columns = ['成熟样本', '回购率', '未联系同档（非随机）', '用券率', '用券并付款', '回购实付 USD', '覆盖状态'];
     const stats = item => [count(item.mature), ratio(item.return_rate, item.returned, item.mature, metricState(item)),
       ratio(item.baseline.rate, item.baseline.returned, item.baseline.eligible), percent(item.coupon_rate),
@@ -1630,20 +1813,47 @@
     weekly.append(table(['联系周', ...columns], data.weeks.map(item => [shortCell(item.week), ...stats(item)])));
     const breakdown = board('渠道与档位明细', '');
     breakdown.append(table(['实际渠道', '档位', ...columns], data.items.map(item =>
-      [shortCell(label(item.channel)), shortCell(label(item.tier)), ...stats(item)])));
+      [shortCell(contactNames[item.channel] || label(item.channel)), shortCell(label(item.tier)), ...stats(item)])));
     content.replaceChildren(panel, weekly, breakdown);
   }
+  let effectChannel = '';
   let effectFields = () => ({days: 14});
+  let selectEffectChannel;
+  function focusEffectChannel(channel) {
+    const choice = selectEffectChannel(channel);
+    if (view() === 'contact_effect') {
+      choice.focus();
+      load();
+    } else selectZone('effects', 'contact_effect', true);
+  }
   function setupEffects() {
     const form = node('form', undefined, 'phase-form phase-board');
     control(form, '联系后窗口', 'days', 'text', '14', [7, 14, 30].map(days => [String(days), days + ' 天']));
-    control(form, '实际渠道', 'channel', 'text', '', [['', '全部'], ...['whatsapp', 'email', 'other'].map(key => [key, label(key)])]);
     control(form, '价值档', 'tier', 'text', '', [['', '全部'], ...[...tiers, 'unverified'].map(key => [key, label(key)])]);
     control(form, '起始联系周（周一）', 'start_week', 'date', '');
     control(form, '结束联系周（周一）', 'end_week', 'date', '');
-    effectFields = () => Object.fromEntries([...new FormData(form)].filter(([, value]) => value !== ''));
+    const choices = node('div', undefined, 'phase-actions zone-choices');
+    choices.setAttribute('role', 'group');
+    choices.setAttribute('aria-label', '聚焦渠道');
+    const choicesByChannel = new Map();
+    for (const [channel, title] of [['', '全部渠道'], ...contactChannels, ['other', '其他']]) {
+      const choice = button(title, () => focusEffectChannel(channel));
+      choice.setAttribute('aria-pressed', String(!channel));
+      choices.append(choice);
+      choicesByChannel.set(channel, choice);
+    }
+    selectEffectChannel = channel => {
+      effectChannel = channel;
+      for (const [key, control] of choicesByChannel) control.setAttribute('aria-pressed', String(key === channel));
+      return choicesByChannel.get(channel);
+    };
+    effectFields = () => {
+      const fields = Object.fromEntries([...new FormData(form)].filter(([, value]) => value !== ''));
+      if (effectChannel) fields.channel = effectChannel;
+      return fields;
+    };
     formRun(form, '查询', () => load());
-    get('zone-effect-filters').replaceChildren(form);
+    get('zone-effect-filters').replaceChildren(form, choices);
   }
   function emailMessage(host, message, state) {
     const title = {issued: '已到账', pending_register: '待注册', none: '无券'}[state];
@@ -1842,8 +2052,11 @@
       read('zone').then(data => {
         if (request !== sequence) return;
         updateTodo(data);
-        if (current === 'overview') return read('contact_effect', {days: 14}).catch(() => null).then(effect => {
-          if (request === sequence) overviewCards(data, effect);
+        if (current === 'overview') return Promise.all([
+          read('contact_effect', {days: 14}).catch(() => null),
+          read('email_funnel', {days: 7, period: 'week'}).catch(() => null)
+        ]).then(([effect, funnel]) => {
+          if (request === sequence) overviewCards(data, effect, funnel);
         });
       }).catch(() => {});
     }
@@ -1867,17 +2080,25 @@
       }
       if (['dispatched', 'outreach', 'candidate_config', 'manual_grant'].includes(current)) {
         if (current === 'manual_grant') searchCustomers(content, 'grant');
+        if (current === 'outreach') loadOutreach();
         status.textContent = '';
         return;
       }
-      const data = current === 'ready' ? await readReady() : await read(current === 'templates' ? 'rules' : current, fields);
+      let funnel = null;
+      if (current === 'contact_effect' && fields.channel === 'email_auto') {
+        const {channel, ...window} = fields;
+        funnel = read('email_funnel', window).catch(() => null);
+      }
+      const [data, email] = await Promise.all([
+        current === 'ready' ? readReady() : read(current === 'templates' ? 'rules' : current, fields), funnel
+      ]);
       if (request !== sequence) return;
       status.textContent = '';
       if (current === 'groups') pageGroups(data);
       else if (current === 'config') pageConfig(data);
       else if (current === 'rules') pageRules(data);
       else if (current === 'effect') pageEffect(data);
-      else if (current === 'contact_effect') showContactEffects(data);
+      else if (current === 'contact_effect') showContactEffects(data, email);
       else if (current === 'mamba_sync') showMambaSync(data);
       else if (current === 'templates') showTemplates(data);
       else if (current === 'ready') pageReady(data);

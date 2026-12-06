@@ -191,12 +191,13 @@ class Integration(unittest.TestCase):
                            ((f'{provider_batch}-{i}', provider_batch, address, status, int(when.timestamp()))
                             for i, (status, when) in enumerate(events)))
 
-    def test_accepted_coupon_mail_and_manual_email_are_separate_contact_samples(self):
+    def test_first_contact_owns_repeat_purchase_and_later_whatsapp_is_counted_separately(self):
         store = Store(self.path.parent / 'auto-effects-store')
         self.path = store.path
         self.vip = VipMaintenance(store, clock=lambda: self.now)
         self.service = Maintenance(store, source=self.source, admin=self.admin, bridge=self.bridge,
                                    config_path=self.path.with_name('segments.json'), clock=lambda: self.now)
+        self.source.orders.append(order('b', 'customer-B', 101, 'b@example.invalid'))
         ledger = self.receipt_ledger()
         self.create(owner='admin')
         controller = TrackingController(self.path.parent / 'auto-effects', lambda user: user == 'admin',
@@ -210,21 +211,35 @@ class Integration(unittest.TestCase):
         batch = 'FCSM_' + 'A'*32
         self.receipt_grant('customer-A', batch, at)
         self.receipt_send(ledger, batch, at)
+        batch_b = 'FCSM_' + 'B'*32
+        self.receipt_grant('customer-B', batch_b, at)
+        self.receipt_send(ledger, batch_b, at, address='b@example.invalid')
+        self.now = at + timedelta(hours=1)
+        case_b = self.service.customer_view('customer-B')['case']['case_id']
+        controller.post('admin', dict(kind='hermes_customer_tracking', action='phase_feedback',
+                        event='contacted', customer_id='customer-B', case_id=case_b, channel='whatsapp',
+                        contacted_at=self.now.isoformat(), request_id='6'*32))
+        paid = (at + timedelta(days=3)).isoformat()
+        self.source.orders.extend([dict(order('return-a'), paid_at=paid),
+                                   dict(order('return-b', 'customer-B', 101, 'b@example.invalid'), paid_at=paid)])
         self.tick(9, run=False)
         self.service.update_effects()
         query = dict(mode=['hermes'], structure=['customer_tracking'], view=['phase_contact_effect'], days=['7'])
         result = controller.get('admin', query)[1]
         self.assertEqual({'email': 1, 'email_auto': 1},
-                         {row['channel']: row['mature'] for row in result['items']})
-        self.assertEqual(1, result['summary']['mature'])
-        self.assertEqual(1, controller.get('admin', dict(query, channel=['email_auto']))[1]['summary']['mature'])
+                         {row['channel']: row['returned'] for row in result['items']})
+        self.assertEqual(2, result['summary']['mature'])
+        auto = controller.get('admin', dict(query, channel=['email_auto']))[1]
+        self.assertEqual(1, auto['summary']['returned'])
+        self.assertEqual(1, auto['email_auto_whatsapp_followup'])
+        self.assertEqual(2, len(auto['channels']))
         self.assertEqual(2, controller.get('admin', dict(query, days=['14']))[1]['summary']['observing'])
 
     def test_automatic_email_funnel_uses_mature_sends_unique_people_and_the_exact_coupon_batch(self):
         ledger = self.receipt_ledger()
         entry = self.create()
         at = self.now + timedelta(hours=2)
-        paid = at + timedelta(days=3)
+        paid = at + timedelta(hours=6)
         batch, other, rejected = ('FCSM_' + prefix*32 for prefix in ('A', 'B', 'C'))
         self.receipt_grant('customer-A', batch, at)
         with self.db() as db:
@@ -245,16 +260,31 @@ class Integration(unittest.TestCase):
         ])
         self.receipt_send(ledger, rejected, at, state='rejected')
         self.receipt_send(ledger, 'standalone', at)
-        self.source.orders.append(dict(order('paid-with-coupon'), paid_at=paid.isoformat(), amount_usd='25.50'))
-        self.admin.logs = lambda start, stop: [
-            dict(order_no='paid-with-coupon', use_time=paid.isoformat(), memberCoupon={'grant_batch_no': batch})
-        ] if start <= paid < stop else []
-        self.tick(10, run=False)
-        self.service.update_effects()
         controller = TrackingController(self.path.parent / 'email-funnel', lambda user: user == 'admin',
                                         auto_start=False)
         controller.maintenance = self.service
         query = dict(mode=['hermes'], structure=['customer_tracking'], view=['phase_email_funnel'])
+        previous = self.now
+        self.now = at + timedelta(days=1, hours=1)
+        _, weekly = controller.get('admin', dict(query, days=['7'], period=['week']))
+        self.assertEqual('2026-10-12', weekly['week'])
+        self.assertEqual((2, 2, 1, 2), (weekly['counts']['accepted'], weekly['counts']['delivered'],
+                                        weekly['counts']['clicked'], weekly['observing']))
+        self.assertEqual('partial', weekly['status'])
+        self.source.orders.append(dict(order('paid-with-coupon'), paid_at=paid.isoformat(), amount_usd='25.50'))
+        self.admin.logs = lambda start, stop: [
+            dict(order_no='paid-with-coupon', use_time=paid.isoformat(), memberCoupon={'grant_batch_no': batch})
+        ] if start <= paid < stop else []
+        earlier_cutoff = self.source.current
+        self.source.current = self.now.replace(hour=0, minute=0)
+        self.source.revision = str(int(self.source.revision) + 1)
+        self.service.update_effects()
+        _, weekly = controller.get('admin', dict(query, days=['7'], period=['week']))
+        self.assertEqual('ready', weekly['status'])
+        self.assertEqual(1, weekly['counts']['coupon_paid'])
+        self.source.current, self.now = earlier_cutoff, previous
+        self.tick(10, run=False)
+        self.service.update_effects()
         with self.assertRaises(PermissionError):
             controller.get('guest', query)
         _, result = controller.get('admin', dict(query, days=['7']))
@@ -304,6 +334,7 @@ class Integration(unittest.TestCase):
         self.assertEqual('sent_unopened', row['email_auto']['status'])
         self.assertEqual(sent_at, datetime.fromisoformat(row['email_auto']['sent_at']))
         self.assertEqual([], outreach(email_auto_filter='clicked'))
+        self.assertEqual('unopened_48h', outreach(email_auto_filter='priority')[0]['email_auto']['priority_reason'])
 
         with ledger.connect() as db:
             db.execute('INSERT INTO events VALUES (?,?,?,?,?)',
@@ -318,6 +349,7 @@ class Integration(unittest.TestCase):
             db.execute('INSERT INTO external_suppressions VALUES (?,?,?,?)',
                        ('buyer@example.net', 'mamba_unsubscribe', 'mamba_contact', self.now.timestamp()))
         self.assertEqual('unsubscribed', outreach()[0]['email_auto']['status'])
+        self.assertEqual('unsubscribed', outreach(email_auto_filter='priority')[0]['email_auto']['priority_reason'])
         self.assertEqual([], outreach(email_auto_filter='clicked'))
 
     def test_stock_recommendations_rank_before_limiting_and_confirm_only_displayed_ids(self):
@@ -586,8 +618,8 @@ class Integration(unittest.TestCase):
                 action='phase_email_template_preview', tier='high', stage='silent', state=state))[1]
         issued = preview('issued')
         pending = preview('pending_register')
-        self.assertIn('available in My Coupons', issued['text'])
-        self.assertIn('Register with this exact email', pending['text'])
+        self.assertIn('View My Coupon:', issued['text'])
+        self.assertIn('Register & Claim Coupon:', pending['text'])
         self.assertIn('2026-10-21 00:00 UTC', pending['text'])
         self.assertNotEqual(issued['subject'], pending['subject'])
         self.assertIn('{{{user_defined_unsubscribe_link}}}', pending['html'])
@@ -612,36 +644,33 @@ class Integration(unittest.TestCase):
         for surface in ('html', 'text'):
             self.assertIn('2026-12-05 11:30 UTC', pending[surface])
 
-    def test_coupon_notification_includes_checkout_instructions_once(self):
-        from maintenance_email import SAMPLE, selected_message
-        variants = (
-            ('issued', 'Sign in with this email and select the coupon at checkout. No code is needed.'),
-            ('pending_register', 'Register with this exact email to load your coupon into My Coupons, then select it at checkout.'),
-        )
-        for tier in ('high', 'ultra'):
-            for stage in ('silent', 'lost', 'long_lost'):
-                for state, instructions in variants:
-                    with self.subTest(tier=tier, stage=stage, state=state):
-                        message = selected_message(tier, stage, state, SAMPLE)
-                        self.assertEqual(1, message['html'].count(instructions))
-                        self.assertEqual(1, message['text'].count(instructions))
+    def test_all_twelve_approved_coupon_variants_render_copy_expiry_and_tracked_cta(self):
+        from maintenance_email import COPY_TABLE, COUPONS, SAMPLE, SIGNUP_URL, selected_message
 
-    def test_coupon_notification_uses_registration_url_only_for_pending_registration(self):
-        from maintenance_email import SAMPLE, selected_message
-
+        table = json.loads(COPY_TABLE.read_text('utf-8'))
+        subjects = set()
         for tier in ('high', 'ultra'):
-            for stage in ('silent', 'lost', 'long_lost'):
-                for state, label, url in (
-                    ('issued', 'View My Coupon', 'https://www.mmoexp.com/Ucenter/coupon.html'),
-                    ('pending_register', 'Register & Claim Coupon',
-                     'https://www.mmoexp.com/events/fc27-coupon-signup.html'),
-                ):
+            for stage, template_stage in (('silent', 'silent'), ('lost', 'churn'), ('long_lost', 'long_churn')):
+                for state, url in (('issued', COUPONS), ('pending_register', SIGNUP_URL)):
                     with self.subTest(tier=tier, stage=stage, state=state):
-                        message = selected_message(tier, stage, state, SAMPLE)
+                        copy = table[f'{tier}-{template_stage}-{state}']
+                        message = selected_message(tier, stage, state, SAMPLE, now=INIT)
+                        subjects.add(message['subject'])
+                        terms = dict(coupon_percent='10', coupon_cap_usd='30', expiry_utc='2026-10-21 00:00 UTC')
+                        self.assertEqual(copy['subject'].format(**terms), message['subject'])
                         link = next(line.split(': ', 1)[1] for line in message['text'].splitlines()
-                                    if line.startswith(label + ': '))
+                                    if line.startswith(copy['cta'] + ': '))
                         self.assertEqual(url, link.split('?')[0])
                         self.assertEqual(2, unescape(message['html']).count(f'href="{link}"'))
+                        self.assertEqual(dict(utm_source=['fs_email'], utm_medium=['retention'],
+                            utm_campaign=[f'coupon_{state}_{tier}_{template_stage}']), parse_qs(urlsplit(link).query))
+                        for body in (unescape(message['html']), message['text']):
+                            self.assertEqual(1, body.count(copy['instructions'].format(**terms)))
+                            self.assertIn(terms['expiry_utc'], body)
+                            self.assertNotRegex(body, r'\{(?:coupon_\w+|expiry_utc|shop_url|coupons_url)\}')
+                        self.assertIn(copy['preheader'].format(**terms), unescape(message['html']))
+        self.assertEqual(12, len(table))
+        self.assertGreater(len(subjects), 2)
 
     def test_coupon_email_button_utm_preserves_query_and_fragment_in_all_renderers(self):
         from maintenance_email import SAMPLE, selected_message
@@ -649,7 +678,7 @@ class Integration(unittest.TestCase):
         with patch('maintenance_email.COUPONS', 'https://www.mmoexp.com/Ucenter/coupon.html?tab=active#mine'):
             message = selected_message('ultra', 'lost', 'issued', SAMPLE)
         link = next(line.split(': ', 1)[1] for line in message['text'].splitlines()
-                    if line.startswith('View My Coupon: '))
+                    if line.startswith('Use My Coupon: '))
         self.assertEqual(dict(tab=['active'], utm_source=['fs_email'], utm_medium=['retention'],
                               utm_campaign=['coupon_issued_ultra_churn']), parse_qs(urlsplit(link).query))
         self.assertEqual('mine', urlsplit(link).fragment)
