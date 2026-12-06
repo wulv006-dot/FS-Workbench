@@ -901,8 +901,20 @@ class Integration(unittest.TestCase):
 
         message = selected_message('high', 'silent', 'issued', dict(SAMPLE, time_effect=2),
                                    '2026-10-14T08:00:00+08:00')
-        self.assertRegex(message['html'], r'Expires: <strong[^>]*>2026-10-21 00:00 UTC</strong>')
+        self.assertRegex(message['html'], r'Expires: <strong[^>]*><span style="white-space:nowrap;">'
+                                          r'2026-10-21 00:00 UTC</span></strong>')
         self.assertIn('Expires: 2026-10-21 00:00 UTC', message['text'])
+        self.assertIn('>Account Coupon</p>', message['html'])
+        self.assertGreaterEqual(message['html'].count('&#847;&zwnj;&nbsp;'), 80)
+
+    def test_pending_register_card_says_reserved_not_account_coupon(self):
+        from maintenance_email import SAMPLE, selected_message
+
+        message = selected_message('high', 'silent', 'pending_register', dict(SAMPLE, time_effect=2),
+                                   '2026-10-14T08:00:00+08:00')
+        self.assertIn('>Reserved Coupon</p>', message['html'])
+        self.assertNotIn('Account Coupon', message['html'])
+        self.assertIn('RESERVED COUPON (SIGN UP TO CLAIM)', message['text'])
 
     def test_coupon_notification_trips_on_exact_mamba_threshold_before_any_send(self):
         from maintenance_email import CouponMail
