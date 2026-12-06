@@ -112,7 +112,7 @@ def refresh_contact_effects(maintenance, facts, now):
         grants = db.execute("""SELECT customer_id,batch,state,dispatch_at FROM maintenance_entries
                                WHERE batch IS NOT NULL AND dispatch_at IS NOT NULL ORDER BY batch""").fetchall()
         previous = db.execute('SELECT body FROM maintenance_contact_outcomes WHERE days=7').fetchone()
-    fingerprint = digest(['first_contact_and_mail', list(facts.token), now.astimezone(SHANGHAI).date().isoformat(),
+    fingerprint = digest(['first_contact_and_mail_v2', list(facts.token), now.astimezone(SHANGHAI).date().isoformat(),
                           [event['id'] for event in raw], [list(row) for row in grants]])
     if previous and json.loads(previous['body']).get('fingerprint') == fingerprint:
         return
@@ -158,7 +158,7 @@ def refresh_contact_effects(maintenance, facts, now):
             if at < through and facts.covered(at, through):
                 paid = contact_coupon(event, through, owner_index, indexed, matches)[2]
             email[batch] = dict(customer=event['customer'], tier=event['tier'], week=event['week'],
-                                paid=paid if through == end else None, paid_to_date=paid,
+                                mature=end <= now, paid=paid if through == end else None, paid_to_date=paid,
                                 whatsapp_followup=bool(event['whatsapp_after'] and event['whatsapp_after'] < end))
         value = dict(days=days, samples=samples, updated_at=now.astimezone(timezone.utc).isoformat(),
                      observation_date=facts.day.isoformat(), revision=list(facts.token),
@@ -300,7 +300,7 @@ def read_contact_effects(db, days, filters):
         weeks[week].append(sample)
     email = result.pop('email', None)
     result.pop('coupon_paid_through', None)
-    followup = len({row['customer'] for row in email.values() if row['whatsapp_followup']
+    followup = len({row['customer'] for row in email.values() if row.get('mature') and row['whatsapp_followup']
                     and selected_cohort(row['tier'], row['week'], filters)}) if email is not None else None
     return dict(result, status='ready', summary=summarize(selected),
                 email_auto_whatsapp_followup=followup,
@@ -341,14 +341,14 @@ def read_email_funnel(db, days, filters, now, *, current_week=False):
         tier = outcome.get('tier', (row['snapshot'] or {}).get('tier', 'unverified'))
         if not selected_cohort(tier, week_of(at), filters) or at > now:
             continue
-        if outcome.get('whatsapp_followup'):
-            followed.add(row['customer'])
         end = at + timedelta(days=days)
         if end > now:
             result['observing'] += 1
             if not current_week:
                 continue
             end = now
+        if outcome.get('whatsapp_followup'):
+            followed.add(row['customer'])
         counts['accepted'] += 1
         events = sends[batch]['events']
         counts['delivered'] += events.get('delivery', end) < end

@@ -219,21 +219,29 @@ class Integration(unittest.TestCase):
         controller.post('admin', dict(kind='hermes_customer_tracking', action='phase_feedback',
                         event='contacted', customer_id='customer-B', case_id=case_b, channel='whatsapp',
                         contacted_at=self.now.isoformat(), request_id='6'*32))
+        effect_query = dict(mode=['hermes'], structure=['customer_tracking'], view=['phase_contact_effect'], days=['7'])
+        funnel_query = dict(effect_query, view=['phase_email_funnel'])
+        self.service.update_effects()
+        self.assertEqual(0, controller.get('admin', effect_query)[1]['email_auto_whatsapp_followup'])
+        immature = controller.get('admin', funnel_query)[1]
+        self.assertEqual((0, 0), (immature['counts']['accepted'], immature['email_auto_whatsapp_followup']))
+        weekly = controller.get('admin', dict(funnel_query, period=['week']))[1]
+        self.assertEqual((2, 1), (weekly['counts']['accepted'], weekly['email_auto_whatsapp_followup']))
         paid = (at + timedelta(days=3)).isoformat()
         self.source.orders.extend([dict(order('return-a'), paid_at=paid),
                                    dict(order('return-b', 'customer-B', 101, 'b@example.invalid'), paid_at=paid)])
         self.tick(9, run=False)
         self.service.update_effects()
-        query = dict(mode=['hermes'], structure=['customer_tracking'], view=['phase_contact_effect'], days=['7'])
-        result = controller.get('admin', query)[1]
+        result = controller.get('admin', effect_query)[1]
         self.assertEqual({'email': 1, 'email_auto': 1},
                          {row['channel']: row['returned'] for row in result['items']})
         self.assertEqual(2, result['summary']['mature'])
-        auto = controller.get('admin', dict(query, channel=['email_auto']))[1]
+        auto = controller.get('admin', dict(effect_query, channel=['email_auto']))[1]
         self.assertEqual(1, auto['summary']['returned'])
         self.assertEqual(1, auto['email_auto_whatsapp_followup'])
         self.assertEqual(2, len(auto['channels']))
-        self.assertEqual(2, controller.get('admin', dict(query, days=['14']))[1]['summary']['observing'])
+        self.assertEqual(1, controller.get('admin', funnel_query)[1]['email_auto_whatsapp_followup'])
+        self.assertEqual(2, controller.get('admin', dict(effect_query, days=['14']))[1]['summary']['observing'])
 
     def test_automatic_email_funnel_uses_mature_sends_unique_people_and_the_exact_coupon_batch(self):
         ledger = self.receipt_ledger()
