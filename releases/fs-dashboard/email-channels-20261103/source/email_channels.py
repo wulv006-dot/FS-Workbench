@@ -252,25 +252,6 @@ class Channels:
             daily = self.callback_daily(db)
         return {"ok":True,"records":result,"callback_daily":daily}
 
-    def suppress_contacts(self, addresses):
-        now = time.time()
-        with self.connect() as db:
-            db.executemany('INSERT OR IGNORE INTO external_suppressions VALUES(?,?,?,?)',
-                           ((mailbox(address).casefold(), 'mamba_unsubscribe', 'mamba_contact', now)
-                            for address in addresses))
-
-    def suppressions(self, db):
-        rows = db.execute('''SELECT recipient, status FROM events WHERE status IN (?,?,?,?)
-                             UNION SELECT email, reason FROM external_suppressions''', SUPPRESSED)
-        return {(address.casefold(), reason) for address, reason in rows}
-
-    def is_suppressed(self, db, address):
-        if db.execute('SELECT 1 FROM external_suppressions WHERE email=?', (address,)).fetchone():
-            return True
-        db.create_function('mailbox_key', 1, str.casefold)
-        return db.execute('SELECT 1 FROM events WHERE status IN (?,?,?,?) AND mailbox_key(recipient)=? LIMIT 1',
-                          (*SUPPRESSED, address)).fetchone() is not None
-
     @staticmethod
     def _count_callback(db, outcome):
         day = datetime.now(SHANGHAI).date().isoformat()
@@ -305,12 +286,13 @@ class Channels:
         outcome = 'ignored'
         with self.connect() as db:
             db.execute('BEGIN IMMEDIATE')
+            db.create_function('mailbox_key', 1, str.casefold)
             now = time.time()
             for event in results:
                 if not isinstance(event, dict):
                     raise Invalid('invalid callback event')
                 batch, recipient, status = event.get('batch_id'), mailbox(event.get('email')), event.get('deliver_status')
-                if not isinstance(batch, str) or not 1 <= len(batch) <= 256 or status not in allowed:
+                if not isinstance(batch, str) or not 1 <= len(batch) <= 256 or not isinstance(status, str) or not status:
                     raise Invalid('invalid callback fields')
                 stamp = str(event.get('timestamp', ''))
                 if not stamp.isdigit() or not 1 <= len(stamp) <= 10:
@@ -320,11 +302,18 @@ class Channels:
                 if (recipient,) not in registered:
                     if registered:
                         raise LookupError('recipient not recorded for batch')
+                    if db.execute("""SELECT 1 FROM sends WHERE provider='mamba' AND state='sending'
+                                     AND (provider_id IS NULL OR provider_id='') AND created BETWEEN ? AND ?
+                                     AND mailbox_key(recipient)=? LIMIT 1""",
+                                  (now - 900, now, recipient.casefold())).fetchone():
+                        raise LookupError('send receipt pending')
                     if status in SUPPRESSED:
                         db.execute('INSERT OR IGNORE INTO external_suppressions VALUES(?,?,?,?)',
                                    (recipient.casefold(), status, 'mamba_callback', now))
                         outcome = 'blocked'
                     continue
+                if status not in allowed:
+                    raise Invalid('invalid callback fields')
                 key = hashlib.sha256(json.dumps([batch,recipient,status,stamp]).encode()).hexdigest()
                 db.execute('INSERT OR IGNORE INTO events VALUES (?,?,?,?,?)', (key,batch,recipient,status,int(stamp)))
                 if outcome == 'ignored':

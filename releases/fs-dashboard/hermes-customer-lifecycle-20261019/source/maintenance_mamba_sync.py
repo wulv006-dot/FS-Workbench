@@ -3,6 +3,7 @@ from collections import Counter
 from datetime import timedelta
 from decimal import Decimal
 import json
+import sqlite3
 from time import monotonic, sleep, time
 from urllib.error import HTTPError
 from urllib.parse import urlencode
@@ -10,7 +11,7 @@ from urllib.request import Request, build_opener
 
 from customer_segments import SHANGHAI, load_config, tier
 from maintenance_alerts import DingTalkAlerts
-from maintenance_email import CHANNEL_DIR, channel
+from maintenance_email import CHANNEL_DIR, channel, record_unsubscribed_contacts
 from maintenance_review import canonical, digest, email_key, valid_email
 from maintenance_sources import NoRedirect
 from maintenance_stages import GID, day_start, payment
@@ -117,7 +118,7 @@ class MambaAudience:
             if unsubscribed:
                 if store is None:
                     store = channel(self.directory)
-                store.suppress_contacts(unsubscribed)
+                record_unsubscribed_contacts(store, unsubscribed)
             if page >= pages:
                 if received != total:
                     raise ValueError('mamba_audience_incomplete')
@@ -326,7 +327,7 @@ class WeeklySync:
                         state = 'stopped'
                         break
                     counts['replayed' if result == 'replayed' else 'written'] += 1
-        except (LookupError, OSError, ValueError, TypeError) as error:
+        except (LookupError, OSError, ValueError, TypeError, sqlite3.Error) as error:
             detail = str(error)
             if detail in ('mamba_sync_waiting_for_week_end', 'maintenance_waiting_for_publication',
                           'maintenance_projection_changed'):

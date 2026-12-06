@@ -258,7 +258,8 @@ def install(page, *, admin=True, bulk=False, weekly=True, late_phase=False, heal
         elif view == 'phase_email_config':
             anomaly = state.get('health_anomaly', False)
             value = dict(enabled=health and not anomaly, daily_limit=20, revision=0,
-                         reason='circuit_bounce' if anomaly else None, alerts_configured=health)
+                         reason='circuit_bounce' if anomaly else None, alerts_configured=health,
+                         alerts_status='failed' if anomaly else 'configured' if health else 'unconfigured')
         elif view == 'phase_email_records':
             metrics = dict(accepted=20, delivery=16, open=8, click=2,
                            bounce=3 if state.get('health_anomaly') else 1, spam_complaint=0)
@@ -952,6 +953,7 @@ def check_maintenance_health(browser):
     page.get_by_role('button', name='刷新', exact=True).click()
     expect(health).to_contain_text('熔断')
     expect(health).to_contain_text('同步异常')
+    expect(health).to_contain_text('最近一次发送失败')
     for theme, width in [('dark', 1366), ('light', 390), ('dark', 390)]:
         page.set_viewport_size(dict(width=width, height=900))
         page.locator('#theme').select_option(theme)

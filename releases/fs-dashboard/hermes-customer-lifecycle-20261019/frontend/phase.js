@@ -1536,6 +1536,8 @@
     circuit_complaint: '投诉触发熔断，请查看近 7 天回执。',
     circuit_unavailable: '回执无法读取，自动邮件已熔断。'
   };
+  const alertLabels = {configured: '已配置', unconfigured: '未配置', failed: '最近一次发送失败'};
+  const alertStatus = config => config?.alerts_status ?? (config?.alerts_configured ? 'configured' : 'unconfigured');
   const mailRate = (metrics, status) => metrics?.accepted
     ? mailRateFormat.format((metrics[status] || 0) / metrics.accepted) : '—';
 
@@ -1562,8 +1564,9 @@
     const mamba = item('Mamba 周同步', syncState, syncIssue ? 'alert' : sync.health === 'ready' ? 'ok' : 'neutral',
       sync?.last_success_at ? '上次成功 ' + shanghaiTime(sync.last_success_at) : '',
       '查看同步历史', () => selectZone('settings', 'mamba_sync', true));
-    const alerts = item('钉钉告警', !config ? '读取失败' : config.alerts_configured ? '已配置' : '未配置',
-      !config ? 'alert' : config.alerts_configured ? 'ok' : 'neutral', '', '查看告警配置',
+    const alertState = alertStatus(config);
+    const alerts = item('钉钉告警', config ? alertLabels[alertState] : '读取失败',
+      !config || alertState === 'failed' ? 'alert' : alertState === 'configured' ? 'ok' : 'neutral', '', '查看告警配置',
       () => selectZone('email', 'email', true));
     list.replaceChildren(mail, mamba, alerts);
     list.hidden = false;
@@ -1673,9 +1676,10 @@
     }));
     card.append(policy);
     if (Object.hasOwn(circuitReasons, config.reason)) card.append(node('p', circuitReasons[config.reason], 'phase-alert'));
+    const alertState = alertStatus(config);
     card.append(edit, node('p', '近 7 天受理满 50 封时，退信率达到 2% 或投诉率达到 0.1% 即熔断。' +
       '不足 50 封时，累计退信 3 封或投诉 1 封即熔断。', 'hint'),
-      node('p', '钉钉告警 ' + (config.alerts_configured ? '已配置' : '未配置，可由运维启用'), 'hint'));
+      node('p', '钉钉告警 ' + alertLabels[alertState], alertState === 'failed' ? 'phase-alert' : 'hint'));
     const simulate = board('模拟模式', '可查看符合条件的收件人数与渲染结果。');
     const simulation = node('div');
     simulation.setAttribute('role', 'status');

@@ -8,6 +8,7 @@ import importlib.util
 import json
 from pathlib import Path
 import re
+from time import time
 
 from maintenance_alerts import DingTalkAlerts
 from maintenance_ledger import SHANGHAI
@@ -28,6 +29,7 @@ SUPPRESSION_GROUPS = {
     'complaint': {'spam_complaint'},
     'bounce': {'bounce'},
 }
+CALLBACK_SUPPRESSIONS = ('bounce', 'spam_complaint', 'list_unsubscribe', 'link_unsubscribe')
 SAMPLE = dict(mode_type=2, reduce='90', max_reduce='30', days=7)
 SCHEMA = """CREATE TABLE IF NOT EXISTS maintenance_email_policy (
     id INTEGER PRIMARY KEY CHECK(id=1), revision INTEGER NOT NULL, enabled INTEGER NOT NULL,
@@ -119,7 +121,32 @@ def channel(directory=None):
     spec = importlib.util.spec_from_file_location('fs_existing_email_channels', CHANNEL_SOURCE)
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
-    return module.Channels(str(directory if directory is not None else CHANNEL_DIR))
+    service = module.Channels(str(directory if directory is not None else CHANNEL_DIR))
+    # The marketing callback can be rolled back without replacing this send ledger.
+    with service.connect() as db:
+        db.execute("""CREATE TABLE IF NOT EXISTS external_suppressions (
+            email TEXT NOT NULL, reason TEXT NOT NULL, source TEXT NOT NULL, recorded_at REAL NOT NULL,
+            PRIMARY KEY(email, reason, source))""")
+    return service
+
+
+def record_unsubscribed_contacts(service, addresses):
+    now = time()
+    with service.connect() as db:
+        db.executemany('INSERT OR IGNORE INTO external_suppressions VALUES(?,?,?,?)',
+                       ((address, 'mamba_unsubscribe', 'mamba_contact', now) for address in addresses))
+
+
+def _callback_daily(db):
+    if not db.execute("SELECT 1 FROM sqlite_master WHERE name='mamba_callback_daily'").fetchone():
+        return []
+    outcomes = ('accepted', 'ignored', 'blocked', 'rejected')
+    rows = db.execute("""SELECT day,SUM(CASE WHEN outcome=? THEN requests ELSE 0 END),
+                             SUM(CASE WHEN outcome=? THEN requests ELSE 0 END),
+                             SUM(CASE WHEN outcome=? THEN requests ELSE 0 END),
+                             SUM(CASE WHEN outcome=? THEN requests ELSE 0 END)
+                         FROM mamba_callback_daily GROUP BY day ORDER BY day DESC LIMIT 30""", outcomes)
+    return [dict(day=day, counts=dict(zip(outcomes, counts))) for day, *counts in rows]
 
 
 class MambaOutbox:
@@ -139,8 +166,12 @@ class MambaOutbox:
             events = db.execute("""SELECT s.id,e.status,s.created FROM events e JOIN sends s
                                    ON s.provider_id=e.batch_id AND s.recipient=e.recipient
                                    WHERE s.provider='mamba' AND s.mode=?""", (MODE,)).fetchall()
-            suppress = service.suppressions(db)
-            callback_daily = service.callback_daily(db)
+            suppress = db.execute("""SELECT recipient,status FROM events WHERE status IN (?,?,?,?)
+                                     UNION SELECT email,
+                                         CASE WHEN source='mamba_callback' AND reason IN ('list_unsubscribe','link_unsubscribe')
+                                              THEN 'mamba_unsubscribe' ELSE reason END
+                                     FROM external_suppressions""", CALLBACK_SUPPRESSIONS).fetchall()
+            callback_daily = _callback_daily(db)
         statuses = Counter()
         recent = Counter()
         for ident, state, created in sends:
@@ -169,7 +200,10 @@ class MambaOutbox:
             db.execute('BEGIN IMMEDIATE')
             if db.execute('SELECT 1 FROM sends WHERE id=?', (request_id,)).fetchone():
                 return 'replayed'
-            if service.is_suppressed(db, recipient):
+            db.create_function('mailbox_key', 1, str.casefold)
+            if db.execute("""SELECT 1 FROM external_suppressions WHERE email=?
+                             UNION ALL SELECT 1 FROM events WHERE status IN (?,?,?,?) AND mailbox_key(recipient)=?
+                             LIMIT 1""", (recipient, *CALLBACK_SUPPRESSIONS, recipient)).fetchone():
                 return 'suppressed'
             config = service.read().get('mamba', {})
             if not all(config.get(key) for key in ('secret', 'from_email', 'from_name', 'reply_to')):
@@ -341,6 +375,22 @@ class CouponMail:
         self.alerts.notify('coupon_circuit')
         return True
 
+    def _redeemed_batches(self, dispatched, now):
+        used = set()
+        start = dispatched - timedelta(seconds=1)
+        try:
+            while start < now:
+                stop = min(start + timedelta(days=7), now)
+                for row in self.maintenance.admin.logs(start, stop):
+                    member = row.get('memberCoupon') or {}
+                    if not isinstance(member, dict):
+                        return None
+                    used.add(member.get('grant_batch_no'))
+                start = stop
+        except (LookupError, OSError, ValueError, TypeError):
+            return None
+        return used
+
     def run(self):
         config = self.config()
         if not config['enabled']:
@@ -350,6 +400,8 @@ class CouponMail:
         if self._trip_if_needed(config, measured):
             return
         since = coupon_time(config['enabled_at'])
+        checked_usage = False
+        redeemed = None
         for row, customer, terms in self.candidates(now, since):
             now = self.maintenance.clock()
             current = self.config()
@@ -360,9 +412,20 @@ class CouponMail:
                 return
             if measured['today'] >= current['daily_limit']:
                 return
-            if not mail_validity(terms, row['dispatch_at'], now, coupon_time(row['dispatch_at']) < since):
+            dispatched = coupon_time(row['dispatch_at'])
+            recovering = dispatched < since
+            if not mail_validity(terms, row['dispatch_at'], now, recovering):
                 continue
             if row['batch'] not in measured['sent'] and email_key(row['email']) not in measured['suppressed']:
+                if recovering:
+                    if not checked_usage:
+                        redeemed = self._redeemed_batches(dispatched, now)
+                        checked_usage = True
+                        now = self.maintenance.clock()
+                        if self.config()['revision'] != config['revision']:
+                            return
+                    if redeemed is None or row['batch'] in redeemed or not mail_validity(terms, row['dispatch_at'], now, True):
+                        continue
                 try:
                     message = selected_message(customer['tier'], customer['stage'], row['state'], terms, row['dispatch_at'])
                 except (ValueError, OSError):

@@ -552,14 +552,38 @@ class Integration(unittest.TestCase):
         eligible = grant('eligible', 49)
         grant('expiring', 48)
         sent.add(grant('sent-already', 60))
+        used = grant('redeemed', 60)
         self.now += timedelta(hours=1)
         recent.clear()
         # Reopening or restarting must preserve the pause window and the original send key.
         mail = CouponMail(self.service, outbox)
         mail.save('admin', mail.config()['revision'], True, 20)
-        mail.run()
-        mail.run()
+        with patch.object(self.admin, 'logs', return_value=[{'memberCoupon': {'grant_batch_no': used}}]) as logs:
+            mail.run()
+            mail.run()
+        logs.assert_called()
         self.assertEqual([eligible], deliveries)
+
+    def test_coupon_notification_skips_backfill_when_usage_read_fails_but_sends_current_coupon(self):
+        from maintenance_email import CouponMail, SAMPLE
+
+        state = dict(available=True, recent={}, suppressed={}, sent=set(), today=0)
+        delivered = []
+        outbox = SimpleNamespace(state=lambda now: state, send=lambda row, *_: delivered.append(row['batch']))
+        mail = CouponMail(self.service, outbox)
+        mail.save('operator', 0, True, 20)
+        self.now += timedelta(hours=1)
+        mail.save('operator', 1, False, 20)
+        self.now += timedelta(hours=1)
+        terms = dict(SAMPLE, time_effect=2)
+        self.record_coupon_for_email('paused', self.now, terms)
+        self.now += timedelta(hours=1)
+        mail.save('operator', 2, True, 20)
+        current = self.record_coupon_for_email('current', self.now, terms)
+        with patch.object(self.admin, 'logs', side_effect=OSError('fixture unavailable')) as logs:
+            mail.run()
+        logs.assert_called_once()
+        self.assertEqual([current], delivered)
 
     def test_coupon_notification_checks_daily_quota_with_each_send_clock(self):
         from maintenance_email import CouponMail, SAMPLE
@@ -592,7 +616,9 @@ class Integration(unittest.TestCase):
         channel.callback('a' * 64, {'results': [dict(batch_id='external', email='Blocked@example.invalid',
             deliver_status='list_unsubscribe', timestamp='1791930000')]})
         channel.sender = lambda *args: self.fail('suppressed address reached transport')
-        outbox = email.MambaOutbox(lambda: channel)
+        # The callback publisher can roll back independently to Channels with this interface.
+        rolled_back_channel = SimpleNamespace(connect=channel.connect, read=channel.read, sender=channel.sender)
+        outbox = email.MambaOutbox(lambda: rolled_back_channel)
         mail = email.CouponMail(self.service, outbox)
         mail.save('admin', 0, True, 20)
         batch = self.record_coupon_for_email('blocked', self.now, dict(email.SAMPLE, time_effect=2))
@@ -601,9 +627,46 @@ class Integration(unittest.TestCase):
         self.assertEqual(set(), outbox.state(self.now)['sent'])
         row = dict(batch=batch, email='blocked@example.invalid')
         self.assertEqual('suppressed', outbox.send(row, {}, self.now))
-        self.assertEqual({'fs_unsubscribe': 1, 'mamba_unsubscribe': 0, 'complaint': 0, 'bounce': 0},
+        self.assertEqual({'fs_unsubscribe': 0, 'mamba_unsubscribe': 1, 'complaint': 0, 'bounce': 0},
                          mail.receipts()['suppression_counts'])
+        self.assertEqual(1, mail.receipts()['callback_daily'][0]['counts']['blocked'])
         self.assertNotIn(row['email'], json.dumps(mail.receipts()))
+        channel.save(dict(provider='mamba', secret='fixture', from_email='sender@example.invalid',
+                          from_name='FS', reply_to='reply@example.invalid'))
+        rolled_back_channel.sender = lambda *_: (200, dict(
+            batch_id='after-rollback', status='all_success', total_accepted_recipients=1))
+        unblocked = self.record_coupon_for_email('unblocked', self.now, dict(email.SAMPLE, time_effect=2))
+        mail.run()
+        self.assertEqual({unblocked}, outbox.state(self.now)['sent'])
+
+    def test_early_complaint_retries_and_trips_circuit_after_mamba_receipt(self):
+        import maintenance_email as email
+
+        module = ROOT.parent / 'email-channels-20261103' / 'source' / 'email_channels.py'
+        with patch.object(email, 'CHANNEL_SOURCE', module):
+            channel = email.channel(self.path.with_name('mail'))
+        (Path(channel.directory) / 'mamba_callback_token').write_text('a' * 64, encoding='ascii')
+        channel.save(dict(provider='mamba', secret='fixture', from_email='sender@example.invalid',
+                          from_name='FS', reply_to='reply@example.invalid'))
+        self.now = datetime.now(SH)
+        outbox = email.MambaOutbox(lambda: channel)
+        mail = email.CouponMail(self.service, outbox)
+        mail.save('operator', 0, True, 20)
+        request = dict(batch='FCSM_' + '4' * 32, email='fixture@example.invalid')
+        callback = {'results': [dict(batch_id='mamba-batch', email=request['email'],
+                                     deliver_status='spam_complaint', timestamp=str(int(self.now.timestamp())))]}
+        def send(*args):
+            with self.assertRaises(LookupError):
+                channel.callback('a' * 64, callback)
+            self.assertFalse(outbox.state(self.now)['suppressed'])
+            return 200, dict(batch_id='mamba-batch', status='all_success', total_accepted_recipients=1)
+        channel.sender = send
+        self.assertEqual('accepted', outbox.send(request, dict(revision='fixture', subject='Coupon', html='Coupon'), self.now))
+        self.assertEqual({'success': True}, channel.callback('a' * 64, callback))
+        self.assertEqual(1, mail.receipts()['recent']['spam_complaint'])
+        mail.run()
+        self.assertEqual('circuit_complaint', mail.config()['reason'])
+        self.assertFalse(mail.config()['enabled'])
 
     def test_coupon_receipts_use_seven_day_cohorts_and_alert_on_three_consecutive_failures(self):
         import maintenance_email as email
@@ -722,46 +785,87 @@ class Integration(unittest.TestCase):
         self.assertEqual('Y', create['data']['ignore_flow'])
         self.assertNotEqual(update['source_id'], create['source_id'])
 
-    def test_dingtalk_alerts_are_opt_in_and_deduplicated_for_six_hours_across_instances(self):
+    def test_mamba_weekly_marks_suppression_write_failure_and_alerts_immediately(self):
+        import maintenance_email as email
+        from maintenance_mamba_sync import MambaAudience, WeeklySync
+
+        self.source.orders = []
+        module = ROOT.parent / 'email-channels-20261103' / 'source' / 'email_channels.py'
+        directory = self.path.with_name('email')
+        events = []
+        with patch.object(email, 'CHANNEL_SOURCE', module):
+            email.channel(directory)
+            (directory / 'channels.json').write_text(json.dumps({'mamba': {'secret': 'shop_fixture'}}), 'utf-8')
+            response = dict(page=1, totalCount=1, totalPages=1,
+                            data=[dict(email='contact@example.invalid', emailSubscribed=False)])
+            opener = SimpleNamespace(open=lambda *_args, **_kwargs: io.BytesIO(json.dumps(response).encode()))
+            sync = WeeklySync(self.service, MambaAudience(directory, opener=opener),
+                              alerts=SimpleNamespace(notify=events.append))
+            sync.preview()
+            with patch('maintenance_mamba_sync.record_unsubscribed_contacts',
+                       side_effect=sqlite3.OperationalError('fixture write failed')):
+                sync.run()
+        run = sync.state()['runs'][0]
+        self.assertEqual(('unavailable', 'OperationalError'), (run['state'], run['reason']))
+        self.assertEqual(['mamba_sync_failed'], events)
+
+    def test_dingtalk_group_alerts_cache_tokens_and_record_delivery_outcomes(self):
         from maintenance_alerts import DingTalkAlerts
-        from urllib.parse import parse_qs, urlsplit
+        from urllib.parse import urlsplit
 
         config = self.path.with_name('alert-fixture.json')
+        payload = dict(enabled=False, group='游戏运营组', app_key='fixture-application', app_secret='fixture-credential',
+                       robot_code='fixture-robot', open_conversation_id='fixture-group')
+        token_requests = []
         deliveries = []
         now = 1791936000
         def deliver(request):
-            query = parse_qs(urlsplit(request.full_url).query)
+            self.assertEqual('POST', request.get_method())
+            self.assertEqual('api.dingtalk.com', urlsplit(request.full_url).netloc)
             body = json.loads(request.data)
-            deliveries.append((query['timestamp'], query['sign'], body['text']['content']))
-            return True
+            if urlsplit(request.full_url).path == '/v1.0/oauth2/accessToken':
+                token_requests.append(body)
+                return dict(accessToken=f'token-{len(token_requests)}', expireIn=7200)
+            self.assertEqual('/v1.0/robot/groupMessages/send', urlsplit(request.full_url).path)
+            self.assertEqual(('fixture-robot', 'fixture-group', 'sampleMarkdown'),
+                             (body['robotCode'], body['openConversationId'], body['msgKey']))
+            token = dict((key.lower(), value) for key, value in request.header_items())['x-acs-dingtalk-access-token']
+            deliveries.append((token, json.loads(body['msgParam'])))
+            if len(deliveries) == 2:
+                raise TimeoutError('fixture')
+            return dict(processQueryKey='fixture-receipt')
         def alerts():
             return DingTalkAlerts(self.service.ledger, config, transport=deliver, clock=lambda: now)
-        self.assertFalse(alerts().configured())
+        self.assertEqual('unconfigured', alerts().status())
         self.assertFalse(alerts().notify('coupon_circuit'))
-        config.write_text(json.dumps(dict(enabled=False,
-            webhook_url='https://' + 'oapi.dingtalk.com/robot/send?' + 'access_token=fixture',
-            signing_secret='fixture-signing-key')), encoding='utf-8')
+        config.write_text(json.dumps(payload), encoding='utf-8')
         metadata = SimpleNamespace(st_uid=0, st_mode=stat.S_IFREG | 0o600)
         with patch('maintenance_alerts.os.fstat', return_value=metadata):
-            self.assertFalse(alerts().configured())
+            self.assertEqual('unconfigured', alerts().status())
             self.assertFalse(alerts().notify('coupon_circuit'))
-            config.write_text(config.read_text('utf-8').replace('false', 'true'), encoding='utf-8')
+            config.write_text(json.dumps(dict(payload, enabled=True)), encoding='utf-8')
             metadata.st_mode = stat.S_IFREG | 0o644
-            self.assertFalse(alerts().configured())
+            self.assertEqual('unconfigured', alerts().status())
             metadata.st_mode = stat.S_IFREG | 0o600
-            self.assertTrue(alerts().configured())
+            self.assertEqual('configured', alerts().status())
             self.assertTrue(alerts().notify('coupon_circuit'))
             self.assertFalse(alerts().notify('coupon_circuit'))
-            self.assertTrue(alerts().notify('mamba_sync_unknown'))
-            now += 6 * 3600 - 1
+            now += 6899
+            with self.assertLogs('maintenance_alerts', level='WARNING'):
+                self.assertFalse(alerts().notify('mamba_sync_unknown'))
+            self.assertEqual('failed', alerts().status())
+            self.assertFalse(alerts().notify('mamba_sync_unknown'))
+            now += 1
+            self.assertTrue(alerts().notify('mamba_api_error'))
+            self.assertEqual('configured', alerts().status())
+            now += 6 * 3600 - 6901
             self.assertFalse(alerts().notify('coupon_circuit'))
             now += 1
             self.assertTrue(alerts().notify('coupon_circuit'))
-        self.assertEqual(3, len(deliveries))
-        self.assertEqual(['1791936000000'], deliveries[0][0])
-        self.assertEqual(['7yJ3XxFhYMkfoUYgsBpMjbsLKBLAATLqsWyuNyMejms='], deliveries[0][1])
-        self.assertIn('熔断', deliveries[0][2])
-        self.assertIn('待核对', deliveries[1][2])
+        self.assertEqual([dict(appKey='fixture-application', appSecret='fixture-credential')] * 3, token_requests)
+        self.assertEqual(['token-1', 'token-1', 'token-2', 'token-3'], [token for token, _ in deliveries])
+        self.assertIn('熔断', deliveries[0][1]['text'])
+        self.assertIn('待核对', deliveries[1][1]['text'])
 
     def test_mamba_events_reads_production_state_and_documented_code_receipts(self):
         from maintenance_mamba_sync import MambaAudience

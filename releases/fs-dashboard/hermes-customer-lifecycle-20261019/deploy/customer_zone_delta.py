@@ -1,9 +1,12 @@
 """Build the customer-zone delta for the existing navigation CAS publisher."""
 import argparse
+from contextlib import closing
+from datetime import datetime, timezone
 import hashlib
 import json
 from pathlib import Path
 import re
+import sqlite3
 import subprocess
 import types
 
@@ -51,6 +54,8 @@ SYNC_TARGETS = {'source/maintenance_mamba_sync.py': '/opt/fs-hermes-fc/maintenan
                 **{name: EMAIL_TARGETS[name] for name in ('source/tracking_controller.py', 'source/maintenance_service.py',
                                                         'frontend/index.html', 'frontend/phase.js')}}
 RETENTION_SCOPE = 'customer-zone-retention-20261206'
+MAIL_POLICY_DB = '/var/lib/fs-hermes-fc/fs/customer-tracking/tracking.db'
+MAIL_ROLLBACK_REASON = 'rollback_external_suppression'
 RETENTION_NEW = 'source/maintenance_alerts.py'
 RETENTION_TARGETS = {**{name: SYNC_TARGETS[name] for name in (
     'source/maintenance_email.py', 'source/maintenance_mamba_sync.py', 'source/tracking_controller.py',
@@ -135,6 +140,18 @@ def prepare(repo, source_commit, previous_commit, capture, stage, scope=SCOPE):
     return manifest
 
 
+def disable_coupon_mail_for_rollback(database):
+    now = datetime.now(timezone.utc).isoformat(timespec='seconds')
+    with closing(sqlite3.connect(database.as_uri() + '?mode=rw', uri=True, timeout=10)) as db, db:
+        db.execute("""UPDATE maintenance_email_policy SET enabled=0,enabled_at=NULL,revision=revision+1,
+                      changed_at=?,actor='publisher-rollback',reason=?
+                      WHERE id=1 AND (enabled!=0 OR enabled_at IS NOT NULL OR reason IS NOT ?)""",
+                   (now, MAIL_ROLLBACK_REASON, MAIL_ROLLBACK_REASON))
+        state = db.execute('SELECT enabled,reason FROM maintenance_email_policy WHERE id=1').fetchone()
+        if state != (0, MAIL_ROLLBACK_REASON):
+            raise ValueError('customer_zone_rollback_email_policy')
+
+
 def publisher(stage=HERE):
     raw = (stage / 'release_navigation_base.py').read_bytes()
     if sha(raw) != BASE_SHA:
@@ -170,6 +187,19 @@ def publisher(stage=HERE):
         subprocess.run(['systemctl', 'is-active', '--quiet', UNIT], check=True, timeout=20)
 
     base.validate, base.restart_for = validate, restart
+    if scope == RETENTION_SCOPE:
+        original_rollback = base.rollback_journal
+
+        def rollback_journal(backup, journal, root):
+            if any(row.get('intent') for row in journal['files']):
+                base.rollback_credentials(backup, journal, journal['approvedManifestSha256'])
+                database = base.rooted(root, MAIL_POLICY_DB)
+                base.no_target_link(database)
+                disable_coupon_mail_for_rollback(database)
+                journal['couponMailPolicy'] = dict(enabled=False, reason=MAIL_ROLLBACK_REASON)
+            return original_rollback(backup, journal, root)
+
+        base.rollback_journal = rollback_journal
     bind_static_permissions(base)
     return base
 

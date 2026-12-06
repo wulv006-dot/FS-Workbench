@@ -90,7 +90,16 @@ class ChannelsTest(unittest.TestCase):
                 self.assertTrue(m.handle(handler))
             return replies[0], json.loads(handler.wfile.getvalue())
 
+        def send(*args):
+            self.assertEqual((503, {'success': False}), callback('spam_complaint'))
+            return 200, {'status': 'all_success', 'batch_id': 'fs-batch', 'total_accepted_recipients': 1}
+
+        self.service.save(dict(provider='mamba', region='us', from_email='sender@example.invalid',
+                               from_name='FS', reply_to='reply@example.invalid', test_email='leave@example.invalid'))
+        self.service.sender = send
+        self.assertEqual('accepted', self.service.test(self.request('mamba'), 'admin')['state'])
         self.assertEqual((200, {'success': True}), callback('open'))
+        self.assertEqual((200, {'success': True}), callback('future_status'))
         self.assertEqual((200, {'success': True}), callback('link_unsubscribe'))
         self.assertEqual((200, {'success': True}), callback('link_unsubscribe'))
         self.assertEqual((403, {'success': False}), callback('bounce', 'b' * 64))
@@ -98,7 +107,7 @@ class ChannelsTest(unittest.TestCase):
             self.assertEqual([], db.execute('SELECT * FROM events').fetchall())
             self.assertEqual([('leave@example.invalid', 'link_unsubscribe', 'mamba_callback')], db.execute(
                 'SELECT email,reason,source FROM external_suppressions').fetchall())
-        self.assertEqual(dict(accepted=0, ignored=1, blocked=2, rejected=1),
+        self.assertEqual(dict(accepted=0, ignored=2, blocked=2, rejected=2),
                          self.service.records()['callback_daily'][0]['counts'])
     def test_callback_invalid_event_rolls_back(self):
         self.result=(200,{'status':'all_success','batchId':'batch1','total_accepted_recipients':1})
