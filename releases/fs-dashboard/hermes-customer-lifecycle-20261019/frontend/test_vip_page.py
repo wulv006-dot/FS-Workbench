@@ -1159,6 +1159,10 @@ def check_campaigns(browser):
         expect(settings.get_by_text('14 人符合条件')).to_be_visible()
         expect(settings.get_by_text('在拉黑名单 2 人')).to_be_visible()
         expect(settings.get_by_text('近 7 天已收自动邮件 3 人')).to_be_visible()
+        method = settings.get_by_label('导入方式').bounding_box()
+        submit = settings.get_by_role('button', name='准备导入名单').bounding_box()
+        assert (method['x'] + method['width'] <= submit['x']
+                or method['y'] + method['height'] <= submit['y']), (width, theme)
         if CAPTURE:
             page.evaluate('window.scrollTo({top: 0, behavior: "instant"})')
             page.screenshot(path=CAPTURE / f'campaign-preview-{width}-{theme}.png', full_page=True)

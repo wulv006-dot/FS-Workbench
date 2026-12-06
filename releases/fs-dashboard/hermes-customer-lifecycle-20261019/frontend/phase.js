@@ -2163,7 +2163,7 @@
     const planned = control(details, '计划发送（北京时间）', 'planned_at', 'datetime-local');
     planned.required = true;
     const method = control(details, '导入方式', 'method', 'select', 'events',
-      [['events','Events API，缺少 originId 时导出 CSV'],['csv','全部导出为 CSV']]);
+      [['events','Events API + 补充 CSV'],['csv','全部导出为 CSV']]);
     const ledger = board('活动账', '在 Mamba 完成发送后，回填实际发送时间。');
     const history = node('div', undefined, 'phase-campaign-history');
     const review = board('发送后复盘', '以名单内客户为范围，从实际发送时间起观察 7 天的有效 FC27 订单。');
@@ -2280,7 +2280,7 @@
       status.textContent = '已加入队列。可刷新活动账查看处理结果。';
     }));
     panel.append(filters, result, details, node('p',
-      '后台使用「覆盖导入 + 叠加标签」，关闭「设置为订阅」。正式发送在 Mamba 后台完成。', 'hint'));
+      '缺少 originId 的联系人需下载 CSV。后台使用「覆盖导入 + 叠加标签」，关闭「设置为订阅」。正式发送在 Mamba 后台完成。', 'hint'));
     content.replaceChildren(panel, ledger, review);
   }
   function selectZone(key, mode, focus = false) {
