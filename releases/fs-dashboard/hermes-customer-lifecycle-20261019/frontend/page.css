@@ -340,7 +340,8 @@ main{max-width:1280px;margin:auto;padding:24px 20px 64px}.intro{margin-bottom:18
 .zone-mail-status [data-tone="ok"] { color: var(--fs-ok); background: var(--fs-ok-soft); }
 .zone-mail-status [data-tone="danger"] { color: var(--fs-danger); background: var(--fs-danger-soft); }
 .zone-priority-reason { color: var(--fs-muted); font-size: .78rem; }
-.zone-outreach-table td[data-label="负责人"] small { display: block; }
+.zone-outreach-table tbody th small.hint { display: block; }
+.zone-outreach-table .zone-phone small { white-space: normal; }
 .zone-outreach-table td[data-label="FC27 累计消费"] { white-space: nowrap; font-weight: 650; }
 .zone-outreach-strategy > :last-child { margin-block-start: 4px; }
 .zone-callout { background: var(--fs-brand-soft); border-radius: var(--fs-input-radius); padding: 10px 12px; }

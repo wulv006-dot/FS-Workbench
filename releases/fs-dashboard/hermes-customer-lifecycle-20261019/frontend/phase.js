@@ -1138,7 +1138,9 @@
         link.rel = 'noopener noreferrer';
         actions.append(link);
       } else if (unsubscribed && !verified) {
-        const unavailable = button('暂无已核 WhatsApp 号码', () => {});
+        const unavailable = node('button', '号码待核', 'fs-btn');
+        unavailable.type = 'button';
+        unavailable.setAttribute('aria-label', '暂无已核 WhatsApp 号码');
         unavailable.disabled = true;
         actions.append(unavailable);
       } else {
@@ -1168,22 +1170,21 @@
       person.append(button(row.email, () => customer(row.customer_id, detail, '', sources), 'zone-person'),
         node('small', [label(row.tier), label(row.stage), label(row.customer_type)].join(' / '), 'hint'),
         ...sources.map(source => node('small', sourceLabels[source], 'phase-chip')));
+      if (row.owner) person.append(node('small', '负责人 ' + row.owner, 'hint'));
+      if (row.last_contact_date) person.append(node('small', '上次联系 ' + row.last_contact_date, 'hint'));
       const coupon = couponStatus(row);
       const strategy = node('div', undefined, 'zone-outreach-strategy');
       strategy.append(rowExcerpt(row.strategy_zh), message);
-      const assignment = node('div');
-      assignment.append(node('span', row.owner || '—'));
-      if (row.last_contact_date) assignment.append(node('small', '上次 ' + row.last_contact_date, 'hint'));
       actions.classList.add('zone-outreach-actions');
       phone.append(node('small', unsubscribed ? '仅限 WhatsApp' : '推荐 ' + label(row.channel), 'hint'));
       return [person, amount(row.amount_usd), outreachMailStatus(row.email_auto),
-        coupon ? node('span', coupon, 'phase-chip') : '—', phone, strategy, actions, assignment];
+        coupon ? node('span', coupon, 'phase-chip') : '—', phone, strategy, actions];
     });
     delete detail.dataset.customer;
     detail.replaceChildren();
     get('phase-outreach-rows').replaceChildren(...(list.length ? [
       table(['客户', 'FC27 累计消费', '自动邮件动态', '券状态', '号码与当地时间', '召回策略与文案',
-        '触达操作', '负责人'], list, '人工触达名单', true, 'zone-outreach-table')
+        '触达操作'], list, '人工触达名单', true, 'zone-outreach-table')
     ] : []));
   }
   function outreachMailStatus(mail) {

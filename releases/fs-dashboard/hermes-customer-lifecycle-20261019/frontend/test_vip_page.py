@@ -1059,6 +1059,7 @@ def check_retention_email(browser):
             for status in ('未发', '已发未开', '已打开', '已点击', '邮箱已退订'):
                 expect(table.get_by_text(status, exact=True)).to_be_visible()
             expect(table.locator(f'time[datetime="{NOW}"]')).to_have_count(3)
+            assert table.evaluate('grid => grid.scrollWidth <= grid.clientWidth'), (width, theme)
             capture(outreach, 'outreach')
 
             outreach.get_by_role('button', name='优先补打', exact=True).click()
