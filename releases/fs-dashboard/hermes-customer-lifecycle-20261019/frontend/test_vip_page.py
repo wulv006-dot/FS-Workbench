@@ -965,9 +965,13 @@ def check_maintenance_health(browser):
     health.get_by_role('button', name='查看邮件回执').click()
     receipts = page.get_by_role('region', name='发送回执')
     expect(receipts.get_by_role('row', name='点击 2（10%） 2（10%）')).to_be_visible()
-    expect(page.get_by_role('region', name='拉黑名单来源').get_by_role('row', name='Mamba 退订 3')).to_be_visible()
+    sources = page.get_by_role('region', name='拉黑名单来源')
+    expect(sources.get_by_role('row', name='Mamba 退订 3')).to_be_visible()
+    for table in (receipts, sources):
+        assert table.evaluate('(table) => table.scrollWidth === table.clientWidth')
     assert page.evaluate('document.documentElement.scrollWidth === innerWidth')
     if CAPTURE:
+        page.set_viewport_size(dict(width=390, height=1200))
         page.locator('#zone-email-receipts').screenshot(path=CAPTURE / 'maintenance-receipts-dark-390.png')
     assert not state['phase_posts'] and not state['errors'], state['errors']
     page.close()
