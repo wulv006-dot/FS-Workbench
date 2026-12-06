@@ -9,7 +9,8 @@ from urllib.parse import urlencode
 from urllib.request import Request, build_opener
 
 from customer_segments import SHANGHAI, load_config, tier
-from maintenance_email import CHANNEL_DIR
+from maintenance_alerts import DingTalkAlerts
+from maintenance_email import CHANNEL_DIR, channel
 from maintenance_review import canonical, digest, email_key, valid_email
 from maintenance_sources import NoRedirect
 from maintenance_stages import GID, day_start, payment
@@ -35,6 +36,7 @@ CREATE TABLE IF NOT EXISTS maintenance_mamba_sync_requests (
 CREATE INDEX IF NOT EXISTS maintenance_mamba_sync_request_week
     ON maintenance_mamba_sync_requests(week,status,source_id);
 """
+FAILED_STATES = {'unavailable', 'needs_review', 'stopped', 'interrupted'}
 
 
 class MambaAudience:
@@ -81,8 +83,7 @@ class MambaAudience:
         total = None
         received = 0
         cutoff = int(time())
-        if not wanted:
-            return matches
+        store = None
         while True:
             response = self._request(AUDIENCE + '?' + urlencode(dict(page=page, page_size=PAGE_SIZE, created_at_end=cutoff)))
             data = response.get('data') if isinstance(response.get('data'), dict) else response
@@ -95,21 +96,28 @@ class MambaAudience:
                 raise ValueError('mamba_audience_coverage')
             total = count
             received += len(rows)
+            unsubscribed = set()
             for row in rows:
                 if not isinstance(row, dict):
                     raise ValueError('mamba_audience_contact_contract')
                 match = email_key(row.get('email'))
+                consent = row.get('emailSubscribed', row.get('email_subscribed'))
+                if consent is False and valid_email(match):
+                    unsubscribed.add(match)
                 if match not in wanted:
                     continue
                 origin = row.get('originId', row.get('origin_id'))
                 tags = row.get('platformTags', row.get('platform_tags'))
-                consent = row.get('emailSubscribed', row.get('email_subscribed'))
                 if (match in matches or not isinstance(origin, str) or not origin or
                         not isinstance(tags, list) or any(not isinstance(tag, str) for tag in tags)
                         or type(consent) is not bool):
                     matches[match] = None
                 else:
                     matches[match] = dict(origin=origin, tags=tags, subscribed=consent)
+            if unsubscribed:
+                if store is None:
+                    store = channel(self.directory)
+                store.suppress_contacts(unsubscribed)
             if page >= pages:
                 if received != total:
                     raise ValueError('mamba_audience_incomplete')
@@ -164,9 +172,10 @@ def event_for(week, buyer, existing):
 
 
 class WeeklySync:
-    def __init__(self, maintenance, adapter=None):
+    def __init__(self, maintenance, adapter=None, alerts=None):
         self.maintenance = maintenance
         self.adapter = adapter or MambaAudience()
+        self.alerts = alerts or DingTalkAlerts(maintenance.ledger)
         with maintenance.ledger.db() as db:
             db.executescript(SCHEMA)
             db.execute('INSERT OR IGNORE INTO maintenance_mamba_sync_config VALUES(1,0,0,NULL,NULL)')
@@ -177,6 +186,7 @@ class WeeklySync:
         return now, end - timedelta(days=7), end
 
     def state(self):
+        now, _, _ = self.window()
         with self.maintenance.ledger.db() as db:
             settings = dict(db.execute('SELECT * FROM maintenance_mamba_sync_config WHERE id=1').fetchone())
             runs = [dict(week=row['week'], mode=row['mode'], state=row['state'], updated_at=row['updated_at'],
@@ -187,8 +197,23 @@ class WeeklySync:
                     row['pending_requests'] = [dict(item) for item in db.execute(
                         "SELECT source_id,status FROM maintenance_mamba_sync_requests WHERE week=? "
                         "AND status IN ('submitting','unknown') ORDER BY source_id", (row['week'],))]
+            live_success = db.execute("SELECT max(updated_at) FROM maintenance_mamba_sync_runs "
+                                      "WHERE mode='live' AND state='ready'").fetchone()[0]
+            unresolved = self._unresolved(db, now)
+        latest = {mode: next((row for row in runs if row['mode'] == mode), None) for mode in ('live', 'dry_run')}
+        live, preview = latest['live'], latest['dry_run']
+        anomalous = (unresolved or (live and live['state'] in FAILED_STATES)
+                     or (preview and preview['state'] in FAILED_STATES
+                         and (not live_success or preview['updated_at'] > live_success)))
+        health = 'anomaly' if anomalous else 'ready' if settings['enabled'] and live_success else 'pending'
         return dict(enabled=bool(settings['enabled']), revision=settings['revision'], actor=settings['actor'],
-                    changed_at=settings['changed_at'], runs=runs)
+                    changed_at=settings['changed_at'], runs=runs, health=health, last_success_at=live_success)
+
+    @staticmethod
+    def _unresolved(db, now):
+        return db.execute("SELECT 1 FROM maintenance_mamba_sync_requests WHERE status='unknown' "
+                          "OR (status='submitting' AND updated_at<?) LIMIT 1",
+                          ((now - timedelta(minutes=20)).isoformat(),)).fetchone() is not None
 
     def configure(self, actor, enabled, revision):
         if type(enabled) is not bool or type(revision) is not int:
@@ -209,9 +234,10 @@ class WeeklySync:
         now, week, _ = self.window()
         week = week.isoformat()
         with self.maintenance.ledger.db(write=True) as db:
-            row = db.execute("SELECT state FROM maintenance_mamba_sync_runs WHERE week=? AND mode='dry_run'",
+            row = db.execute("SELECT state,body FROM maintenance_mamba_sync_runs WHERE week=? AND mode='dry_run'",
                              (week,)).fetchone()
-            if not row or row['state'] in ('unavailable', 'interrupted'):
+            if (not row or row['state'] in ('unavailable', 'interrupted') or
+                    (row['state'] == 'ready' and not json.loads(row['body']).get('suppression_scanned'))):
                 db.execute("INSERT OR REPLACE INTO maintenance_mamba_sync_runs VALUES(?,'dry_run','queued',?,'{}')",
                            (week, now.isoformat()))
                 state = 'queued'
@@ -247,10 +273,12 @@ class WeeklySync:
     def run(self):
         now, first, stop = self.window()
         week = first.isoformat()
-        settings = self.state()
         with self.maintenance.ledger.db(write=True) as db:
-            db.execute("UPDATE maintenance_mamba_sync_runs SET state='interrupted' WHERE state='running' "
-                       "AND updated_at<?", ((now - timedelta(minutes=20)).isoformat(),))
+            settings = db.execute('SELECT enabled,revision FROM maintenance_mamba_sync_config WHERE id=1').fetchone()
+            stale = (now - timedelta(minutes=20)).isoformat()
+            interrupted = db.execute("UPDATE maintenance_mamba_sync_runs SET state='interrupted' WHERE state='running' "
+                                     "AND updated_at<?", (stale,)).rowcount
+            unresolved = self._unresolved(db, now)
             queued = db.execute("SELECT 1 FROM maintenance_mamba_sync_runs WHERE week=? AND mode='dry_run' "
                                 "AND state='queued'", (week,)).fetchone()
             mode = 'dry_run' if queued or not settings['enabled'] else 'live'
@@ -260,6 +288,10 @@ class WeeklySync:
             current = db.execute("UPDATE maintenance_mamba_sync_runs SET state='running',updated_at=? "
                                  "WHERE week=? AND mode=? AND state='queued'",
                                  (now.isoformat(), week, mode)).rowcount
+        if interrupted:
+            self.alerts.notify('mamba_sync_failed')
+        if unresolved:
+            self.alerts.notify('mamba_sync_unknown')
         if not current:
             return
         counts = dict(new=0, update=0, skip=0, written=0, replayed=0)
@@ -273,6 +305,7 @@ class WeeklySync:
             coverage.update(order_revision=list(facts.token), exclusions=dict(excluded))
             counts['skip'] += sum(excluded.values())
             contacts = self.adapter.audience(set(buyers))
+            coverage['suppression_scanned'] = True
             pending = []
             for address, buyer in buyers.items():
                 existing = contacts.get(address)
@@ -308,3 +341,11 @@ class WeeklySync:
             db.execute('UPDATE maintenance_mamba_sync_runs SET state=?,updated_at=?,body=? WHERE week=? AND mode=?',
                        (state, self.maintenance.clock().astimezone(SHANGHAI).isoformat(),
                         canonical(dict(counts=counts, **coverage)), week, mode))
+            pending = db.execute("SELECT 1 FROM maintenance_mamba_sync_requests "
+                                 "WHERE week=? AND status='unknown' LIMIT 1", (week,)).fetchone()
+        if state in ('unavailable', 'needs_review'):
+            self.alerts.notify('mamba_sync_failed')
+            if coverage['reason'].startswith(('mamba_http_', 'mamba_response_', 'mamba_audience_', 'mamba_event_')):
+                self.alerts.notify('mamba_api_error')
+        if pending and not unresolved:
+            self.alerts.notify('mamba_sync_unknown')

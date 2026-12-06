@@ -14,6 +14,7 @@
   let outreachLimit = '10';
   const moneyFormat = new Intl.NumberFormat('en-US', {style: 'currency', currency: 'USD'});
   const numberFormat = new Intl.NumberFormat('zh-CN');
+  const mailRateFormat = new Intl.NumberFormat('zh-CN', {style: 'percent', maximumFractionDigits: 2});
   const dateFormat = new Intl.DateTimeFormat('zh-CN', {
     timeZone: 'Asia/Shanghai', year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit',
     hourCycle: 'h23'
@@ -1529,6 +1530,45 @@
     weeks.forEach((week, i) => graph.append(element('text', {x: x(i), y: 154, 'text-anchor': 'middle'}, week.week.slice(5))));
     return graph;
   }
+  const circuitReasons = {
+    circuit_open: '邮件通道已熔断，请查看近 7 天回执。',
+    circuit_bounce: '退信触发熔断，请查看近 7 天回执。',
+    circuit_complaint: '投诉触发熔断，请查看近 7 天回执。',
+    circuit_unavailable: '回执无法读取，自动邮件已熔断。'
+  };
+  const mailRate = (metrics, status) => metrics?.accepted
+    ? mailRateFormat.format((metrics[status] || 0) / metrics.accepted) : '—';
+
+  function showHealth(config, receipts, sync) {
+    const list = get('zone-health');
+    const item = (title, state, tone, detail, action, navigate) => {
+      const row = node('li');
+      row.dataset.tone = tone;
+      row.append(node('strong', title), node('span', state, 'zone-health-state'));
+      if (detail) row.append(node('small', detail));
+      if (tone === 'alert') row.append(button(action, navigate));
+      return row;
+    };
+    const circuit = config && Object.hasOwn(circuitReasons, config.reason);
+    const mailIssue = circuit || !config || !receipts?.available;
+    const mail = item('自动邮件', circuit ? '熔断' : mailIssue ? '回执待核' : config.enabled ? '正常' : '未启用',
+      mailIssue ? 'alert' : config.enabled ? 'ok' : 'neutral',
+      receipts?.available ? '近 7 天退信率 ' + mailRate(receipts.recent, 'bounce') +
+        ' / 投诉率 ' + mailRate(receipts.recent, 'spam_complaint') : '',
+      '查看邮件回执', () => selectZone('email', 'email', true));
+    const syncIssue = !sync || sync.health === 'anomaly';
+    const syncState = !sync ? '读取失败' : syncIssue ? '同步异常' :
+      !sync.enabled ? '仅模拟' : sync.health === 'ready' ? '正常' : '等待首轮';
+    const mamba = item('Mamba 周同步', syncState, syncIssue ? 'alert' : sync.health === 'ready' ? 'ok' : 'neutral',
+      sync?.last_success_at ? '上次成功 ' + shanghaiTime(sync.last_success_at) : '',
+      '查看同步历史', () => selectZone('settings', 'mamba_sync', true));
+    const alerts = item('钉钉告警', !config ? '读取失败' : config.alerts_configured ? '已配置' : '未配置',
+      !config ? 'alert' : config.alerts_configured ? 'ok' : 'neutral', '', '查看告警配置',
+      () => selectZone('email', 'email', true));
+    list.replaceChildren(mail, mamba, alerts);
+    list.hidden = false;
+  }
+
   function overviewCards(data, effect) {
     const contacts = board('本周联系用了哪些渠道？', data.week + ' 起，按实际登记渠道去重。');
     for (const [channel, value] of Object.entries(data.contacts || {})) contacts.append(kpi(label(channel), value, '位客户'));
@@ -1632,8 +1672,10 @@
       expected_revision: config.revision, enabled: flag.checked, daily_limit: Number(limit.value)
     }));
     card.append(policy);
-    if (config.reason === 'circuit_open') card.append(node('p', '邮件通道已熔断。请查看近 24 小时回执。', 'phase-alert'));
-    card.append(edit, node('p', '过去 24 小时的已受理邮件中，退信率达到 2% 或投诉率达到 0.1% 时自动关闭。', 'hint'));
+    if (Object.hasOwn(circuitReasons, config.reason)) card.append(node('p', circuitReasons[config.reason], 'phase-alert'));
+    card.append(edit, node('p', '近 7 天受理满 50 封时，退信率达到 2% 或投诉率达到 0.1% 即熔断。' +
+      '不足 50 封时，累计退信 3 封或投诉 1 封即熔断。', 'hint'),
+      node('p', '钉钉告警 ' + (config.alerts_configured ? '已配置' : '未配置，可由运维启用'), 'hint'));
     const simulate = board('模拟模式', '可查看符合条件的收件人数与渲染结果。');
     const simulation = node('div');
     simulation.setAttribute('role', 'status');
@@ -1673,15 +1715,33 @@
     });
     templates.append(preview, template);
     host.replaceChildren(card, simulate, templates);
-    const results = board('Mamba 发送回执', receipts?.available ? '按通知批次统计，重复回调只计一次。' : '回执数据待齐');
+    const results = board('Mamba 发送回执', receipts?.available
+      ? '按通知批次去重。送达、打开、点击和退信率均以同期已受理通知为分母。' : '回执数据待齐');
     if (receipts?.available) {
-      const statuses = [['accepted', '已受理'], ['delivery', '送达'], ['open', '打开'], ['bounce', '退信'],
+      const statuses = [['accepted', '已受理'], ['delivery', '送达'], ['open', '打开'], ['click', '点击'], ['bounce', '退信'],
         ['spam_complaint', '投诉'], ['unsubscribe', '退订'], ['rejected', '拒绝'], ['unknown', '结果待核']];
-      results.append(table(['回执', '累计', '近 24 小时'],
-        statuses.map(([key, title]) => [title, count(receipts.counts[key] || 0), count(receipts.recent[key] || 0)])));
-      results.append(node('p', '抑制记录包括退订、投诉和待分类退信。通道可提供分类后再区分硬退信。', 'hint'));
+      const rateStatuses = new Set(['delivery', 'open', 'click', 'bounce']);
+      const receiptValue = (metrics, key) => count(metrics[key] || 0) +
+        (rateStatuses.has(key) ? '（' + mailRate(metrics, key) + '）' : '');
+      results.append(table(['回执', '累计', '近 7 天'],
+        statuses.map(([key, title]) => [title, receiptValue(receipts.counts, key), receiptValue(receipts.recent, key)]),
+        '发送回执', true));
+      const blocks = board('拉黑名单', '按来源或原因统计去重邮箱数，同一邮箱可计入多项。');
+      const sources = [['fs_unsubscribe', 'FS 退订'], ['mamba_unsubscribe', 'Mamba 退订'],
+        ['complaint', '投诉'], ['bounce', '退信']];
+      blocks.append(table(['来源或原因', '邮箱数'],
+        sources.map(([key, title]) => [title, count(receipts.suppression_counts?.[key])]), '拉黑名单来源', true));
+      const callbacks = node('details', undefined, 'phase-guide');
+      callbacks.append(node('summary', '查看回调每日计数'),
+        node('p', '按北京时间和请求归类。混合请求优先计入拉黑，其次计入受理。'),
+        table(['日期', '受理', '忽略', '拉黑', '拒收'], (receipts.callback_daily || []).map(({day, counts}) =>
+          [day, count(counts.accepted), count(counts.ignored), count(counts.blocked), count(counts.rejected)]),
+          '回调每日计数', true));
+      results.append(callbacks);
+      get('zone-email-receipts').replaceChildren(results, blocks);
+    } else {
+      get('zone-email-receipts').replaceChildren(results);
     }
-    get('zone-email-receipts').replaceChildren(results);
   }
   function showMambaSync(data) {
     const panel = board('Mamba 每周同步', '处理上一个完整北京时间周的 FC27 新买家。');
@@ -1757,6 +1817,11 @@
     status.textContent = '正在读取…';
     content.replaceChildren();
     if (current === 'overview') overview.setAttribute('aria-busy', 'true');
+    if (current === 'overview') {
+      Promise.allSettled([read('email_config'), read('email_records'), read('mamba_sync')]).then(items => {
+        if (request === sequence) showHealth(...items.map(item => item.value));
+      });
+    }
     if (current === 'ready') {
       recommendations.setAttribute('aria-busy', 'true');
       recommendations.replaceChildren(node('p', '正在读取四档推荐…', 'hint'));
@@ -1852,6 +1917,8 @@
       grantRequests.clear();
       recommendations.replaceChildren();
       overview.replaceChildren();
+      get('zone-health').replaceChildren();
+      get('zone-health').hidden = true;
       get('zone-overview-cards').replaceChildren();
       get('zone-email-settings').replaceChildren();
       get('zone-email-receipts').replaceChildren();

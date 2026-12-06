@@ -50,7 +50,15 @@ SYNC_TARGETS = {'source/maintenance_mamba_sync.py': '/opt/fs-hermes-fc/maintenan
                 'source/maintenance_email.py': EMAIL_TARGETS['source/maintenance_email.py'],
                 **{name: EMAIL_TARGETS[name] for name in ('source/tracking_controller.py', 'source/maintenance_service.py',
                                                         'frontend/index.html', 'frontend/phase.js')}}
+RETENTION_SCOPE = 'customer-zone-retention-20261206'
+RETENTION_NEW = 'source/maintenance_alerts.py'
+RETENTION_TARGETS = {**{name: SYNC_TARGETS[name] for name in (
+    'source/maintenance_email.py', 'source/maintenance_mamba_sync.py', 'source/tracking_controller.py',
+    'frontend/index.html', 'frontend/phase.js')},
+    RETENTION_NEW: '/opt/fs-hermes-fc/maintenance_alerts.py',
+    'frontend/page.css': TARGETS['frontend/page.css']}
 SCOPES = {SCOPE: (TARGETS, NEW_FILES), EMAIL_SCOPE: (EMAIL_TARGETS, EMAIL_FILES),
+          RETENTION_SCOPE: (RETENTION_TARGETS, {RETENTION_NEW}),
           SYNC_SCOPE: (SYNC_TARGETS, SYNC_FILES),
           FINALIZE_SCOPE: ({**EMAIL_ART_TARGETS, **{name: SYNC_TARGETS[name] for name in SYNC_FILES}}, set()),
           RENDER_SCOPE: (EMAIL_RENDER_TARGETS, set()),

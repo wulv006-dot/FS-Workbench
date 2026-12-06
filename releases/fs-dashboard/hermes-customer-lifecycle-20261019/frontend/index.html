@@ -10,10 +10,10 @@
   <title>客户维护专区 · FS</title>
   <link rel="stylesheet" href="/dashboard/workspace-assets/workspace-native-20261006-561eda9b98e2/ui/fs-tokens.css">
   <link rel="stylesheet" href="/dashboard/workspace-assets/workspace-native-20261006-561eda9b98e2/ui/fs-ui.css">
-  <link rel="stylesheet" href="page.css?v=20261205-customer-tables">
+  <link rel="stylesheet" href="page.css?v=20261206-maintenance-health">
   <script src="/dashboard/workspace-assets/workspace-native-20261006-561eda9b98e2/ui/fs-theme.js"></script>
   <script defer src="/__hub/hubnav.js?v=3dda7cae"></script>
-  <script defer src="phase.js?v=20261205-customer-tables-dispatch"></script>
+  <script defer src="phase.js?v=20261206-maintenance-health"></script>
   <script defer src="page.js?v=20261205-customer-zone"></script>
 <link rel="stylesheet" href="/__hub/hermes-nav.css?v=hermes-nav-20261019-v2">
 <script defer src="/__hub/nav.js?v=hermes-nav-20261019-v1"></script>
@@ -83,6 +83,7 @@
         </div>
         <section id="zone-overview" class="zone-panel" role="tabpanel" aria-labelledby="zone-tab-overview" tabindex="0">
           <div class="section-head zone-heading"><h2>维护总览</h2><div class="phase-actions"><button class="fs-btn" id="phase-refresh" type="button">刷新</button><button class="fs-btn fs-btn--primary" type="button" data-zone-jump="outreach">去人工触达</button></div></div>
+          <ul id="zone-health" class="zone-health" aria-label="自动维护健康状态" aria-live="polite" hidden></ul>
           <div id="zone-overview-cards" class="zone-grid"></div>
           <div id="phase-overview" aria-busy="true"></div>
         </section>

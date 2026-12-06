@@ -1,4 +1,5 @@
 import json
+import io
 import os
 import tempfile
 import unittest
@@ -67,8 +68,38 @@ class ChannelsTest(unittest.TestCase):
         self.service.callback(token,body);self.service.callback(token,body)
         with self.service.connect() as db:self.assertEqual(db.execute('SELECT count(*) FROM events').fetchone()[0],1)
         self.assertEqual(self.service.records()['records'][0]['delivery_event'],'delivery')
-        body['results'][0]['batch_id']='unknown'
+        body['results'][0]['email']='wrong@example.invalid'
         with self.assertRaises(LookupError):self.service.callback(token,body)
+
+    def test_external_callback_acknowledges_open_without_storing_and_blocks_unsubscribe(self):
+        from types import SimpleNamespace
+
+        token = 'a' * 64
+        with open(os.path.join(self.temp.name, 'mamba_callback_token'), 'w') as stream:
+            stream.write(token)
+
+        def callback(status, token_used=token):
+            body = json.dumps({'results': [{'batch_id': 'outside-fs', 'email': ' Leave@Example.Invalid ',
+                               'deliver_status': status, 'timestamp': '1793690000'}]}).encode()
+            replies = []
+            handler = SimpleNamespace(path='/api/email/callback/mamba/' + token_used, command='POST',
+                headers={'Content-Type': 'application/json', 'Content-Length': str(len(body))},
+                rfile=io.BytesIO(body), wfile=io.BytesIO(), send_response=replies.append,
+                send_header=lambda *args: None, end_headers=lambda: None)
+            with patch.object(m, 'Channels', return_value=self.service):
+                self.assertTrue(m.handle(handler))
+            return replies[0], json.loads(handler.wfile.getvalue())
+
+        self.assertEqual((200, {'success': True}), callback('open'))
+        self.assertEqual((200, {'success': True}), callback('link_unsubscribe'))
+        self.assertEqual((200, {'success': True}), callback('link_unsubscribe'))
+        self.assertEqual((403, {'success': False}), callback('bounce', 'b' * 64))
+        with self.service.connect() as db:
+            self.assertEqual([], db.execute('SELECT * FROM events').fetchall())
+            self.assertEqual([('leave@example.invalid', 'link_unsubscribe', 'mamba_callback')], db.execute(
+                'SELECT email,reason,source FROM external_suppressions').fetchall())
+        self.assertEqual(dict(accepted=0, ignored=1, blocked=2, rejected=1),
+                         self.service.records()['callback_daily'][0]['counts'])
     def test_callback_invalid_event_rolls_back(self):
         self.result=(200,{'status':'all_success','batchId':'batch1','total_accepted_recipients':1})
         self.service.test(self.request('mamba'),'admin')

@@ -407,7 +407,7 @@ class TrackingController:
         if view == 'phase_zone':
             return phase.zone_summary()
         if view == 'phase_email_config':
-            return phase.coupon_mail.config()
+            return dict(phase.coupon_mail.config(), alerts_configured=phase.coupon_mail.alerts.configured())
         if view == 'phase_email_records':
             return phase.coupon_mail.receipts()
         if view == 'phase_mamba_sync':
