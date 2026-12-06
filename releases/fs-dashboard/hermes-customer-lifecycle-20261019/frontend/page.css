@@ -337,7 +337,7 @@ main{max-width:1280px;margin:auto;padding:24px 20px 64px}.intro{margin-bottom:18
 .zone-mail-status time { font-size: .78rem; }
 .zone-mail-status [data-tone="warn"] { color: var(--fs-warn); background: var(--fs-warn-soft); }
 .zone-mail-status [data-tone="info"] { color: var(--fs-info); background: var(--fs-info-soft); }
-.zone-mail-status [data-tone="ok"] { color: var(--fs-ok); background: var(--fs-ok-soft); }
+.zone-mail-status [data-tone="ok"] { color: var(--fs-text); background: var(--fs-ok-soft); border-color: var(--fs-ok); }
 .zone-mail-status [data-tone="danger"] { color: var(--fs-danger); background: var(--fs-danger-soft); }
 .zone-priority-reason { color: var(--fs-muted); font-size: .78rem; }
 .zone-outreach-table tbody th small.hint { display: block; }
