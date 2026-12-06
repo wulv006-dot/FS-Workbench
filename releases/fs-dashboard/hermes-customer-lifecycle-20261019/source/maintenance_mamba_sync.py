@@ -1,7 +1,6 @@
-"""Plan the previous Shanghai week's FC27 new buyers against Mamba contacts."""
+"""Reconcile weekly FC27 buyer tags against Mamba contacts."""
 from collections import Counter
-from datetime import timedelta
-from decimal import Decimal
+from datetime import date, timedelta
 import json
 import sqlite3
 from time import monotonic, sleep, time
@@ -9,18 +8,20 @@ from urllib.error import HTTPError
 from urllib.parse import urlencode
 from urllib.request import Request, build_opener
 
-from customer_segments import SHANGHAI, load_config, tier
+from customer_segments import SHANGHAI, load_config
 from maintenance_alerts import DingTalkAlerts
+from maintenance_audience import STAGE_TAGS, VALUE_TAGS, buyers, managed_tag, target_tags
 from maintenance_email import CHANNEL_DIR, channel, record_unsubscribed_contacts
 from maintenance_review import canonical, digest, email_key, valid_email
 from maintenance_sources import NoRedirect
-from maintenance_stages import GID, day_start, payment
+from maintenance_stages import day_start
 
 
 AUDIENCE = 'https://front-api.mambasms.com/api/v1/audience'
 EVENTS = 'https://api.mambasms.com/api/v1/events'
-TAGS = {'high': 'FC27-high', 'ultra': 'FC27-ultra', None: 'FC27-other'}
 PAGE_SIZE = 5000
+WEEKLY_LIMIT = 3000
+TAG_POLICY = 'fc27-tag-v2'
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS maintenance_mamba_sync_config (
     id INTEGER PRIMARY KEY CHECK(id=1), enabled INTEGER NOT NULL, revision INTEGER NOT NULL,
@@ -36,8 +37,20 @@ CREATE TABLE IF NOT EXISTS maintenance_mamba_sync_requests (
 );
 CREATE INDEX IF NOT EXISTS maintenance_mamba_sync_request_week
     ON maintenance_mamba_sync_requests(week,status,source_id);
+CREATE TABLE IF NOT EXISTS maintenance_mamba_manual (
+    week TEXT NOT NULL, mode TEXT NOT NULL, email TEXT NOT NULL, tags TEXT NOT NULL,
+    PRIMARY KEY(week,mode,email)
+);
 """
 FAILED_STATES = {'unavailable', 'needs_review', 'stopped', 'interrupted'}
+
+
+class MambaEventRejected(ValueError):
+    """Mamba returned 412. Its message can contain contact information."""
+
+
+def within_page_tolerance(actual, expected):
+    return actual == expected or abs(actual - expected) * 200 < expected
 
 
 class MambaAudience:
@@ -71,6 +84,8 @@ class MambaAudience:
                     raise ValueError('mamba_audience_page_too_large')
             result = json.loads(payload)
         except HTTPError as error:
+            if error.code == 412 and body is not None:
+                raise MambaEventRejected('mamba_event_not_accepted') from None
             raise ValueError(f'mamba_http_{error.code}') from None
         except (OSError, ValueError):
             raise ValueError('mamba_response_unavailable') from None
@@ -78,7 +93,7 @@ class MambaAudience:
             raise ValueError('mamba_response_contract')
         return result
 
-    def audience(self, wanted):
+    def audience(self, wanted, *, scan_suppressions=True):
         matches = {}
         page = 1
         total = None
@@ -93,9 +108,11 @@ class MambaAudience:
             rows = data.get('data')
             if (response.get('success') is False or not isinstance(rows, list) or len(rows) > PAGE_SIZE
                     or data.get('page') != page or type(count) is not int or type(pages) is not int
-                    or count < 0 or pages < 0 or pages > 5000 or (total is not None and count != total)):
+                    or count < 0 or pages < 0 or pages > 5000
+                    or (total is not None and not within_page_tolerance(count, total))):
                 raise ValueError('mamba_audience_coverage')
-            total = count
+            if total is None:
+                total = count
             received += len(rows)
             unsubscribed = set()
             for row in rows:
@@ -103,24 +120,24 @@ class MambaAudience:
                     raise ValueError('mamba_audience_contact_contract')
                 match = email_key(row.get('email'))
                 consent = row.get('emailSubscribed', row.get('email_subscribed'))
-                if consent is False and valid_email(match):
+                if scan_suppressions and consent is False and valid_email(match):
                     unsubscribed.add(match)
                 if match not in wanted:
                     continue
                 origin = row.get('originId', row.get('origin_id'))
                 tags = row.get('platformTags', row.get('platform_tags'))
-                if (match in matches or not isinstance(origin, str) or not origin or
-                        not isinstance(tags, list) or any(not isinstance(tag, str) for tag in tags)
-                        or type(consent) is not bool):
+                if (match in matches or not isinstance(tags, list)
+                        or any(not isinstance(tag, str) for tag in tags) or type(consent) is not bool):
                     matches[match] = None
                 else:
-                    matches[match] = dict(origin=origin, tags=tags, subscribed=consent)
+                    matches[match] = dict(origin=origin if isinstance(origin, str) and origin.strip() else None,
+                                          tags=tags, subscribed=consent)
             if unsubscribed:
                 if store is None:
                     store = channel(self.directory)
                 record_unsubscribed_contacts(store, unsubscribed)
             if page >= pages:
-                if received != total:
+                if not within_page_tolerance(received, count) or not within_page_tolerance(received, total):
                     raise ValueError('mamba_audience_incomplete')
                 return matches
             if not rows:
@@ -130,53 +147,71 @@ class MambaAudience:
     def write(self, event):
         result = self._request(EVENTS, event)
         code = result.get('code', result.get('state'))
+        if code == 412:
+            raise MambaEventRejected('mamba_event_not_accepted')
         if code not in (200, 304) or (code == 200 and result.get('success') is False):
             raise ValueError('mamba_event_not_accepted')
         return 'replayed' if code == 304 else 'accepted'
 
 
-def new_buyers(facts, first, end, config):
-    result, excluded = {}, Counter()
-    start, stop = day_start(first), day_start(end)
-    if not facts.covered(start, stop):
-        raise ValueError('mamba_sync_order_coverage')
-    for ident, orders in facts.customer_groups(paid_window=(start, stop)):
-        valid = [row for row in orders if row['valid'] and payment(row) < stop]
-        initial = min(valid, key=lambda row: (payment(row), row['order_key']), default=None)
-        if not initial or str(initial['gid']) != GID or payment(initial) < start:
-            continue
-        if initial.get('new_customer_flag') != 'new':
-            excluded['new_customer_unverified'] += 1
-            continue
-        address = email_key(initial['email'])
-        if not valid_email(address) or facts.email_conflict(ident, address):
-            excluded['identity_unverified'] += 1
-            continue
-        fc_amounts = [Decimal(str(row['amount_usd'])) for row in valid if str(row['gid']) == GID
-                      and row['amount_usd'] is not None]
-        tag = TAGS[tier(sum(fc_amounts, Decimal(0)), GID, config)]
-        result[address] = dict(id=ident, email=address, tag=tag, created=int(payment(initial).timestamp()))
-    return result, excluded
-
-
-def event_for(week, buyer, existing):
+def event_for(week, buyer, existing, tags):
     if existing:
-        tags = [tag for tag in existing['tags'] if tag not in TAGS.values()]
-        data = dict(id=existing['origin'], tags=[*tags, buyer['tag']], ignore_flow='Y')
+        preserved = [tag for tag in existing['tags'] if not managed_tag(tag)]
+        data = dict(id=existing['origin'], tags=[*preserved, *tags], ignore_flow='Y')
         endpoint = 'customers/update'
     else:
-        data = dict(id=buyer['id'], email=buyer['email'], created_at=buyer['created'], tags=[buyer['tag']],
-                    ignore_flow='Y', email_marketing_consent={'state':'subscribed', 'updatedAt':buyer['created']})
+        data = dict(id=buyer['id'], email=buyer['email'], created_at=buyer['created'], tags=tags, ignore_flow='Y')
         endpoint = 'customers/create'
-    source_id = 'fs-fc27-' + digest([week, buyer['id'], endpoint, buyer['tag']])[:32]
+    source_id = 'fs-fc27-' + digest([week, buyer['id'], endpoint, tags])[:32]
     return dict(endpoint=endpoint, source_id=source_id, data=data)
 
 
+def plan_changes(facts, first, stop, config, audience):
+    if not facts.covered(day_start(first), day_start(stop)):
+        raise ValueError('mamba_sync_order_coverage')
+    excluded = Counter()
+    cohort = {row['email']: row for row in buyers(facts, stop - timedelta(days=1), config, excluded, first=first)}
+    contacts = audience(set(cohort))
+    counts = dict(new=0, update=0, upgrade=0, stage_change=0)
+    manual, pending = {}, []
+    # New buyers first, then deterministic order within each group.
+    for address in sorted(cohort, key=lambda item: (not cohort[item]['new'], item)):
+        buyer = cohort[address]
+        existing = contacts.get(address)
+        if buyer['stage'] not in STAGE_TAGS:
+            excluded['stage_unverified'] += 1
+            continue
+        tags = target_tags(buyer)
+        if address not in contacts:
+            if not buyer['new']:
+                excluded['absent_existing_buyer'] += 1
+                continue
+            counts['new'] += 1
+        elif existing is None:
+            excluded['audience_identity_unverified'] += 1
+            continue
+        else:
+            current = {tag for tag in existing['tags'] if managed_tag(tag)}
+            if current == set(tags):
+                excluded['already_tagged'] += 1
+                continue
+            if not existing['origin']:
+                excluded['missing_origin_id'] += 1
+                manual[address] = tags
+                continue
+            counts['update'] += 1
+            counts['upgrade'] += current & VALUE_TAGS == {'FC27-other'} and tags[0] == 'FC27-high'
+            counts['stage_change'] += current.intersection(STAGE_TAGS.values()) != {tags[1]}
+        pending.append((address, tags, event_for(first.isoformat(), buyer, existing, tags)))
+    return counts, excluded, manual, pending
+
+
 class WeeklySync:
-    def __init__(self, maintenance, adapter=None, alerts=None):
+    def __init__(self, maintenance, adapter=None, alerts=None, *, limit=WEEKLY_LIMIT):
         self.maintenance = maintenance
         self.adapter = adapter or MambaAudience()
         self.alerts = alerts or DingTalkAlerts(maintenance.ledger)
+        self.limit = limit
         with maintenance.ledger.db() as db:
             db.executescript(SCHEMA)
             db.execute('INSERT OR IGNORE INTO maintenance_mamba_sync_config VALUES(1,0,0,NULL,NULL)')
@@ -238,7 +273,7 @@ class WeeklySync:
             row = db.execute("SELECT state,body FROM maintenance_mamba_sync_runs WHERE week=? AND mode='dry_run'",
                              (week,)).fetchone()
             if (not row or row['state'] in ('unavailable', 'interrupted') or
-                    (row['state'] == 'ready' and not json.loads(row['body']).get('suppression_scanned'))):
+                    (row['state'] == 'ready' and json.loads(row['body']).get('tag_policy') != TAG_POLICY)):
                 db.execute("INSERT OR REPLACE INTO maintenance_mamba_sync_runs VALUES(?,'dry_run','queued',?,'{}')",
                            (week, now.isoformat()))
                 state = 'queued'
@@ -266,10 +301,24 @@ class WeeklySync:
         try:
             state = self.adapter.write(event)
             return state
+        except MambaEventRejected:
+            state = 'rejected'
+            return state
         finally:
             with self.maintenance.ledger.db(write=True) as db:
+                updated = self.maintenance.clock().astimezone(SHANGHAI).isoformat()
                 db.execute('UPDATE maintenance_mamba_sync_requests SET status=?,updated_at=? WHERE source_id=?',
-                           (state, self.maintenance.clock().astimezone(SHANGHAI).isoformat(), source_id))
+                           (state, updated, source_id))
+                db.execute("UPDATE maintenance_mamba_sync_runs SET updated_at=? WHERE week=? AND mode='live'",
+                           (updated, week))
+
+    def manual_export(self, week, mode):
+        if (not isinstance(week, str) or len(week) != 10 or date.fromisoformat(week).weekday() != 0
+                or mode not in ('dry_run', 'live')):
+            raise ValueError('mamba_sync_export')
+        with self.maintenance.ledger.db() as db:
+            return [dict(email=email, tags=json.loads(tags)) for email, tags in db.execute(
+                'SELECT email,tags FROM maintenance_mamba_manual WHERE week=? AND mode=? ORDER BY email', (week, mode))]
 
     def run(self):
         now, first, stop = self.window()
@@ -298,35 +347,27 @@ class WeeklySync:
         counts = dict(new=0, update=0, skip=0, written=0, replayed=0)
         coverage = dict(end=(stop-timedelta(days=1)).isoformat())
         state = 'ready'
+        manual, excluded = {}, Counter()
         try:
             facts = self.maintenance.facts(latest=True)
             if facts.day < stop - timedelta(days=1):
                 raise ValueError('mamba_sync_waiting_for_week_end')
-            buyers, excluded = new_buyers(facts, first, stop, load_config(self.maintenance.config_path)[0])
-            coverage.update(order_revision=list(facts.token), exclusions=dict(excluded))
-            counts['skip'] += sum(excluded.values())
-            contacts = self.adapter.audience(set(buyers))
-            coverage['suppression_scanned'] = True
-            pending = []
-            for address, buyer in buyers.items():
-                existing = contacts.get(address)
-                if address not in contacts:
-                    counts['new'] += 1
-                elif existing and set(existing['tags']).intersection(TAGS.values()) != {buyer['tag']}:
-                    counts['update'] += 1
-                else:
-                    counts['skip'] += 1
-                    excluded['audience_identity_unverified' if existing is None else 'already_tagged'] += 1
-                    continue
-                pending.append(event_for(week, buyer, existing))
-            coverage['exclusions'] = dict(excluded)
+            changes, excluded, manual, pending = plan_changes(
+                facts, first, stop, load_config(self.maintenance.config_path)[0], self.adapter.audience)
+            counts.update(changes, deferred=max(0, len(pending) - self.limit))
+            coverage.update(order_revision=list(facts.token), suppression_scanned=True, update_limit=self.limit,
+                            tag_policy=TAG_POLICY)
             if mode == 'live':
-                for event in pending:
+                for address, tags, event in pending[:self.limit]:
                     result = self.submit(week, event, settings['revision'])
                     if result == 'stopped':
                         state = 'stopped'
                         break
-                    counts['replayed' if result == 'replayed' else 'written'] += 1
+                    if result == 'rejected':
+                        excluded['event_412'] += 1
+                        manual[address] = tags
+                    else:
+                        counts['replayed' if result == 'replayed' else 'written'] += 1
         except (LookupError, OSError, ValueError, TypeError, sqlite3.Error) as error:
             detail = str(error)
             if detail in ('mamba_sync_waiting_for_week_end', 'maintenance_waiting_for_publication',
@@ -339,6 +380,12 @@ class WeeklySync:
             else:
                 coverage['reason'] = type(error).__name__
         with self.maintenance.ledger.db(write=True) as db:
+            if coverage.get('suppression_scanned'):
+                db.execute('DELETE FROM maintenance_mamba_manual WHERE week=? AND mode=?', (week, mode))
+                db.executemany('INSERT INTO maintenance_mamba_manual VALUES(?,?,?,?)',
+                               ((week, mode, address, canonical(tags)) for address, tags in manual.items()))
+            counts.update(skip=sum(excluded.values()), manual=len(manual))
+            coverage['exclusions'] = dict(excluded)
             db.execute('UPDATE maintenance_mamba_sync_runs SET state=?,updated_at=?,body=? WHERE week=? AND mode=?',
                        (state, self.maintenance.clock().astimezone(SHANGHAI).isoformat(),
                         canonical(dict(counts=counts, **coverage)), week, mode))
@@ -350,3 +397,5 @@ class WeeklySync:
                 self.alerts.notify('mamba_api_error')
         if pending and not unresolved:
             self.alerts.notify('mamba_sync_unknown')
+        if mode == 'live' and counts.get('deferred'):
+            self.alerts.notify('mamba_sync_limit')

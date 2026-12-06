@@ -113,6 +113,28 @@ def install(page, *, admin=True, bulk=False, weekly=True, late_phase=False, heal
             body = request.request.post_data_json
             assert body["kind"] == "hermes_customer_tracking"
             assert request.request.headers["x-fs-advisor-action"] == "submit"
+            if body['action'] == 'phase_campaign_preview':
+                assert body['filters'] == {'country': 'GB', 'engaged': True}
+                return request.fulfill(json=dict(count=14, fingerprint='fixture', as_of=NOW,
+                    excluded=dict(blacklisted=2, recent_auto_email=3), engagement='近 90 天 FS 互动或 FC27 付款'))
+            if body['action'] == 'phase_campaign_prepare':
+                assert body['fingerprint'] == 'fixture' and body['planned_at'] == '2026-12-20T18:00+08:00'
+                state['campaign'] = dict(tag='CAMP-20261220-winter-sale', name=body['name'],
+                    planned_at=body['planned_at'], actual_at=None, count=14, state='ready', accepted=13,
+                    manual=1, excluded=0)
+                return request.fulfill(json=dict(tag=state['campaign']['tag'], state='queued'))
+            if body['action'] == 'phase_campaign_export':
+                assert body['tag'] == state['campaign']['tag']
+                return request.fulfill(json=dict(items=[dict(email='campaign-fixture@example.invalid', tags=[body['tag']])]))
+            if body['action'] == 'phase_campaign_sent':
+                assert body['mamba_id'] == 'fixture-campaign'
+                state['campaign'].update(actual_at=body['actual_at'], mamba_id=body['mamba_id'])
+                return request.fulfill(json=dict(tag=body['tag'], actual_at=body['actual_at']))
+            if body['action'] == 'phase_campaign_review':
+                assert body['tag'] == state['campaign']['tag']
+                return request.fulfill(json=dict(state='ready', start=NOW, end='2026-11-27T02:00:00Z',
+                    orders=5, amount_usd='500.23', coupon_orders=2, unknown_amount_orders=0, unknown_coupon_orders=0,
+                    utm_orders=None, utm_scope='FS 订单投影没有 utm_campaign 字段'))
             if body['action'] == 'phase_email_simulate':
                 html = ''.join(f'<img src="https://www.mmoexp.com/events/assets/{name}" alt="{name}">'
                                for name in EMAIL_IMAGES)
@@ -290,6 +312,8 @@ def install(page, *, admin=True, bulk=False, weekly=True, late_phase=False, heal
                 dict(week='2026-11-09', end='2026-11-15', mode='dry_run', state='ready',
                      updated_at=NOW, counts=dict(new=3, update=2, skip=1, written=0))
             ])
+        elif view == 'phase_campaigns':
+            value = dict(items=[state['campaign']] if 'campaign' in state else [])
         elif view == 'phase_contact_effect':
             value = dict(days=int(query.get('days', ['14'])[0]), items=[], weeks=[],
                          summary=dict(mature=0, observing=1, missing=0, coupon_missing=0, unknown_amount_orders=0,
@@ -1118,6 +1142,50 @@ def check_retention_email(browser):
             page.close()
 
 
+def check_campaigns(browser):
+    for width, theme in ((1366, 'light'), (1366, 'dark'), (390, 'light'), (390, 'dark')):
+        page = browser.new_page(viewport=dict(width=width, height=880), color_scheme=theme)
+        state = install(page)
+        page.locator('#theme').select_option(theme)
+        expect(page.locator('html')).to_have_attribute('data-fs-theme', theme)
+        page.get_by_role('tab', name='规则与设置').click()
+        page.get_by_role('button', name='活动群发', exact=True).click()
+        settings = page.get_by_role('tabpanel', name='规则与设置')
+        expect(settings.get_by_role('heading', name='活动名单')).to_be_visible()
+        expect(settings.get_by_role('button', name='准备导入名单')).to_be_hidden()
+        expect(settings.get_by_label('仅含近 90 天有互动的人')).to_be_checked()
+        settings.get_by_label('最近一单国家或地区代码').fill('gb')
+        settings.get_by_role('button', name='预览人数', exact=True).click()
+        expect(settings.get_by_text('14 人符合条件')).to_be_visible()
+        expect(settings.get_by_text('在拉黑名单 2 人')).to_be_visible()
+        expect(settings.get_by_text('近 7 天已收自动邮件 3 人')).to_be_visible()
+        if CAPTURE:
+            page.evaluate('window.scrollTo({top: 0, behavior: "instant"})')
+            page.screenshot(path=CAPTURE / f'campaign-preview-{width}-{theme}.png', full_page=True)
+        settings.get_by_label('活动名称').fill('Winter Sale')
+        settings.get_by_label('标签后缀').fill('winter-sale')
+        settings.get_by_label('计划发送').fill('2026-12-20T18:00')
+        settings.get_by_role('button', name='准备导入名单').click()
+        expect(settings.get_by_text('Winter Sale', exact=True)).to_be_visible()
+        with page.expect_download() as exported:
+            settings.get_by_role('button', name='下载待导入 CSV').click()
+        csv_rows = list(csv.DictReader(io.StringIO(Path(exported.value.path()).read_bytes().decode('utf-8-sig'))))
+        assert csv_rows == [{'Email': 'campaign-fixture@example.invalid', 'Tags': 'CAMP-20261220-winter-sale'}]
+        settings.get_by_label('实际发送').fill('2026-12-20T18:00')
+        settings.get_by_label('Mamba 活动 ID').fill('fixture-campaign')
+        settings.get_by_role('button', name='回填发送时间').click()
+        settings.get_by_role('button', name='复盘此活动').click()
+        settings.get_by_role('button', name='查询复盘').click()
+        expect(settings.get_by_text('$500.23')).to_be_visible()
+        expect(settings.get_by_text('FS 订单投影没有 utm_campaign 字段', exact=False)).to_be_visible()
+        assert page.evaluate('document.documentElement.scrollWidth === innerWidth'), (width, theme)
+        assert not state['errors'], state['errors']
+        if CAPTURE:
+            page.evaluate('window.scrollTo({top: 0, behavior: "instant"})')
+            page.screenshot(path=CAPTURE / f'campaign-results-{width}-{theme}.png', full_page=True)
+        page.close()
+
+
 if __name__ == "__main__":
     with sync_playwright() as playwright:
         browser = playwright.chromium.launch(executable_path=os.environ.get('FS_BROWSER_EXECUTABLE'))
@@ -1133,5 +1201,6 @@ if __name__ == "__main__":
         check_daily_dispatch(browser)
         check_maintenance_health(browser)
         check_retention_email(browser)
+        check_campaigns(browser)
         browser.close()
     print("VIP tracking browser checks passed")

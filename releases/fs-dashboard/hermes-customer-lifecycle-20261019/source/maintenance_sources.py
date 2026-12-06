@@ -267,7 +267,7 @@ class Facts(Coverage):
     def stage_cohort(self, day, config):
         return cohort(self.orders, day, config, self.covered)
 
-    def customer_groups(self, *, paid_window=None):
+    def customer_groups(self, *, paid_window=None, audience_before=None):
         if paid_window is None:
             return self.customers.items()
         start, end = paid_window
@@ -277,6 +277,9 @@ class Facts(Coverage):
 
     def effect_orders(self, customers, numbers):
         return (row for row in self.orders if row.get('customer_id') in customers or row.get('order_no') in numbers)
+
+    def campaign_orders(self, customers, start, end):
+        return (row for row in self.effect_orders(customers, ()) if start <= payment(row) < end)
 
     def email_conflict(self, customer, address):
         return bool(self.email_customers.get(email_key(address), set()) - {customer})
@@ -432,6 +435,39 @@ class ProjectionFacts(Coverage):
                          new_customer_flag=flags.get(hashlib.sha256(number.encode()).hexdigest()))
             yield order
 
+    def _audience_details(self, db, rows):
+        """Join the pinned shared ES native order by Shanghai day and exact order identity."""
+        rows = list(rows)
+        if not db.execute("SELECT 1 FROM sqlite_master WHERE name='shared_es_native'").fetchone():
+            return rows
+        groups = {(row['paid_at'][:10], hashlib.sha256(row['order_no'].encode()).hexdigest()): row
+                  for row in rows if str(row['gid']) == GID}
+        has_supplement = db.execute("SELECT 1 FROM sqlite_master WHERE name='shared_es_fc27_projection'").fetchone()
+        for batch in batches(groups):
+            wanted = 'SELECT ? AS day, ? AS order_hash' + ' UNION ALL SELECT ?, ?' * (len(batch) - 1)
+            supplement = """LEFT JOIN meta pin ON pin.key='shared_es_fc27_projection:' || d.publication_id
+                LEFT JOIN shared_es_fc27_projection p ON p.revision=pin.value AND p.day=n.day
+                  AND p.day_revision=n.revision AND p.order_hash=n.order_hash""" if has_supplement else ''
+            projection = 'p.body' if has_supplement else 'NULL'
+            query = f"""SELECT n.day,n.order_hash,n.body,{projection}
+                FROM ({wanted}) w
+                CROSS JOIN meta active ON active.key='shared_es_publication'
+                CROSS JOIN shared_es_publication_days d ON d.publication_id=active.value AND d.day=w.day
+                CROSS JOIN shared_es_native n ON n.day=d.day AND n.revision=d.revision
+                    AND n.order_hash=w.order_hash AND n.site=? AND n.gid=?
+                {supplement}"""
+            args = [value for key in batch for value in key]
+            for day, key, encoded, platform in db.execute(query, (*args, SITE, GID)):
+                order = groups[(day, key)]
+                native = json.loads(encoded)
+                if native.get('order_no') != order['order_no']:
+                    raise ValueError('maintenance_audience_order_identity')
+                tracking = native.get('tracking') or {}
+                coins = native.get('fc27_coins') or (json.loads(platform) if platform else {})
+                order.update(country=tracking.get('country') or native.get('country_code') or native.get('country'),
+                             platform=coins.get('platform'), coupons=tracking.get('coupons'))
+        return rows
+
     def find_order(self, key):
         with self.snapshot() as db:
             row = next(self._rows(db, keys=(key,), columns='order_key,customer_id,gid,valid,body'), None)
@@ -494,7 +530,7 @@ class ProjectionFacts(Coverage):
                     result.update(cohort(chain(fc_orders, first_orders), day, config, self.covered))
         return result
 
-    def customer_groups(self, *, paid_window=None):
+    def customer_groups(self, *, paid_window=None, audience_before=None):
         if paid_window is not None:
             start, end = paid_window
             flags = self.order_flags
@@ -509,14 +545,19 @@ class ProjectionFacts(Coverage):
                     yield from grouped.items()
             return
         with self.snapshot() as db:
-            customers = {row['customer_id'] for row in self._rows(db, fc=True, valid=True, columns='customer_id')
+            customers = {row['customer_id'] for row in self._rows(db, end=audience_before, fc=True,
+                         valid=True, columns='customer_id')
                          if row['customer_id']}
         for batch in batches(customers):
             flags = self.order_flags
             grouped = defaultdict(list)
             with self.snapshot() as db:
-                for row in self._details(db, customers=batch, valid=True, flags=flags):
+                for row in self._details(db, end=audience_before, customers=batch, valid=True, flags=flags):
                     grouped[row['customer_id']].append(row)
+                if audience_before:
+                    latest = (max((row for row in rows if str(row['gid']) == GID),
+                                  key=lambda row: (payment(row), row['order_key'])) for rows in grouped.values())
+                    self._audience_details(db, latest)
             yield from grouped.items()
 
     def effect_orders(self, customers, numbers):
@@ -527,6 +568,12 @@ class ProjectionFacts(Coverage):
                 for row in self._details(db, keys=batch, flags={}):
                     if row['customer_id'] not in customers:
                         yield row
+
+    def campaign_orders(self, customers, start, end):
+        with self.snapshot() as db:
+            for batch in batches(customers):
+                rows = self._details(db, start=start, end=end, customers=batch, fc=True, valid=True, flags={})
+                yield from self._audience_details(db, rows)
 
     @property
     def uid_customers(self):

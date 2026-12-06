@@ -1975,7 +1975,7 @@
         '发送回执', true));
       const blocks = board('拉黑名单', '按来源或原因统计去重邮箱数，同一邮箱可计入多项。');
       const sources = [['fs_unsubscribe', 'FS 退订'], ['mamba_unsubscribe', 'Mamba 退订'],
-        ['complaint', '投诉'], ['bounce', '退信']];
+        ['mamba_blacklist', 'Mamba 黑名单'], ['complaint', '投诉'], ['bounce', '退信']];
       blocks.append(table(['来源或原因', '邮箱数'],
         sources.map(([key, title]) => [title, count(receipts.suppression_counts?.[key])]), '拉黑名单来源', true));
       const callbacks = node('details', undefined, 'phase-guide');
@@ -1991,7 +1991,7 @@
     }
   }
   function showMambaSync(data) {
-    const panel = board('Mamba 每周同步', '处理上一个完整北京时间周的 FC27 新买家。');
+    const panel = board('Mamba 每周同步', '按上一个完整北京时间周同步新买家，以及价值档、阶段、平台或国家标签有变化的已有买家。');
     panel.append(node('p', data.enabled ? '已启用' : '仅模拟，写入未启用', 'phase-chip'));
     const actions = node('div', undefined, 'phase-actions zone-modes');
     actions.append(button('运行 dry-run', event => write(event.currentTarget, 'mamba_sync_preview', {})),
@@ -2001,7 +2001,7 @@
     formRun(settings, '保存同步设置', submit => write(submit, 'mamba_sync_config',
       {expected_revision: data.revision, enabled: enabled.checked}));
     panel.append(actions, settings,
-      node('p', '更新已有联系人时保留订阅状态。所有提交都跳过 Mamba 自动流程。', 'hint'));
+      node('p', '保留订阅状态，跳过 Mamba 自动流程。后台覆盖导入时勾选叠加标签，关闭「设置为订阅」。', 'hint'));
     const states = {queued:'排队中', running:'执行中', ready:'完成', unavailable:'读取失败',
       needs_review:'部分完成，需核对', stopped:'已停止', interrupted:'中断，待核对'};
     const listing = table(['开始周', '截止日', '模式', '状态', '新增', '更新', '跳过', '提交', '更新时间'],
@@ -2009,6 +2009,13 @@
         const state = node('div');
         if (states[item.state]) state.append(node('span', states[item.state], 'phase-chip'));
         if (item.reason) state.append(node('div', item.reason));
+        if (item.counts?.deferred) state.append(node('p',
+          '超过单周 ' + count(item.update_limit) + ' 条上限，延后 ' + count(item.counts.deferred) + ' 条。'));
+        if (item.counts?.manual) state.append(button('导出待导入 ' + count(item.counts.manual) + ' 人', event =>
+          campaignAction(event.currentTarget, async () => {
+            const result = await post('mamba_sync_export', {week: item.week, mode: item.mode});
+            downloadMambaTags(result.items, 'FC27-' + item.week + '-待导入.csv');
+          })));
         if (item.pending_requests?.length) {
           const pending = node('details');
           pending.append(node('summary', '待核原请求'));
@@ -2017,13 +2024,262 @@
           pending.append(requests);
           state.append(pending);
         }
+        const changes = node('div', count(item.counts?.update));
+        if (item.counts?.upgrade != null) changes.append(node('small',
+          '升档 ' + count(item.counts.upgrade) + '，改阶段 ' + count(item.counts.stage_change)));
+        const skips = node('div', count(item.counts?.skip));
+        if (item.exclusions && Object.keys(item.exclusions).length) {
+          const details = node('details');
+          details.append(node('summary', '查看原因'));
+          for (const [reason, total] of Object.entries(item.exclusions)) {
+            details.append(node('div', (syncReasons[reason] ?? reason) + ' ' + count(total)));
+          }
+          skips.append(details);
+        }
         return [shortCell(item.week), shortCell(item.end), item.mode === 'live' ? '正式' : 'dry-run', state,
-          count(item.counts?.new), count(item.counts?.update), count(item.counts?.skip), count(item.counts?.written),
+          count(item.counts?.new), changes, skips, count(item.counts?.written),
           shortCell(shanghaiTime(item.updated_at))];
       }));
     const history = board('同步历史', 'dry-run 计数供启用前核对。');
     history.append(listing);
-    content.replaceChildren(panel, history);
+    content.replaceChildren(panel, history, blacklistPanel());
+  }
+  const syncReasons = {
+    new_customer_unverified: '首购身份待核', identity_unverified: '邮箱身份待核', stage_unverified: '阶段数据缺失',
+    absent_existing_buyer: '既有买家未在 Mamba 找到', audience_identity_unverified: 'Mamba 联系人身份待核',
+    already_tagged: '标签一致', missing_origin_id: '缺少 originId', event_412: 'Mamba 拒绝（412）'
+  };
+  const campaignStates = {queued: '等待处理', importing: '正在处理', ready: '名单已准备', attention: '导入待核对'};
+  const campaignReasons = {identity_unverified: '邮箱身份待核', blacklisted: '在拉黑名单',
+    recent_auto_email: '近 7 天已收自动邮件', not_engaged: '近 90 天未见互动'};
+  function downloadMambaTags(items, filename) {
+    if (items.length) window.fsTrackingDownloadCsv(['Email', 'Tags'],
+      items.map(item => [item.email, item.tags.join(',')]), filename);
+    status.textContent = items.length ? '已导出 ' + count(items.length) + ' 人。' : '当前没有可导出的联系人。';
+  }
+  async function campaignAction(control, action) {
+    if (busy.size) return;
+    busy.add(control);
+    control.disabled = true;
+    status.textContent = '正在处理…';
+    try {
+      await action();
+      if (status.textContent === '正在处理…') status.textContent = '';
+    } catch (error) {
+      status.textContent = ({
+        campaign_preview_changed: '名单已变化，请重新预览人数。',
+        campaign_tag_exists: '同一天已有这个活动标签，请核对活动账。',
+        campaign_csv_not_exported: '请先下载并导入待处理的 CSV。',
+        campaign_email_ledger_unavailable: '邮件回执暂时不可用，无法排除近 7 天收件人。',
+        invalid_tracking_request: '请求条件或状态有误，请核对表单和活动记录。',
+        mamba_blacklist_csv: 'CSV 格式或单行大小超出限制。'
+      })[error.message] || '处理失败。请核对当前状态后重试。';
+    } finally {
+      busy.delete(control);
+      control.disabled = false;
+    }
+  }
+  function blacklistPanel() {
+    const panel = board('导入 Mamba 黑名单', '选择后台导出的黑名单 CSV。文件需包含 Email 或邮箱列，已有记录会保留。');
+    const form = node('form', undefined, 'phase-form phase-campaign-form');
+    const file = control(form, '黑名单 CSV', 'file', 'file');
+    file.accept = '.csv,text/csv';
+    file.required = true;
+    formRun(form, '加入 FS 拉黑名单', submit => campaignAction(submit, async () => {
+      const source = (await file.files[0].text()).replace(/^\uFEFF/, '');
+      const records = Array.from(source.matchAll(/(?:"(?:[^"]|"")*"|[^"\r\n])*(?:\r\n|\n|\r|$)/gy), match => match[0]);
+      if (records.join('') !== source) throw Error('mamba_blacklist_csv');
+      const header = records.shift();
+      if (!header) throw Error('mamba_blacklist_csv');
+      const encoder = new TextEncoder();
+      const size = text => encoder.encode(JSON.stringify({kind: 'hermes_customer_tracking',
+        action: 'phase_mamba_blacklist_import', csv: text})).length;
+      const chunks = [];
+      let batch = header;
+      for (const line of records.filter(Boolean)) {
+        if (size(batch + line) > 12000) {
+          if (batch === header || size(header + line) > 12000) throw Error('mamba_blacklist_csv');
+          chunks.push(batch);
+          batch = header;
+        }
+        batch += line;
+      }
+      chunks.push(batch);
+      let added = 0;
+      let skipped = 0;
+      let done = 0;
+      try {
+        for (const csv of chunks) {
+          const result = await post('mamba_blacklist_import', {csv});
+          added += result.added;
+          skipped += result.skipped;
+          done += 1;
+        }
+      } catch {
+        status.textContent = '已完成 ' + count(done) + ' / ' + count(chunks.length) + ' 批，新增 ' +
+          count(added) + ' 人。可用原文件重试。';
+        return;
+      }
+      status.textContent = '已新增 ' + count(added) + ' 人，跳过 ' + count(skipped) + ' 行。';
+      form.reset();
+    }));
+    panel.append(form);
+    return panel;
+  }
+  function showCampaigns(data) {
+    const all = options => [['', '不限'], ...options];
+    const panel = board('活动名单', '预览符合条件的 FC27 买家，排除 FS 拉黑名单及近 7 天已收到自动邮件的人。');
+    const filters = node('form', undefined, 'phase-form phase-campaign-form');
+    const tier = control(filters, '价值档', 'tier', 'select', '', all([['high','高'],['ultra','超高'],['other','其他']]));
+    const phase = control(filters, '阶段', 'stage', 'select', '', all(stages.slice(0, 4).map(key => [key, label(key)])));
+    const platform = control(filters, '最近一单平台', 'platform', 'select', '', all(['PS','XBOX','PC'].map(key => [key,key])));
+    const country = control(filters, '最近一单国家或地区代码', 'country', 'text');
+    country.maxLength = 2;
+    country.pattern = '[A-Za-z]{2}';
+    country.placeholder = '例如 GB';
+    const minDays = control(filters, '距末购至少（天）', 'min_days', 'number');
+    const maxDays = control(filters, '距末购至多（天）', 'max_days', 'number');
+    const spend = control(filters, '最低累计实付（USD）', 'min_spend', 'number');
+    for (const input of [minDays, maxDays, spend]) input.min = '0';
+    minDays.max = maxDays.max = '10000';
+    spend.step = '0.01';
+    const engaged = control(filters, '仅含近 90 天有互动的人', 'engaged', 'checkbox', true);
+    engaged.parentElement.prepend(engaged);
+    engaged.parentElement.classList.add('phase-campaign-check');
+    const result = node('div', undefined, 'phase-campaign-result');
+    result.setAttribute('aria-live', 'polite');
+    const details = node('form', undefined, 'phase-form phase-campaign-form');
+    details.hidden = true;
+    const name = control(details, '活动名称', 'name', 'text');
+    name.required = true;
+    name.maxLength = 120;
+    const slug = control(details, '标签后缀', 'slug', 'text');
+    slug.required = true;
+    slug.maxLength = 36;
+    slug.pattern = '[a-z0-9]+(?:-[a-z0-9]+)*';
+    slug.placeholder = '例如 winter-sale';
+    const planned = control(details, '计划发送（北京时间）', 'planned_at', 'datetime-local');
+    planned.required = true;
+    const method = control(details, '导入方式', 'method', 'select', 'events',
+      [['events','Events API，缺少 originId 时导出 CSV'],['csv','全部导出为 CSV']]);
+    const ledger = board('活动账', '在 Mamba 完成发送后，回填实际发送时间。');
+    const history = node('div', undefined, 'phase-campaign-history');
+    const review = board('发送后复盘', '以名单内客户为范围，从实际发送时间起观察 7 天的有效 FC27 订单。');
+    const reviewForm = node('form', undefined, 'phase-form phase-campaign-form');
+    const reviewTag = control(reviewForm, '活动标签', 'tag', 'text');
+    reviewTag.required = true;
+    reviewTag.placeholder = 'CAMP-YYYYMMDD-slug';
+    const outcome = node('div', undefined, 'phase-campaign-result');
+    outcome.setAttribute('aria-live', 'polite');
+    formRun(reviewForm, '查询复盘', submit => campaignAction(submit, async () => {
+      outcome.replaceChildren();
+      const report = await post('campaign_review', {tag: reviewTag.value.trim()});
+      const state = {unsent: '待回填实际发送时间。', observing: '发送后 7 天还未结束。',
+        coverage_missing: 'FS 订单数据尚未完整覆盖这 7 天。'};
+      if (report.state !== 'ready') {
+        outcome.append(node('p', state[report.state], 'hint'));
+        return;
+      }
+      outcome.append(node('p', shanghaiTime(report.start) + ' 至 ' + shanghaiTime(report.end) + '（北京时间）', 'hint'));
+      const metrics = node('div', undefined, 'phase-kpis');
+      const sales = kpi('实付', null, report.unknown_amount_orders ? '另有 ' + count(report.unknown_amount_orders) + ' 单金额缺失' : '有效订单');
+      sales.querySelector('strong').textContent = amount(report.amount_usd);
+      metrics.append(kpi('有效订单', report.orders, '名单内 FC27 订单'), sales,
+        kpi('用券订单', report.coupon_orders, report.unknown_coupon_orders
+          ? '另有 ' + count(report.unknown_coupon_orders) + ' 单用券数据缺失' : '以订单用券记录为准'));
+      outcome.append(metrics, node('p', report.utm_scope + '，按名单与时间窗口统计。', 'hint'));
+    }));
+    review.append(reviewForm, outcome);
+    const refresh = async () => renderLedger((await read('campaigns')).items);
+    function renderLedger(items) {
+      history.replaceChildren();
+      if (!items.length) history.append(node('p', '暂无活动记录。', 'empty'));
+      for (const item of items) {
+        const entry = node('article', undefined, 'phase-campaign-entry');
+        entry.append(node('h4', item.name), node('p', item.tag, 'hint'),
+          node('p', '计划 ' + shanghaiTime(item.planned_at) + '（北京时间）'),
+          node('p', (item.actual_at ? '实际发送 ' + shanghaiTime(item.actual_at) : campaignStates[item.state]) +
+            '，名单 ' + count(item.count) + ' 人'), node('p', 'API 已受理 ' + count(item.accepted) +
+            '，CSV ' + count(item.manual) + '，排除 ' + count(item.excluded)));
+        if (item.mamba_id) entry.append(node('p', 'Mamba 活动 ID ' + item.mamba_id, 'hint'));
+        if (item.issue) entry.append(node('p', '请到 Mamba 核对原标签和导入结果。', 'hint'));
+        if (item.state === 'ready' && !item.actual_at) {
+          if (item.manual) entry.append(button('下载待导入 CSV', event => campaignAction(event.currentTarget, async () => {
+            const response = await post('campaign_export', {tag: item.tag});
+            downloadMambaTags(response.items, item.tag + '.csv');
+          })));
+          const sent = node('form', undefined, 'phase-form phase-campaign-form');
+          const actual = control(sent, '实际发送（北京时间）', 'actual_at', 'datetime-local');
+          actual.required = true;
+          const mamba = control(sent, 'Mamba 活动 ID（选填）', 'mamba_id', 'text');
+          mamba.maxLength = 128;
+          formRun(sent, '回填发送时间', submit => campaignAction(submit, async () => {
+            await post('campaign_sent', {tag: item.tag, actual_at: actual.value + '+08:00',
+              mamba_id: mamba.value.trim() || null});
+            await refresh();
+          }));
+          entry.append(sent);
+        }
+        if (item.actual_at) entry.append(button('复盘此活动', () => {
+          reviewTag.value = item.tag;
+          reviewTag.focus();
+        }));
+        history.append(entry);
+      }
+    }
+    renderLedger(data.items);
+    ledger.append(button('刷新活动账', event => campaignAction(event.currentTarget, refresh)), history);
+    let preview = null;
+    let filterVersion = 0;
+    const filtersChanged = () => {
+      filterVersion += 1;
+      preview = null;
+      details.hidden = true;
+      result.replaceChildren();
+    };
+    filters.addEventListener('input', filtersChanged);
+    formRun(filters, '预览人数', submit => campaignAction(submit, async () => {
+      filtersChanged();
+      const selection = {engaged: engaged.checked};
+      for (const [key, input] of Object.entries({tier, stage: phase, platform, country, min_days: minDays,
+        max_days: maxDays, min_spend: spend})) {
+        if (input.value === '') continue;
+        if (key === 'country') selection[key] = input.value.toUpperCase();
+        else if (key === 'min_days' || key === 'max_days') selection[key] = input.valueAsNumber;
+        else selection[key] = input.value;
+      }
+      if ('min_days' in selection && 'max_days' in selection && selection.min_days > selection.max_days) {
+        status.textContent = '距末购至少天数应小于或等于至多天数。';
+        return;
+      }
+      const version = filterVersion;
+      const answer = await post('campaign_preview', {filters: selection});
+      if (version !== filterVersion) return;
+      preview = {selection, fingerprint: answer.fingerprint};
+      result.append(node('h4', count(answer.count) + ' 人符合条件'), node('p',
+        '订单数据截止 ' + shanghaiTime(answer.as_of) + '（北京时间）', 'hint'));
+      if (answer.engagement) result.append(node('p', answer.engagement, 'hint'));
+      const reasons = Object.entries(answer.excluded);
+      if (reasons.length) {
+        const list = node('ul');
+        for (const [reason, total] of reasons) list.append(node('li',
+          (campaignReasons[reason] ?? reason) + ' ' + count(total) + ' 人'));
+        result.append(list);
+      }
+      details.hidden = !answer.count;
+    }));
+    formRun(details, '准备导入名单', submit => campaignAction(submit, async () => {
+      if (!preview) return;
+      await post('campaign_prepare', {name: name.value, slug: slug.value, planned_at: planned.value + '+08:00',
+        method: method.value, filters: preview.selection, fingerprint: preview.fingerprint});
+      details.reset();
+      filtersChanged();
+      await refresh();
+      status.textContent = '已加入队列。可刷新活动账查看处理结果。';
+    }));
+    panel.append(filters, result, details, node('p',
+      '后台使用「覆盖导入 + 叠加标签」，关闭「设置为订阅」。正式发送在 Mamba 后台完成。', 'hint'));
+    content.replaceChildren(panel, ledger, review);
   }
   function selectZone(key, mode, focus = false) {
     if (!(key in zoneModes) || bulkPending || busy.size) return;
@@ -2133,6 +2389,7 @@
       else if (current === 'effect') pageEffect(data);
       else if (current === 'contact_effect') showContactEffects(data, email);
       else if (current === 'mamba_sync') showMambaSync(data);
+      else if (current === 'campaigns') showCampaigns(data);
       else if (current === 'templates') showTemplates(data);
       else if (current === 'ready') pageReady(data);
       else pageQueue(data);

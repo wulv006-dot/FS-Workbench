@@ -72,9 +72,19 @@ RETENTION_EFFECTS_TARGETS = {
         'frontend/index.html', 'frontend/page.css', 'frontend/phase.js')},
     COUPON_COPY: '/opt/fs-hermes-fc/' + COUPON_COPY.removeprefix('source/'),
 }
+CAMPAIGN_SCOPE = 'customer-zone-retention-campaigns-20261207'
+CAMPAIGN_NEW = {'source/maintenance_audience.py', 'source/maintenance_campaigns.py'}
+CAMPAIGN_TARGETS = {
+    **{name: (TARGETS | SYNC_TARGETS | RETENTION_TARGETS)[name] for name in (
+        'source/maintenance_alerts.py', 'source/maintenance_email.py', 'source/maintenance_mamba_sync.py',
+        'source/maintenance_service.py', 'source/maintenance_sources.py', 'source/tracking_controller.py',
+        'frontend/index.html', 'frontend/page.css', 'frontend/phase.js')},
+    **{name: '/opt/fs-hermes-fc/' + name.removeprefix('source/') for name in CAMPAIGN_NEW},
+}
 SCOPES = {SCOPE: (TARGETS, NEW_FILES), EMAIL_SCOPE: (EMAIL_TARGETS, EMAIL_FILES),
           RETENTION_SCOPE: (RETENTION_TARGETS, {RETENTION_NEW}),
           RETENTION_EFFECTS_SCOPE: (RETENTION_EFFECTS_TARGETS, {COUPON_COPY}),
+          CAMPAIGN_SCOPE: (CAMPAIGN_TARGETS, CAMPAIGN_NEW),
           SYNC_SCOPE: (SYNC_TARGETS, SYNC_FILES),
           FINALIZE_SCOPE: ({**EMAIL_ART_TARGETS, **{name: SYNC_TARGETS[name] for name in SYNC_FILES}}, set()),
           RENDER_SCOPE: (EMAIL_RENDER_TARGETS, set()),

@@ -423,6 +423,8 @@ class TrackingController:
             return phase.coupon_mail.receipts()
         if view == 'phase_mamba_sync':
             return phase.mamba_sync.state()
+        if view == 'phase_campaigns':
+            return dict(items=phase.campaigns.list())
         raise ValueError('maintenance_query')
 
     def _phase_sources(self, phase, scopes):
@@ -445,6 +447,28 @@ class TrackingController:
         if action == 'phase_mamba_sync_config':
             keys(data, 'enabled expected_revision')
             return phase.mamba_sync.configure(user, data['enabled'], data['expected_revision'])
+        if action == 'phase_mamba_sync_export':
+            keys(data, 'week mode')
+            return dict(items=phase.mamba_sync.manual_export(data['week'], data['mode']))
+        if action == 'phase_mamba_blacklist_import':
+            from maintenance_campaigns import import_blacklist
+            keys(data, 'csv')
+            return import_blacklist(data['csv'])
+        if action == 'phase_campaign_preview':
+            keys(data, 'filters')
+            return phase.campaigns.preview(data['filters'])
+        if action == 'phase_campaign_prepare':
+            keys(data, 'name slug planned_at filters fingerprint method')
+            return phase.campaigns.prepare(user, data)
+        if action == 'phase_campaign_export':
+            keys(data, 'tag')
+            return dict(items=phase.campaigns.export(data['tag']))
+        if action == 'phase_campaign_sent':
+            keys(data, 'tag actual_at mamba_id')
+            return phase.campaigns.record_sent(user, data['tag'], data['actual_at'], data['mamba_id'])
+        if action == 'phase_campaign_review':
+            keys(data, 'tag')
+            return phase.campaigns.review(data['tag'])
         if action == 'phase_email_config':
             keys(data, 'expected_revision enabled daily_limit')
             return phase.coupon_mail.save(user, data['expected_revision'], data['enabled'], data['daily_limit'])

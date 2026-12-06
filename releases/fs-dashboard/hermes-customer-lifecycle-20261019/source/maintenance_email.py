@@ -30,6 +30,7 @@ MODE = 'maintenance_coupon'
 SUPPRESSION_GROUPS = {
     'fs_unsubscribe': {'list_unsubscribe', 'link_unsubscribe'},
     'mamba_unsubscribe': {'mamba_unsubscribe'},
+    'mamba_blacklist': {'mamba_blacklist'},
     'complaint': {'spam_complaint'},
     'bounce': {'bounce'},
 }
@@ -163,16 +164,16 @@ def coupon_receipts_available():
     return True
 
 
-def read_coupon_activity(*, engagement=False, suppressions=False):
+def read_coupon_activity(*, engagement=False, suppressions=False, engagement_since=None):
     try:
         with closing(_coupon_receipt_db()) as db:
             db.execute('BEGIN')
-            return _read_coupon_activity(db, engagement, suppressions)
+            return _read_coupon_activity(db, engagement, suppressions, engagement_since)
     except (OSError, sqlite3.Error):
         return None
 
 
-def _read_coupon_activity(db, engagement, suppressions):
+def _read_coupon_activity(db, engagement, suppressions, engagement_since=None):
     # Legacy receipts only record when the request started.
     clock = 's.created'
     join = ''
@@ -188,7 +189,8 @@ def _read_coupon_activity(db, engagement, suppressions):
                              ON s.provider_id=e.batch_id AND s.recipient=e.recipient
                              WHERE s.provider='mamba' AND s.mode=? AND s.state='accepted'
                                AND e.status IN ('delivery','open','click') AND e.occurred>=CAST(s.created AS INTEGER)
-                             GROUP BY s.id,e.status""", (MODE,))
+                               AND e.occurred>=?
+                             GROUP BY s.id,e.status""", (MODE, engagement_since.timestamp() if engagement_since else 0))
         for ident, status, occurred in rows:
             sends[ident]['events'][status] = datetime.fromtimestamp(occurred, timezone.utc)
     return dict(sends=sends, suppressed=_mailbox_suppressions(db) if suppressions else {})
