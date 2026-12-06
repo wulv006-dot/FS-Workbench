@@ -52,6 +52,10 @@ def mail_validity(terms, dispatch_at, now, recovering):
             (not recovering or coupon_expiry(terms, dispatch_at) - now >= timedelta(hours=48)))
 
 
+# Inbox previews show body text after the preheader unless enough invisible filler follows it.
+PREHEADER_PAD = '&#847;&zwnj;&nbsp;' * 80
+
+
 def campaign_url(url, campaign):
     parts = urlsplit(url)
     utm = dict(utm_source='fs_email', utm_medium='retention', utm_campaign=campaign)
@@ -106,10 +110,13 @@ def selected_message(tier, stage, state, coupon, dispatch_at=None, *, now=None):
         values.update(terms)
         if state == 'pending_register':
             values['coupons_url'] = SIGNUP_URL
+            html = html.replace('>Account Coupon</p>', '>Reserved Coupon</p>')
+            plain = plain.replace('ACCOUNT COUPON (NO CODE NEEDED)', 'RESERVED COUPON (SIGN UP TO CLAIM)')
         html = html.replace('>View My Coupon</', '>' + escape(cta) + '</')
         plain = plain.replace('View My Coupon: ', cta + ': ')
         html = re.sub(r'<title>[^<]+</title>', lambda _: '<title>' + escape(subject) + '</title>', html, count=1)
-        html = re.sub(r'(mso-hide:all;">).*?(?=&#847;)', lambda match: match[1] + escape(preheader), html, count=1)
+        html = re.sub(r'(mso-hide:all;">).*?(?=&#847;)',
+                      lambda match: match[1] + escape(preheader) + PREHEADER_PAD, html, count=1)
         html = re.sub(r'(<p class="text-body"[^>]*>)[^<]+', lambda match: match[1] + escape(intro), html, count=1)
         html = re.sub(r'(<p class="coupon-note"[^>]*>)[^<]+', lambda match: match[1] + escape(instructions), html, count=1)
         plain = re.sub(r'(?m)^Hi there,\n\n[^\n]+', lambda _: 'Hi there,\n\n' + intro, plain, count=1)
@@ -117,7 +124,7 @@ def selected_message(tier, stage, state, coupon, dispatch_at=None, *, now=None):
         html = html.replace('Valid for: {coupon_valid_days} days', 'Expires: ' + expiry)
         html = html.replace('Valid for:</span>', 'Expires:</span>')
         html = html.replace('Valid for: <strong', 'Expires: <strong')
-        html = html.replace('{coupon_valid_days} days', expiry)
+        html = html.replace('{coupon_valid_days} days', '<span style="white-space:nowrap;">' + expiry + '</span>')
         plain = plain.replace('Valid for: {coupon_valid_days} days', 'Expires: ' + expiry)
 
     campaign = f'coupon_{state}_{tier}_{STAGES[stage]}'
