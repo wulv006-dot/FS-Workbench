@@ -540,6 +540,8 @@ class Integration(unittest.TestCase):
         outbox = SimpleNamespace(state=lambda now: dict(available=True, recent=recent, suppressed={}, sent=sent, today=0),
                                  send=send)
         mail = CouponMail(self.service, outbox)
+        self.record_coupon_for_email('before-first-enablement', self.now - timedelta(minutes=1),
+                                     dict(SAMPLE, time_effect=2))
         mail.save('admin', 0, True, 20)
         self.now += timedelta(hours=1)
         recent['bounce'] = 3
@@ -559,10 +561,12 @@ class Integration(unittest.TestCase):
         mail = CouponMail(self.service, outbox)
         mail.save('admin', mail.config()['revision'], True, 20)
         with patch.object(self.admin, 'logs', return_value=[{'memberCoupon': {'grant_batch_no': used}}]) as logs:
+            simulated = mail.simulate()['counts']
             mail.run()
             mail.run()
         logs.assert_called()
         self.assertEqual([eligible], deliveries)
+        self.assertEqual({'issued': len(deliveries), 'already_processed': 1}, simulated)
 
     def test_coupon_notification_skips_backfill_when_usage_read_fails_but_sends_current_coupon(self):
         from maintenance_email import CouponMail, SAMPLE
@@ -581,9 +585,11 @@ class Integration(unittest.TestCase):
         mail.save('operator', 2, True, 20)
         current = self.record_coupon_for_email('current', self.now, terms)
         with patch.object(self.admin, 'logs', side_effect=OSError('fixture unavailable')) as logs:
+            simulated = mail.simulate()['counts']
             mail.run()
-        logs.assert_called_once()
+        self.assertEqual(2, logs.call_count)
         self.assertEqual([current], delivered)
+        self.assertEqual({'issued': len(delivered)}, simulated)
 
     def test_coupon_notification_checks_daily_quota_with_each_send_clock(self):
         from maintenance_email import CouponMail, SAMPLE

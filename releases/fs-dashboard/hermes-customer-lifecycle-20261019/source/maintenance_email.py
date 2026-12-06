@@ -350,14 +350,17 @@ class CouponMail:
     def simulate(self):
         now = self.maintenance.clock()
         measured = self.outbox.state(now)
+        config = self.config()
+        since = coupon_time(config['enabled_at']) if config['enabled'] else None
+        eligible = self._eligibility(since)
         counts = Counter()
         previews = {}
-        for row, customer, terms in self.candidates(now):
+        for row, customer, terms in self.candidates(now, since):
             if row['batch'] in measured['sent']:
                 counts['already_processed'] += 1
             elif email_key(row['email']) in measured['suppressed']:
                 counts['suppressed'] += 1
-            else:
+            elif eligible(row, terms, now):
                 try:
                     message = selected_message(customer['tier'], customer['stage'], row['state'], terms, row['dispatch_at'])
                 except (ValueError, OSError):
@@ -391,6 +394,26 @@ class CouponMail:
             return None
         return used
 
+    def _eligibility(self, since):
+        checked_usage = False
+        redeemed = None
+
+        def eligible(row, terms, now):
+            nonlocal checked_usage, redeemed
+            dispatched = coupon_time(row['dispatch_at'])
+            recovering = since is not None and dispatched < since
+            if not mail_validity(terms, row['dispatch_at'], now, recovering):
+                return False
+            if not recovering:
+                return True
+            if not checked_usage:
+                redeemed = self._redeemed_batches(dispatched, now)
+                checked_usage = True
+            return redeemed is not None and row['batch'] not in redeemed and mail_validity(
+                terms, row['dispatch_at'], self.maintenance.clock(), True)
+
+        return eligible
+
     def run(self):
         config = self.config()
         if not config['enabled']:
@@ -400,8 +423,7 @@ class CouponMail:
         if self._trip_if_needed(config, measured):
             return
         since = coupon_time(config['enabled_at'])
-        checked_usage = False
-        redeemed = None
+        eligible = self._eligibility(since)
         for row, customer, terms in self.candidates(now, since):
             now = self.maintenance.clock()
             current = self.config()
@@ -412,20 +434,12 @@ class CouponMail:
                 return
             if measured['today'] >= current['daily_limit']:
                 return
-            dispatched = coupon_time(row['dispatch_at'])
-            recovering = dispatched < since
-            if not mail_validity(terms, row['dispatch_at'], now, recovering):
-                continue
             if row['batch'] not in measured['sent'] and email_key(row['email']) not in measured['suppressed']:
-                if recovering:
-                    if not checked_usage:
-                        redeemed = self._redeemed_batches(dispatched, now)
-                        checked_usage = True
-                        now = self.maintenance.clock()
-                        if self.config()['revision'] != config['revision']:
-                            return
-                    if redeemed is None or row['batch'] in redeemed or not mail_validity(terms, row['dispatch_at'], now, True):
-                        continue
+                if not eligible(row, terms, now):
+                    continue
+                now = self.maintenance.clock()
+                if self.config()['revision'] != config['revision']:
+                    return
                 try:
                     message = selected_message(customer['tier'], customer['stage'], row['state'], terms, row['dispatch_at'])
                 except (ValueError, OSError):
