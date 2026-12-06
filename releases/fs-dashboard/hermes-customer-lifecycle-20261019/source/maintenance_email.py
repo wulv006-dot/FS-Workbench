@@ -34,7 +34,7 @@ SUPPRESSION_GROUPS = {
     'bounce': {'bounce'},
 }
 CALLBACK_SUPPRESSIONS = ('bounce', 'spam_complaint', 'list_unsubscribe', 'link_unsubscribe')
-SAMPLE = dict(mode_type=2, reduce='90', max_reduce='30', days=7)
+SAMPLE = dict(mode_type=2, reduce='90', max_reduce='30', time_effect=2, days=7)
 SCHEMA = """CREATE TABLE IF NOT EXISTS maintenance_email_policy (
     id INTEGER PRIMARY KEY CHECK(id=1), revision INTEGER NOT NULL, enabled INTEGER NOT NULL,
     daily_limit INTEGER NOT NULL, changed_at TEXT, actor TEXT, reason TEXT, enabled_at TEXT
@@ -105,7 +105,7 @@ def selected_message(tier, stage, state, coupon, dispatch_at=None):
         except (InvalidOperation, KeyError, TypeError, OverflowError):
             raise ValueError('maintenance_email_coupon_terms') from None
         terms = dict(coupon_percent=format(percent.normalize(), 'f'), coupon_cap_usd=format(cap.normalize(), 'f'))
-        key = f'{tier}-{STAGES[stage]}-{state}'.replace('_', '-')
+        key = f'{tier}-{STAGES[stage]}-{state}'
         subject, preheader, intro, instructions, cta = coupon_copy(key, dict(terms, expiry_utc=expiry))
         values.update(terms)
         if state == 'pending_register':

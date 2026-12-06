@@ -452,7 +452,7 @@ class TrackingController:
         if action == 'phase_email_template_preview':
             from maintenance_email import SAMPLE, selected_message
             keys(data, 'tier stage state')
-            return selected_message(data['tier'], data['stage'], data['state'], SAMPLE)
+            return selected_message(data['tier'], data['stage'], data['state'], SAMPLE, phase.clock().isoformat())
         if action == 'phase_dispatched':
             keys(data, 'day')
             return phase.dispatched_view(data['day'])

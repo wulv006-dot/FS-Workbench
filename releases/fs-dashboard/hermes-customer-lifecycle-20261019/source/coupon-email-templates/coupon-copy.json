@@ -6,7 +6,7 @@
     "instructions": "Sign in with this email and select the coupon at checkout. No code is needed.",
     "cta": "View My Coupon"
   },
-  "high-silent-pending-register": {
+  "high-silent-pending_register": {
     "subject": "Register to claim your {coupon_percent}% FC 27 coupon",
     "preheader": "An FC 27 coupon is reserved for this email address.",
     "intro": "We reserved a {coupon_percent}% off FC 27 coupon (up to ${coupon_cap_usd} off) for this email. It expires {expiry_utc}.",
@@ -20,21 +20,21 @@
     "instructions": "Sign in with this email and select the coupon at checkout. No code is needed.",
     "cta": "View My Coupon"
   },
-  "high-churn-pending-register": {
+  "high-churn-pending_register": {
     "subject": "Register to claim your {coupon_percent}% FC 27 coupon",
     "preheader": "An FC 27 coupon is reserved for this email address.",
     "intro": "We reserved a {coupon_percent}% off FC 27 coupon (up to ${coupon_cap_usd} off) for this email. It expires {expiry_utc}.",
     "instructions": "Register with this exact email to load your coupon into My Coupons, then select it at checkout.",
     "cta": "Register & Claim Coupon"
   },
-  "high-long-churn-issued": {
+  "high-long_churn-issued": {
     "subject": "Your {coupon_percent}% FC 27 coupon is in My Coupons",
     "preheader": "Your account coupon is ready for your next FC 27 order.",
     "intro": "Your {coupon_percent}% off FC 27 coupon (up to ${coupon_cap_usd} off) is available in My Coupons. It expires {expiry_utc}.",
     "instructions": "Sign in with this email and select the coupon at checkout. No code is needed.",
     "cta": "View My Coupon"
   },
-  "high-long-churn-pending-register": {
+  "high-long_churn-pending_register": {
     "subject": "Register to claim your {coupon_percent}% FC 27 coupon",
     "preheader": "An FC 27 coupon is reserved for this email address.",
     "intro": "We reserved a {coupon_percent}% off FC 27 coupon (up to ${coupon_cap_usd} off) for this email. It expires {expiry_utc}.",
@@ -48,7 +48,7 @@
     "instructions": "Sign in with this email and select the coupon at checkout. No code is needed.",
     "cta": "View My Coupon"
   },
-  "ultra-silent-pending-register": {
+  "ultra-silent-pending_register": {
     "subject": "Register to claim your {coupon_percent}% FC 27 coupon",
     "preheader": "An FC 27 coupon is reserved for this email address.",
     "intro": "We reserved a {coupon_percent}% off FC 27 coupon (up to ${coupon_cap_usd} off) for this email. It expires {expiry_utc}.",
@@ -62,21 +62,21 @@
     "instructions": "Sign in with this email and select the coupon at checkout. No code is needed.",
     "cta": "View My Coupon"
   },
-  "ultra-churn-pending-register": {
+  "ultra-churn-pending_register": {
     "subject": "Register to claim your {coupon_percent}% FC 27 coupon",
     "preheader": "An FC 27 coupon is reserved for this email address.",
     "intro": "We reserved a {coupon_percent}% off FC 27 coupon (up to ${coupon_cap_usd} off) for this email. It expires {expiry_utc}.",
     "instructions": "Register with this exact email to load your coupon into My Coupons, then select it at checkout.",
     "cta": "Register & Claim Coupon"
   },
-  "ultra-long-churn-issued": {
+  "ultra-long_churn-issued": {
     "subject": "Your {coupon_percent}% FC 27 coupon is in My Coupons",
     "preheader": "Your account coupon is ready for your next FC 27 order.",
     "intro": "Your {coupon_percent}% off FC 27 coupon (up to ${coupon_cap_usd} off) is available in My Coupons. It expires {expiry_utc}.",
     "instructions": "Sign in with this email and select the coupon at checkout. No code is needed.",
     "cta": "View My Coupon"
   },
-  "ultra-long-churn-pending-register": {
+  "ultra-long_churn-pending_register": {
     "subject": "Register to claim your {coupon_percent}% FC 27 coupon",
     "preheader": "An FC 27 coupon is reserved for this email address.",
     "intro": "We reserved a {coupon_percent}% off FC 27 coupon (up to ${coupon_cap_usd} off) for this email. It expires {expiry_utc}.",

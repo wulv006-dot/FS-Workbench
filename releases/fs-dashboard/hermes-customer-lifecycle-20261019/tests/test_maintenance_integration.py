@@ -588,6 +588,7 @@ class Integration(unittest.TestCase):
         pending = preview('pending_register')
         self.assertIn('available in My Coupons', issued['text'])
         self.assertIn('Register with this exact email', pending['text'])
+        self.assertIn('2026-10-21 00:00 UTC', pending['text'])
         self.assertNotEqual(issued['subject'], pending['subject'])
         self.assertIn('{{{user_defined_unsubscribe_link}}}', pending['html'])
         for message in (issued, pending):
