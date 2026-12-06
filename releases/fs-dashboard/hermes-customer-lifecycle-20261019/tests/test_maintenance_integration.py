@@ -170,7 +170,9 @@ class Integration(unittest.TestCase):
 
         directory = self.path.with_name('mail')
         module = ROOT.parent / 'email-channels-20261103' / 'source' / 'email_channels.py'
-        self.enterContext(patch.object(email, 'CHANNEL_DIR', directory))
+        patcher = patch.object(email, 'CHANNEL_DIR', directory)
+        patcher.start()
+        self.addCleanup(patcher.stop)
         with patch.object(email, 'CHANNEL_SOURCE', module):
             return email.channel()
 
