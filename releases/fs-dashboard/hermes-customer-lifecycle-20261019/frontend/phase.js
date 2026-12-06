@@ -2000,8 +2000,12 @@
     const enabled = control(settings, '启用每周同步', 'enabled', 'checkbox', data.enabled);
     formRun(settings, '保存同步设置', submit => write(submit, 'mamba_sync_config',
       {expected_revision: data.revision, enabled: enabled.checked}));
-    panel.append(actions, settings,
-      node('p', '保留订阅状态，跳过 Mamba 自动流程。后台覆盖导入时勾选叠加标签，关闭「设置为订阅」。', 'hint'));
+    const manualGuide = node('details', undefined, 'phase-guide');
+    manualGuide.append(node('summary', '待导入 CSV 怎么处理？'),
+      node('p', '按邮箱打开 Mamba 联系人资料，在「标签」里移除 CSV 目标标签中没有的原受管标签。保留活动标签和其它标签。'),
+      node('p', '受管标签包括 FC27-high、FC27-other、旧 FC27-ultra，FC27-active、FC27-silent、FC27-churn、FC27-longchurn，FC27-PS、FC27-XBOX、FC27-PC，以及 CTRY- 两位国家码。'),
+      node('p', '按目标标签覆盖导入并叠加标签，关闭「设置为订阅」。导入后核对，确保每人只保留 CSV 列出的受管标签。'));
+    panel.append(actions, settings, node('p', '保留订阅状态，跳过 Mamba 自动流程。', 'hint'), manualGuide);
     const states = {queued:'排队中', running:'执行中', ready:'完成', unavailable:'读取失败',
       needs_review:'部分完成，需核对', stopped:'已停止', interrupted:'中断，待核对'};
     const listing = table(['开始周', '截止日', '模式', '状态', '新增', '更新', '跳过', '提交', '更新时间'],
