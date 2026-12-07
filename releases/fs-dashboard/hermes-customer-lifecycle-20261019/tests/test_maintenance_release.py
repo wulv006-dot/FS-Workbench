@@ -94,6 +94,44 @@ def exercise_rollback_runtime(root):
 
 
 class MaintenanceRelease(unittest.TestCase):
+    def test_campaign_preview_hotfix_stages_only_two_existing_sources(self):
+        source_commit, previous_commit = '1' * 40, '2' * 40
+        scope = 'customer-zone-campaign-preview-hotfix-20261207'
+        range_source = 'releases/fs-dashboard/daily-archive-20261021/source/range_api.py'
+        range_target = '/opt/fs-exact-range-20261001/range_api.py'
+        customer_source = release.RELEASE + '/source/maintenance_sources.py'
+        customer_target = '/opt/fs-hermes-fc/maintenance_sources.py'
+        active = {range_target: delta.sha(b'old range'), customer_target: delta.sha(b'old customer'),
+                  **{path: '3' * 64 for path in delta.PROTECTED if path != range_target}}
+        blobs = {
+            f'{previous_commit}:{range_source}': b'old range',
+            f'{previous_commit}:{customer_source}': b'old customer',
+            f'{source_commit}:{range_source}': b'new range',
+            f'{source_commit}:{customer_source}': b'new customer',
+        }
+
+        def read_blob(args, **kwargs):
+            revision, path = args[-1].split(':')
+            addr = args[-1]
+            if addr in blobs:
+                return blobs[addr]
+            self.assertEqual(source_commit, revision)
+            return (REPO / path).read_bytes()
+
+        with TemporaryDirectory() as directory, patch.object(delta.subprocess, 'check_output', side_effect=read_blob):
+            capture = Path(directory)
+            (capture / 'sha256.json').write_text(json.dumps(active), encoding='utf-8')
+            stage = capture / 'stage'
+            manifest = delta.prepare(REPO, source_commit, previous_commit, capture, stage, scope)
+            self.assertEqual({range_target, customer_target}, {row['target'] for row in manifest['files']})
+            self.assertEqual(set(active) - {range_target, customer_target},
+                             {row['path'] for row in manifest['unchangedRequired']})
+            self.assertEqual(manifest['files'], delta.publisher(stage).validate(manifest, stage))
+            active[range_target] = '4' * 64
+            (capture / 'sha256.json').write_text(json.dumps(active), encoding='utf-8')
+            with self.assertRaisesRegex(ValueError, 'customer_zone_active_source_drift.*range_api'):
+                delta.prepare(REPO, source_commit, previous_commit, capture, capture / 'drift', scope)
+
     def test_retention_rollback_disables_coupon_mail_before_restoring_source(self):
         with TemporaryDirectory() as directory:
             root = Path(directory).resolve()

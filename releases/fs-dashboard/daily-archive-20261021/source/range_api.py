@@ -14,7 +14,7 @@ from http.server import BaseHTTPRequestHandler,ThreadingHTTPServer
 from urllib.parse import urlsplit,parse_qs
 from concurrent.futures import ThreadPoolExecutor
 from threading import RLock
-import sys,json,hashlib,os,fcntl,subprocess,re,time
+import sys,json,hashlib,os,fcntl,logging,subprocess,re,time
 sys.path.insert(0,'/opt/fs-transaction-snapshot')
 # Bind the range archive before Hermes adds its compatibility module directory.
 import daily_archive
@@ -645,10 +645,16 @@ class Handler(BaseHTTPRequestHandler):
  def do_PUT(self):self.reply(405,{'error':'read_only'})
  do_PATCH=do_PUT;do_DELETE=do_PUT
  def reply(self,status,payload,*,content_type='application/json; charset=utf-8',filename=None):
-  body=payload if isinstance(payload,bytes) else encoded(payload);self.send_response(status)
-  for k,v in [('Content-Type',content_type),('Cache-Control','no-store'),('Content-Length',str(len(body))),('X-Content-Type-Options','nosniff')]:self.send_header(k,v)
-  if filename:self.send_header('Content-Disposition',f'attachment; filename="{filename}"')
-  self.end_headers();self.wfile.write(body)
+  body=payload if isinstance(payload,bytes) else encoded(payload)
+  try:
+   self.send_response(status)
+   for k,v in [('Content-Type',content_type),('Cache-Control','no-store'),('Content-Length',str(len(body))),('X-Content-Type-Options','nosniff')]:self.send_header(k,v)
+   if filename:self.send_header('Content-Disposition',f'attachment; filename="{filename}"')
+   self.end_headers()
+   self.wfile.write(body)
+  except (BrokenPipeError,ConnectionResetError) as error:
+   self.close_connection=True
+   logging.getLogger(__name__).warning('HTTP client disconnected while sending response (%s)',type(error).__name__)
  def log_message(self,*args):pass
 
 if __name__=='__main__':
