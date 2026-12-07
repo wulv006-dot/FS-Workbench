@@ -1878,6 +1878,31 @@ class Integration(unittest.TestCase):
         report = campaigns.review(tag)
         self.assertEqual((1, '25.00', 0), tuple(report[key] for key in ('orders','amount_usd','pending_members')))
 
+    def test_campaign_excludes_recent_reminders_from_preview_and_csv_export(self):
+        from maintenance_campaigns import Campaigns
+        from maintenance_email import MambaOutbox, REMINDER_MODES
+
+        channel = self.receipt_ledger()
+        channel.save(dict(provider='mamba', secret='fixture', from_email='sender@example.invalid',
+                          from_name='FS', reply_to='reply@example.invalid'))
+        channel.sender = lambda *_: (200, dict(batch_id='fixture', status='all_success', total_accepted_recipients=1))
+        self.source.orders = [order()]
+        campaigns = Campaigns(self.service, SimpleNamespace(audience=lambda _: {}))
+        preview = campaigns.preview({})
+        tag = campaigns.prepare('admin', dict(name='Reminder gate', slug='reminder-gate', planned_at=self.now.isoformat(),
+            filters={}, fingerprint=preview['fingerprint'], method='csv'))['tag']
+        campaigns.run()
+        with patch('maintenance_email.time', return_value=self.now.timestamp()):
+            result = MambaOutbox(lambda: channel).send(
+                dict(batch='FCSM_' + '1' * 32, email='buyer@example.net'),
+                dict(revision='fixture', subject='Reminder', html='<p>Reminder</p>'), self.now,
+                mode=REMINDER_MODES['register'], original_batch='FCSM_' + '2' * 32)
+        self.assertEqual('accepted', result)
+
+        preview = campaigns.preview({})
+        self.assertEqual((0, {'recent_auto_email': 1}), (preview['count'], preview['excluded']))
+        self.assertEqual(dict(items=[], filtered_count=1), campaigns.export(tag))
+
     def test_campaign_post_send_unsubscribe_keeps_export_history_and_excludes_orders(self):
         from maintenance_campaigns import Campaigns
         ledger = self.receipt_ledger()

@@ -179,7 +179,7 @@ class Campaigns:
 
     def _activity(self, now, *, engagement=False):
         since = now - timedelta(days=90)
-        activity = self._receipt_activity(engagement=engagement, engagement_since=since)
+        activity = self._receipt_activity(engagement=engagement, engagement_since=since, include_reminders=True)
         recent, engaged = set(), set()
         for send in activity['sends'].values():
             address = email_key(send['recipient'])

@@ -96,6 +96,7 @@ REMINDER_TARGETS = {
         'source/maintenance_contact_effects.py', 'source/maintenance_email.py', 'source/maintenance_service.py',
         'source/tracking_controller.py', 'frontend/index.html', 'frontend/phase.js', 'frontend/page.css', COUPON_COPY)},
     'source/maintenance_sources.py': TARGETS['source/maintenance_sources.py'],
+    'source/maintenance_campaigns.py': CAMPAIGN_TARGETS['source/maintenance_campaigns.py'],
     REMINDER_SOURCE: '/opt/fs-hermes-fc/maintenance_reminders.py',
 }
 RANGE_CANDIDATE = 'runtime/range_api.py'
