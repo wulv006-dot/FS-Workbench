@@ -12,6 +12,7 @@ import stat
 import threading
 import time
 from urllib.error import HTTPError
+from uuid import uuid4
 
 from customer_tracking import AdminService, Store, ID
 
@@ -115,6 +116,87 @@ def recovered_es_receipt(day,expected_sha,root):
         return dict(receipt_sha256=actual_sha,query=query,original_denial_sha256=denial['receipt_sha256'],
                     source_version=projection['source_version'],captured_at=projection.get('captured_at'))
 
+CAMPAIGN_ACTIONS = {
+    'phase_campaign_preview': ('preview', {'filters'}),
+    'phase_campaign_prepare': ('prepare', {'name', 'slug', 'planned_at', 'filters', 'fingerprint', 'method'}),
+    'phase_campaign_review': ('review', {'tag'}),
+}
+SLOW_READ_ACTIONS = {'phase_recommendations', 'phase_outreach_list', 'phase_outreach_export',
+                     'phase_customer_search', 'phase_zone'}
+CAMPAIGN_ERRORS = {'campaign_preview_changed', 'campaign_tag_exists', 'campaign_email_ledger_unavailable'}
+
+
+class MaintenanceTasks:
+    """Short-lived receipts for background work, independent of the maintenance locks."""
+
+    def __init__(self, name):
+        self.executor = ThreadPoolExecutor(max_workers=2, thread_name_prefix=name)
+        self.lock = threading.Lock()
+        self.tasks = {}
+
+    def _prune(self):
+        now = time.monotonic()
+        self.tasks = {ident: task for ident, task in self.tasks.items() if task['expires'] > now}
+
+    def prune(self):
+        with self.lock:
+            self._prune()
+
+    @staticmethod
+    def key(actor, method, fields):
+        return actor, method, json.dumps(fields, sort_keys=True, separators=(',', ':'))
+
+    def submit(self, actor, method, fields, operation):
+        key = self.key(actor, method, fields)
+        with self.lock:
+            self._prune()
+            for ident, task in self.tasks.items():
+                state = task['answer']['state']
+                if task['key'] == key and (state == 'pending' or (method == 'preview' and state == 'ready')):
+                    return dict(task_id=ident)
+            if len(self.tasks) >= 32:
+                discard = next((ident for ident, task in self.tasks.items() if task['answer']['state'] != 'pending'), None)
+                if discard is None:
+                    return dict(state='failed', error='campaign_task_busy')
+                del self.tasks[discard]
+            ident = uuid4().hex
+            self.tasks[ident] = dict(key=key, expires=float('inf'), answer=dict(state='pending'))
+            self.executor.submit(self._run, ident, operation, time.perf_counter())
+            return dict(task_id=ident)
+
+    def discard_preview(self, actor, filters):
+        key = self.key(actor, 'preview', {'filters': filters})
+        with self.lock:
+            self.tasks = {ident: task for ident, task in self.tasks.items()
+                          if task['key'] != key or task['answer']['state'] == 'pending'}
+
+    def _run(self, ident, operation, queued):
+        started = time.perf_counter()
+        try:
+            answer = dict(state='ready', result=operation())
+        except (ValueError, LookupError, TypeError, KeyError) as error:
+            reason = str(error)
+            answer = dict(state='failed', error=reason if reason in CAMPAIGN_ERRORS else 'invalid_tracking_request')
+        except Exception as error:
+            logging.getLogger(__name__).warning('Customer maintenance task failed (%s)', type(error).__name__)
+            answer = dict(state='failed', error='campaign_task_failed')
+        finished = time.perf_counter()
+        if finished - queued >= 1:
+            logging.getLogger(__name__).warning(
+                'Customer maintenance task timing queue_ms=%.0f work_ms=%.0f',
+                (started - queued) * 1000, (finished - started) * 1000)
+        with self.lock:
+            self.tasks[ident].update(answer=answer, expires=time.monotonic() + 60)
+
+    def status(self, actor, ident):
+        with self.lock:
+            self._prune()
+            task = self.tasks.get(ident)
+            if task is None or task['key'][0] != actor:
+                return dict(state='expired')
+            return task['answer']
+
+
 class TrackingController:
     def __init__(self,root,authorizer,client=None,auto_start=True,conversation=None):
         self.store=Store(root);self.admin=AdminService(self.store,authorizer)
@@ -130,6 +212,8 @@ class TrackingController:
         self.maintenance = None
         self._reconciliation = None
         self.phase_lock = threading.Lock()
+        self.campaign_tasks = MaintenanceTasks('fs-campaign')
+        self.read_tasks = MaintenanceTasks('fs-customer-read')
         if auto_start:
             operations = [('reconcile', 30)]
             if MAINTENANCE_ROLLBACK:
@@ -259,6 +343,15 @@ class TrackingController:
         view=params.get('view',[''])[0]
         allowed={'mode','structure','view'}
         if view.startswith('phase_'):
+            if view in ('phase_campaign_task', 'phase_read_task'):
+                if MAINTENANCE_ROLLBACK or set(params) != allowed | {'task_id'}:
+                    raise ValueError('maintenance_query')
+                tasks = self.campaign_tasks if view == 'phase_campaign_task' else self.read_tasks
+                return 200, tasks.status(user, params['task_id'][0])
+            if view == 'phase_zone':
+                if MAINTENANCE_ROLLBACK or set(params) != allowed:
+                    raise ValueError('maintenance_query')
+                return 202, self._submit_read(user, view, {})
             result = self.phase_get(view, {key: value[0] for key, value in params.items() if key not in allowed})
             return 200, dict(result, viewer=user) if view in ('phase_ready', 'phase_customer') else result
         if view == 'vip_week' and set(params) <= allowed | {'week','scope'}:
@@ -309,7 +402,13 @@ class TrackingController:
         if not isinstance(body,dict) or body.get('kind')!='hermes_customer_tracking':raise ValueError('tracking_kind')
         action = body.get('action')
         if isinstance(action, str) and action.startswith('phase_'):
-            return 200, self.phase_post(user, action, {key: value for key, value in body.items() if key not in ('kind','action')})
+            fields = {key: value for key, value in body.items() if key not in ('kind', 'action')}
+            if action in SLOW_READ_ACTIONS:
+                if MAINTENANCE_ROLLBACK:
+                    raise ValueError('maintenance_rollback_only')
+                return 202, self._submit_read(user, action, fields)
+            status = 202 if action in CAMPAIGN_ACTIONS else 200
+            return status, self.phase_post(user, action, fields)
         if action in ('vip_feedback', 'vip_bulk_claim'):
             raise PermissionError('vip_history_read_only')
         if body.get('action')=='scan' and set(body)=={'kind','action','day','request_id'}:
@@ -328,12 +427,23 @@ class TrackingController:
             self._queue_reports()
         return 200,value
 
+    def _submit_read(self, user, action, fields):
+        return self.read_tasks.submit(user, action, fields, lambda: self.phase_post(user, action, fields))
+
     def phase(self):
+        started = time.perf_counter()
         with self.phase_lock:
+            locked = time.perf_counter()
             if self.maintenance is None:
                 from maintenance_service import Maintenance
                 self.maintenance = Maintenance(self.store)
-            return self.maintenance
+            phase = self.maintenance
+        finished = time.perf_counter()
+        if finished - started >= 0.25:
+            logging.getLogger(__name__).warning(
+                'Customer maintenance timing phase_lock_wait_ms=%.0f setup_ms=%.0f',
+                (locked - started) * 1000, (finished - locked) * 1000)
+        return phase
 
     def reconciliation(self):
         with self.phase_lock:
@@ -351,6 +461,9 @@ class TrackingController:
                 if operation == 'reconcile':
                     self.reconcile_maintenance()
                 else:
+                    if operation == 'update':
+                        self.campaign_tasks.prune()
+                        self.read_tasks.prune()
                     getattr(self.phase(), operation)()
             except Exception as error:
                 logging.getLogger(__name__).error('Customer stage %s failed: %s', operation, type(error).__name__)
@@ -413,8 +526,6 @@ class TrackingController:
             return dict(items=phase.ledger.rules(), dispatch_enabled=os.environ.get('FS_CUSTOMER_MAINTENANCE_DISPATCH') == '1')
         if view == 'phase_config':
             return phase.config_view()
-        if view == 'phase_zone':
-            return phase.zone_summary()
         if view == 'phase_email_config':
             alert_status = phase.coupon_mail.alerts.status()
             return dict(phase.coupon_mail.config(), alerts_configured=alert_status != 'unconfigured',
@@ -439,8 +550,31 @@ class TrackingController:
             return self.reconciliation().manual_result(user, data)
         if MAINTENANCE_ROLLBACK:
             raise ValueError('maintenance_rollback_only')
+        if action in CAMPAIGN_ACTIONS:
+            method, expected = CAMPAIGN_ACTIONS[action]
+            if set(data) != expected:
+                raise ValueError('maintenance_query')
+
+            def work():
+                self.admin._admin(user)
+                campaigns = self.phase().campaigns
+                if method == 'prepare':
+                    try:
+                        return campaigns.prepare(user, data)
+                    except ValueError as error:
+                        if str(error) == 'campaign_preview_changed':
+                            self.campaign_tasks.discard_preview(user, data['filters'])
+                        raise
+                if method == 'preview':
+                    return campaigns.preview(data['filters'])
+                return campaigns.review(data['tag'])
+
+            return self.campaign_tasks.submit(user, method, data, work)
         from maintenance_service import keys, strict_id
         phase = self.phase()
+        if action == 'phase_zone':
+            keys(data, '')
+            return phase.zone_summary()
         if action == 'phase_mamba_sync_preview':
             keys(data, '')
             return phase.mamba_sync.preview()
@@ -454,12 +588,6 @@ class TrackingController:
             from maintenance_campaigns import import_blacklist
             keys(data, 'csv')
             return import_blacklist(data['csv'])
-        if action == 'phase_campaign_preview':
-            keys(data, 'filters')
-            return phase.campaigns.preview(data['filters'])
-        if action == 'phase_campaign_prepare':
-            keys(data, 'name slug planned_at filters fingerprint method')
-            return phase.campaigns.prepare(user, data)
         if action == 'phase_campaign_export':
             keys(data, 'tag')
             return phase.campaigns.export(data['tag'])
@@ -469,9 +597,6 @@ class TrackingController:
         if action == 'phase_campaign_sent':
             keys(data, 'tag actual_at mamba_id sent_count coupon_id coupon_batch receipts')
             return phase.campaigns.record_sent(user, **data)
-        if action == 'phase_campaign_review':
-            keys(data, 'tag')
-            return phase.campaigns.review(data['tag'])
         if action == 'phase_email_config':
             keys(data, 'expected_revision enabled daily_limit')
             return phase.coupon_mail.save(user, data['expected_revision'], data['enabled'], data['daily_limit'])

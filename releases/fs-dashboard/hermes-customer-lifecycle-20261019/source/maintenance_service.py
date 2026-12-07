@@ -10,6 +10,7 @@ import re
 import sqlite3
 import subprocess
 from threading import Lock
+from time import perf_counter
 
 from customer_segments import ConfigCommitUnknown, load_config, thresholds, write_config
 from maintenance_contact_effects import outreach_mail, read_contact_effects, read_email_funnel, refresh_contact_effects
@@ -518,13 +519,25 @@ class Maintenance:
         with self.ledger.db() as db:
             db.executescript(SCHEMA)
 
-    def facts(self, latest=False):
+    def facts(self, latest=False, *, timing=None):
+        started = perf_counter()
         with self.cache_lock:
+            locked = perf_counter()
             facts = self._facts_cache.get(latest)
-            if facts is None or facts.token != self.source.token():
+            reload = facts is None or facts.token != self.source.token()
+            checked = perf_counter()
+            if reload:
                 facts = self.source.read(self.clock(), latest=latest)
                 self._facts_cache[latest] = facts
-            return facts
+        finished = perf_counter()
+        durations = ((locked - started) * 1000, (checked - locked) * 1000, (finished - checked) * 1000)
+        if timing is not None:
+            timing.update(zip(('lock_wait_ms', 'token_ms', 'load_ms'), durations))
+        if finished - started >= 0.25:
+            logging.getLogger(__name__).warning(
+                'Customer facts timing lock_wait_ms=%.0f token_ms=%.0f load_ms=%.0f',
+                *durations)
+        return facts
 
     @cached_property
     def coupon_mail(self):

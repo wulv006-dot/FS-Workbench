@@ -113,16 +113,30 @@ def install(page, *, admin=True, bulk=False, weekly=True, late_phase=False, heal
             body = request.request.post_data_json
             assert body["kind"] == "hermes_customer_tracking"
             assert request.request.headers["x-fs-advisor-action"] == "submit"
+            def campaign_task(result, *, pending=False, error=None):
+                tasks = state.setdefault('campaign_tasks', {})
+                task_id = str(len(tasks) + 1)
+                tasks[task_id] = dict(result=result, pending=pending, error=error)
+                return request.fulfill(status=202, json=dict(task_id=task_id))
+            if body['action'] == 'phase_zone':
+                return campaign_task(dict(ready=3, pending=2, manual=1, week=WEEK,
+                                          whatsapp_today=dict(count=21, limit=20), dispatch=dict(issued=1),
+                                          contacts=dict(whatsapp=2, email=1, other=0)))
+            if body['action'] == 'phase_customer_search':
+                return campaign_task(dict(items=[], total=0))
             if body['action'] == 'phase_campaign_preview':
                 assert body['filters'] == {'country': 'GB', 'engaged': True}
-                return request.fulfill(json=dict(count=14, fingerprint='fixture', as_of=NOW,
-                    excluded=dict(blacklisted=2, recent_auto_email=3), engagement='近 90 天 FS 互动或 FC27 付款'))
+                if state.pop('fail_campaign_preview', False):
+                    return campaign_task(None, error='campaign_email_ledger_unavailable')
+                return campaign_task(dict(count=14, fingerprint='fixture', as_of=NOW,
+                    excluded=dict(blacklisted=2, recent_auto_email=3), engagement='近 90 天 FS 互动或 FC27 付款'),
+                    pending=True)
             if body['action'] == 'phase_campaign_prepare':
                 assert body['fingerprint'] == 'fixture' and body['planned_at'] == '2026-12-20T18:00+08:00'
                 state['campaign'] = dict(tag='CAMP-20261220-winter-sale', name=body['name'],
                     planned_at=body['planned_at'], actual_at=None, count=14, state='attention', accepted=11,
                     final_count=11, manual=2, excluded=0, unresolved=1, issue='campaign_event_unknown')
-                return request.fulfill(json=dict(tag=state['campaign']['tag'], state='queued'))
+                return campaign_task(dict(tag=state['campaign']['tag'], state='queued'))
             if body['action'] == 'phase_campaign_export':
                 assert body['tag'] == state['campaign']['tag']
                 state['campaign'].update(final_count=12, manual=1, excluded=1)
@@ -141,7 +155,7 @@ def install(page, *, admin=True, bulk=False, weekly=True, late_phase=False, heal
                 return request.fulfill(json=dict(tag=body['tag'], actual_at=body['actual_at']))
             if body['action'] == 'phase_campaign_review':
                 assert body['tag'] == state['campaign']['tag']
-                return request.fulfill(json=dict(state='ready', start=NOW, end='2026-11-27T02:00:00Z',
+                return campaign_task(dict(state='ready', start=NOW, end='2026-11-27T02:00:00Z',
                     orders=5, amount_usd='500.23', coupon_orders=2, unknown_amount_orders=0, unknown_coupon_orders=0,
                     utm_orders=None, utm_scope='FS 订单投影没有 utm_campaign 字段', coupon_scope='campaign_coupon',
                     pending_members=state['campaign']['unresolved'], post_send_suppressed=1))
@@ -219,7 +233,7 @@ def install(page, *, admin=True, bulk=False, weekly=True, late_phase=False, heal
                     available = retention and not state.get('outreach_receipts_missing')
                     if body.get('email_auto_filter') and not available:
                         exported = []
-                    return request.fulfill(json=dict(week=WEEK, items=exported, email_auto_available=available))
+                    return campaign_task(dict(week=WEEK, items=exported, email_auto_available=available))
                 done = {ident for post in state['phase_posts'] if post['action'] == 'phase_decide' for ident in post['ids']}
                 decisions = []
                 if candidates and not any(post['action'] == 'phase_review_decide' for post in state['phase_posts']):
@@ -234,7 +248,7 @@ def install(page, *, admin=True, bulk=False, weekly=True, late_phase=False, heal
                         bands.append(dict(tier=tier, stage=stage, pool_count=42 if candidates else 0,
                                           ready_count=len(rows), decision_count=int(bool(decisions) and
                                           (tier, stage) == ('ultra', 'long_lost')), rules=rules, items=rows))
-                return request.fulfill(json=dict(bands=bands, decisions=decisions, decision_count=len(decisions),
+                return campaign_task(dict(bands=bands, decisions=decisions, decision_count=len(decisions),
                     whatsapp_today=dict(count=21, limit=20),
                                                  viewer=state['viewer'],
                                                  ready_count=sum(band['ready_count'] for band in bands)))
@@ -301,10 +315,6 @@ def install(page, *, admin=True, bulk=False, weekly=True, late_phase=False, heal
                                  dict(tier='ultra', stage='recent', customer_type='old', count=6),
                                  dict(tier='high', stage='lost', customer_type='old', count=21)],
                          queue_counts=dict(ready=3-len(ids), reviewing=2, confirmed=1, issued=4))
-        elif view == 'phase_zone':
-            value = dict(ready=3, pending=2, manual=1, week=WEEK,
-                         whatsapp_today=dict(count=21, limit=20), dispatch=dict(issued=1),
-                         contacts=dict(whatsapp=2, email=1, other=0))
         elif view == 'phase_email_config':
             anomaly = state.get('health_anomaly', False)
             value = dict(enabled=health and not anomaly, daily_limit=20, revision=0,
@@ -324,6 +334,16 @@ def install(page, *, admin=True, bulk=False, weekly=True, late_phase=False, heal
             ])
         elif view == 'phase_campaigns':
             value = dict(items=[state['campaign']] if 'campaign' in state else [])
+        elif view in ('phase_campaign_task', 'phase_read_task'):
+            task = state['campaign_tasks'][query['task_id'][0]]
+            if view == 'phase_campaign_task':
+                state['campaign_polls'] = state.get('campaign_polls', 0) + 1
+            if task.pop('pending', False):
+                value = dict(state='pending')
+            elif task['error']:
+                value = dict(state='failed', error=task['error'])
+            else:
+                value = dict(state='ready', result=task['result'])
         elif view == 'phase_contact_effect':
             value = dict(days=int(query.get('days', ['14'])[0]), items=[], weeks=[],
                          summary=dict(mature=0, observing=1, missing=0, coupon_missing=0, unknown_amount_orders=0,
@@ -1168,8 +1188,15 @@ def check_campaigns(browser):
         expect(settings.get_by_role('button', name='准备导入名单')).to_be_hidden()
         expect(settings.get_by_label('仅含近 90 天有互动的人')).to_be_checked()
         settings.get_by_label('最近一单国家或地区代码').fill('gb')
+        if (width, theme) == (1366, 'light'):
+            state['fail_campaign_preview'] = True
+            settings.get_by_role('button', name='预览人数', exact=True).click()
+            expect(page.locator('#phase-status')).to_contain_text('邮件回执暂时不可用')
+            expect(settings.get_by_role('button', name='预览人数', exact=True)).to_be_enabled()
         settings.get_by_role('button', name='预览人数', exact=True).click()
+        expect(page.locator('#phase-status')).to_have_text('正在计算候选人数…')
         expect(settings.get_by_text('候选人数 14 人')).to_be_visible()
+        assert state['campaign_polls'] >= 2
         expect(settings.get_by_text('近 90 天打开/点击', exact=False)).to_be_visible()
         expect(settings.get_by_text('在拉黑名单 2 人')).to_be_visible()
         expect(settings.get_by_text('近 7 天已收自动邮件 3 人')).to_be_visible()

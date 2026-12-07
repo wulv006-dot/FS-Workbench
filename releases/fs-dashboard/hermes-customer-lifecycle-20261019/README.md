@@ -92,6 +92,8 @@
 - [Mamba Open API 目录](https://mambasms.readme.io/reference/介绍)和[联系人导出文档](https://mambasms.readme.io/reference/联系人数据导出-api-文档)未列出黑名单或互动查询。Mamba 黑名单 CSV 走「Mamba 每周同步」模块的导入入口，来源记为 `mamba_blacklist`。CSV 需有 Email 或邮箱表头，有状态列时只收黑名单状态。FS 追加去重。
 - 增量发布范围为 `customer-zone-retention-campaigns-20261207`。本批 `prepare --previous` 使用线上对应的 `4216b92a120cf3e33374c418411f61e9784501ac`，包含 #1480 的 Mamba 拒绝诊断、#1481 的入口版本和 #1482 的券邮件请求修复。准备时以现役文件哈希和 `index.html` 捕获校验该基线。回滚使用现有发布器，保留本地同步和活动账本。
 - 预览超时修复使用 `customer-zone-campaign-preview-hotfix-20261207`，以线上阶段 3 的 `702feb5307fae368532b6709eaa7315314b428a3` 为 `prepare --previous`。范围为客户订单覆盖读取的 `maintenance_sources.py` 和 Range HTTP 响应的 `range_api.py`。预览继续读取 FS 订单及邮件账本。活动导入和每周 dry-run 由现有后台任务查询 Mamba。
+- 活动预览、准备导入和复盘由 HTTP 排队，前端每 2 秒查回执。同一管理员的相同预览在计算完成后 60 秒内可复用。准备导入重算名单，发现变化时清理该预览。推荐、人工触达名单与导出、客户搜索和专区汇总也在后台取数。
+- 异步修复发布范围为 `customer-zone-campaign-async-20261207`，以线上 `ef1041b78eb75c7b489aef06f16db789f0f6acfa` 为 `prepare --previous`。应用日志在慢路径记录缓存锁、投影读取、回执与筛选耗时。
 
 ### 维护健康状态与告警
 
