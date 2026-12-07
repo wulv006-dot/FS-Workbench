@@ -220,6 +220,33 @@ def record_unsubscribed_contacts(service, addresses):
                        ((address, 'mamba_unsubscribe', 'mamba_contact', now) for address in addresses))
 
 
+EMAIL_PATTERN = re.compile(r'[^\s@<>"\',;:]+@[^\s@<>"\',;:]+')
+
+
+def rejection_reason(body, secret):
+    """Keep Mamba's short status and message, never a raw body, credential or mailbox."""
+    if not isinstance(body, dict):
+        return ''
+    parts = [str(body.get(key) or '') for key in ('status', 'code', 'message', 'msg')]
+    text = ' / '.join(part for part in parts if part)
+    if secret:
+        text = text.replace(secret, '[REDACTED]')
+    text = EMAIL_PATTERN.sub('[email]', text)
+    return re.sub(r'[\x00-\x1f\x7f]', ' ', text)[:256]
+
+
+def _recent_failures(db, since):
+    if not db.execute("SELECT 1 FROM sqlite_master WHERE name='diagnostics'").fetchone():
+        return []
+    rows = db.execute("""SELECT s.created,s.state,d.http_status,d.message FROM sends s
+                         LEFT JOIN diagnostics d ON d.id=s.id
+                         WHERE s.provider='mamba' AND s.mode=? AND s.state IN ('rejected','unknown') AND s.created>=?
+                         ORDER BY s.created DESC LIMIT 20""", (MODE, since)).fetchall()
+    return [dict(at=datetime.fromtimestamp(created, SHANGHAI).strftime('%Y-%m-%d %H:%M'), state=state,
+                 http=http, reason=EMAIL_PATTERN.sub('[email]', message) if message else '')
+            for created, state, http, message in rows]
+
+
 def _callback_daily(db):
     if not db.execute("SELECT 1 FROM sqlite_master WHERE name='mamba_callback_daily'").fetchone():
         return []
@@ -240,7 +267,8 @@ class MambaOutbox:
     def state(self, now):
         path = CHANNEL_DIR / 'tests.sqlite3'
         if not path.is_file() and self.load is channel:
-            return dict(available=False, total={}, recent={}, suppressed={}, sent=set(), today=0, callback_daily=[])
+            return dict(available=False, total={}, recent={}, suppressed={}, sent=set(), today=0, callback_daily=[],
+                        failures=[])
         service = self.load()
         since = (now - timedelta(days=7)).timestamp()
         day_start = now.astimezone(SHANGHAI).replace(hour=0, minute=0, second=0, microsecond=0).timestamp()
@@ -251,6 +279,7 @@ class MambaOutbox:
                                    WHERE s.provider='mamba' AND s.mode=?""", (MODE,)).fetchall()
             suppressed = _mailbox_suppressions(db)
             callback_daily = _callback_daily(db)
+            failures = _recent_failures(db, since)
         statuses = Counter()
         recent = Counter()
         for ident, state, created in sends:
@@ -265,7 +294,7 @@ class MambaOutbox:
             prefix['unsubscribe'] = len({ident for ident, status, _ in counter
                                          if status in ('list_unsubscribe', 'link_unsubscribe')})
         return dict(available=True, total=dict(statuses), recent=dict(recent), suppressed=suppressed, callback_daily=callback_daily,
-                    sent={row[0] for row in sends}, today=sum(row[2] >= day_start for row in sends))
+                    failures=failures, sent={row[0] for row in sends}, today=sum(row[2] >= day_start for row in sends))
 
     def send(self, row, message, now):
         request_id, recipient = row['batch'], email_key(row['email'])
@@ -292,10 +321,11 @@ class MambaOutbox:
             db.execute('INSERT INTO sends VALUES (?,?,?,?,?,?,?,?,?)',
                        (request_id, message['revision'], 'mamba', recipient, 'sending', None,
                         now.timestamp(), 'customer-maintenance', MODE))
-        state, provider_id, accepted_at = 'unknown', None, None
+        state, provider_id, accepted_at, http, reason = 'unknown', None, None, None, ''
         try:
             http, body = service.sender(SEND_URL, canonical(payload).encode(),
                 {'Content-Type':'application/json', 'X-Mamba-Access-Token':config['secret']})
+            reason = rejection_reason(body, config['secret'])
             if http == 200 and isinstance(body, dict):
                 provider_id = body.get('batch_id') or body.get('batchId')
                 if (body.get('status') == 'all_success' and body.get('total_accepted_recipients') == 1
@@ -309,11 +339,13 @@ class MambaOutbox:
                     state = 'rejected'
             elif http in (400, 401, 403, 422, 429):
                 state = 'rejected'
-        except (OSError, ValueError, TypeError):
-            pass
+        except (OSError, ValueError, TypeError) as error:
+            reason = 'transport_' + type(error).__name__
         with service.connect() as db:
             db.execute('UPDATE sends SET state=?,provider_id=? WHERE id=?',
                        (state, provider_id if isinstance(provider_id, str) else None, request_id))
+            if state != 'accepted':
+                db.execute('INSERT OR REPLACE INTO diagnostics VALUES (?,?,?)', (request_id, http, reason))
             if state == 'accepted':
                 db.execute("""CREATE TABLE IF NOT EXISTS maintenance_coupon_acceptances (
                               send_id TEXT PRIMARY KEY, accepted_at REAL NOT NULL)""")
@@ -397,7 +429,8 @@ class CouponMail:
         grouped = {key: sum(bool(statuses & group) for statuses in suppressed)
                    for key, group in SUPPRESSION_GROUPS.items()}
         return dict(available=measured['available'], counts=measured['total'], recent=measured['recent'],
-                    suppressed=dict(reasons), suppression_counts=grouped, callback_daily=measured['callback_daily'])
+                    suppressed=dict(reasons), suppression_counts=grouped, callback_daily=measured['callback_daily'],
+                    failures=measured.get('failures', []))
 
     def candidates(self, now, since=None):
         earliest = now - timedelta(days=30)
