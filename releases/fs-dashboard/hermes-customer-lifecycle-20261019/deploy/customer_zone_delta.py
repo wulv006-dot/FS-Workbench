@@ -82,10 +82,17 @@ CAMPAIGN_TARGETS = {
         'frontend/index.html', 'frontend/page.css', 'frontend/phase.js')},
     **{name: '/opt/fs-hermes-fc/' + name.removeprefix('source/') for name in CAMPAIGN_NEW},
 }
+CAMPAIGN_PREVIEW_HOTFIX_SCOPE = 'customer-zone-campaign-preview-hotfix-20261207'
+RANGE_CANDIDATE = 'runtime/range_api.py'
+RANGE_SOURCE = 'releases/fs-dashboard/daily-archive-20261021/source/range_api.py'
+RANGE_TARGET = '/opt/fs-exact-range-20261001/range_api.py'
 SCOPES = {SCOPE: (TARGETS, NEW_FILES), EMAIL_SCOPE: (EMAIL_TARGETS, EMAIL_FILES),
           RETENTION_SCOPE: (RETENTION_TARGETS, {RETENTION_NEW}),
           RETENTION_EFFECTS_SCOPE: (RETENTION_EFFECTS_TARGETS, {COUPON_COPY}),
           CAMPAIGN_SCOPE: (CAMPAIGN_TARGETS, CAMPAIGN_NEW),
+          CAMPAIGN_PREVIEW_HOTFIX_SCOPE: ({
+              'source/maintenance_sources.py': TARGETS['source/maintenance_sources.py'],
+              RANGE_CANDIDATE: RANGE_TARGET}, set()),
           SYNC_SCOPE: (SYNC_TARGETS, SYNC_FILES),
           FINALIZE_SCOPE: ({**EMAIL_ART_TARGETS, **{name: SYNC_TARGETS[name] for name in SYNC_FILES}}, set()),
           RENDER_SCOPE: (EMAIL_RENDER_TARGETS, set()),
@@ -95,7 +102,7 @@ SCOPES = {SCOPE: (TARGETS, NEW_FILES), EMAIL_SCOPE: (EMAIL_TARGETS, EMAIL_FILES)
           LAYOUT_SCOPE: ({**{name: TARGETS[name] for name in ('frontend/index.html', 'frontend/page.css', 'frontend/phase.js')},
                           'frontend/reconcile.html': STATIC + '/reconcile.html'}, set())}
 PROTECTED = ('/var/www/dashboard/index.html', '/etc/nginx/fs-navigation-formal-analytics-20261006.locations.conf',
-             '/opt/fs-exact-range-20261001/range_api.py')
+             RANGE_TARGET)
 NAV_REV = re.compile(rb'(/__hub/(?:hubnav|nav)\.js\?v=)([A-Za-z0-9_-]+)')
 
 
@@ -123,7 +130,8 @@ def prepare(repo, source_commit, previous_commit, capture, stage, scope=SCOPE):
 
     previous = json.loads((capture / 'sha256.json').read_bytes())
     targets, new_files = SCOPES[scope]
-    if set(previous) != set(targets.values()) | set(PROTECTED):
+    protected = [path for path in PROTECTED if path not in targets.values()]
+    if set(previous) != set(targets.values()) | set(protected):
         raise ValueError('customer_zone_release_targets')
     base = blob(source_commit, BASE)
     if sha(base) != BASE_SHA:
@@ -131,7 +139,7 @@ def prepare(repo, source_commit, previous_commit, capture, stage, scope=SCOPE):
     files = []
     payloads = {}
     for name, target in targets.items():
-        path = f'{RELEASE}/{name}'
+        path = RANGE_SOURCE if name == RANGE_CANDIDATE else f'{RELEASE}/{name}'
         data = blob(source_commit, path)
         before = previous[target]
         if name in new_files:
@@ -149,7 +157,7 @@ def prepare(repo, source_commit, previous_commit, capture, stage, scope=SCOPE):
         payloads['candidate/' + name] = data
     manifest = dict(schemaVersion=1, scope=scope, sourceCommit=source_commit, releaseReady=False,
                     businessWrites=False, timersChanged=False, runtimeRequired=RUNTIME, files=files,
-                    unchangedRequired=[dict(path=path, sha256=previous[path]) for path in PROTECTED])
+                    unchangedRequired=[dict(path=path, sha256=previous[path]) for path in protected])
     payloads.update({'release_navigation_base.py': base,
                      'customer_zone_delta.py': blob(source_commit, f'{RELEASE}/deploy/customer_zone_delta.py'),
                      'maintenance_release.py': blob(source_commit, f'{RELEASE}/deploy/maintenance_release.py'),
@@ -183,6 +191,7 @@ def publisher(stage=HERE):
     exec(compile(raw, base.__file__, 'exec'), base.__dict__)
     scope = json.loads((stage / 'approved-manifest.json').read_bytes())['scope']
     targets, new_files = SCOPES[scope]
+    protected = set(PROTECTED).difference(targets.values())
     base.DEEP_SCOPE, base.DEEP_TARGETS = scope, targets
     validation_scope = scope + '-validate'
     base.expected_files = lambda manifest: set(targets) if manifest.get('scope') in (scope, validation_scope) else set()
@@ -192,7 +201,7 @@ def publisher(stage=HERE):
     def validate(manifest, candidate_stage):
         if (manifest.get('scope') != scope or manifest.get('timersChanged') is not False
                 or manifest.get('businessWrites') is not False or manifest.get('runtimeRequired') != RUNTIME
-                or {row['path'] for row in manifest['unchangedRequired']} != set(PROTECTED)
+                or {row['path'] for row in manifest['unchangedRequired']} != protected
                 or not re.fullmatch(r'[a-f0-9]{40}', manifest.get('sourceCommit', ''))):
             raise ValueError('customer_zone_exact_release_scope')
         files = original_validate(dict(manifest, scope=validation_scope), candidate_stage)

@@ -91,6 +91,7 @@
 - 七天复盘统计最终名单中未被拉黑的 FC27 有效订单与实付，单列待核人数与账本首次拉黑时间在实发后的名单人数。填写活动券 ID 或批次时，按核销记录与有效订单号匹配。未指定活动券时，展示名单内使用任意券的订单，该指标不可归因到本活动。订单投影没有 `utm_campaign`。
 - [Mamba Open API 目录](https://mambasms.readme.io/reference/介绍)和[联系人导出文档](https://mambasms.readme.io/reference/联系人数据导出-api-文档)未列出黑名单或互动查询。Mamba 黑名单 CSV 走「Mamba 每周同步」模块的导入入口，来源记为 `mamba_blacklist`。CSV 需有 Email 或邮箱表头，有状态列时只收黑名单状态。FS 追加去重。
 - 增量发布范围为 `customer-zone-retention-campaigns-20261207`。本批 `prepare --previous` 使用线上对应的 `4216b92a120cf3e33374c418411f61e9784501ac`，包含 #1480 的 Mamba 拒绝诊断、#1481 的入口版本和 #1482 的券邮件请求修复。准备时以现役文件哈希和 `index.html` 捕获校验该基线。回滚使用现有发布器，保留本地同步和活动账本。
+- 预览超时修复使用 `customer-zone-campaign-preview-hotfix-20261207`，以线上阶段 3 的 `702feb5307fae368532b6709eaa7315314b428a3` 为 `prepare --previous`。范围为客户订单覆盖读取的 `maintenance_sources.py` 和 Range HTTP 响应的 `range_api.py`。预览继续读取 FS 订单及邮件账本。活动导入和每周 dry-run 由现有后台任务查询 Mamba。
 
 ### 维护健康状态与告警
 

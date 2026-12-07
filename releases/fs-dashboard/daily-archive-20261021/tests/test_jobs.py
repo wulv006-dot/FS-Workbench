@@ -1,7 +1,9 @@
 import ast
 from concurrent.futures import Future
 from datetime import date, datetime, timedelta, timezone
+from http.server import BaseHTTPRequestHandler
 from pathlib import Path
+from types import SimpleNamespace
 import sys
 import tempfile
 import unittest
@@ -20,6 +22,27 @@ def functions(path,names,namespace):
 
 
 class Jobs(unittest.TestCase):
+    def test_range_reply_logs_disconnected_client_once(self):
+        import logging
+
+        path = SOURCE / 'range_api.py'
+        tree = ast.parse(path.read_text(encoding='utf-8'))
+        handler = next(node for node in tree.body if isinstance(node, ast.ClassDef) and node.name == 'Handler')
+        tree.body = [handler]
+        namespace = dict(BaseHTTPRequestHandler=BaseHTTPRequestHandler, logging=logging)
+        exec(compile(tree, str(path), 'exec'), namespace)
+        for method, error in (('end_headers', BrokenPipeError), ('write', ConnectionResetError)):
+            with self.subTest(method=method):
+                connection = SimpleNamespace(send_response=Mock(), send_header=Mock(),
+                                             end_headers=Mock(), wfile=SimpleNamespace(write=Mock()))
+                target = connection.wfile if method == 'write' else connection
+                getattr(target, method).side_effect = error()
+                with self.assertLogs(level='WARNING') as log:
+                    namespace['Handler'].reply(connection, 200, b'test')
+                self.assertTrue(connection.close_connection)
+                self.assertEqual(1, len(log.output))
+                self.assertIn(error.__name__, log.output[0])
+
     def test_busy_marketing_does_not_prevent_independent_business_archive(self):
         with tempfile.TemporaryDirectory() as temp:
             root=Path(temp);marketing=dict(profile='marketing',start='2026-10-20',end='2026-10-20')

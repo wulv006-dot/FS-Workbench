@@ -29,7 +29,7 @@ sys.path[:0] = [
 ]
 from customer_segments import ConfigCommitUnknown, load_config, write_config
 from customer_tracking import Store
-from maintenance_sources import AdminFacts, Facts, UserProjection
+from maintenance_sources import AdminFacts, Coverage, Facts, UserProjection
 from maintenance_service import Maintenance
 from tracking_controller import TrackingController
 from user_contract import digest as publication_digest
@@ -1439,6 +1439,56 @@ class Integration(unittest.TestCase):
             controller.post('admin', dict(request, csv='email\r\nnext@example.invalid\r\n'))
             self.assertEqual({'blocked@example.invalid': {'mamba_blacklist'}, 'next@example.invalid': {'mamba_blacklist'}},
                              email.read_coupon_activity(suppressions=True)['suppressed'])
+
+    def test_campaign_preview_does_not_rescan_coverage_per_buyer_or_read_mamba(self):
+        from maintenance_campaigns import Campaigns
+
+        class CountedIntervals(list):
+            visited = 0
+
+            def __getitem__(self, index):
+                self.visited += 1
+                return super().__getitem__(index)
+
+            def __iter__(self):
+                for interval in super().__iter__():
+                    self.visited += 1
+                    yield interval
+
+        stop = self.source.current
+        start = stop - timedelta(days=366)
+        jobs = [dict(site='266', state='complete', start=(start + timedelta(days=i)).isoformat(),
+                     end=(start + timedelta(days=i + 1)).isoformat()) for i in range(366)]
+        orders = [dict(order(str(i), f'buyer-{i}', i, f'b{i}@example.invalid'),
+                       paid_at=(stop - timedelta(days=180)).isoformat()) for i in range(30)]
+        facts = Facts(dict(cutoff=stop.isoformat()), orders, reversed(jobs), self.source.token())
+        facts.intervals = CountedIntervals(facts.intervals)
+        with patch.object(self.service, 'facts', return_value=facts), patch.object(
+                self.service.mamba_sync.adapter, 'audience', side_effect=AssertionError('preview read Mamba')) as audience:
+            campaigns = Campaigns(self.service, self.service.mamba_sync.adapter,
+                                  lambda **_: dict(suppressed={}, sends={}))
+            result = campaigns.preview(dict(stage='long_lost', engaged=False))
+            audience.assert_not_called()
+        self.assertEqual(30, result['count'])
+        self.assertEqual({}, result['excluded'])
+        self.assertLessEqual(facts.intervals.visited, 60)
+
+    def test_coverage_preserves_gaps_and_cutoff_across_overlapping_jobs(self):
+        def at(day):
+            return datetime(2026, 10, day, tzinfo=SH)
+
+        def job(start, end, *, site='266', state='complete'):
+            return dict(site=site, state=state, start=at(start).isoformat(), end=at(end).isoformat())
+
+        facts = Coverage(dict(cutoff=at(10).isoformat()),
+                         [job(7, 12), job(4, 6), job(1, 5), job(6, 7, site='999'),
+                          job(6, 7, state='pending'), job(2, 3)], ('test', '1'))
+        self.assertTrue(facts.covered(at(1), at(6)))
+        self.assertFalse(facts.covered(at(1), at(7)))
+        self.assertTrue(facts.covered(at(7), at(10)))
+        self.assertFalse(facts.covered(at(7), at(11)))
+        self.assertTrue(facts.covered(at(6), at(6)))
+        self.assertFalse(facts.covered(at(11), at(11)))
 
     def test_campaign_filters_imports_records_and_reviews_exact_recipients(self):
         from maintenance_campaigns import Campaigns

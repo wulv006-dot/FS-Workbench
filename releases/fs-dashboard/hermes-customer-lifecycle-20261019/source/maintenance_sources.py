@@ -1,4 +1,5 @@
 """Read-only adapters for the user analysis publication and existing Admin proxy."""
+from bisect import bisect_right
 from collections import defaultdict
 from contextlib import closing, contextmanager
 from datetime import date, datetime, timedelta
@@ -209,21 +210,25 @@ class Coverage:
         self.cutoff = coupon_time(publication['cutoff'])
         self.day = self.cutoff.date() - timedelta(days=1)
         self.token = token
-        self.intervals = sorted((coupon_time(job['start']), coupon_time(job['end']))
-                                for job in jobs if job['site'] == SITE and job['state'] == 'complete')
+        # A publication can contain hundreds of adjacent or overlapping jobs.
+        intervals = sorted((coupon_time(job['start']), coupon_time(job['end']))
+                           for job in jobs if job['site'] == SITE and job['state'] == 'complete')
+        self.intervals = []
+        for left, right in intervals:
+            if self.intervals and left <= self.intervals[-1][1]:
+                previous_left, previous_right = self.intervals[-1]
+                self.intervals[-1] = (previous_left, max(previous_right, right))
+            else:
+                self.intervals.append((left, right))
+        self._interval_starts = tuple(left for left, _ in self.intervals)
 
     def covered(self, start, end):
         if end > self.cutoff:
             return False
         if start >= end:
             return True
-        for left, right in self.intervals:
-            if left > start:
-                break
-            start = max(start, right)
-            if start >= end:
-                return True
-        return False
+        index = bisect_right(self._interval_starts, start) - 1
+        return index >= 0 and self.intervals[index][1] >= end
 
 
 class Facts(Coverage):
