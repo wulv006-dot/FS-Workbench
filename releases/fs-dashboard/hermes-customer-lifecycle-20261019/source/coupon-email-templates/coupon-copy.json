@@ -1,4 +1,18 @@
 {
+  "reminder-register": {
+    "subject": "Quick reminder: your {coupon_percent}% FC 27 coupon is still waiting",
+    "preheader": "Takes 30 seconds — sign up with this email to unlock up to ${coupon_cap_usd} off.",
+    "intro": "Just a quick heads-up: the {coupon_percent}% off FC 27 coupon (up to ${coupon_cap_usd} off) we reserved for you hasn't been claimed yet.",
+    "instructions": "Because you checked out as a guest before, it just needs a quick signup using this exact email address. Once you register, the coupon loads into My Coupons automatically (valid until {expiry_utc}). After signing up, open My Coupons or go straight to FC 27 Coins — your discount applies at checkout.",
+    "cta": "Register & Claim Coupon"
+  },
+  "reminder-expiry": {
+    "subject": "2 days left on your {coupon_percent}% FC 27 coupon",
+    "preheader": "Expires {expiry_utc}. Up to ${coupon_cap_usd} off your next FC 27 Coins order.",
+    "intro": "Friendly reminder that your {coupon_percent}% off FC 27 coupon (up to ${coupon_cap_usd} off) expires on {expiry_utc}.",
+    "instructions": "If you don't need coins right now, no worries at all — feel free to ignore this. If you're planning to restock before the weekend, it's already sitting in My Coupons ready to use at checkout.",
+    "cta": "Go to My Coupons"
+  },
   "ultra-silent-issued": {
     "subject": "We added your {coupon_percent}% FC 27 coupon to your account",
     "preheader": "Up to ${coupon_cap_usd} off before {expiry_utc} — already in My Coupons.",

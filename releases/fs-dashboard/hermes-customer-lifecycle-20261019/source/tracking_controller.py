@@ -122,7 +122,7 @@ CAMPAIGN_ACTIONS = {
     'phase_campaign_review': ('review', {'tag'}),
 }
 SLOW_READ_ACTIONS = {'phase_recommendations', 'phase_outreach_list', 'phase_outreach_export',
-                     'phase_customer_search', 'phase_zone'}
+                     'phase_customer_search', 'phase_zone', 'phase_email_simulate', 'phase_reminder_preview'}
 CAMPAIGN_ERRORS = {'campaign_preview_changed', 'campaign_tag_exists', 'campaign_email_ledger_unavailable'}
 
 
@@ -529,9 +529,9 @@ class TrackingController:
         if view == 'phase_email_config':
             alert_status = phase.coupon_mail.alerts.status()
             return dict(phase.coupon_mail.config(), alerts_configured=alert_status != 'unconfigured',
-                        alerts_status=alert_status)
+                        alerts_status=alert_status, reminders=phase.reminder_mail.config())
         if view == 'phase_email_records':
-            return phase.coupon_mail.receipts()
+            return dict(phase.coupon_mail.receipts(), reminders=phase.reminder_mail.receipts())
         if view == 'phase_mamba_sync':
             return phase.mamba_sync.state()
         if view == 'phase_campaigns':
@@ -600,6 +600,12 @@ class TrackingController:
         if action == 'phase_email_config':
             keys(data, 'expected_revision enabled daily_limit')
             return phase.coupon_mail.save(user, data['expected_revision'], data['enabled'], data['daily_limit'])
+        if action == 'phase_reminder_config':
+            keys(data, 'kind_name expected_revision enabled')
+            return phase.reminder_mail.save(user, data['kind_name'], data['expected_revision'], data['enabled'])
+        if action == 'phase_reminder_preview':
+            keys(data, 'kind_name')
+            return phase.reminder_mail.simulate(data['kind_name'])
         if action == 'phase_email_simulate':
             keys(data, '')
             return phase.coupon_mail.simulate()
