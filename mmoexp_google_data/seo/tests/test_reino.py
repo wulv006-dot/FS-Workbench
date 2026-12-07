@@ -43,6 +43,58 @@ class Collection(unittest.TestCase):
         self.tmp=tempfile.TemporaryDirectory(); self.addCleanup(self.tmp.cleanup)
         self.store=Store(self.tmp.name)
 
+    def test_resource_admission_recovers_in_same_nightly_run(self):
+        from mmoexp_google_data.seo.reino import ReinoSource
+
+        class Provider(Fixture):
+            logins = 0
+
+            def login(self):
+                self.logins += 1
+
+            def rows(self, table, **filters):
+                for row in super().rows(table, **filters):
+                    if table == 'rank_observations':
+                        row = dict(row, mobile_state='valid', mobile_serp_items=[])
+                    yield row
+
+        provider = Provider()
+        clock = [NIGHT]
+        waits = []
+        ready = NIGHT + dt.timedelta(seconds=60)
+
+        def sleep(seconds):
+            waits.append(seconds)
+            clock[0] += dt.timedelta(seconds=seconds)
+
+        job = ReinoSource(CONFIG, {}, clock=lambda: clock[0], sleep=sleep, client=provider)
+        job.collect(self.store, DAY, lambda: clock[0] >= ready)
+        with self.store.db() as db:
+            row = db.execute('SELECT status,error FROM coverage WHERE source_date=?', (DAY,)).fetchone()
+        self.assertEqual(tuple(row), ('available', None))
+        self.assertEqual(waits, [30, 30])
+        self.assertEqual(provider.logins, 1)
+
+    def test_resource_admission_retry_stops_at_collection_deadline(self):
+        from mmoexp_google_data.seo.reino import ReinoSource
+
+        provider = Fixture()
+        clock = [NIGHT]
+        waits = []
+
+        def sleep(seconds):
+            waits.append(seconds)
+            clock[0] += dt.timedelta(seconds=seconds)
+
+        job = ReinoSource(CONFIG, {}, clock=lambda: clock[0], sleep=sleep, client=provider)
+        job.collect(self.store, DAY, lambda: False, deadline=NIGHT + dt.timedelta(seconds=45))
+        with self.store.db() as db:
+            row = db.execute('SELECT status,error FROM coverage WHERE source_date=?', (DAY,)).fetchone()
+        self.assertEqual(tuple(row), ('failed', 'REINO_RESOURCE_DEFERRED'))
+        self.assertEqual(waits, [30, 15])
+        self.assertEqual(provider.calls, [])
+
+
     def test_ready_deadline_keeps_history_and_next_run_revisits_three_days(self):
         from mmoexp_google_data.seo.reino import ReinoSource
         clock=[NIGHT]; waits=[]

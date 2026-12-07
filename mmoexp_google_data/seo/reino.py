@@ -93,6 +93,10 @@ class ReinoHTTPError(ValueError):
         self.status = status
 
 
+class ReinoAdmissionDeferred(RuntimeError):
+    """Host admission may recover while the same batch is still open."""
+
+
 class Client:
     request_timeout = float('inf')
 
@@ -111,7 +115,7 @@ class Client:
 
     def _send(self, path, body):
         if not self.admit():
-            raise RuntimeError('REINO_BUDGET')
+            raise ReinoAdmissionDeferred('REINO_RESOURCE_DEFERRED')
         url = urlsplit(self.origin)
         if url.scheme != 'https' or not url.hostname or url.username or url.password or url.path.strip('/') or url.query or url.fragment:
             raise ValueError('REINO_ORIGIN')
@@ -161,7 +165,10 @@ class Client:
                     remaining()
                     if not chunk: break
                     data.extend(chunk)
-                    if len(data)>self.limits['response_emergency_bytes'] or not self.admit(): raise ValueError('REINO_BUDGET')
+                    if len(data)>self.limits['response_emergency_bytes']:
+                        raise ValueError('REINO_RESPONSE_TOO_LARGE')
+                    if not self.admit():
+                        raise ReinoAdmissionDeferred('REINO_RESOURCE_DEFERRED')
                 return json.loads(data)
             finally: response.close()
         finally:
@@ -245,16 +252,40 @@ class ReinoSource:
             return seconds
         client=self.client or Client(self.limits, admit, remaining)
         def checked():
-            if not admit(): raise RuntimeError('REINO_BUDGET')
+            if not admit():
+                raise ReinoAdmissionDeferred('REINO_RESOURCE_DEFERRED')
             return remaining()
+        authenticated = False
+        retry_until = None
         try:
-            checked(); client.login()
-            self._collect(store,today,client,checked)
+            while True:
+                try:
+                    checked()
+                    if not authenticated:
+                        client.login()
+                        authenticated = True
+                    self._collect(store,today,client,checked)
+                    return
+                except ReinoAdmissionDeferred:
+                    now = self.clock()
+                    if retry_until is None:
+                        retry_until = min(cutoff, now + dt.timedelta(minutes=10))
+                    seconds = (retry_until-now).total_seconds()
+                    if seconds <= 0:
+                        raise
+                    self.sleep(min(30, seconds))
+                    if self.clock() >= retry_until:
+                        raise
         except Exception as error:
             # Optional provider boundary: even schema drift and unexpected HTTP exceptions are isolated.
             # Never serialize the exception text, the provider response or its headers.
-            store.mark('reino','FC27',today,'Asia/Shanghai','failed',self.clock().isoformat(),
-                       'REINO_AUTH' if isinstance(error,PermissionError) else 'REINO_UNAVAILABLE')
+            if isinstance(error, ReinoAdmissionDeferred):
+                reason = 'REINO_RESOURCE_DEFERRED'
+            elif isinstance(error, PermissionError):
+                reason = 'REINO_AUTH'
+            else:
+                reason = 'REINO_UNAVAILABLE'
+            store.mark('reino','FC27',today,'Asia/Shanghai','failed',self.clock().isoformat(),reason)
         finally:
             self.calls=getattr(client,'calls',0) if not self.client else 0
             if isinstance(client,Client): client.token=None
