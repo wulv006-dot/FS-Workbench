@@ -617,8 +617,8 @@ class TrackingController:
             keys(data, 'expected_revision enabled reason')
             return phase.mid.save(user, data['expected_revision'], data['enabled'], data['reason'])
         if action == 'phase_mid_simulate':
-            keys(data, '')
-            return phase.mid.simulate()
+            keys(data, 'daily_limit' if 'daily_limit' in data else '')
+            return phase.mid.simulate(**data)
         if action == 'phase_mid_effects':
             keys(data, 'as_of period')
             return phase.mid.effects(data['as_of'], data['period'])

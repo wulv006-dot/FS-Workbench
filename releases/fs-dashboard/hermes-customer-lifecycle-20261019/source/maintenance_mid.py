@@ -8,14 +8,15 @@ import sqlite3
 from subprocess import SubprocessError
 
 from customer_segments import load_config
-from maintenance_email import (CouponMail, campaign_mail_history, frequency_reason, mail_countries,
+from maintenance_email import (MAX_DAILY_LIMIT, CouponMail, campaign_mail_history, frequency_reason, mail_countries,
                                mail_slots, quiet_hours)
-from maintenance_ledger import AWAITING, enqueue_entry, fetch_entry, fetch_rule, quota_used, stamp
+from maintenance_ledger import AWAITING, REVOCABLE, enqueue_entry, fetch_entry, fetch_rule, quota_used, stamp, transition
 from maintenance_review import SHANGHAI, canonical, coupon_time, digest, email_key, valid_email
 from maintenance_stages import cohort, day_end, day_start, stock_event
 
 
 EXPERIMENT = 'fc27-mid-retention-20261207'
+DEFAULT_SIMULATION_LIMIT = 120
 TERMS = {'lost': ('mid-lost', 94, 12, 7), 'long_lost': ('mid-long-lost', 93, 15, 14)}
 BANDS = ('100-199', '200-499')
 ERRORS = (LookupError, OSError, ValueError, TypeError, sqlite3.Error, SubprocessError)
@@ -33,6 +34,11 @@ CREATE TABLE IF NOT EXISTS maintenance_mid_simulation (
 
 def assignment(customer_id):
     return 'control' if int(digest([EXPERIMENT, customer_id]), 16) % 100 < 20 else 'treatment'
+
+
+def advances_to_long_loss(entry, customer):
+    return (entry['rule_id'] == TERMS['lost'][0] and customer['stage'] == 'long_lost'
+            and not entry['batch'] and entry['last_order_key'] == customer['last_order_key'])
 
 
 def check_rule(body, template):
@@ -159,32 +165,51 @@ class MidRetention:
 
     def _enroll(self, customer, rule, now, cutoff):
         cid = customer['customer_id']
-        arm = assignment(cid)
         with self.ledger.db(write=True) as db:
-            prior = db.execute('SELECT entry_id FROM maintenance_mid_enrollments WHERE experiment=? AND customer_id=?',
-                               (EXPERIMENT, cid)).fetchone()
-            if prior:
-                return prior['entry_id']
             if not self.config(db)['enabled']:
                 return None
+            prior = db.execute('SELECT arm,entry_id FROM maintenance_mid_enrollments WHERE experiment=? AND customer_id=?',
+                               (EXPERIMENT, cid)).fetchone()
+            payment_start = cutoff.isoformat()
+            if prior:
+                if prior['entry_id'] is None:
+                    return None
+                old = fetch_entry(db, prior['entry_id'])
+                if old['rule_id'] == rule['id']:
+                    return old['id']
+                event = db.execute('SELECT last_order_key,body FROM maintenance_events WHERE id=?',
+                                   (old['event_id'],)).fetchone()
+                if not advances_to_long_loss(dict(old, last_order_key=event['last_order_key']), customer):
+                    return None
+                payment_start = json.loads(event['body'])['payment_start']
+                if old['state'] in REVOCABLE:
+                    transition(db, old, 'void', 'system-maintenance-mid', now, {'reason': 'stage_changed'})
+                db.execute("UPDATE maintenance_events SET status='void' WHERE id=?", (old['event_id'],))
+            arm = prior['arm'] if prior else assignment(cid)
             ident = None
             if arm == 'treatment':
-                event = dict(stock_event(customer, now), origin='mid', payment_start=cutoff.isoformat())
+                event = dict(stock_event(customer, now), origin='mid', payment_start=payment_start)
                 event['id'] = 'me_' + digest([EXPERIMENT, event['id']])
                 db.execute("INSERT OR IGNORE INTO maintenance_events VALUES(?,?,?,?,?,'active',0)",
                            (event['id'], cid, event['last_order_key'], event['event_at'], canonical(event)))
                 ident = enqueue_entry(db, event['id'], cid, customer['email'], rule, now)
-            db.execute('INSERT INTO maintenance_mid_enrollments VALUES(?,?,?,?,?,?,?)',
-                       (EXPERIMENT, cid, stamp(now), customer['mid_band'], customer['stage'], arm, ident))
+            if prior:
+                db.execute('UPDATE maintenance_mid_enrollments SET entry_id=? WHERE experiment=? AND customer_id=?',
+                           (ident, EXPERIMENT, cid))
+            else:
+                db.execute('INSERT INTO maintenance_mid_enrollments VALUES(?,?,?,?,?,?,?)',
+                           (EXPERIMENT, cid, stamp(now), customer['mid_band'], customer['stage'], arm, ident))
             return ident
 
-    def _filters(self, now, facts, rows, measured, *, live_orders=None):
+    def _filters(self, now, facts, rows, measured):
         latest = facts.latest_fc_order_keys({row['customer_id'] for row in rows}, now)
         campaigns = campaign_mail_history(self.ledger, now)
+        addresses = {email_key(row['email']) for row in rows if valid_email(row['email'])}
+        live_orders = self.maintenance.admin.reminder_orders(addresses, facts.cutoff, now) if addresses else {}
         for row in rows:
             cid, address = row['customer_id'], email_key(row['email'])
             if (row['unknown_amount_orders'] or latest.get(cid) != row['last_order_key']
-                    or (live_orders and address in live_orders)):
+                    or address in live_orders):
                 yield row, 'in_stage'
             elif not valid_email(address) or facts.email_conflict(cid, address):
                 yield row, 'order_eligible'
@@ -213,22 +238,29 @@ class MidRetention:
             used = {phase: quota_used(db, rule['id'], now.astimezone(SHANGHAI).date().isoformat())
                     for phase, rule in rules.items()}
             prior = {row['customer_id']: row for row in db.execute(
-                'SELECT m.customer_id,e.state,e.deferred_day,r.retry_at AS review_retry,d.retry_at AS dispatch_retry '
+                'SELECT m.customer_id,e.state,e.deferred_day,e.rule_id,e.batch,v.last_order_key,'
+                'r.retry_at AS review_retry,d.retry_at AS dispatch_retry '
                 'FROM maintenance_mid_enrollments m LEFT JOIN maintenance_entries e ON e.id=m.entry_id '
+                'LEFT JOIN maintenance_events v ON v.id=e.event_id '
                 'LEFT JOIN maintenance_review_retries r ON r.entry_id=e.id '
                 'LEFT JOIN maintenance_dispatch_checks d ON d.entry_id=e.id WHERE m.experiment=?', (EXPERIMENT,))}
         facts, rows = self._candidates(now)
-        candidates = []
+        pending = []
         shanghai_day = now.astimezone(SHANGHAI).date().isoformat()
         until = stamp(now)
-        for row, step in self._filters(now, facts, rows, measured):
-            enrolled = prior.get(row['customer_id'])
-            if enrolled and (enrolled['state'] not in ('reviewing', *AWAITING)
-                             or (enrolled['deferred_day'] or '') >= shanghai_day
-                             or (enrolled['review_retry'] or '') > until or (enrolled['dispatch_retry'] or '') > until):
+        for row in rows:
+            if row['stage'] not in rules:
                 continue
-            if step == 'after_guards' and row['stage'] in rules:
-                candidates.append(row)
+            enrolled = prior.get(row['customer_id'])
+            if enrolled and not advances_to_long_loss(enrolled, row) and (
+                    enrolled['state'] not in ('reviewing', *AWAITING)
+                    or (enrolled['deferred_day'] or '') >= shanghai_day
+                    or (enrolled['review_retry'] or '') > until or (enrolled['dispatch_retry'] or '') > until):
+                continue
+            pending.append(row)
+        if not pending:
+            return
+        candidates = [row for row, step in self._filters(now, facts, pending, measured) if step == 'after_guards']
         evidence_rows = [dict(email=row['email'], body=canonical(row)) for row in candidates]
         countries = mail_countries(self.maintenance.admin, evidence_rows)
         for row in candidates:
@@ -248,8 +280,6 @@ class MidRetention:
                 continue
             try:
                 entry = self.ledger.entry(ident)
-                if entry['rule_body']['stage'] != row['stage']:
-                    continue
                 if entry['state'] == 'reviewing' and not self.maintenance.review(
                         entry, facts, at, self.maintenance.usage(facts, at)):
                     raise LookupError('maintenance_review_input_changed')
@@ -265,24 +295,22 @@ class MidRetention:
                 self.ledger.fail_review(ident, at, code)
                 self.ledger.defer_dispatch(ident, at, code)
 
-    def simulate(self, *, subscription=True):
+    def simulate(self, *, daily_limit=DEFAULT_SIMULATION_LIMIT, subscription=True):
+        if type(daily_limit) is not int or not 1 <= daily_limit <= MAX_DAILY_LIMIT:
+            raise ValueError('maintenance_mid_simulation_limit')
         now = self.maintenance.clock()
         day = now.astimezone(SHANGHAI).date()
         counts = {(band, phase): Counter() for band in BANDS for phase in TERMS}
         config, measured, _ = self._policy(now)
         facts, rows = self._candidates(now)
         with self.ledger.db() as db:
-            prior = {cid for cid, in db.execute('SELECT customer_id FROM maintenance_mid_enrollments '
-                                                'WHERE experiment=?', (EXPERIMENT,))}
-            remaining = self._remaining(db, now, config['daily_limit'], measured)
+            remaining = self._remaining(db, now, daily_limit, measured)
             rules = self._rules(db)
             quotas = {phase: max(0, rule['daily_quota'] - quota_used(db, rule['id'], day.isoformat()))
                       for phase, rule in rules.items()}
         eligible_addresses = set()
         slots = remaining
-        addresses = {email_key(row['email']) for row in rows if valid_email(row['email'])}
-        live = self.maintenance.admin.reminder_orders(addresses, facts.cutoff, now) if addresses and measured['available'] else {}
-        staged = list(self._filters(now, facts, rows, measured, live_orders=live)) if measured['available'] else []
+        staged = list(self._filters(now, facts, rows, measured)) if measured['available'] else []
         countries = mail_countries(self.maintenance.admin, (dict(email=row['email'], body=canonical(row))
                                   for row, step in staged if step == 'after_guards'))
         for row, step in staged:
@@ -295,6 +323,7 @@ class MidRetention:
             except ERRORS:
                 subscriptions = dict.fromkeys(eligible_addresses)
         order = ('in_stage', 'order_eligible', 'unique_email', 'after_guards')
+        ready = []
         for row, step in staged:
             bucket = counts[row['mid_band'], row['stage']]
             bucket.update(order[:order.index(step) + 1])
@@ -305,26 +334,47 @@ class MidRetention:
                     'unknown' if address in subscriptions else 'missing')
                 bucket[state] += 1
             phase = row['stage']
-            if (step == 'after_guards' and row['customer_id'] not in prior and slots and quotas.get(phase, 0)
-                    and not quiet_hours(now, countries[email_key(row['email'])])):
-                arm = assignment(row['customer_id'])
-                bucket['enrollment'] += 1
-                bucket[arm] += 1
-                if arm == 'treatment':
-                    slots -= 1
-                    quotas[phase] -= 1
+            if step == 'after_guards' and phase in rules and not quiet_hours(now, countries[email_key(row['email'])]):
+                ready.append(row)
         if not measured['available']:
             for row in rows:
                 counts[row['mid_band'], row['stage']]['in_stage'] += 1
-        report = dict(day=day.isoformat(), mail_available=measured['available'], remaining=remaining,
-                      rows=[dict(band=band, stage=phase, **dict.fromkeys(
-                          (*order, 'enrollment', 'control', 'treatment', 'subscribed', 'unsubscribed', 'missing', 'unknown'), 0)
-                          | dict(values)) for (band, phase), values in counts.items()])
+        day_key = day.isoformat()
+        window_start = (day - timedelta(days=6)).isoformat()
         with self.ledger.db(write=True) as db:
-            db.execute('INSERT OR REPLACE INTO maintenance_mid_simulation VALUES(?,?)', (day.isoformat(), canonical(report)))
-            previous = {key: json.loads(body) for key, body in db.execute(
-                'SELECT day,body FROM maintenance_mid_simulation WHERE day>=?',
-                ((day - timedelta(days=6)).isoformat(),))}
+            prior = {cid for cid, in db.execute('SELECT customer_id FROM maintenance_mid_enrollments '
+                                                'WHERE experiment=?', (EXPERIMENT,))}
+            previous, earlier_members = {}, set()
+            for key, body in db.execute('SELECT day,body FROM maintenance_mid_simulation WHERE day<?', (day_key,)):
+                snapshot = json.loads(body)
+                earlier_members.update(snapshot.pop('simulated_members', []))
+                if key >= window_start:
+                    previous[key] = snapshot
+            simulated_members = []
+            for row in ready:
+                if not slots:
+                    break
+                cid, phase = row['customer_id'], row['stage']
+                member_key = digest([EXPERIMENT, 'simulation', cid])
+                if cid in prior or member_key in earlier_members or not quotas[phase]:
+                    continue
+                arm = assignment(cid)
+                bucket = counts[row['mid_band'], phase]
+                bucket['enrollment'] += 1
+                bucket[arm] += 1
+                simulated_members.append(member_key)
+                if arm == 'treatment':
+                    slots -= 1
+                    quotas[phase] -= 1
+            report = dict(day=day_key, mail_available=measured['available'], remaining=remaining,
+                          current_daily_limit=config['daily_limit'], simulated_daily_limit=daily_limit,
+                          rows=[dict(band=band, stage=phase, **dict.fromkeys(
+                              (*order, 'enrollment', 'control', 'treatment',
+                               'subscribed', 'unsubscribed', 'missing', 'unknown'), 0)
+                              | dict(values)) for (band, phase), values in counts.items()])
+            db.execute('INSERT OR REPLACE INTO maintenance_mid_simulation VALUES(?,?)',
+                       (day_key, canonical(dict(report, simulated_members=simulated_members))))
+            previous[day_key] = report
         return dict(days=[previous.get(key.isoformat(), dict(day=key.isoformat(), status='unobserved'))
                           for key in (day - timedelta(days=offset) for offset in range(6, -1, -1))])
 

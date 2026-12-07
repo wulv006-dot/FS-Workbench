@@ -2012,19 +2012,27 @@
     const result = node('div');
     const progress = node('p', undefined, 'hint');
     progress.setAttribute('role', 'status');
-    const simulate = button('记录今日模拟', async event => {
-      const submit = event.currentTarget;
+    const simulate = node('form', undefined, 'phase-form');
+    simulate.setAttribute('aria-label', 'mid 模拟设置');
+    const limit = control(simulate, '拟上线日上限', 'daily_limit', 'number', 120);
+    limit.min = '1';
+    limit.max = '300';
+    limit.step = '1';
+    limit.required = true;
+    formRun(simulate, '记录今日模拟', async submit => {
       submit.disabled = true;
       progress.textContent = '正在核对候选和邮件账本…';
       try {
-        const data = await backgroundTask('mid_simulate', {}, () => card.isConnected);
+        const data = await backgroundTask('mid_simulate', {daily_limit: limit.valueAsNumber}, () => card.isConnected);
         if (!data) return;
         result.replaceChildren(...data.days.map(day => {
           const detail = node('details', undefined, 'phase-guide');
           detail.open = day.day === data.days.at(-1).day;
           detail.append(node('summary', day.day + (day.status === 'unobserved' ? ' 尚未模拟' : '')));
           if (!day.rows) return detail;
-          detail.append(node('p', day.mail_available ? '当日 mid 邮件剩余 ' + count(day.remaining) + ' 封。'
+          if (day.simulated_daily_limit != null) detail.append(node('p',
+            '现行总上限 ' + count(day.current_daily_limit) + ' 封，模拟总上限 ' + count(day.simulated_daily_limit) + ' 封。', 'hint'));
+          detail.append(node('p', day.mail_available ? '模拟 mid 邮件剩余 ' + count(day.remaining) + ' 封。'
             : '邮件账本暂不可用，后续筛选人数待核。', 'hint'));
           const columns = [
             ['in_stage', '在阶段'], ['order_eligible', '订单条件'], ['unique_email', '邮箱唯一有效'],
@@ -2041,7 +2049,8 @@
       finally { submit.disabled = false; }
     });
     card.append(node('p', config.enabled ? '已启用' : '未启用', 'phase-chip'), edit,
-      node('p', '模拟只保存汇总数量。上线前连续记录 7 天。', 'hint'), simulate, progress, result);
+      node('p', '上线前连续记录 7 天。预计入组按客户跨日去重，每人计入首次预计入组的日期。', 'hint'),
+      simulate, progress, result);
     if (config.changed_at) card.append(node('p', shanghaiTime(config.changed_at) + ' ' +
       config.actor + ' · ' + config.reason, 'hint'));
     return card;

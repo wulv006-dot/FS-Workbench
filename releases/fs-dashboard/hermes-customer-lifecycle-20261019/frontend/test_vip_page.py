@@ -127,8 +127,10 @@ def install(page, *, admin=True, bulk=False, weekly=True, late_phase=False, heal
             if body['action'] == 'phase_customer_search':
                 return campaign_task(dict(items=[], total=0))
             if body['action'] == 'phase_mid_simulate':
+                limit = body.get('daily_limit', 120)
                 return campaign_task(dict(days=[dict(day='2026-11-19', status='unobserved'),
-                    dict(day='2026-11-20', mail_available=True, remaining=90, rows=[
+                    dict(day='2026-11-20', mail_available=True, current_daily_limit=20,
+                         simulated_daily_limit=limit, remaining=limit-30, rows=[
                         dict(band='200-499', stage='lost', in_stage=30, order_eligible=28, unique_email=25,
                              after_guards=20, enrollment=20, control=3, treatment=17, subscribed=16,
                              unsubscribed=0, missing=8, unknown=1)])]))
@@ -1362,8 +1364,13 @@ def check_mid_retention(browser):
         page.get_by_role('tab', name='自动邮件').click()
         expect(page.get_by_label('自动邮件上海自然日总上限')).to_have_attribute('max', '300')
         expect(page.get_by_label('启用 mid 自动发券和邮件')).not_to_be_checked()
+        limit = page.get_by_label('拟上线日上限')
+        expect(limit).to_have_value('120', timeout=1500)
+        limit.fill('220')
         page.get_by_role('button', name='记录今日模拟').click()
-        expect(page.get_by_text('当日 mid 邮件剩余 90 封。')).to_be_visible()
+        expect(page.get_by_text('现行总上限 20 封，模拟总上限 220 封。')).to_be_visible()
+        expect(page.get_by_text('模拟 mid 邮件剩余 190 封。')).to_be_visible()
+        expect(page.get_by_text('预计入组按客户跨日去重', exact=False)).to_be_visible()
         expect(page.get_by_text('2026-11-19 尚未模拟')).to_be_visible()
         page.get_by_role('tab', name='效果追踪').click()
         page.get_by_role('button', name='mid 随机试验').click()

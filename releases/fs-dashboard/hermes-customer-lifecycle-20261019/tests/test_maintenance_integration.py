@@ -111,6 +111,125 @@ class Bridge:
 
 
 class Integration(unittest.TestCase):
+    def mid_fixture(self, customers, *, age=38, limit=31):
+        from maintenance_email import MambaOutbox
+
+        channel = self.receipt_ledger()
+        channel.read = lambda: dict(mamba=dict(secret='test', from_email='a@example.invalid',
+                                               from_name='Test', reply_to='b@example.invalid'))
+        channel.sender = lambda *args: (200, dict(status='all_success', total_accepted_recipients=1,
+                                                  batch_id='fixture-mail'))
+        self.service.coupon_mail.outbox = MambaOutbox(load=lambda: channel, ledger=self.service.ledger)
+        self.admin.reminder_countries = lambda orders: dict.fromkeys(orders.values(), 'SG')
+        self.admin.reminder_orders = lambda *args: {}
+        self.bridge.detail = lambda coupon: dict(TEMPLATE, id=coupon, mode_type=2,
+                                               reduce=94 if coupon == 123 else 93,
+                                               max_reduce=12 if coupon == 123 else 15,
+                                               days=7 if coupon == 123 else 14)
+        self.now = datetime(2026, 12, 5, 10, tzinfo=SH)
+        self.source.current = self.now.replace(hour=0)
+        self.source.orders = [
+            dict(order(cid, cid, 100 + i, cid + '@example.invalid'), amount_usd=amount,
+                 paid_at=(self.now - timedelta(days=age)).isoformat())
+            for i, (cid, amount) in enumerate(customers)
+        ]
+        for name, stage, coupon in (('mid-lost', 'lost', 123), ('mid-long-lost', 'long_lost', 124)):
+            self.service.save_rule('admin', dict(id=name, expected_version=0, tier='mid', stage=stage,
+                                   customer_type=None, enabled=True, priority=0, daily_quota=50,
+                                   coupon_id=coupon, alert=False, owner=None))
+        if limit is not None:
+            self.service.coupon_mail.save('admin', 0, True, limit, reason='fixture')
+            self.service.mid.save('admin', 0, True, 'fixture')
+        return self.service.mid
+
+    def test_mid_enrolls_only_after_live_order_check_and_keeps_later_repurchase_in_original_arm(self):
+        mid = self.mid_fixture([('control-2', '490'), ('treatment-0', '480'), ('treatment-1', '470')])
+        already_ordered = {'control-2@example.invalid', 'treatment-0@example.invalid'}
+        live_checks = []
+
+        def live_orders(addresses, start, stop):
+            live_checks.append(set(addresses))
+            blocked = already_ordered if len(addresses) > 1 else {'treatment-1@example.invalid'}
+            return dict.fromkeys(addresses & blocked, int(stop.timestamp()))
+
+        self.admin.reminder_orders = live_orders
+        counts = mid.simulate(subscription=False)['days'][-1]['rows']
+        row, = [row for row in counts if (row['band'], row['stage']) == ('200-499', 'lost')]
+        self.assertEqual((3, 1, 1), (row['in_stage'], row['order_eligible'], row['enrollment']))
+        mid.run()
+        self.assertEqual([], self.bridge.sent)
+        items = mid.effects('2026-12-05', 'realized')['items']
+        self.assertEqual({'control': 0, 'treatment': 1},
+                         {row['arm']: row['enrolled'] for row in items if row['band'] == '200-499'})
+        self.assertIn({'treatment-1@example.invalid'}, live_checks)
+
+    def test_mid_restarts_review_on_day_61_without_replacing_an_original_batch(self):
+        mid = self.mid_fixture([('treatment-0', '190'), ('treatment-1', '180')], age=60)
+        self.admin.coupons = [OSError('temporary Admin coupon read'), []]
+        original_grant = self.bridge.grant
+
+        def grant(coupon, email, batch):
+            receipt = original_grant(coupon, email, batch)
+            return dict(state='unknown') if email.startswith('treatment-1@') else receipt
+
+        self.bridge.grant = grant
+        mid.run()
+        original, = self.bridge.sent
+        self.assertEqual((123, 'treatment-1@example.invalid'), original[:2])
+        self.source.orders[0]['amount_usd'] = '210'
+        self.tick(1, run=False)
+        mid.run()
+        mid.run()
+        self.assertEqual([original[:2], (124, 'treatment-0@example.invalid')], [row[:2] for row in self.bridge.sent])
+        delivery = self.service.queue_view('delivery')['items']
+        self.assertIn((original[2], 'unknown'), [(row['batch'], row['state']) for row in delivery])
+        self.assertIn(('mid-lost', 'void', None), [(row['rule_id'], row['state'], row['batch']) for row in delivery])
+        items = mid.effects('2026-12-06', 'realized')['items']
+        self.assertEqual({'100-199': 2, '200-499': 0},
+                         {row['band']: row['enrolled'] for row in items if row['arm'] == 'treatment'})
+
+    def test_mid_simulation_rehearses_launch_limit_without_changing_live_limit(self):
+        mid = self.mid_fixture([('treatment-0', '480')], limit=None)
+        self.service.mamba_sync.adapter.audience = lambda *args, **kwargs: {}
+        controller = TrackingController(self.path.parent / 'mid-simulation', lambda user: user == 'admin',
+                                        auto_start=False)
+        controller.maintenance = self.service
+        payload = dict(kind='hermes_customer_tracking', action='phase_mid_simulate')
+        _, default = self.complete_maintenance_read(controller, 'admin', payload)
+        day = default['days'][-1]
+        self.assertEqual((20, 120, 90),
+                         (day.get('current_daily_limit'), day.get('simulated_daily_limit'), day['remaining']))
+        self.assertEqual(1, sum(row['enrollment'] for row in day['rows']))
+        _, updated = self.complete_maintenance_read(controller, 'admin', dict(payload, daily_limit=220))
+        day = updated['days'][-1]
+        self.assertEqual((20, 220, 190),
+                         (day['current_daily_limit'], day['simulated_daily_limit'], day['remaining']))
+        self.assertEqual(20, self.service.coupon_mail.config()['daily_limit'])
+        self.assertFalse(mid.config()['enabled'])
+        self.assertEqual([], self.bridge.sent)
+        with self.assertRaisesRegex(ValueError, 'maintenance_mid_simulation_limit'):
+            mid.simulate(daily_limit=301, subscription=False)
+
+    def test_mid_simulation_counts_only_first_planned_enrollment_across_days(self):
+        mid = self.mid_fixture([('treatment-0', '480')], age=60, limit=None)
+        first = mid.simulate(subscription=False)['days'][-1]
+        repeated = mid.simulate(daily_limit=220, subscription=False)['days'][-1]
+        self.assertEqual(1, sum(row['enrollment'] for row in first['rows']))
+        self.assertEqual(1, sum(row['enrollment'] for row in repeated['rows']))
+
+        self.source.orders.append(dict(order('control-2', 'control-2', 201, 'control-2@example.invalid'),
+                                       amount_usd='420', paid_at=(self.now - timedelta(days=30)).isoformat()))
+        self.tick(1, run=False)
+        preview = type(mid)(self.service).simulate(subscription=False)
+        current = {(row['band'], row['stage']): row for row in preview['days'][-1]['rows']}
+        long_lost = current['200-499', 'long_lost']
+        lost = current['200-499', 'lost']
+        self.assertEqual((1, 0), (long_lost['after_guards'], long_lost['enrollment']))
+        self.assertEqual((1, 1), (lost['enrollment'], lost['control']))
+        self.assertNotIn('treatment-0', json.dumps(preview))
+        self.assertTrue(all('simulated_members' not in day for day in preview['days']))
+        self.assertFalse(any(row['enrolled'] for row in mid.effects('2026-12-06', 'realized')['items']))
+
     def test_mid_cohort_uses_exact_spend_and_stage_boundaries(self):
         day = datetime(2026, 12, 5, tzinfo=SH)
         cases = [('low', '99.99', 31), ('min', '100', 31), ('upper', '499.99', 60),
@@ -198,7 +317,7 @@ class Integration(unittest.TestCase):
             item['arm']: item['enrolled'] for item in mid.effects('2026-12-05', 'realized')['items']
             if item['band'] == '200-499'})
         self.assertFalse(any(item['enrolled'] for item in mid.effects('2026-12-05', 'mature')['items']))
-        preview = mid.simulate(subscription=False)
+        preview = mid.simulate(daily_limit=31, subscription=False)
         self.assertEqual(7, len(preview['days']))
         self.assertEqual(0, preview['days'][-1]['remaining'])
         # Both groups buy within 30 days, including a control who moves up to high.
