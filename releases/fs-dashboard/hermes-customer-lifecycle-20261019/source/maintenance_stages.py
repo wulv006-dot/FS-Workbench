@@ -11,6 +11,7 @@ GID = '1327'
 RANK = {'recent': 0, 'silent': 1, 'lost': 2, 'long_lost': 3}
 FOLLOW_UP = ('silent', 'lost', 'long_lost')
 BANDS = tuple((value, phase) for value in ('ultra', 'high') for phase in ('lost', 'long_lost'))
+MID_STAGES = ('lost', 'long_lost')
 COUPON_FIELDS = ('mode_type', 'reduce', 'max_reduce', 'time_effect', 'days', 'start_time', 'end_time')
 
 
@@ -36,7 +37,13 @@ def latest_fc_order_keys(orders):
     return {ident: key for ident, (_, key) in latest.items()}
 
 
-def cohort(orders, day, config, covered, *, include_other=False):
+def mid_band(amount):
+    if 100 <= amount < 500:
+        return '100-199' if amount < 200 else '200-499'
+    return None
+
+
+def cohort(orders, day, config, covered, *, include_other=False, include_mid=False):
     by_customer = defaultdict(list)
     for row in orders:
         if row['valid'] and row.get('customer_id') and payment(row) < day_end(day):
@@ -49,21 +56,31 @@ def cohort(orders, day, config, covered, *, include_other=False):
         amounts = [Decimal(str(row['amount_usd'])) for row in fc if row['amount_usd'] is not None]
         total = sum(amounts, Decimal(0))
         value = tier(total, GID, config)
-        if value is None and not include_other:
+        band = mid_band(total) if include_mid and value is None else None
+        if value is None and not include_other and not band:
             continue
         first = min(paid, key=lambda row: (payment(row), row['order_key']))
         last = max(fc, key=lambda row: (payment(row), row['order_key']))
         last_paid = payment(last)
+        phase = stage(last_paid, day, GID, config, covered(
+            day_start(last_paid.date() + timedelta(days=1)), day_end(day)))
+        if band:
+            age = (day - last_paid.date()).days
+            if phase == 'unverified' or age < 31:
+                continue
+            phase = 'lost' if age <= 60 else 'long_lost'
+            value = 'mid'
         flag = first.get('new_customer_flag')
         result[customer] = dict(customer_id=customer, tier=value or 'unverified', gid=GID,
-                                stage=stage(last_paid, day, GID, config, covered(
-                                    day_start(last_paid.date() + timedelta(days=1)), day_end(day))),
+                                stage=phase,
                                 customer_type=flag if flag in ('new', 'old') else 'unverified',
                                 email=last.get('email'), uid=last.get('uid'), last_order_key=last['order_key'],
                                 last_paid_at=last_paid.isoformat(), amount_usd=f'{total:.2f}',
                                 purchase_days=len({payment(row).date() for row in fc}),
                                 unknown_amount_orders=len(fc) - len(amounts),
                                 observation_date=day.isoformat(), config_version=config['version'])
+        if band:
+            result[customer]['mid_band'] = band
     return result
 
 

@@ -21,7 +21,7 @@ RESERVED = ('dispatching', 'issued', 'pending_register', 'unknown')
 IN_FLIGHT = ('dispatching', 'pending_register', 'unknown')
 DISPATCHED_PENDING = "state='pending_register' AND length(batch)>0 AND length(job_id)>0 AND length(dispatch_at)>0"
 ALLOWED = {
-    'reviewing': {'reviewing', 'ready', 'held', 'void', 'needs_decision', 'skipped'},
+    'reviewing': {'reviewing', 'ready', 'auto_confirmed', 'held', 'void', 'needs_decision', 'skipped'},
     'needs_decision': {'ready', 'removed', 'void'},
     'ready': {'confirmed', 'removed', 'expired', 'auto_confirmed', 'void'},
     **{state: {'dispatching', 'deferred', 'recheck_failed', 'void', 'held', 'skipped', 'needs_decision'}
@@ -73,6 +73,11 @@ CREATE TABLE IF NOT EXISTS maintenance_transitions (
     details TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS maintenance_transition_approval ON maintenance_transitions(entry_id,prior,next);
+CREATE TABLE IF NOT EXISTS maintenance_mid_enrollments (
+    experiment TEXT NOT NULL, customer_id TEXT NOT NULL, enrolled_at TEXT NOT NULL, band TEXT NOT NULL,
+    stage TEXT NOT NULL, arm TEXT NOT NULL, entry_id TEXT UNIQUE,
+    PRIMARY KEY(experiment,customer_id)
+);
 '''
 
 
@@ -129,6 +134,11 @@ def transition(db, row, state, actor, at, details=None, **fields):
 def apply_review(db, row, result, at, actor):
     decision = result['decision']
     state = {'pass': 'ready', 'hold': 'held', 'skip': 'skipped', 'needs_decision': 'needs_decision'}.get(decision)
+    if row['rule_body'].get('tier') == 'mid':
+        if state == 'ready':
+            state = 'auto_confirmed'
+        elif state == 'needs_decision':
+            state = 'held'
     day = None
     if decision == 'defer':
         state = 'reviewing' if row['state'] == 'reviewing' else 'deferred'
@@ -217,6 +227,9 @@ class Ledger:
     def set_auto(self, ident, enabled, actor, at):
         with self.db(write=True) as db:
             at = at() if callable(at) else at
+            rule = fetch_rule(db, ident)
+            if rule and rule.get('tier') == 'mid':
+                raise ValueError('maintenance_mid_rule')
             latest = db.execute('SELECT * FROM maintenance_auto_history WHERE rule_id=? '
                                 'ORDER BY at DESC,revision DESC LIMIT 1', (ident,)).fetchone()
             if latest is None:
@@ -290,6 +303,7 @@ class Ledger:
                 LEFT JOIN maintenance_review_retries r ON r.entry_id=e.id
                 WHERE e.state='reviewing' AND (e.deferred_day IS NULL OR e.deferred_day<?)
                   AND (r.retry_at IS NULL OR r.retry_at<=?)
+                  AND NOT EXISTS (SELECT 1 FROM maintenance_mid_enrollments m WHERE m.entry_id=e.id)
                 ORDER BY COALESCE(r.attempted_at,e.created_at),e.created_at,e.id LIMIT ?
             """, (day, stamp(at), limit))
             return [entry_view(row) for row in rows]
@@ -536,7 +550,10 @@ class Ledger:
             """, (*AWAITING, day))
             heads = {}
             for ident, event, body, created, retry in rows:
-                priority = json.loads(body)['priority']
+                rule = json.loads(body)
+                if rule.get('tier') == 'mid':
+                    continue
+                priority = rule['priority']
                 rank = (priority, created, ident)
                 if event not in heads or rank < heads[event][0]:
                     heads[event] = (rank, retry)

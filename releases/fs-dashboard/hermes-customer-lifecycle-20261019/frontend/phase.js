@@ -34,7 +34,7 @@
   const API = '/dashboard/fs-home/advisor.json';
   const busy = new Set();
   const labels = {
-    ultra: '超高', high: '高', recent: '近期', silent: '沉默', lost: '流失', long_lost: '长期流失',
+    ultra: '超高', high: '高', mid: 'mid（$100–499.99）', recent: '近期', silent: '沉默', lost: '流失', long_lost: '长期流失',
     new: '新客', old: '老客', unverified: '待核', reviewing: '待复核', held: '硬拦截',
     needs_decision: '需你判断', skipped: '已跳过',
     ready: '待发区', confirmed: '已确认', auto_confirmed: '超时自动确认', expired: '已过期',
@@ -62,6 +62,8 @@
   let offset = 0;
   let next = null;
   let windowDays = 30;
+  let midPeriod = 'realized';
+  let midDate = '';
   let deliverySource = '';
   let sequence = 0;
   let pending = false;
@@ -678,27 +680,29 @@
     ident.required = true;
     ident.readOnly = Boolean(rule.id);
     ident.maxLength = 128;
+    const mid = rule.tier === 'mid';
     const tier = control(form, '价值档', 'tier', 'text', rule.tier || 'high',
-      [['high', '高'], ['ultra', '超高']]);
+      mid ? [['mid', label('mid')]] : [['high', '高'], ['ultra', '超高']]);
     const stage = control(form, '阶段', 'stage', 'text', rule.stage || 'silent',
-      [['silent', '沉默'], ['lost', '流失'], ['long_lost', '长期流失']]);
-    const type = control(form, '新老客条件', 'type', 'text', rule.customer_type || '',
+      mid ? [[rule.stage, label(rule.stage)]] : [['silent', '沉默'], ['lost', '流失'], ['long_lost', '长期流失']]);
+    const type = !mid && control(form, '新老客条件', 'type', 'text', rule.customer_type || '',
       [['', '不限'], ['new', '新客'], ['old', '老客']]);
     const priority = control(form, '优先级', 'priority', 'number', rule.priority ?? 100);
     const quota = control(form, '每日额度', 'daily_quota', 'number', rule.daily_quota ?? 1);
     const coupon = control(form, '定向券 ID', 'coupon_id', 'number', rule.coupon_id || '');
-    const owner = control(form, '规则分配账号', 'owner', 'text', rule.owner || '');
-    const alert = control(form, '待跟进预警', 'alert', 'checkbox', rule.alert || false);
+    const owner = !mid && control(form, '规则分配账号', 'owner', 'text', rule.owner || '');
+    const alert = !mid && control(form, '待跟进预警', 'alert', 'checkbox', rule.alert || false);
     const enabled = control(form, '启用规则', 'enabled', 'checkbox', rule.enabled || false);
     priority.min = '0';
     quota.min = '1';
     coupon.min = '1';
-    owner.maxLength = 64;
+    if (mid) coupon.required = true;
+    else owner.maxLength = 64;
     formRun(form, '保存规则', submit => write(submit, 'rule', {
       id: ident.value.trim(), expected_version: rule.version ?? 0, tier: tier.value, stage: stage.value,
-      customer_type: type.value || null, priority: Number(priority.value), daily_quota: Number(quota.value),
-      coupon_id: coupon.value ? Number(coupon.value) : null, owner: owner.value.trim() || null,
-      alert: alert.checked, enabled: enabled.checked
+      customer_type: type?.value || null, priority: Number(priority.value), daily_quota: Number(quota.value),
+      coupon_id: coupon.value ? Number(coupon.value) : null, owner: owner ? owner.value.trim() || null : null,
+      alert: Boolean(alert && alert.checked), enabled: enabled.checked
     }));
     return form;
   }
@@ -708,6 +712,7 @@
       const card = node('details', undefined, 'phase-rule');
       card.append(node('summary', rule.id + ' · ' + label(rule.tier) + '/' + label(rule.stage)
         + (rule.enabled ? ' · 启用' : ' · 停用')), ruleForm(rule));
+      if (rule.tier === 'mid') return card;
       const auto = button(rule.auto_enabled ? '关闭 72 小时自动确认' : '开启 72 小时自动确认', event => {
         if (rule.auto_enabled || window.confirm('开启后，到期时仍待发的条目将自动确认。确认开启？')) {
           write(event.currentTarget, 'auto', {id: rule.id, enabled: !rule.auto_enabled});
@@ -719,7 +724,14 @@
     const create = node('details', undefined, 'phase-rule');
     create.append(node('summary', '新建维护规则'), ruleForm());
     const section = board('维护规则', '展开规则查看或编辑匹配人群、发券模板、日额度及负责人。');
-    section.append(...list, create);
+    const midRules = [['mid-lost', 'lost', '6% off，最多减 $12，7 天'], ['mid-long-lost', 'long_lost', '7% off，最多减 $15，14 天']];
+    const missing = midRules.filter(([id]) => !data.items.some(row => row.id === id)).map(([id, stage, terms]) => {
+      const card = node('details', undefined, 'phase-rule');
+      card.append(node('summary', '配置 mid ' + label(stage)), node('p', terms, 'hint'),
+        ruleForm({id, stage, tier: 'mid', daily_quota: 300}));
+      return card;
+    });
+    section.append(...list, create, ...missing);
     content.replaceChildren(section);
   }
   function pageConfig(data) {
@@ -1985,27 +1997,127 @@
     return card;
   }
 
+  const midBand = band => band === '100-199' ? '$100–199.99' : '$200–499.99';
+
+  function midSettings(config) {
+    const card = board('mid 自动维护', '流失和长期流失客户按累计消费从高到低入组，约 20% 留作随机对照。');
+    const edit = node('form', undefined, 'phase-form');
+    const enabled = control(edit, '启用 mid 自动发券和邮件', 'enabled', 'checkbox', config.enabled);
+    const reason = control(edit, '操作原因', 'reason', 'text', '');
+    reason.required = true;
+    reason.maxLength = 300;
+    formRun(edit, '保存 mid 设置', submit => write(submit, 'mid_config', {
+      expected_revision: config.revision, enabled: enabled.checked, reason: reason.value.trim()
+    }));
+    const result = node('div');
+    const progress = node('p', undefined, 'hint');
+    progress.setAttribute('role', 'status');
+    const simulate = node('form', undefined, 'phase-form');
+    simulate.setAttribute('aria-label', 'mid 模拟设置');
+    const limit = control(simulate, '拟上线日上限', 'daily_limit', 'number', 120);
+    limit.min = '1';
+    limit.max = '300';
+    limit.step = '1';
+    limit.required = true;
+    formRun(simulate, '记录今日模拟', async submit => {
+      submit.disabled = true;
+      progress.textContent = '正在核对候选和邮件账本…';
+      try {
+        const data = await backgroundTask('mid_simulate', {daily_limit: limit.valueAsNumber}, () => card.isConnected);
+        if (!data) return;
+        result.replaceChildren(...data.days.map(day => {
+          const detail = node('details', undefined, 'phase-guide');
+          detail.open = day.day === data.days.at(-1).day;
+          detail.append(node('summary', day.day + (day.status === 'unobserved' ? ' 尚未模拟' : '')));
+          if (!day.rows) return detail;
+          if (day.simulated_daily_limit != null) detail.append(node('p',
+            '现行总上限 ' + count(day.current_daily_limit) + ' 封，模拟总上限 ' + count(day.simulated_daily_limit) + ' 封。', 'hint'));
+          detail.append(node('p', day.mail_available ? '模拟 mid 邮件剩余 ' + count(day.remaining) + ' 封。'
+            : '邮件账本暂不可用，后续筛选人数待核。', 'hint'));
+          const columns = [
+            ['in_stage', '在阶段'], ['order_eligible', '订单条件'], ['unique_email', '邮箱唯一有效'],
+            ['after_guards', '拉黑和频控后'], ['enrollment', '预计入组'], ['control', '对照'], ['treatment', '发送组'],
+            ['subscribed', '已订阅'], ['unsubscribed', '未订阅'], ['missing', '无联系人'], ['unknown', '订阅待核']
+          ];
+          detail.append(table(['子档与阶段', ...columns.map(([, title]) => title)], day.rows.map(row =>
+            [midBand(row.band) + ' ' + label(row.stage), ...columns.map(([key]) =>
+              day.mail_available || key === 'in_stage' ? count(row[key]) : '—')]), day.day + '逐级数量', true));
+          return detail;
+        }));
+        progress.textContent = '已记录今日模拟。过去 7 个上海自然日按实际模拟记录显示。';
+      } catch (error) { progress.textContent = '模拟暂不可用。' + error.message; }
+      finally { submit.disabled = false; }
+    });
+    card.append(node('p', config.enabled ? '已启用' : '未启用', 'phase-chip'), edit,
+      node('p', '上线前连续记录 7 天。预计入组按客户跨日去重，每人计入首次预计入组的日期。', 'hint'),
+      simulate, progress, result);
+    if (config.changed_at) card.append(node('p', shanghaiTime(config.changed_at) + ' ' +
+      config.actor + ' · ' + config.reason, 'hint'));
+    return card;
+  }
+
+  function showMidEffects(data) {
+    const card = board('mid 随机试验', '按首次入组的子档和组别统计。');
+    const form = node('form', undefined, 'phase-form');
+    const cutoff = control(form, '截至日期（上海）', 'as_of', 'date', data.as_of);
+    const period = control(form, '观察窗口', 'period', 'text', data.period,
+      [['realized', '截至该日已实现差额'], ['mature', '满 30 天窗口']]);
+    formRun(form, '更新结果', () => {
+      midDate = cutoff.value;
+      midPeriod = period.value;
+      load();
+    });
+    const readable = data.differences.filter(row => row.repurchase_rate_difference !== null);
+    const conclusion = readable.length ? readable.map(row => {
+      const points = row.repurchase_rate_difference * 100;
+      return midBand(row.band) + ' 发送组回购率差 ' + (points > 0 ? '+' : '') + points.toFixed(2) + ' 个百分点';
+    }).join('，') + '。' : '当前窗口还没有可并排比较的发送组和对照组。';
+    const pct = value => value == null ? '—' : mailRateFormat.format(value);
+    const guide = node('details', undefined, 'phase-guide');
+    guide.append(node('summary', '这块怎么读'), node('p',
+      '分母是原入组人数，失败、临发前复购或后来被活动占位的人仍计在原组。送达按 Mamba 回执。' +
+      '截至日期口径累计每人前 30 天内已实现的订单，满 30 天口径只统计到期样本。' +
+      '人均毛利用同单实收扣采购成本。缺成本只展示已核覆盖，毛利差额待核。'));
+    card.append(form, node('p', conclusion), node('p', '订单来源截止 ' + shanghaiTime(data.orders_through), 'hint'),
+      table(['子档与组别', '入组人数', '到账信送达', '回购率', '人均订单毛利', '用券且付款', '缺成本订单', '成本覆盖'],
+        data.items.map(row => [midBand(row.band) + ' ' + (row.arm === 'control' ? '对照' : '发送'),
+          count(row.enrolled), count(row.delivered), pct(row.repurchase_rate),
+          row.gross_usd_per_member == null && row.covered_gross_usd_per_member != null
+            ? '仅已核 ' + amount(row.covered_gross_usd_per_member) : amount(row.gross_usd_per_member),
+          count(row.paid_coupon_orders), count(row.missing_cost_orders), pct(row.cost_coverage)]), 'mid 入组和效果', true),
+      table(['子档', '人均毛利差', '按发送组人数折算的毛利差'],
+        data.differences.map(row => [midBand(row.band), amount(row.gross_usd_per_member_difference),
+          amount(row.realized_gross_usd_difference)]), 'mid 毛利差额', true), guide);
+    content.replaceChildren(card);
+  }
+
   function showEmail(config, receipts) {
     const host = get('zone-email-settings');
-    const card = board('券到账通知', '仅限 FC27 累计有效消费满 $500 的维护池客户。');
+    const card = board('券到账通知', '高与超高优先，上海自然日保留 30 封。mid 的券到账通知和提醒使用剩余额度。');
     const policy = node('p', config.enabled ? '已启用' : '未启用', 'phase-chip');
     const edit = node('form', undefined, 'phase-form');
     const limit = control(edit, '自动邮件上海自然日总上限', 'daily_limit', 'number', config.daily_limit);
     limit.min = 1;
-    limit.max = 20;
+    limit.max = 300;
     limit.required = true;
+    const reason = control(edit, '调整日上限的原因', 'reason', 'text', '');
+    reason.maxLength = 300;
+    limit.addEventListener('input', () => { reason.required = Number(limit.value) !== config.daily_limit; });
     const flag = control(edit, '启用自动发送', 'enabled', 'checkbox', config.enabled);
     formRun(edit, '保存设置', submit => write(submit, 'email_config', {
-      expected_revision: config.revision, enabled: flag.checked, daily_limit: Number(limit.value)
+      expected_revision: config.revision, enabled: flag.checked, daily_limit: Number(limit.value),
+      reason: reason.value.trim() || null
     }));
     card.append(policy);
     if (Object.hasOwn(circuitReasons, config.reason)) card.append(node('p', circuitReasons[config.reason], 'phase-alert'));
+    else if (config.changed_at) card.append(node('p', shanghaiTime(config.changed_at) + ' ' +
+      config.actor + (config.reason ? ' · ' + config.reason : ''), 'hint'));
     const alertState = alertStatus(config);
     card.append(edit, node('p', '近 7 天受理满 50 封时，退信率达到 2% 或投诉率达到 0.1% 即熔断。' +
       '不足 50 封时，累计退信 3 封或投诉 1 封即熔断。', 'hint'),
       node('p', '钉钉告警 ' + alertLabels[alertState], alertState === 'failed' ? 'phase-alert' : 'hint'));
     card.append(node('p', '每个邮箱过去 72 小时最多 1 封，过去 30 天最多 4 封。自动邮件与活动名单共用额度。', 'hint'));
-    const simulate = board('模拟模式', '可查看符合条件的收件人数与渲染结果。');
+    const simulate = board('高档到账通知模拟', '可查看高与超高的收件人数及渲染结果。');
     const simulation = node('div');
     simulation.setAttribute('role', 'status');
     simulate.append(button('生成模拟结果', async event => {
@@ -2030,10 +2142,17 @@
     }, 'fs-btn fs-btn--primary'), simulation);
     const templates = board('模板预览', '模板预览使用示例券条款。');
     const preview = node('form', undefined, 'phase-form');
-    control(preview, '价值档', 'tier', 'text', 'high', tiers.map(key => [key, label(key)]));
-    control(preview, '阶段', 'stage', 'text', 'silent', stages.slice(1, 4).map(key => [key, label(key)]));
-    control(preview, '券状态', 'state', 'text', 'issued',
+    const tier = control(preview, '价值档', 'tier', 'text', 'high', [...tiers, 'mid'].map(key => [key, label(key)]));
+    const stage = control(preview, '阶段', 'stage', 'text', 'silent', stages.slice(1, 4).map(key => [key, label(key)]));
+    const couponState = control(preview, '券状态', 'state', 'text', 'issued',
       [['issued', '已到账'], ['pending_register', '待注册'], ['none', '无券']]);
+    tier.onchange = () => {
+      const mid = tier.value === 'mid';
+      stage.querySelector('[value="silent"]').disabled = mid;
+      couponState.querySelector('[value="none"]').disabled = mid;
+      if (mid && stage.value === 'silent') stage.value = 'lost';
+      if (mid && couponState.value === 'none') couponState.value = 'issued';
+    };
     const template = node('div');
     formRun(preview, '预览', async submit => {
       submit.disabled = true;
@@ -2048,6 +2167,7 @@
     });
     templates.append(preview, template);
     host.replaceChildren(card, simulate, templates);
+    if (config.mid) host.append(midSettings(config.mid));
     if (config.reminders) {
       const grid = node('div', undefined, 'phase-rec-grid');
       grid.append(...Object.keys(reminderKinds).map(kind => reminderCard(kind, config.reminders[kind], receipts?.reminders?.[kind])));
@@ -2603,6 +2723,14 @@
         const [config, receipts] = await Promise.all([read('email_config'), read('email_records').catch(() => null)]);
         if (request === sequence) {
           showEmail(config, receipts);
+          status.textContent = '';
+        }
+        return;
+      }
+      if (current === 'mid_effects') {
+        const data = await backgroundTask('mid_effects', {as_of: midDate, period: midPeriod}, () => request === sequence);
+        if (data && request === sequence) {
+          showMidEffects(data);
           status.textContent = '';
         }
         return;

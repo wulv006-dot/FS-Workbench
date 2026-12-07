@@ -126,6 +126,23 @@ def install(page, *, admin=True, bulk=False, weekly=True, late_phase=False, heal
                                           contacts=dict(whatsapp=2, email=1, other=0)))
             if body['action'] == 'phase_customer_search':
                 return campaign_task(dict(items=[], total=0))
+            if body['action'] == 'phase_mid_simulate':
+                limit = body.get('daily_limit', 120)
+                return campaign_task(dict(days=[dict(day='2026-11-19', status='unobserved'),
+                    dict(day='2026-11-20', mail_available=True, current_daily_limit=20,
+                         simulated_daily_limit=limit, remaining=limit-30, rows=[
+                        dict(band='200-499', stage='lost', in_stage=30, order_eligible=28, unique_email=25,
+                             after_guards=20, enrollment=20, control=3, treatment=17, subscribed=16,
+                             unsubscribed=0, missing=8, unknown=1)])]))
+            if body['action'] == 'phase_mid_effects':
+                day, period = body['as_of'] or '2026-11-19', body['period']
+                return campaign_task(dict(as_of=day, period=period, orders_through=NOW, items=[
+                    dict(band='200-499', arm='treatment', enrolled=80, delivered=75, repurchase_rate=.12,
+                         gross_usd_per_member=None, paid_coupon_orders=8, missing_cost_orders=2, cost_coverage=.8),
+                    dict(band='200-499', arm='control', enrolled=20, delivered=0, repurchase_rate=.1,
+                         gross_usd_per_member='2.00', paid_coupon_orders=0, missing_cost_orders=0, cost_coverage=1)],
+                    differences=[dict(band='200-499', repurchase_rate_difference=.02,
+                                      gross_usd_per_member_difference=None, realized_gross_usd_difference=None)]))
             if body['action'] == 'phase_campaign_preview':
                 assert body['filters'] == {'country': 'GB', 'engaged': True}
                 if state.pop('fail_campaign_preview', False):
@@ -347,6 +364,7 @@ def install(page, *, admin=True, bulk=False, weekly=True, late_phase=False, heal
                          alerts_status='failed' if anomaly else 'configured' if health else 'unconfigured')
             value['reminders'] = state.setdefault('reminders', {
                 kind: dict(enabled=False, revision=0) for kind in ('register', 'expiry')})
+            value['mid'] = dict(enabled=False, revision=0)
         elif view == 'phase_email_records':
             metrics = dict(accepted=20, delivery=16, open=8, click=2,
                            bounce=3 if state.get('health_anomaly') else 1, spam_complaint=0)
@@ -1339,6 +1357,34 @@ def check_campaigns(browser):
         page.close()
 
 
+def check_mid_retention(browser):
+    for width, theme in ((1920, 'light'), (1366, 'dark'), (390, 'light')):
+        page = browser.new_page(viewport=dict(width=width, height=900), color_scheme=theme)
+        state = install(page, weekly=False)
+        page.get_by_role('tab', name='自动邮件').click()
+        expect(page.get_by_label('自动邮件上海自然日总上限')).to_have_attribute('max', '300')
+        expect(page.get_by_label('启用 mid 自动发券和邮件')).not_to_be_checked()
+        limit = page.get_by_label('拟上线日上限')
+        expect(limit).to_have_value('120', timeout=1500)
+        limit.fill('220')
+        page.get_by_role('button', name='记录今日模拟').click()
+        expect(page.get_by_text('现行总上限 20 封，模拟总上限 220 封。')).to_be_visible()
+        expect(page.get_by_text('模拟 mid 邮件剩余 190 封。')).to_be_visible()
+        expect(page.get_by_text('预计入组按客户跨日去重', exact=False)).to_be_visible()
+        expect(page.get_by_text('2026-11-19 尚未模拟')).to_be_visible()
+        page.get_by_role('tab', name='效果追踪').click()
+        page.get_by_role('button', name='mid 随机试验').click()
+        expect(page.get_by_text('$200–499.99 发送组回购率差 +2.00 个百分点。')).to_be_visible()
+        page.get_by_label('观察窗口').select_option('mature')
+        page.get_by_role('button', name='更新结果').click()
+        expect(page.get_by_label('观察窗口')).to_have_value('mature')
+        assert page.evaluate('document.documentElement.scrollWidth === innerWidth'), (width, theme)
+        assert not state['errors'], state['errors']
+        if CAPTURE:
+            page.screenshot(path=CAPTURE / f'mid-retention-{width}-{theme}.png', full_page=True)
+        page.close()
+
+
 def check_campaign_void(browser):
     page = browser.new_page(viewport=dict(width=390, height=844), color_scheme='dark')
     state = install(page)
@@ -1377,5 +1423,6 @@ if __name__ == "__main__":
         check_blacklist_encoding(browser)
         check_campaigns(browser)
         check_campaign_void(browser)
+        check_mid_retention(browser)
         browser.close()
     print("VIP tracking browser checks passed")

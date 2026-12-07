@@ -17,7 +17,7 @@ from urllib.request import HTTPRedirectHandler, build_opener
 from customer_segments import tier
 from maintenance_ledger import marks
 from maintenance_review import coupon_time, email_key, member_id
-from maintenance_stages import GID, SHANGHAI, cohort, day_end, day_start, latest_fc_order_keys, payment
+from maintenance_stages import GID, SHANGHAI, cohort, day_end, day_start, latest_fc_order_keys, mid_band, payment
 
 
 DB_PATH = Path('/var/lib/fs-user-analytics/customers.sqlite3')
@@ -272,6 +272,9 @@ class Coverage:
                 self.intervals.append((left, right))
         self._interval_starts = tuple(left for left, _ in self.intervals)
 
+    def covered_snapshot(self, start, end):
+        return self.covered(start, min(end, self.cutoff))
+
     def covered(self, start, end):
         if end > self.cutoff:
             return False
@@ -319,8 +322,9 @@ class Facts(Coverage):
         return latest_fc_order_keys(row for customer in customers for row in self.customer_orders(customer)
                                     if row['valid'] and str(row['gid']) == GID and payment(row) <= at)
 
-    def stage_cohort(self, day, config):
-        return cohort(self.orders, day, config, self.covered)
+    def stage_cohort(self, day, config, *, include_mid=False):
+        return cohort(self.orders, day, config, self.covered_snapshot if include_mid else self.covered,
+                      include_mid=include_mid)
 
     def customer_groups(self, *, paid_window=None, audience_before=None, include_new_flags=True):
         if paid_window is None:
@@ -487,7 +491,7 @@ class ProjectionFacts(Coverage):
             order = dict(row)
             del order['body']
             order.update(order_no=number, uid=body.get('uid'), email=emails.get(row['customer_id']),
-                         amount_usd=body.get('amount_usd'), pay_status=body.get('pay_status'),
+                         amount_usd=body.get('amount_usd'), amount_rmb=body.get('amount_rmb'), pay_status=body.get('pay_status'),
                          test_order=bool(body.get('test_order')),
                          status_format=body.get('status_format'),
                          source_refund_amount=body.get('source_refund_amount'),
@@ -552,7 +556,7 @@ class ProjectionFacts(Coverage):
                     f'WHERE site=? AND gid=? AND valid=1 AND customer_id IN ({marks(batch)})', (SITE, GID, *batch))
                 if payment(row) <= at)
 
-    def stage_cohort(self, day, config):
+    def stage_cohort(self, day, config, *, include_mid=False):
         end = day_end(day)
         totals = defaultdict(Decimal)
         with self.snapshot() as db:
@@ -565,7 +569,8 @@ class ProjectionFacts(Coverage):
                 checked_order_number(row, body)
                 amount = body.get('amount_usd')
                 totals[customer] += Decimal(str(amount)) if amount is not None else 0
-        candidates = [customer for customer, total in totals.items() if tier(total, GID, config) is not None]
+        candidates = [customer for customer, total in totals.items()
+                      if tier(total, GID, config) is not None or (include_mid and mid_band(total))]
         result = {}
         if candidates:
             # Reading pinned ES files can take time. Keep it outside the SQLite snapshot.
@@ -586,7 +591,9 @@ class ProjectionFacts(Coverage):
                     fc_orders = self._details(db, end=end, customers=batch, fc=True, valid=True, flags=flags)
                     first_orders = self._details(db, end=end, keys=non_fc, valid=True,
                                                  flags=flags) if non_fc else ()
-                    result.update(cohort(chain(fc_orders, first_orders), day, config, self.covered))
+                    covered = self.covered_snapshot if include_mid else self.covered
+                    result.update(cohort(chain(fc_orders, first_orders), day, config, covered,
+                                         include_mid=include_mid))
         return result
 
     def customer_groups(self, *, paid_window=None, audience_before=None, include_new_flags=True):

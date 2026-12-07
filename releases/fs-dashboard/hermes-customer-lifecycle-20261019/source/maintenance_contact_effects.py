@@ -48,7 +48,8 @@ def automatic_contacts(db, sends):
         by_batch[send.get('batch', ident)].append((ident, send))
     rows = _batch_rows(db, """SELECT e.batch,e.customer_id,e.email,v.body
                              FROM maintenance_entries e JOIN maintenance_events v ON v.id=e.event_id
-                             WHERE e.batch IN ({batches})""", by_batch)
+                             WHERE e.batch IN ({batches}) AND NOT EXISTS
+                             (SELECT 1 FROM maintenance_mid_enrollments m WHERE m.entry_id=e.id)""", by_batch)
     result = []
     for batch, customer, email, body in rows:
         snapshot = json.loads(body)

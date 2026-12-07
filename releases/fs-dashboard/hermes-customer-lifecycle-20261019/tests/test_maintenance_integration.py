@@ -111,6 +111,317 @@ class Bridge:
 
 
 class Integration(unittest.TestCase):
+    def mid_fixture(self, customers, *, age=38, limit=31):
+        from maintenance_email import MambaOutbox
+
+        channel = self.receipt_ledger()
+        channel.read = lambda: dict(mamba=dict(secret='test', from_email='a@example.invalid',
+                                               from_name='Test', reply_to='b@example.invalid'))
+        channel.sender = lambda *args: (200, dict(status='all_success', total_accepted_recipients=1,
+                                                  batch_id='fixture-mail'))
+        self.service.coupon_mail.outbox = MambaOutbox(load=lambda: channel, ledger=self.service.ledger)
+        self.admin.reminder_countries = lambda orders: dict.fromkeys(orders.values(), 'SG')
+        self.admin.reminder_orders = lambda *args: {}
+        self.bridge.detail = lambda coupon: dict(TEMPLATE, id=coupon, mode_type=2,
+                                               reduce=94 if coupon == 123 else 93,
+                                               max_reduce=12 if coupon == 123 else 15,
+                                               days=7 if coupon == 123 else 14)
+        self.now = datetime(2026, 12, 5, 10, tzinfo=SH)
+        self.source.current = self.now.replace(hour=0)
+        self.source.orders = [
+            dict(order(cid, cid, 100 + i, cid + '@example.invalid'), amount_usd=amount,
+                 paid_at=(self.now - timedelta(days=age)).isoformat())
+            for i, (cid, amount) in enumerate(customers)
+        ]
+        for name, stage, coupon in (('mid-lost', 'lost', 123), ('mid-long-lost', 'long_lost', 124)):
+            self.service.save_rule('admin', dict(id=name, expected_version=0, tier='mid', stage=stage,
+                                   customer_type=None, enabled=True, priority=0, daily_quota=50,
+                                   coupon_id=coupon, alert=False, owner=None))
+        if limit is not None:
+            self.service.coupon_mail.save('admin', 0, True, limit, reason='fixture')
+            self.service.mid.save('admin', 0, True, 'fixture')
+        return self.service.mid
+
+    def test_mid_enrolls_only_after_live_order_check_and_keeps_later_repurchase_in_original_arm(self):
+        mid = self.mid_fixture([('control-2', '490'), ('treatment-0', '480'), ('treatment-1', '470')])
+        already_ordered = {'control-2@example.invalid', 'treatment-0@example.invalid'}
+        live_checks = []
+
+        def live_orders(addresses, start, stop):
+            live_checks.append(set(addresses))
+            blocked = already_ordered if len(addresses) > 1 else {'treatment-1@example.invalid'}
+            return dict.fromkeys(addresses & blocked, int(stop.timestamp()))
+
+        self.admin.reminder_orders = live_orders
+        counts = mid.simulate(subscription=False)['days'][-1]['rows']
+        row, = [row for row in counts if (row['band'], row['stage']) == ('200-499', 'lost')]
+        self.assertEqual((3, 1, 1), (row['in_stage'], row['order_eligible'], row['enrollment']))
+        mid.run()
+        self.assertEqual([], self.bridge.sent)
+        items = mid.effects('2026-12-05', 'realized')['items']
+        self.assertEqual({'control': 0, 'treatment': 1},
+                         {row['arm']: row['enrolled'] for row in items if row['band'] == '200-499'})
+        self.assertIn({'treatment-1@example.invalid'}, live_checks)
+
+    def test_mid_restarts_review_on_day_61_without_replacing_an_original_batch(self):
+        mid = self.mid_fixture([('treatment-0', '190'), ('treatment-1', '180')], age=60)
+        self.admin.coupons = [OSError('temporary Admin coupon read'), []]
+        original_grant = self.bridge.grant
+
+        def grant(coupon, email, batch):
+            receipt = original_grant(coupon, email, batch)
+            return dict(state='unknown') if email.startswith('treatment-1@') else receipt
+
+        self.bridge.grant = grant
+        mid.run()
+        original, = self.bridge.sent
+        self.assertEqual((123, 'treatment-1@example.invalid'), original[:2])
+        self.source.orders[0]['amount_usd'] = '210'
+        self.tick(1, run=False)
+        mid.run()
+        mid.run()
+        self.assertEqual([original[:2], (124, 'treatment-0@example.invalid')], [row[:2] for row in self.bridge.sent])
+        delivery = self.service.queue_view('delivery')['items']
+        self.assertIn((original[2], 'unknown'), [(row['batch'], row['state']) for row in delivery])
+        self.assertIn(('mid-lost', 'void', None), [(row['rule_id'], row['state'], row['batch']) for row in delivery])
+        items = mid.effects('2026-12-06', 'realized')['items']
+        self.assertEqual({'100-199': 2, '200-499': 0},
+                         {row['band']: row['enrolled'] for row in items if row['arm'] == 'treatment'})
+
+    def test_mid_deferred_review_sees_order_placed_before_day_61_rollover(self):
+        mid = self.mid_fixture([('treatment-0', '190')], age=60)
+        self.admin.coupons = [OSError('temporary Admin coupon read'), []]
+        ordered_at = self.now + timedelta(hours=2)
+
+        def live_orders(addresses, start, stop):
+            if start <= ordered_at < stop:
+                return {address: int(ordered_at.timestamp()) for address in addresses
+                        if address.startswith('treatment-0@')}
+            return {}
+
+        self.admin.reminder_orders = live_orders
+        mid.run()
+        self.tick(1, run=False)
+        mid.run()
+        self.assertEqual([], self.bridge.sent)
+
+    def test_mid_entries_left_by_stage_rollover_stay_out_of_manual_queues(self):
+        from maintenance_mid import TERMS
+        from maintenance_service import MID_RULE_IDS, MID_RULE_SQL
+
+        self.assertEqual(MID_RULE_IDS, tuple(ident for ident, *_ in TERMS.values()))
+        self.assertEqual(MID_RULE_SQL, '(' + ','.join(f"'{ident}'" for ident in MID_RULE_IDS) + ')')
+        mid = self.mid_fixture([('treatment-0', '190')], age=60)
+        self.admin.coupons = [OSError('temporary Admin coupon read'), []]
+        mid.run()
+        with self.service.ledger.db(write=True) as db:
+            db.execute("UPDATE maintenance_entries SET state='held' WHERE rule_id='mid-lost'")
+        self.tick(1, run=False)
+        mid.run()
+        with self.service.ledger.db() as db:
+            self.assertEqual(1, db.execute("SELECT count(*) FROM maintenance_entries "
+                                           "WHERE rule_id='mid-lost' AND state='held'").fetchone()[0])
+        self.assertEqual([], [row for row in self.service.queue_view('review')['items']
+                              if row.get('rule_id', '').startswith('mid-')])
+        self.assertNotIn('held', self.service.group_view()['queue_counts'])
+
+    def test_mid_simulation_rehearses_launch_limit_without_changing_live_limit(self):
+        mid = self.mid_fixture([('treatment-0', '480')], limit=None)
+        self.service.mamba_sync.adapter.audience = lambda *args, **kwargs: {}
+        controller = TrackingController(self.path.parent / 'mid-simulation', lambda user: user == 'admin',
+                                        auto_start=False)
+        controller.maintenance = self.service
+        payload = dict(kind='hermes_customer_tracking', action='phase_mid_simulate')
+        _, default = self.complete_maintenance_read(controller, 'admin', payload)
+        day = default['days'][-1]
+        self.assertEqual((20, 120, 90),
+                         (day.get('current_daily_limit'), day.get('simulated_daily_limit'), day['remaining']))
+        self.assertEqual(1, sum(row['enrollment'] for row in day['rows']))
+        _, updated = self.complete_maintenance_read(controller, 'admin', dict(payload, daily_limit=220))
+        day = updated['days'][-1]
+        self.assertEqual((20, 220, 190),
+                         (day['current_daily_limit'], day['simulated_daily_limit'], day['remaining']))
+        self.assertEqual(20, self.service.coupon_mail.config()['daily_limit'])
+        self.assertFalse(mid.config()['enabled'])
+        self.assertEqual([], self.bridge.sent)
+        with self.assertRaisesRegex(ValueError, 'maintenance_mid_simulation_limit'):
+            mid.simulate(daily_limit=301, subscription=False)
+
+    def test_mid_simulation_counts_only_first_planned_enrollment_across_days(self):
+        mid = self.mid_fixture([('treatment-0', '480')], age=60, limit=None)
+        first = mid.simulate(subscription=False)['days'][-1]
+        repeated = mid.simulate(daily_limit=220, subscription=False)['days'][-1]
+        self.assertEqual(1, sum(row['enrollment'] for row in first['rows']))
+        self.assertEqual(1, sum(row['enrollment'] for row in repeated['rows']))
+
+        self.source.orders.append(dict(order('control-2', 'control-2', 201, 'control-2@example.invalid'),
+                                       amount_usd='420', paid_at=(self.now - timedelta(days=30)).isoformat()))
+        self.tick(1, run=False)
+        preview = type(mid)(self.service).simulate(subscription=False)
+        current = {(row['band'], row['stage']): row for row in preview['days'][-1]['rows']}
+        long_lost = current['200-499', 'long_lost']
+        lost = current['200-499', 'lost']
+        self.assertEqual((1, 0), (long_lost['after_guards'], long_lost['enrollment']))
+        self.assertEqual((1, 1), (lost['enrollment'], lost['control']))
+        self.assertNotIn('treatment-0', json.dumps(preview))
+        self.assertTrue(all('simulated_members' not in day for day in preview['days']))
+        self.assertFalse(any(row['enrolled'] for row in mid.effects('2026-12-06', 'realized')['items']))
+
+    def test_mid_cohort_uses_exact_spend_and_stage_boundaries(self):
+        day = datetime(2026, 12, 5, tzinfo=SH)
+        cases = [('low', '99.99', 31), ('min', '100', 31), ('upper', '499.99', 60),
+                 ('high', '500', 61), ('silent', '200', 30), ('long', '200', 61)]
+        rows = [dict(order(ident, ident), amount_usd=amount, paid_at=(day-timedelta(days=days)).isoformat())
+                for ident, amount, days in cases]
+        config, _, _ = load_config(self.path.with_name('segments.json'))
+        facts = Facts(dict(publication_id='p', cutoff=(day+timedelta(days=1)).isoformat()), rows, [
+            dict(site='266', state='complete', start='2026-10-01T00:00:00+08:00',
+                 end=(day+timedelta(days=1)).isoformat())], ('p', '1'))
+        self.assertEqual({'high'}, set(facts.stage_cohort(day.date(), config)))
+        self.assertEqual({'min': 'lost', 'upper': 'lost', 'long': 'long_lost'}, {
+            cid: row['stage'] for cid, row in facts.stage_cohort(day.date(), config, include_mid=True).items()
+            if row['tier'] == 'mid'})
+
+    def test_automatic_mail_limit_saves_with_revision_actor_and_reason(self):
+        from maintenance_email import MambaOutbox
+
+        mail = self.service.coupon_mail
+        ledger = self.receipt_ledger()
+        mail.outbox = MambaOutbox(load=lambda: ledger)
+        self.assertEqual(20, mail.config()['daily_limit'])
+        saved = mail.save('admin', 0, True, 120, reason='phase 5 rollout')
+        self.assertEqual((1, 120, 'admin', 'phase 5 rollout'),
+                         tuple(saved[key] for key in ('revision', 'daily_limit', 'actor', 'reason')))
+        with self.assertRaisesRegex(ValueError, 'maintenance_email_revision'):
+            mail.save('admin', 0, True, 220, reason='stale revision')
+
+    def test_mid_rules_run_automatically_with_remaining_mail_slots_and_fixed_holdout(self):
+        from maintenance_email import MambaOutbox
+        from maintenance_mid import assignment
+
+        channel = self.receipt_ledger()
+        requests = []
+        def send(url, raw, headers):
+            requests.append(json.loads(raw))
+            return 200, dict(status='all_success', total_accepted_recipients=1,
+                             batch_id='mamba-' + requests[-1]['request_id'])
+
+        channel.sender = send
+        channel.read = lambda: dict(mamba=dict(secret='test', from_email='a@example.invalid',
+                                                from_name='Test', reply_to='b@example.invalid'))
+        self.admin.reminder_countries = lambda orders: dict.fromkeys(orders.values(), 'SG')
+        self.admin.reminder_orders = lambda *args: {}
+        self.bridge.detail = lambda coupon: dict(TEMPLATE, id=coupon, mode_type=2, reduce=94, max_reduce=12)
+        self.service.coupon_mail.outbox = MambaOutbox(load=lambda: channel, ledger=self.service.ledger)
+        self.now = datetime(2026, 12, 5, 10, tzinfo=SH)
+        self.source.current = self.now.replace(hour=0)
+        ids = {group: [f'{group}-{i}' for i in range(80) if assignment(f'{group}-{i}') == group][:3]
+               for group in ('control', 'treatment')}
+        self.assertEqual(('control', 'treatment'), (assignment('control-2'), assignment('treatment-0')))
+        selected = [(ids['control'][0], '490'), (ids['treatment'][0], '480'),
+                    (ids['treatment'][1], '470'), (ids['treatment'][2], '120')]
+        self.source.orders = [dict(order(cid, cid, 100 + i, cid + '@example.invalid'),
+                                   amount_usd=spend, paid_at='2026-10-29T12:00:00+08:00')
+                              for i, (cid, spend) in enumerate(selected)]
+        # An earlier correction can leave a high stock event for the same last order.
+        from maintenance_stages import stock_event
+        cid = ids['treatment'][0]
+        created = stock_event(dict(customer_id=cid, stage='lost', last_order_key='admin:266:' + cid,
+                                   config_version=0, tier='high'), self.now)
+        with self.db() as db:
+            db.execute("INSERT INTO maintenance_events VALUES(?,?,?,?,?,'active',0)",
+                       (created['id'], cid, created['last_order_key'], created['event_at'], json.dumps(created)))
+        self.service.save_rule('admin', dict(id='mid-lost', expected_version=0, tier='mid', stage='lost',
+                               customer_type=None, enabled=True, priority=0, daily_quota=50,
+                               coupon_id=123, alert=False, owner=None))
+        self.service.coupon_mail.save('admin', 0, True, 31, reason='one mid slot')
+        self.tick()
+        mid = self.service.mid
+        self.assertFalse(mid.config()['enabled'])
+        mid.run()
+        self.assertEqual([], self.bridge.sent)
+        mid.save('admin', 0, True, 'enable test')
+        mid.run()
+        mid.run()
+        self.assertEqual([ids['treatment'][0] + '@example.invalid'], [row[1] for row in self.bridge.sent])
+        self.assertEqual([self.bridge.sent[0][1]], [row['emails'] for row in requests])
+        self.assertEqual(set('request_id campaign_id from from_name reply_to emails total subject content'.split()),
+                         set(requests[0]))
+        self.assertEqual([], self.service.queue_view('review')['items'])
+        self.assertEqual([], self.service.queue_view('ready')['items'])
+        self.assertEqual([], self.service.recommendations(20, export=True)['items'])
+        self.assertEqual({'control': 1, 'treatment': 1}, {
+            item['arm']: item['enrolled'] for item in mid.effects('2026-12-05', 'realized')['items']
+            if item['band'] == '200-499'})
+        self.assertFalse(any(item['enrolled'] for item in mid.effects('2026-12-05', 'mature')['items']))
+        preview = mid.simulate(daily_limit=31, subscription=False)
+        self.assertEqual(7, len(preview['days']))
+        self.assertEqual(0, preview['days'][-1]['remaining'])
+        # Both groups buy within 30 days, including a control who moves up to high.
+        paid = (self.now + timedelta(days=1)).isoformat()
+        self.source.orders.extend([
+            dict(order('control-paid', ids['control'][0], 100, ids['control'][0] + '@example.invalid'),
+                 paid_at=paid, amount_usd='50', amount_rmb='350', status_format='已完成'),
+            dict(order('treatment-paid', ids['treatment'][0], 101, ids['treatment'][0] + '@example.invalid'),
+                 paid_at=paid, amount_usd='100', amount_rmb='700', status_format='已完成'),
+        ])
+        self.tick(31)
+        self.admin.logs = lambda *args: [dict(order_no='treatment-paid',
+                                            memberCoupon={'grant_batch_no': self.bridge.sent[0][2]})]
+        with patch('maintenance_mid_effects.audit_costs',
+                   return_value=({'control-paid': {'costCny': 280}, 'treatment-paid': {'costCny': 490}}, {}, 'fixture')):
+            mature = mid.effects('2027-01-05', 'mature')
+        items = {(row['band'], row['arm']): row for row in mature['items']}
+        control = items['200-499', 'control']
+        treatment = items['200-499', 'treatment']
+        self.assertEqual((1, 1.0, 0, '10.00'), tuple(control[key] for key in (
+            'enrolled', 'repurchase_rate', 'paid_coupon_orders', 'gross_usd_per_member')))
+        self.assertEqual((1, 1.0, 1, '30.00'), tuple(treatment[key] for key in (
+            'enrolled', 'repurchase_rate', 'paid_coupon_orders', 'gross_usd_per_member')))
+        self.assertEqual('20.00', mature['differences'][1]['realized_gross_usd_difference'])
+        with patch('maintenance_mid_effects.audit_costs', return_value=({}, {}, None)):
+            missing = mid.effects('2027-01-05', 'mature')['items'][-2]
+        self.assertEqual((1, 0.0, None), tuple(missing[key] for key in (
+            'missing_cost_orders', 'cost_coverage', 'gross_usd_per_member')))
+        self.assertEqual('high', self.service.customer_view(ids['control'][0])['customer']['tier'])
+
+        self.source.orders.append(dict(order('next-lost', 'treatment-2', 201, 'next-lost@example.invalid'),
+                                       amount_usd='130', paid_at=(self.now-timedelta(days=34)).isoformat()))
+        self.tick(run=False)
+        original = self.bridge.grant
+        def unknown(coupon, email, batch):
+            original(coupon, email, batch)
+            return dict(state='unknown')
+        self.bridge.grant = unknown
+        mid.run()
+        mid.run()
+        self.assertEqual(2, len(self.bridge.sent))
+        unknown_batch = self.bridge.sent[-1][2]
+        unknown_row, = [row for row in self.service.queue_view('delivery')['items'] if row['batch'] == unknown_batch]
+        self.assertEqual('unknown', unknown_row['state'])
+        self.assertEqual(1, len(requests))
+        with self.assertRaisesRegex(ValueError, 'maintenance_test_email_recipient'):
+            self.service.coupon_mail.outbox.send(dict(batch=unknown_batch, email='next-lost@example.invalid'),
+                                                {}, self.now, mode='test_coupon_email')
+
+    def test_mid_template_covers_neon_copy_for_both_stages_and_registration_states(self):
+        from maintenance_email import sample_coupon, selected_message
+
+        for stage, slug, percent, cap, intro in (
+                ('lost', 'churn', 6, 12, 'over a month'), ('long_lost', 'long_churn', 7, 15, 'a couple of months')):
+            for state, path in (('issued', '/Ucenter/coupon.html'),
+                                ('pending_register', '/events/fc27-coupon-signup.html')):
+                with self.subTest(stage=stage, state=state):
+                    result = selected_message('mid', stage, state, sample_coupon('mid', stage), now=self.now)
+                    self.assertIn(f'{percent}% FC 27 Coins coupon', result['subject'])
+                    for body in (unescape(result['html']), result['text']):
+                        self.assertIn(f'up to ${cap} off', body)
+                        self.assertIn(intro, body)
+                        self.assertIn(path, body)
+                        self.assertIn(f'utm_medium=retention&utm_campaign=coupon_{state}_mid_{slug}', body)
+                        self.assertIn('{{{user_defined_unsubscribe_link}}}', body)
+                        self.assertEqual(stage == 'long_lost', 'No worries if you are taking a break' in body)
+
     def setUp(self):
         root = TemporaryDirectory()
         self.addCleanup(root.cleanup)
@@ -785,12 +1096,16 @@ class Integration(unittest.TestCase):
         self.assertIsNone(immature['summary']['return_rate'])
 
     def test_weekly_outreach_sources_deduplicate_and_keep_below_pool_customers_out_of_grants(self):
-        self.source.orders.append(dict(order('weekly', 'customer-B', 101, 'weekly@example.net'), amount_usd='350'))
+        self.source.orders.extend([
+            dict(order('weekly', 'customer-B', 101, 'weekly@example.net'), amount_usd='99.99'),
+            dict(order('mid-weekly', 'customer-mid', 102, 'mid-weekly@example.net'), amount_usd='350'),
+        ])
         self.create()
         controller = TrackingController(self.path.parent / 'weekly-auth', lambda user: user == 'admin',
                                         auto_start=False)
         controller.maintenance, controller.vip = self.service, self.vip
-        self.vip.queue = lambda **kwargs: dict(items=[dict(email='weekly@example.net', status='queued')])
+        self.vip.queue = lambda **kwargs: dict(items=[
+            dict(email='weekly@example.net', status='queued'), dict(email='mid-weekly@example.net', status='queued')])
         request = dict(kind='hermes_customer_tracking', action='phase_outreach_list', limit=10)
         _, default = self.complete_maintenance_read(controller, 'admin', request)
         self.assertNotIn('customer-B', [row['customer_id'] for row in default['items']])
@@ -864,7 +1179,7 @@ class Integration(unittest.TestCase):
                             self.assertIn(terms['expiry_utc'], body)
                             self.assertNotRegex(body, r'\{(?:coupon_\w+|expiry_utc|shop_url|coupons_url)\}')
                         self.assertIn(copy['preheader'].format(**terms), unescape(message['html']))
-        self.assertEqual(12, len([key for key in table if not key.startswith('reminder-')]))
+        self.assertEqual(12, len([key for key in table if key.startswith(('high-', 'ultra-'))]))
         self.assertGreater(len(subjects), 2)
 
     def test_coupon_email_button_utm_preserves_query_and_fragment_in_all_renderers(self):
@@ -1053,7 +1368,7 @@ class Integration(unittest.TestCase):
             self.now += timedelta(seconds=2)
         outbox = SimpleNamespace(state=state, send=send)
         mail = CouponMail(self.service, outbox)
-        mail.save('admin', 0, True, 2)
+        mail.save('admin', 0, True, 2, reason='fixture budget')
         beginning = self.now
         for i in range(4):
             self.record_coupon_for_email(f'daily-{i}', beginning, SAMPLE)
