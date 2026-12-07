@@ -83,6 +83,12 @@ CAMPAIGN_TARGETS = {
     **{name: '/opt/fs-hermes-fc/' + name.removeprefix('source/') for name in CAMPAIGN_NEW},
 }
 CAMPAIGN_PREVIEW_HOTFIX_SCOPE = 'customer-zone-campaign-preview-hotfix-20261207'
+CAMPAIGN_ASYNC_SCOPE = 'customer-zone-campaign-async-20261207'
+CAMPAIGN_ASYNC_TARGETS = {
+    name: CAMPAIGN_TARGETS[name] for name in (
+        'source/tracking_controller.py', 'source/maintenance_campaigns.py', 'source/maintenance_service.py',
+        'frontend/index.html', 'frontend/phase.js')
+}
 RANGE_CANDIDATE = 'runtime/range_api.py'
 RANGE_SOURCE = 'releases/fs-dashboard/daily-archive-20261021/source/range_api.py'
 RANGE_TARGET = '/opt/fs-exact-range-20261001/range_api.py'
@@ -90,6 +96,7 @@ SCOPES = {SCOPE: (TARGETS, NEW_FILES), EMAIL_SCOPE: (EMAIL_TARGETS, EMAIL_FILES)
           RETENTION_SCOPE: (RETENTION_TARGETS, {RETENTION_NEW}),
           RETENTION_EFFECTS_SCOPE: (RETENTION_EFFECTS_TARGETS, {COUPON_COPY}),
           CAMPAIGN_SCOPE: (CAMPAIGN_TARGETS, CAMPAIGN_NEW),
+          CAMPAIGN_ASYNC_SCOPE: (CAMPAIGN_ASYNC_TARGETS, set()),
           CAMPAIGN_PREVIEW_HOTFIX_SCOPE: ({
               'source/maintenance_sources.py': TARGETS['source/maintenance_sources.py'],
               RANGE_CANDIDATE: RANGE_TARGET}, set()),

@@ -14,7 +14,7 @@ import subprocess
 import tracemalloc
 import sys
 from tempfile import TemporaryDirectory
-from threading import Barrier
+from threading import Barrier, Event
 from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
@@ -124,6 +124,21 @@ class Integration(unittest.TestCase):
         with closing(sqlite3.connect(self.path)) as db, db:
             db.row_factory = sqlite3.Row
             yield db
+
+    def complete_maintenance_read(self, controller, user, payload):
+        status, accepted = controller.post(user, payload)
+        self.assertEqual(202, status)
+        query = dict(mode=['hermes'], structure=['customer_tracking'],
+                     view=['phase_read_task'], task_id=[accepted['task_id']])
+        for _ in range(400):
+            status, answer = controller.get(user, query)
+            if answer['state'] == 'ready':
+                return status, answer['result']
+            if answer['state'] == 'failed':
+                raise ValueError(answer['error'])
+            self.assertEqual('pending', answer['state'])
+            Event().wait(0.005)
+        self.fail('background maintenance read did not finish')
 
     def tick(self, days=0, run=True):
         self.now += timedelta(days=days)
@@ -320,7 +335,7 @@ class Integration(unittest.TestCase):
         query = dict(kind='hermes_customer_tracking', action='phase_outreach_list', limit=10)
 
         def outreach(**filters):
-            return controller.post('admin', dict(query, **filters))[1]['items']
+            return self.complete_maintenance_read(controller, 'admin', dict(query, **filters))[1]['items']
 
         older, latest = 'FCSM_' + 'D'*32, 'FCSM_' + 'E'*32
         sent_at = self.now - timedelta(hours=48)
@@ -379,12 +394,14 @@ class Integration(unittest.TestCase):
                 db.execute('DELETE FROM external_suppressions')
                 db.execute('INSERT INTO external_suppressions VALUES (?,?,?,?)',
                            ('buyer@example.net', reason, 'mamba_callback', self.now.timestamp()))
-            row, = controller.post('admin', query)[1]['items']
+            row, = self.complete_maintenance_read(controller, 'admin', query)[1]['items']
             self.assertEqual(status, row['email_auto']['status'])
             self.assertEqual(('unavailable', '', ''), (row['channel'], row['subject'], row['body']))
-            self.assertEqual(priority_count, len(controller.post('admin', dict(query, email_auto_filter='priority'))[1]['items']))
-            self.assertEqual([], controller.post('admin', dict(query, channel='email'))[1]['items'])
-            _, exported = controller.post('admin', dict(query, action='phase_outreach_export'))
+            _, priority = self.complete_maintenance_read(controller, 'admin', dict(query, email_auto_filter='priority'))
+            self.assertEqual(priority_count, len(priority['items']))
+            _, email = self.complete_maintenance_read(controller, 'admin', dict(query, channel='email'))
+            self.assertEqual([], email['items'])
+            _, exported = self.complete_maintenance_read(controller, 'admin', dict(query, action='phase_outreach_export'))
             self.assertEqual(('unavailable', '', ''),
                              tuple(exported['items'][0][key] for key in ('channel', 'subject', 'body')))
         with patch.object(self.admin, 'contact_orders', return_value=[
@@ -392,7 +409,7 @@ class Integration(unittest.TestCase):
                  paytime='2026-10-01T12:00:00+08:00', telephone='020 7946 0958', country_code='GB')
         ]):
             self.service.outreach.cache.clear()
-            row, = controller.post('admin', dict(query, action='phase_outreach_export'))[1]['items']
+            row, = self.complete_maintenance_read(controller, 'admin', dict(query, action='phase_outreach_export'))[1]['items']
         self.assertEqual(('whatsapp', ''), (row['channel'], row['subject']))
 
     def test_recovered_email_uses_order_at_acceptance_but_payment_matches_original_coupon(self):
@@ -614,7 +631,7 @@ class Integration(unittest.TestCase):
         with self.assertRaises(PermissionError):
             controller.post('viewer', view_query)
         with self.assertRaises(ValueError):
-            controller.post('admin', dict(query, limit=5))
+            self.complete_maintenance_read(controller, 'admin', dict(query, limit=5))
         with self.assertRaisesRegex(ValueError, 'maintenance_decision_ids'):
             controller.post('admin', dict(kind='hermes_customer_tracking', action='phase_decide',
                                           ids='all', decision='confirmed', request_id='explicit-only', viewer='admin'))
@@ -623,13 +640,13 @@ class Integration(unittest.TestCase):
             with self.assertRaises(PermissionError):
                 controller.post('admin', dict(kind='hermes_customer_tracking', action=action,
                     request_id='different-actor', viewer='another', **fields))
-        response = controller.post('admin', query)[1]
+        response = self.complete_maintenance_read(controller, 'admin', query)[1]
         self.assertEqual('2026-11-02', response['week'])
         self.assertEqual(['person-02@example.net', 'person-03@example.net'],
                          [row['email'] for row in response['items']])
         self.assertTrue(all(row['source'] == 'stock' and row['purchase_days'] == 1
                             and 'owner' in row and 'last_contact_date' in row for row in response['items']))
-        view = controller.post('admin', view_query)[1]
+        view = self.complete_maintenance_read(controller, 'admin', view_query)[1]
         self.assertEqual(0, view['ready_count'])
 
     def test_private_outreach_resolves_authorized_phone_and_customer_time(self):
@@ -646,7 +663,7 @@ class Integration(unittest.TestCase):
                                         auto_start=False)
         controller.maintenance = self.service
         request = dict(kind='hermes_customer_tracking', action='phase_outreach_export', limit=10)
-        row, = controller.post('admin', request)[1]['items']
+        row, = self.complete_maintenance_read(controller, 'admin', request)[1]['items']
         self.assertEqual(('+442079460958', 'GB', 'whatsapp', 'none'),
                          (row['phone'], row['country'], row['channel'], row['coupon_status']))
         self.assertEqual('2026-11-03T00:00+00:00', row['local_time'])
@@ -771,9 +788,9 @@ class Integration(unittest.TestCase):
         controller.maintenance, controller.vip = self.service, self.vip
         self.vip.queue = lambda **kwargs: dict(items=[dict(email='weekly@example.net', status='queued')])
         request = dict(kind='hermes_customer_tracking', action='phase_outreach_list', limit=10)
-        _, default = controller.post('admin', request)
+        _, default = self.complete_maintenance_read(controller, 'admin', request)
         self.assertNotIn('customer-B', [row['customer_id'] for row in default['items']])
-        _, combined = controller.post('admin', dict(request, sources=[UK_US, PREFERRED]))
+        _, combined = self.complete_maintenance_read(controller, 'admin', dict(request, sources=[UK_US, PREFERRED]))
         row, = combined['items']
         self.assertEqual('customer-B', row['customer_id'])
         self.assertEqual([PREFERRED, UK_US], row['sources'])
@@ -1439,6 +1456,75 @@ class Integration(unittest.TestCase):
             controller.post('admin', dict(request, csv='email\r\nnext@example.invalid\r\n'))
             self.assertEqual({'blocked@example.invalid': {'mamba_blacklist'}, 'next@example.invalid': {'mamba_blacklist'}},
                              email.read_coupon_activity(suppressions=True)['suppressed'])
+
+    def test_campaign_preview_returns_a_task_before_slow_calculation_finishes(self):
+        controller = TrackingController(self.path.parent / 'campaign-task-auth',
+                                        lambda user: user in ('admin', 'another-admin'), auto_start=False)
+        filters = dict(tier='high', platform='PS', engaged=True)
+        response = dict(count=149, excluded={}, as_of=self.source.current.isoformat(), fingerprint='fixture')
+        entered, release, finished = Event(), Event(), Event()
+
+        def preview(selection):
+            self.assertEqual(filters, selection)
+            entered.set()
+            self.assertTrue(release.wait(30))
+            finished.set()
+            return response
+
+        payload = dict(kind='hermes_customer_tracking', action='phase_campaign_preview', filters=filters)
+        campaigns = SimpleNamespace(preview=preview)
+        with patch.object(controller, 'phase', return_value=SimpleNamespace(campaigns=campaigns)):
+            with ThreadPoolExecutor(max_workers=1) as http:
+                pending = http.submit(controller.post, 'admin', payload)
+                try:
+                    status, accepted = pending.result(timeout=1)
+                    self.assertEqual(202, status)
+                    self.assertTrue(entered.wait(2))
+                    self.assertFalse(finished.is_set())
+                    self.assertEqual(accepted, controller.post('admin', payload)[1])
+                    params = dict(mode=['hermes'], structure=['customer_tracking'],
+                                  view=['phase_campaign_task'], task_id=[accepted['task_id']])
+                    self.assertEqual('pending', controller.get('admin', params)[1]['state'])
+                    self.assertEqual(dict(state='expired'), controller.get('another-admin', params)[1])
+                finally:
+                    release.set()
+                controller.campaign_tasks.executor.shutdown(wait=True)
+                self.assertEqual(dict(state='ready', result=response), controller.get('admin', params)[1])
+                self.assertEqual(accepted, controller.post('admin', payload)[1])
+
+    def test_changed_campaign_prepare_discards_reusable_preview(self):
+        controller = TrackingController(self.path.parent / 'campaign-stale-task', lambda user: user == 'admin',
+                                        auto_start=False)
+        self.addCleanup(controller.campaign_tasks.executor.shutdown)
+        filters = dict(tier='high', platform='PS', engaged=True)
+        preview = dict(kind='hermes_customer_tracking', action='phase_campaign_preview', filters=filters)
+        prepare = dict(preview, action='phase_campaign_prepare', method='csv', name='Test', slug='test',
+                       planned_at='2026-12-20T18:00+08:00', fingerprint='original')
+
+        def changed(*args):
+            raise ValueError('campaign_preview_changed')
+
+        def finish(task_id):
+            params = dict(mode=['hermes'], structure=['customer_tracking'],
+                          view=['phase_campaign_task'], task_id=[task_id])
+            for _ in range(400):
+                answer = controller.get('admin', params)[1]
+                if answer['state'] != 'pending':
+                    return answer
+                Event().wait(0.005)
+            self.fail('campaign task did not finish')
+
+        service = SimpleNamespace(campaigns=SimpleNamespace(preview=lambda _: {'count': 149}, prepare=changed))
+        with patch.object(controller, 'phase', return_value=service):
+            original = controller.post('admin', preview)[1]['task_id']
+            self.assertEqual('ready', finish(original)['state'])
+            self.assertEqual(original, controller.post('admin', preview)[1]['task_id'])
+            task = controller.post('admin', prepare)[1]['task_id']
+            self.assertEqual(dict(state='failed', error='campaign_preview_changed'), finish(task))
+            self.assertEqual(dict(state='expired'), finish(original))
+            fresh = controller.post('admin', preview)[1]['task_id']
+            self.assertNotEqual(original, fresh)
+            self.assertEqual('ready', finish(fresh)['state'])
 
     def test_campaign_preview_does_not_rescan_coverage_per_buyer_or_read_mamba(self):
         from maintenance_campaigns import Campaigns

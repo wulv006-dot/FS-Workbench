@@ -5,9 +5,10 @@ from datetime import datetime, timedelta
 from decimal import Decimal, InvalidOperation
 from io import StringIO
 import json
+import logging
 import re
 import sqlite3
-from time import time
+from time import perf_counter, thread_time, time
 
 from customer_segments import SHANGHAI, load_config
 from maintenance_audience import COUNTRY, PLATFORMS, STAGE_TAGS, buyers
@@ -192,8 +193,12 @@ class Campaigns:
     def _select(self, filters):
         selected, minimum, maximum, spend, engaged = campaign_filters(filters)
         now = self.now()
+        started, cpu_started = perf_counter(), thread_time()
         blacklisted, recent, interacted = self._activity(now, engagement=engaged)
-        facts = self.maintenance.facts(latest=True)
+        receipts_done = perf_counter()
+        facts_timing = {}
+        facts = self.maintenance.facts(latest=True, timing=facts_timing)
+        facts_done = perf_counter()
         config = load_config(self.maintenance.config_path)[0]
         excluded = Counter()
         members = []
@@ -211,6 +216,14 @@ class Campaigns:
             else:
                 members.append((buyer['id'], address))
         members.sort()
+        finished = perf_counter()
+        if finished - started >= 1:
+            logging.getLogger(__name__).warning(
+                'Customer campaign selection timing receipts_ms=%.0f facts_ms=%.0f filter_ms=%.0f cpu_ms=%.0f '
+                'lock_wait_ms=%.0f token_ms=%.0f load_ms=%.0f',
+                (receipts_done - started) * 1000, (facts_done - receipts_done) * 1000,
+                (finished - facts_done) * 1000, (thread_time() - cpu_started) * 1000,
+                facts_timing.get('lock_wait_ms', 0), facts_timing.get('token_ms', 0), facts_timing.get('load_ms', 0))
         return dict(count=len(members), excluded=dict(excluded), as_of=facts.cutoff.isoformat(),
                     engagement=ENGAGEMENT if engaged else None,
                     fingerprint=digest([filters, members])), members

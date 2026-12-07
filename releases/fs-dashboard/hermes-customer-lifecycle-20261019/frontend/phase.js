@@ -84,9 +84,9 @@
   function requestId() {
     return crypto.randomUUID().replace(/-/g, '');
   }
-  async function read(name, fields = {}) {
+  async function read(name, fields = {}, options = {}) {
     const args = new URLSearchParams({mode: 'hermes', structure: 'customer_tracking', view: 'phase_' + name, ...fields});
-    return fetchJson(API + '?' + args);
+    return fetchJson(API + '?' + args, options);
   }
   async function fetchJson(url, options = {}) {
     const answer = await fetch(url, {cache: 'no-store', redirect: 'error', credentials: 'same-origin',
@@ -446,7 +446,7 @@
             get('phase-outreach-rows').replaceChildren();
             outreachStatus.textContent = '已记录联系。请重新查看名单。';
           }
-          const summary = await read('zone');
+          const summary = await backgroundTask('zone', {});
           if (active === sequence) updateTodo(summary);
           await refresh();
         }));
@@ -1217,11 +1217,11 @@
     feedback.textContent = '正在核对人工触达名单…';
     try {
       const filters = outreachQuery();
-      const data = await post(download ? 'outreach_export' : 'outreach_list', {
+      const data = await backgroundTask(download ? 'outreach_export' : 'outreach_list', {
         limit: outreachLimit === 'all' ? 'all' : Number(outreachLimit),
         ...filters
-      });
-      if (!current() || document.hidden || get('app').hidden || get('phase-panel').hidden) return;
+      }, current);
+      if (!data || !current() || document.hidden || get('app').hidden || get('phase-panel').hidden) return;
       if (!data.email_auto_available && filters.email_auto_filter) {
         feedback.textContent = '暂时无法读取自动邮件状态，请稍后重试。';
         return;
@@ -1524,7 +1524,7 @@
       results.replaceChildren(node('p', '正在查询…', 'hint'));
       try {
         const scopes = sources();
-        const data = await post('customer_search', {query: query.value.trim(), sources: scopes});
+        const data = await backgroundTask('customer_search', {query: query.value.trim(), sources: scopes});
         if (active !== sequence) return;
         if (purpose && data.items.length === 1) await customer(data.items[0].customer_id, detail, purpose);
         results.replaceChildren(node('p', data.total ? '匹配 ' + count(data.total) + ' 人，最多显示 20 人。' : '未找到符合条件的客户。', 'hint'),
@@ -2076,6 +2076,31 @@
       items.map(item => [item.email, item.tags.join(',')]), filename);
     status.textContent = items.length ? '已导出 ' + count(items.length) + ' 人。' : '当前没有可导出的联系人。';
   }
+  async function backgroundTask(action, fields, current = () => true, view = 'read_task') {
+    const accepted = await post(action, fields, {signal: AbortSignal.timeout(8000)});
+    if (!accepted.task_id) throw Error(accepted.error || 'campaign_task_failed');
+    const deadline = performance.now() + 120000;
+    let delay = view === 'campaign_task';
+    while (performance.now() < deadline) {
+      if (delay) await new Promise(resolve => setTimeout(resolve, 2000));
+      delay = true;
+      if (!current()) return null;
+      const answer = await read(view, {task_id: accepted.task_id}, {signal: AbortSignal.timeout(8000)});
+      if (!current()) return null;
+      if (answer.state === 'ready') return answer.result;
+      if (answer.state === 'expired') throw Error('campaign_task_expired');
+      if (answer.state === 'failed') throw Error(answer.error || 'campaign_task_failed');
+    }
+    throw Error('campaign_task_wait');
+  }
+  async function campaignTask(action, fields, message, current) {
+    status.textContent = message;
+    try {
+      return await backgroundTask(action, fields, current, 'campaign_task');
+    } finally {
+      if (status.textContent === message) status.textContent = '';
+    }
+  }
   async function campaignAction(control, action) {
     if (busy.size) return;
     busy.add(control);
@@ -2090,9 +2115,13 @@
         campaign_tag_exists: '同一天已有这个活动标签，请核对活动账。',
         campaign_sent_count: '实发人数应为非负整数，且不超过候选人数。',
         campaign_email_ledger_unavailable: '邮件回执暂时不可用，无法排除近 7 天收件人。',
+        campaign_task_failed: '活动任务计算失败，请重试。',
+        campaign_task_expired: '任务结果已过期，请重新提交。',
+        campaign_task_busy: '当前待处理任务较多，请稍后重试。',
+        campaign_task_wait: '任务仍在后台处理。可以重试查询，准备导入请先核对活动账。',
         invalid_tracking_request: '请求条件或状态有误，请核对表单和活动记录。',
         mamba_blacklist_csv: 'CSV 格式或单行大小超出限制。'
-      })[error.message] || '处理失败。请核对当前状态后重试。';
+      })[error.message] || (error.name === 'TimeoutError' ? '查询任务状态超时，请重试。' : '处理失败。请核对当前状态后重试。');
     } finally {
       busy.delete(control);
       control.disabled = false;
@@ -2192,7 +2221,7 @@
     outcome.setAttribute('aria-live', 'polite');
     formRun(reviewForm, '查询复盘', submit => campaignAction(submit, async () => {
       outcome.replaceChildren();
-      const report = await post('campaign_review', {tag: reviewTag.value.trim()});
+      const report = await campaignTask('campaign_review', {tag: reviewTag.value.trim()}, '正在计算活动复盘…');
       const state = {unsent: '待回填实际发送时间。', observing: '发送后 7 天还未结束。',
         coverage_missing: 'FS 订单数据尚未完整覆盖这 7 天。'};
       if (report.pending_members) outcome.append(node('p',
@@ -2328,8 +2357,9 @@
         return;
       }
       const version = filterVersion;
-      const answer = await post('campaign_preview', {filters: selection});
-      if (version !== filterVersion) return;
+      const answer = await campaignTask('campaign_preview', {filters: selection}, '正在计算候选人数…',
+        () => version === filterVersion);
+      if (!answer || version !== filterVersion) return;
       preview = {selection, fingerprint: answer.fingerprint};
       result.append(node('h4', '候选人数 ' + count(answer.count) + ' 人'), node('p',
         '订单数据截止 ' + shanghaiTime(answer.as_of) + '（北京时间）', 'hint'));
@@ -2345,8 +2375,8 @@
     }));
     formRun(details, '准备导入名单', submit => campaignAction(submit, async () => {
       if (!preview) return;
-      await post('campaign_prepare', {name: name.value, slug: slug.value, planned_at: planned.value + '+08:00',
-        method: method.value, filters: preview.selection, fingerprint: preview.fingerprint});
+      await campaignTask('campaign_prepare', {name: name.value, slug: slug.value, planned_at: planned.value + '+08:00',
+        method: method.value, filters: preview.selection, fingerprint: preview.fingerprint}, '正在核对导入名单…');
       details.reset();
       filtersChanged();
       await refresh();
@@ -2404,8 +2434,8 @@
       recommendations.setAttribute('aria-busy', 'true');
       recommendations.replaceChildren(node('p', '正在读取四档推荐…', 'hint'));
       const limit = recommendationLimit === 'all' ? 'all' : Number(recommendationLimit);
-      post('recommendations', {limit}).then(data => {
-        if (request === sequence) renderRecommendations(data);
+      backgroundTask('recommendations', {limit}, () => request === sequence).then(data => {
+        if (data && request === sequence) renderRecommendations(data);
       }).catch(() => {
         if (request === sequence) recommendations.replaceChildren(node('p', '四档推荐暂不可用，请刷新。', 'phase-alert'));
       }).finally(() => {
@@ -2413,8 +2443,8 @@
       });
     }
     if (!manual) {
-      read('zone').then(data => {
-        if (request !== sequence) return;
+      backgroundTask('zone', {}, () => request === sequence).then(data => {
+        if (!data || request !== sequence) return;
         updateTodo(data);
         if (current === 'overview') return Promise.all([
           read('contact_effect', {days: 14}).catch(() => null),
