@@ -673,9 +673,10 @@ class CouponMail:
         reason = frequency_reason(measured.get('history', {}).get(address, []) + campaigns[address], now)
         return reason or ('quiet_hours' if quiet_hours(now, countries[address]) else None)
 
-    def _defer(self, batch):
+    def _defer(self, batches):
         with self.maintenance.ledger.db(write=True) as db:
-            db.execute('INSERT OR IGNORE INTO maintenance_email_deferrals VALUES(?)', (batch,))
+            db.executemany('INSERT OR IGNORE INTO maintenance_email_deferrals VALUES(?)',
+                           ((batch,) for batch in batches))
 
     def _message(self, row, customer, terms, now, since, eligible):
         state, expiry = row['state'], None
@@ -764,7 +765,7 @@ class CouponMail:
             countries = mail_countries(self.maintenance.admin, (row for row, _, _ in rows))
         except (OSError, LookupError, ValueError, TypeError):
             return
-        for row, customer, terms in rows:
+        for index, (row, customer, terms) in enumerate(rows):
             now = self.maintenance.clock()
             current = self.config()
             if current['revision'] != config['revision']:
@@ -773,12 +774,15 @@ class CouponMail:
             if self._trip_if_needed(current, measured):
                 return
             if measured['today'] >= current['daily_limit']:
+                self._defer(waiting['batch'] for waiting, _, _ in rows[index:]
+                            if waiting['batch'] not in measured['sent']
+                            and email_key(waiting['email']) not in measured['suppressed'])
                 return
             address = email_key(row['email'])
             if row['batch'] not in measured['sent'] and address not in measured['suppressed']:
                 campaigns = campaign_mail_history(self.maintenance.ledger, now, address)
                 if self._delay_reason(address, countries, measured, campaigns, now):
-                    self._defer(row['batch'])
+                    self._defer((row['batch'],))
                     continue
                 try:
                     prepared = self._message(row, customer, terms, now, since, eligible)
@@ -790,7 +794,7 @@ class CouponMail:
                 if self.config()['revision'] != config['revision']:
                     return
                 if quiet_hours(now, countries[address]):
-                    self._defer(row['batch'])
+                    self._defer((row['batch'],))
                     continue
                 if self.outbox.send(row, prepared[1], now) in DEFER_REASONS:
-                    self._defer(row['batch'])
+                    self._defer((row['batch'],))

@@ -330,7 +330,9 @@ class Campaigns:
 
     def _members(self, db, tag, states):
         return [dict(row) for row in db.execute(
-            'SELECT customer_id,email,state FROM maintenance_campaign_members WHERE tag=? ORDER BY email',
+            """SELECT m.customer_id,m.email,m.state,EXISTS (
+                   SELECT 1 FROM maintenance_campaign_contacts c WHERE c.tag=m.tag AND c.email=m.email
+               ) AS contacted FROM maintenance_campaign_members m WHERE m.tag=? ORDER BY m.email""",
             (tag,)) if row['state'] in states]
 
     @staticmethod
@@ -338,12 +340,14 @@ class Campaigns:
         return db.execute("""SELECT count(*) FROM maintenance_campaign_members
                              WHERE tag=? AND state IN ('unknown','submitting')""", (tag,)).fetchone()[0]
 
-    def _save_states(self, tag, states):
+    def _save_states(self, tag, states, *, rejected_email=None):
         now = self.now()
         with self.ledger.db(write=True) as db:
             db.executemany('UPDATE maintenance_campaign_members SET state=? WHERE tag=? AND email=?',
                            ((state, tag, email) for email, state in states))
             self._record_contacts(db, tag, (email for email, state in states if state == 'accepted'), now)
+            if rejected_email is not None:
+                db.execute('DELETE FROM maintenance_campaign_contacts WHERE tag=? AND email=?', (tag, rejected_email))
             db.execute('UPDATE maintenance_campaigns SET updated_at=? WHERE tag=?', (now.isoformat(), tag))
 
     @staticmethod
@@ -420,9 +424,12 @@ class Campaigns:
     def _submit_event(self, tag, email, event):
         with self.ledger.db(write=True) as db:
             now = self.now()
-            _, recent, _, limits = self._activity(now, tag=tag, db=db, recipient=email)
-            if email in recent or limits.get(email):
-                return 'excluded'
+            contacted = db.execute('SELECT 1 FROM maintenance_campaign_contacts WHERE tag=? AND email=?',
+                                   (tag, email)).fetchone()
+            if not contacted:
+                _, recent, _, limits = self._activity(now, tag=tag, db=db, recipient=email)
+                if email in recent or limits.get(email):
+                    return 'excluded'
             payload = canonical(event)
             prior = db.execute('SELECT payload FROM maintenance_campaign_requests WHERE tag=? AND email=?',
                                (tag, email)).fetchone()
@@ -432,7 +439,8 @@ class Campaigns:
             elif prior['payload'] != payload:
                 raise ValueError('campaign_event_identity')
             db.execute("UPDATE maintenance_campaign_members SET state='submitting' WHERE tag=? AND email=?", (tag, email))
-            db.execute('UPDATE maintenance_campaigns SET updated_at=? WHERE tag=?', (self.now().isoformat(), tag))
+            self._record_contacts(db, tag, (email,), now)
+            db.execute('UPDATE maintenance_campaigns SET updated_at=? WHERE tag=?', (now.isoformat(), tag))
         try:
             self.adapter.write(event)
             state = 'accepted'
@@ -440,7 +448,7 @@ class Campaigns:
             state = 'manual'
         except (ValueError, OSError):
             state = 'unknown'
-        self._save_states(tag, [(email, state)])
+        self._save_states(tag, [(email, state)], rejected_email=email if state == 'manual' else None)
         return state
 
     def _recover_event(self, tag, email, contact, request, blocked):
@@ -465,9 +473,13 @@ class Campaigns:
             for member in members[offset:offset + 128]:
                 email = member['email']
                 contact = contacts.get(email)
-                if email in suppressed or email in recent or limits.get(email) or (contact and not contact['subscribed']):
+                opted_out = email in suppressed or (contact is not None and not contact['subscribed'])
+                unresolved = member['state'] in UNRESOLVED
+                if unresolved and member['contacted']:
+                    result = self._recover_event(tag, email, contact, requests.get(email), blocked or opted_out)
+                elif opted_out or email in recent or limits.get(email):
                     result = 'excluded'
-                elif member['state'] in UNRESOLVED:
+                elif unresolved:
                     result = self._recover_event(tag, email, contact, requests.get(email), blocked)
                 elif email in contacts and contact is None:
                     result = 'excluded'

@@ -1060,6 +1060,35 @@ class Integration(unittest.TestCase):
         mail.run()
         self.assertEqual([beginning.date(), self.now.date(), self.now.date()], [at.date() for _, at in sent])
 
+    def test_coupon_after_daily_limit_rechecks_all_waiting_batches_next_day(self):
+        from maintenance_email import CouponMail, MambaOutbox, SAMPLE
+
+        self.now = datetime.fromisoformat('2026-12-07T19:00:00+08:00')
+        channel = self.receipt_ledger()
+        channel.save(dict(provider='mamba', secret='fixture', from_email='sender@example.invalid',
+                          from_name='FS', reply_to='reply@example.invalid'))
+        messages = []
+        channel.sender = lambda _, data, __: (messages.append(json.loads(data)) or
+            (200, dict(batch_id='stub', status='all_success', total_accepted_recipients=1)))
+        mail = CouponMail(self.service, MambaOutbox(lambda: channel, ledger=self.service.ledger))
+        mail.save('admin', 0, True, 20)
+        used = self.record_coupon_for_email('daily-used', self.now, SAMPLE)
+        registered = self.record_coupon_for_email('daily-registered', self.now, SAMPLE, state='pending_register')
+        for i in range(20):
+            self.receipt_send(channel, f'daily-{i}', self.now - timedelta(hours=1), address=f'daily-{i}@example.invalid')
+        mail.run()
+        self.assertEqual([], messages)
+
+        self.now += timedelta(days=1)
+        self.admin.reminder_registration = lambda row: 'confirmed'
+        self.admin.reminder_expiries = lambda batches: {batch: self.now + timedelta(days=2) for batch in batches}
+        with patch.object(self.admin, 'logs', return_value=[{'memberCoupon': {'grant_batch_no': used}}]) as logs:
+            mail.run()
+        logs.assert_called()
+        message, = messages
+        self.assertEqual(registered, message['request_id'])
+        self.assertIn('utm_campaign=coupon_issued_high_silent', message['content'])
+
     def test_coupon_after_frequency_delay_skips_used_grant_and_renders_latest_registration(self):
         from maintenance_email import CouponMail, MambaOutbox, SAMPLE
 
@@ -1791,7 +1820,8 @@ class Integration(unittest.TestCase):
     def test_campaign_retry_recovers_original_event_and_continues_only_pending_members(self):
         from maintenance_campaigns import Campaigns
         self.source.orders = [order(str(i), f'buyer-{i}', i+1, f'b{i}@example.invalid') for i in range(4)]
-        activity = lambda **_: dict(suppressed={}, sends={})
+        auto_sends = {}
+        activity = lambda **_: dict(suppressed={}, sends=auto_sends)
         contacts = {f'b{i}@example.invalid': dict(origin=f'original-{i}', tags=['keep'], subscribed=True)
                     for i in (0, 1, 3)}
         attempts = []
@@ -1811,6 +1841,7 @@ class Integration(unittest.TestCase):
         self.assertEqual(2, len(attempts))
         self.assertEqual([dict(email='b2@example.invalid', tags=[tag])], campaigns.export(tag)['items'])
         original = attempts[1]
+        auto_sends['prior-auto'] = dict(recipient='b1@example.invalid', at=self.now, events={})
         restarted = Campaigns(self.service, adapter, activity)
         restarted.retry_import(tag)
         restarted.run()
@@ -1819,6 +1850,55 @@ class Integration(unittest.TestCase):
                          [event['data']['id'] for event in attempts])
         row, = restarted.list()
         self.assertEqual((3, 0, 'ready'), tuple(row[key] for key in ('accepted','unresolved','state')))
+
+    def test_campaign_events_timeout_keeps_handoff_and_recovers_despite_recent_mail(self):
+        from maintenance_campaigns import Campaigns
+        from maintenance_email import campaign_mail_history
+
+        channel = self.receipt_ledger()
+        address = 'buyer@example.net'
+        self.source.orders = [order()]
+        contact = dict(origin='fixture', subscribed=True, tags=[])
+        attempts, submitting_history = [], []
+
+        def submit(event):
+            attempts.append(event)
+            submitting_history.extend(campaign_mail_history(self.service.ledger, self.now)[address])
+            contact['tags'] = event['data']['tags']
+            raise TimeoutError('fixture: provider applied the tag before timeout')
+
+        campaigns = Campaigns(self.service, SimpleNamespace(audience=lambda _: {address: contact}, write=submit))
+        tag = self.prepare_frequency_campaign(campaigns, 'timeout-precontact', 'events')
+        started = self.now.timestamp()
+        campaigns.run()
+        self.assertEqual(1, campaigns.list()[0]['unresolved'])
+        self.assertEqual([started], submitting_history)
+        self.assertEqual([started], campaign_mail_history(self.service.ledger, self.now)[address])
+
+        self.now += timedelta(hours=1)
+        self.receipt_send(channel, 'prior-auto', self.now, address=address)
+        campaigns.retry_import(tag)
+        campaigns.run()
+        self.assertEqual(1, len(attempts))
+        self.assertEqual((1, 0, 'ready'), tuple(campaigns.list()[0][key] for key in ('accepted','unresolved','state')))
+        self.assertEqual([started], campaign_mail_history(self.service.ledger, self.now)[address])
+
+    def test_campaign_events_explicit_rejection_releases_handoff(self):
+        from maintenance_campaigns import Campaigns
+        from maintenance_email import campaign_mail_history
+        from maintenance_mamba_sync import MambaEventRejected
+
+        self.receipt_ledger()
+        address = 'buyer@example.net'
+        self.source.orders = [order()]
+        def reject(event):
+            raise MambaEventRejected('fixture rejection')
+        campaigns = Campaigns(self.service, SimpleNamespace(
+            audience=lambda _: {address: dict(origin='fixture', subscribed=True, tags=[])}, write=reject))
+        self.prepare_frequency_campaign(campaigns, 'explicit-rejection', 'events')
+        campaigns.run()
+        self.assertEqual(1, campaigns.list()[0]['manual'])
+        self.assertEqual([], campaign_mail_history(self.service.ledger, self.now)[address])
 
     def test_campaign_attention_send_counts_and_reviews_only_eligible_exported_members(self):
         from maintenance_campaigns import Campaigns
