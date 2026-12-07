@@ -1148,8 +1148,9 @@ def check_retention_email(browser):
             expect(effects.get_by_text('同一末购周期由首次联系渠道归因。', exact=False)).to_be_visible()
             expect(effects.get_by_text('首次联系后用券付款（人数）', exact=True)).to_have_count(3)
             expect(detail.get_by_text('按每封邮件关联的原券批次统计', exact=False)).to_be_visible()
-            expect(detail.get_by_role('region', name='分邮件类型的转化').get_by_role(
-                'rowheader', name='券到期提醒')).to_be_visible()
+            modes = detail.get_by_role('region', name='分邮件类型的转化')
+            expect(modes.get_by_role('rowheader', name='券到期提醒')).to_be_visible()
+            assert modes.evaluate('table => table.scrollWidth <= table.clientWidth'), (width, theme)
             expect(effects.get_by_text('当前邮件漏斗有 11 张券付款，自动邮件渠道卡有 6 位客户用券付款。', exact=True)).to_be_visible()
             capture(effects, 'effects')
 
@@ -1215,8 +1216,11 @@ def check_reminders(browser):
             expect(card.get_by_role('status')).to_contain_text('正在计算候选人数')
             expect(card.get_by_role('status')).to_contain_text('候选 2 人')
             expect(card.get_by_text('72 小时频率上限')).to_be_visible()
+            for table in card.locator('.phase-table').all():
+                assert table.evaluate('table => table.scrollWidth <= table.clientWidth'), (name, width, theme)
         assert page.evaluate('document.documentElement.scrollWidth === innerWidth'), (width, theme)
         if CAPTURE:
+            page.evaluate('window.scrollTo({top: 0, behavior: "instant"})')
             page.screenshot(path=CAPTURE / f'reminders-{width}-{theme}.png', full_page=True)
         register.get_by_role('checkbox').check()
         register.get_by_role('button', name='保存设置').click()

@@ -1714,7 +1714,7 @@
             return [labels[mode] || mode, count(stats.accepted), count(stats.delivered), count(stats.opened),
               count(stats.clicked), count(stats.registered), item.coupon_paid_missing ?
                 count(stats.coupon_paid) + '（部分待核）' : count(stats.coupon_paid)];
-          }), '分邮件类型的转化', true));
+          }), '分邮件类型的转化', true, 'zone-mail-kind-table'));
       }
     }
     if (data.observing && !compact) panel.append(node('p', count(data.observing) + ' 封尚未满窗。', 'hint'));

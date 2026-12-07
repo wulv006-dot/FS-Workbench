@@ -94,7 +94,7 @@ REMINDER_SOURCE = 'source/maintenance_reminders.py'
 REMINDER_TARGETS = {
     **{name: RETENTION_EFFECTS_TARGETS[name] for name in (
         'source/maintenance_contact_effects.py', 'source/maintenance_email.py', 'source/maintenance_service.py',
-        'source/tracking_controller.py', 'frontend/index.html', 'frontend/phase.js', COUPON_COPY)},
+        'source/tracking_controller.py', 'frontend/index.html', 'frontend/phase.js', 'frontend/page.css', COUPON_COPY)},
     'source/maintenance_sources.py': TARGETS['source/maintenance_sources.py'],
     REMINDER_SOURCE: '/opt/fs-hermes-fc/maintenance_reminders.py',
 }
