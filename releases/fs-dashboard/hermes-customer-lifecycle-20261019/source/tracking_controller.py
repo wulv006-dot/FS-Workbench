@@ -210,6 +210,7 @@ class TrackingController:
         from vip_maintenance import VipMaintenance
         self.vip = VipMaintenance(self.store)
         self.maintenance = None
+        self._rpg_customers = None
         self._reconciliation = None
         self.phase_lock = threading.Lock()
         self.campaign_tasks = MaintenanceTasks('fs-campaign')
@@ -401,6 +402,13 @@ class TrackingController:
         self.admin._admin(user)
         if not isinstance(body,dict) or body.get('kind')!='hermes_customer_tracking':raise ValueError('tracking_kind')
         action = body.get('action')
+        if action in ('rpg_list', 'rpg_detail', 'rpg_followup', 'rpg_audience', 'rpg_email_export'):
+            with self.phase_lock:
+                if self._rpg_customers is None:
+                    from rpg_customers import RPGCustomers
+                    self._rpg_customers = RPGCustomers(self.store.root)
+            return 200, self._rpg_customers.handle(user, action, {
+                key: value for key, value in body.items() if key not in ('kind', 'action')})
         if isinstance(action, str) and action.startswith('phase_'):
             fields = {key: value for key, value in body.items() if key not in ('kind', 'action')}
             if action in SLOW_READ_ACTIONS:

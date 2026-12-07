@@ -1,0 +1,44 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="robots" content="noindex,nofollow"><meta name="color-scheme" content="light dark">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; object-src 'none'; base-uri 'none'; form-action 'none'">
+<meta name="description" content="按游戏查看 MMOEXP 客户的购买、跟进和复购记录。">
+<title>RPG 客户追踪 · FS</title>
+<link rel="stylesheet" href="page.css?v=2"><script defer src="page.js?v=3"></script>
+<script defer src="coupons.js?v=3"></script>
+</head>
+<body>
+<header class="top"><div class="wrap"><nav aria-label="当前位置"><a href="/dashboard/">FS 运营工作台</a><span>/</span><a href="/dashboard/modules/arpg/">RPG 工作区</a><span>/</span>客户追踪</nav></div></header>
+<main class="wrap">
+<div class="headline"><div><h1>RPG 客户追踪</h1><p id="cutoff">MMOEXP 主站有效订单 · 北京时间</p></div>
+<fieldset id="games"><legend class="sr">选择游戏</legend><button type="button" data-game="456" aria-pressed="true">Diablo 4</button><button type="button" data-game="552" aria-pressed="false">PoE2</button></fieldset></div>
+<div class="stats" aria-label="当前游戏客户概况">
+<button data-queue="" aria-pressed="true"><span>全部客户</span><strong>…</strong></button>
+<button data-queue="due" aria-pressed="false"><span>到期跟进</span><strong>…</strong></button>
+<button data-queue="contacted" aria-pressed="false"><span>已联系</span><strong>…</strong></button>
+<button data-queue="repurchased" aria-pressed="false"><span>联系后复购</span><strong>…</strong></button>
+</div>
+<section aria-labelledby="list-title" class="panel"><div class="section-head"><h2 id="list-title">客户名单</h2><div class="actions"><button id="refresh">刷新</button><button id="export-mail" type="button" disabled>导出邮箱</button><button id="batch-history">发券记录</button><button id="issue" class="primary" disabled>给筛选人群发券</button></div></div>
+<form id="filters" class="filters"><label>查找客户<input id="q" type="search" maxlength="160" placeholder="邮箱或客户编号" autocomplete="off"></label>
+<label>客户阶段<select id="stage"><option value="">全部阶段</option><option value="recent">近期</option><option value="silent">沉默</option><option value="lost">流失</option><option value="long_lost">长期流失</option><option value="unverified">待核</option></select></label>
+<label>消费档位<select id="tier"><option value="">全部档位</option><option value="ultra">超高价值</option><option value="high">高价值</option><option value="other">普通</option></select></label>
+<label>跟进范围<select id="queue"><option value="">全部客户</option><option value="open">跟进中</option><option value="due">到期跟进</option><option value="contacted">已联系</option><option value="repurchased">联系后复购</option></select></label><button class="primary" type="submit">查询</button></form>
+<p id="status" role="status">正在读取客户名单…</p>
+<div class="scroll" tabindex="0" role="region" aria-labelledby="list-title"><table><thead><tr><th scope="col">客户</th><th scope="col">客户阶段</th><th scope="col">累计消费</th><th scope="col">最近购买</th><th scope="col">跟进记录</th><th scope="col">下次跟进</th></tr></thead><tbody id="rows"></tbody></table></div>
+<div class="paging"><button id="prev" disabled>上一页</button><span id="page">…</span><button id="next" disabled>下一页</button></div></section>
+</main>
+<dialog id="detail" aria-labelledby="detail-title"><header class="section-head"><h2 id="detail-title">客户详情</h2><button id="close" autofocus>关闭</button></header>
+<div id="detail-info"></div><p id="detail-status" role="status"></p>
+<form id="note" hidden><h3>记录跟进</h3><div class="form-row"><label>跟进结果<select id="outcome"><option value="claimed">开始跟进</option><option value="contacted">已联系</option><option value="replied">客户已回复</option><option value="closed">已结束</option></select></label>
+<label>下次跟进日期<input id="due" type="date"></label></div>
+<label>跟进备注<textarea id="comment" maxlength="1000" rows="3" required placeholder="记录本次沟通或下一步安排"></textarea></label>
+<button class="primary" type="submit">保存跟进</button></form>
+<div id="history"></div></dialog>
+<dialog id="coupon-dialog" aria-labelledby="coupon-title"><header class="section-head"><h2 id="coupon-title">给筛选人群发券</h2><button id="coupon-close" type="button" autofocus>关闭</button></header>
+<p id="coupon-status" role="status"></p><div id="coupon-content"></div>
+<footer class="coupon-foot"><a href="/dashboard/modules/marketing/coupons/">优惠券管理工作台</a></footer></dialog>
+<dialog id="mail-dialog" aria-labelledby="mail-title"><header class="section-head"><h2 id="mail-title">导出邮箱</h2><button id="mail-close" type="button" autofocus>关闭</button></header>
+<p id="mail-filters" class="meta"></p><p id="mail-status" role="status"></p><div id="mail-files" class="actions"></div></dialog>
+</body></html>
