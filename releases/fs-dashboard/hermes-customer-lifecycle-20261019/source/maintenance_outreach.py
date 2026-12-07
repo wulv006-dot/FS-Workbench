@@ -203,7 +203,7 @@ class Outreach:
                     pass
             mail = row.get('email_auto')
             channel = ('whatsapp' if phone_status == 'verified' else
-                       'email' if mail and mail['status'] not in ('unsubscribed', 'bounced', 'complained')
+                       'email' if mail and mail['status'] not in ('unsubscribed', 'blacklisted', 'bounced', 'complained')
                        else 'unavailable')
             choice = 'granted' if row['coupon_validity'] == 'active' else 'none'
             wording = (dict(strategy_zh='', subject='', body='') if channel == 'unavailable' else

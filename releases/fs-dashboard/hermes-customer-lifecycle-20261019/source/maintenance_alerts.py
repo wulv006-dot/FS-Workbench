@@ -21,6 +21,7 @@ MESSAGES = {
     'coupon_send_streak': '连续 3 笔自动券到账邮件被拒绝或结果待核对，请先查原发送回执。',
     'mamba_sync_failed': 'Mamba 每周同步异常，请查看客户维护专区的同步历史。',
     'mamba_sync_unknown': 'Mamba 每周同步有提交结果待核对，请先查原同步请求。',
+    'mamba_sync_limit': 'Mamba 每周同步已达到更新上限，请查看客户维护专区的延后处理人数。',
     'mamba_api_error': 'Mamba 接口请求异常，请查看自动邮件回执或每周同步记录。',
 }
 LOGGER = logging.getLogger(__name__)

@@ -373,6 +373,7 @@ class Integration(unittest.TestCase):
         for reason, status, priority_count in [
             ('mamba_unsubscribe', 'unsubscribed', 1), ('list_unsubscribe', 'unsubscribed', 1),
             ('link_unsubscribe', 'unsubscribed', 1), ('bounce', 'bounced', 0), ('spam_complaint', 'complained', 0),
+            ('mamba_blacklist', 'blacklisted', 0),
         ]:
             with self.subTest(reason=reason), ledger.connect() as db:
                 db.execute('DELETE FROM external_suppressions')
@@ -1058,7 +1059,7 @@ class Integration(unittest.TestCase):
         self.assertEqual(set(), outbox.state(self.now)['sent'])
         row = dict(batch=batch, email='blocked@example.invalid')
         self.assertEqual('suppressed', outbox.send(row, {}, self.now))
-        self.assertEqual({'fs_unsubscribe': 0, 'mamba_unsubscribe': 1, 'complaint': 0, 'bounce': 0},
+        self.assertEqual({'fs_unsubscribe': 0, 'mamba_unsubscribe': 1, 'mamba_blacklist': 0, 'complaint': 0, 'bounce': 0},
                          mail.receipts()['suppression_counts'])
         self.assertEqual(1, mail.receipts()['callback_daily'][0]['counts']['blocked'])
         self.assertNotIn(row['email'], json.dumps(mail.receipts()))
@@ -1191,7 +1192,7 @@ class Integration(unittest.TestCase):
         from maintenance_mamba_sync import WeeklySync
         writes = []
         audience = {'existing@example.net': dict(origin='mamba-original', tags=['loyal'], subscribed=False),
-                    'tagged@example.net': dict(origin='mamba-tagged', tags=['FC27-high'], subscribed=True)}
+                    'tagged@example.net': dict(origin='mamba-tagged', tags=['FC27-high', 'FC27-active'], subscribed=True)}
         adapter = SimpleNamespace(audience=lambda emails: audience, write=lambda *args: writes.append(args))
         sync = self.service.mamba_sync = WeeklySync(self.service, adapter)
         query_preview = dict(kind='hermes_customer_tracking', action='phase_mamba_sync_preview')
@@ -1259,11 +1260,423 @@ class Integration(unittest.TestCase):
         sync.run()
         self.assertEqual(2, len(writes))
         update = next(body for body in writes if body['endpoint'] == 'customers/update')
-        self.assertEqual(dict(id='real-original', tags=['loyal','FC27-high'], ignore_flow='Y'), update['data'])
+        self.assertEqual(dict(id='real-original', tags=['loyal','FC27-high','FC27-active'], ignore_flow='Y'), update['data'])
         create = next(body for body in writes if body['endpoint'] == 'customers/create')
-        self.assertEqual('subscribed', create['data']['email_marketing_consent']['state'])
+        self.assertTrue(all(not any('consent' in key or 'subscribed' in key for key in event['data'])
+                            for event in writes))
         self.assertEqual('Y', create['data']['ignore_flow'])
         self.assertNotEqual(update['source_id'], create['source_id'])
+
+    def test_mamba_weekly_refreshes_existing_buyer_and_preserves_other_tags(self):
+        from maintenance_mamba_sync import WeeklySync
+        self.now = datetime(2026, 11, 2, 8, tzinfo=SH)
+        self.source.current = self.now.replace(hour=0)
+        self.source.orders = [
+            dict(order(), new_customer_flag='old', platform='XBOX', country='GB'),
+            dict(order('refund'), valid=False, paid_at='2026-10-31T10:00:00+08:00', platform='PC', country='US'),
+        ]
+        writes = []
+        contacts = {'buyer@example.net': dict(origin='original', subscribed=True,
+                    tags=['VIP', 'CAMP-20261001-fall', 'FC27-other', 'FC27-active', 'FC27-PS', 'CTRY-US'])}
+        sync = WeeklySync(self.service, SimpleNamespace(audience=lambda _: contacts,
+            write=lambda event: writes.append(event) or 'accepted'))
+        sync.preview()
+        sync.run()
+        preview = sync.state()['runs'][0]['counts']
+        self.assertEqual((0, 1, 1, 1), tuple(preview[key] for key in ('new','update','upgrade','stage_change')))
+        sync.configure('admin', True, 0)
+        sync.run()
+        event, = writes
+        self.assertEqual(dict(id='original', ignore_flow='Y',
+                         tags=['VIP','CAMP-20261001-fall','FC27-high','FC27-churn','FC27-XBOX','CTRY-GB']), event['data'])
+
+    def test_mamba_weekly_exports_missing_origin_and_412_and_limits_attempts(self):
+        from maintenance_mamba_sync import MambaEventRejected, WeeklySync
+        self.receipt_ledger()
+        self.source.orders = [dict(order(str(i), f'buyer-{i}', i, f'b{i}@example.invalid'),
+                                   paid_at='2026-10-10T10:00:00+08:00') for i in range(4)]
+        writes, alerts = [], []
+        def write(event):
+            writes.append(event)
+            if len(writes) == 1:
+                raise MambaEventRejected('mamba_event_not_accepted')
+            return 'accepted'
+        contacts = {'b0@example.invalid': dict(origin=None, subscribed=True, tags=[])}
+        sync = WeeklySync(self.service, SimpleNamespace(audience=lambda _: contacts, write=write),
+                          SimpleNamespace(notify=alerts.append), limit=2)
+        week = sync.preview()['week']
+        sync.run()
+        self.assertEqual(1, sync.state()['runs'][0]['counts']['deferred'])
+        self.assertEqual([], writes)
+        sync.configure('admin', True, 0)
+        sync.run()
+        sync.run()
+        self.assertEqual(2, len(writes))
+        self.assertEqual(['mamba_sync_limit'], alerts)
+        result = next(item for item in sync.state()['runs'] if item['mode'] == 'live')
+        self.assertEqual((2, 1, 1), tuple(result['counts'][key] for key in ('manual','written','deferred')))
+        self.assertEqual(1, result['exclusions']['event_412'])
+        self.assertEqual(1, result['exclusions']['missing_origin_id'])
+        self.assertEqual([dict(email=f'b{i}@example.invalid', tags=['FC27-high','FC27-active']) for i in (0, 1)],
+                         sync.manual_export(week, 'live'))
+
+    def test_mamba_weekly_download_rechecks_callback_and_external_suppression(self):
+        from maintenance_mamba_sync import WeeklySync
+        ledger = self.receipt_ledger()
+        reasons = ('list_unsubscribe', 'bounce', 'spam_complaint', 'mamba_unsubscribed', 'mamba_blacklist')
+        self.source.orders = [dict(order(str(i), f'buyer-{i}', i+1, f'b{i}@example.invalid'),
+                                  paid_at='2026-10-10T10:00:00+08:00') for i in range(6)]
+        contacts = {f'b{i}@example.invalid': dict(origin=None, subscribed=True, tags=[]) for i in range(6)}
+        sync = WeeklySync(self.service, SimpleNamespace(audience=lambda _: contacts))
+        week = sync.preview()['week']
+        sync.run()
+        self.assertEqual(6, len(sync.manual_export(week, 'dry_run')))
+        with ledger.connect() as db:
+            for i, reason in enumerate(reasons):
+                if i < 3:
+                    db.execute('INSERT INTO events VALUES (?,?,?,?,?)',
+                               (f'event-{i}', 'batch', f'B{i}@example.invalid', reason, int(self.now.timestamp())))
+                else:
+                    db.execute('INSERT INTO external_suppressions VALUES (?,?,?,?)',
+                               (f' B{i}@example.invalid ', reason, 'fixture', self.now.timestamp()))
+        self.assertEqual([dict(email='b5@example.invalid', tags=['FC27-high','FC27-active'])],
+                         sync.manual_export(week, 'dry_run'))
+        with patch('maintenance_email._coupon_receipt_db', side_effect=OSError('fixture')):
+            with self.assertRaisesRegex(LookupError, 'mamba_sync_suppression_unavailable'):
+                sync.manual_export(week, 'dry_run')
+
+    def test_mamba_weekly_preserves_ultra_tag_and_prioritizes_deferred_existing(self):
+        from maintenance_mamba_sync import WeeklySync
+        self.source.orders = [dict(order(str(i), f'buyer-{i}', i+1, f'b{i}@example.invalid'),
+                                  amount_usd='3000', paid_at='2026-10-10T10:00:00+08:00') for i in range(3)]
+        contacts = {f'b{i}@example.invalid': dict(origin=f'mamba-{i}', subscribed=True,
+                    tags=['FC27-high', 'FC27-active', 'VIP']) for i in range(3)}
+        writes = []
+        def write(event):
+            writes.append(event)
+            body = event['data']
+            if event['endpoint'] == 'customers/update':
+                contacts['b' + body['id'][-1] + '@example.invalid']['tags'] = body['tags']
+            return 'accepted'
+        adapter = SimpleNamespace(audience=lambda _: contacts, write=write)
+        sync = WeeklySync(self.service, adapter, limit=1)
+        sync.preview()
+        sync.run()
+        self.assertEqual(3, sync.state()['runs'][0]['counts']['upgrade'])
+        sync.configure('admin', True, 0)
+        sync.run()
+        self.assertEqual(['VIP','FC27-ultra','FC27-active'], writes[0]['data']['tags'])
+        contacts['b1@example.invalid']['tags'] = ['VIP','FC27-ultra','FC27-active']
+        self.tick(7, run=False)
+        self.source.orders.append(dict(order('fresh', 'fresh', 4, 'new@example.invalid'),
+                                       paid_at='2026-10-16T10:00:00+08:00'))
+        WeeklySync(self.service, adapter, limit=1).run()
+        self.assertEqual(['mamba-0','mamba-2'], [event['data']['id'] for event in writes])
+
+    def test_mamba_audience_allows_less_than_half_percent_change(self):
+        from maintenance_mamba_sync import MambaAudience
+        adapter = MambaAudience()
+        def pages(count):
+            return iter([
+                dict(page=1, total_count=6000, total_pages=2, data=[{}] * 5000),
+                dict(page=2, total_count=count, total_pages=2, data=[{}] * (count - 5000)),
+            ])
+        responses = pages(6029)
+        with patch.object(adapter, '_request', side_effect=responses):
+            self.assertEqual({}, adapter.audience(set(), scan_suppressions=False))
+        with patch.object(adapter, '_request', side_effect=pages(6030)):
+            with self.assertRaisesRegex(ValueError, 'mamba_audience_coverage'):
+                adapter.audience(set(), scan_suppressions=False)
+
+    def test_mamba_weekly_carries_deferred_new_buyer_into_next_week(self):
+        from maintenance_mamba_sync import WeeklySync
+        self.source.orders = [dict(order(str(i), f'customer-{i}', i, f'b{i}@example.invalid'),
+                                   paid_at='2026-10-10T10:00:00+08:00') for i in range(2)]
+        contacts = {}
+        def write(event):
+            body = event['data']
+            contacts[body['email']] = dict(origin=body['id'], tags=body['tags'], subscribed=True)
+            return 'accepted'
+        adapter = SimpleNamespace(audience=lambda _: contacts, write=write)
+        sync = WeeklySync(self.service, adapter, limit=1)
+        sync.preview()
+        sync.run()
+        sync.configure('admin', True, 0)
+        sync.run()
+        self.assertEqual({'b0@example.invalid'}, set(contacts))
+        self.tick(7, run=False)
+        restarted = WeeklySync(self.service, adapter, limit=1)
+        restarted.run()
+        self.assertEqual({'b0@example.invalid','b1@example.invalid'}, set(contacts))
+
+    def test_mamba_weekly_counts_unverified_first_purchase_once_and_updates_matched_contact(self):
+        from maintenance_mamba_sync import WeeklySync
+        self.source.orders = [dict(order(str(i), f'customer-{i}', i, f'b{i}@example.invalid'),
+                                   paid_at='2026-10-10T10:00:00+08:00', new_customer_flag=None) for i in range(2)]
+        contacts = {'b0@example.invalid': dict(origin='fixture', tags=[], subscribed=True)}
+        sync = WeeklySync(self.service, SimpleNamespace(audience=lambda _: contacts))
+        sync.preview()
+        sync.run()
+        result, = sync.state()['runs']
+        self.assertEqual((0, 1, 1), tuple(result['counts'][key] for key in ('new','update','skip')))
+        self.assertEqual({'new_customer_unverified': 1}, result['exclusions'])
+
+    def test_mamba_blacklist_import_is_admin_only_and_append_only(self):
+        import maintenance_email as email
+        directory = self.path.with_name('campaign-mail')
+        module = ROOT.parent / 'email-channels-20261103' / 'source' / 'email_channels.py'
+        controller = TrackingController(self.path.with_name('campaign-auth'), lambda user: user == 'admin',
+                                        auto_start=False)
+        controller.maintenance = self.service
+        request = dict(kind='hermes_customer_tracking', action='phase_mamba_blacklist_import',
+                       csv='\ufeff邮箱,状态\r\n BLOCKED@example.invalid ,黑名单\r\n'
+                           'inactive@example.invalid,不活跃\r\n')
+        with patch.object(email, 'CHANNEL_DIR', directory), patch.object(email, 'CHANNEL_SOURCE', module):
+            with self.assertRaises(PermissionError):
+                controller.post('guest', request.copy())
+            self.assertEqual((1, 1), tuple(controller.post('admin', request.copy())[1].values()))
+            self.assertEqual(dict(added=0, skipped=2), controller.post('admin', request.copy())[1])
+            controller.post('admin', dict(request, csv='email\r\nnext@example.invalid\r\n'))
+            self.assertEqual({'blocked@example.invalid': {'mamba_blacklist'}, 'next@example.invalid': {'mamba_blacklist'}},
+                             email.read_coupon_activity(suppressions=True)['suppressed'])
+
+    def test_campaign_filters_imports_records_and_reviews_exact_recipients(self):
+        from maintenance_campaigns import Campaigns
+        self.now = datetime(2026, 11, 2, 8, tzinfo=SH)
+        self.source.current = self.now.replace(hour=0)
+        self.source.orders = [
+            dict(order(str(i), f'buyer-{i}', i, f'b{i}@example.invalid'),
+                 paid_at='2026-10-09T12:00:00+08:00', platform=platform, country='GB' if i != 5 else 'US')
+            for i, platform in enumerate(('PS', 'PS', 'PS', 'PC', 'PS', 'PS'), 0)
+        ]
+        writes = []
+        activity = dict(suppressed={'b1@example.invalid': {'mamba_blacklist'}},
+                        sends={'recent': dict(recipient='b2@example.invalid', at=self.now - timedelta(days=2), events={})})
+        def audience(wanted):
+            self.assertEqual({'b0@example.invalid','b4@example.invalid'}, wanted)
+            return {'b0@example.invalid': dict(origin='mamba-0', tags=['VIP','FC27-high'], subscribed=True)}
+        campaigns = Campaigns(self.service, SimpleNamespace(audience=audience,
+                              write=lambda event: writes.append(event) or 'accepted'), lambda **_: activity)
+        filters = dict(tier='high', stage='silent', platform='PS', country='GB',
+                       min_days=20, max_days=30, min_spend='500', engaged=True)
+        preview = campaigns.preview(filters)
+        self.assertEqual(2, preview['count'])
+        self.assertEqual(dict(blacklisted=1, recent_auto_email=1), preview['excluded'])
+        self.assertEqual([], writes)
+        send_at = self.now + timedelta(hours=1)
+        tag = 'CAMP-20261102-fall'
+        campaigns.prepare('admin', dict(name='Fall offer', slug='fall', planned_at=send_at.isoformat(),
+                          filters=filters, fingerprint=preview['fingerprint'], method='events'))
+        campaigns.run()
+        campaigns.run()
+        campaign, = campaigns.list()
+        self.assertEqual((tag, 2, 'ready', 1, 1), tuple(campaign[key] for key in
+                         ('tag','count','state','accepted','manual')))
+        event, = writes
+        self.assertEqual(dict(id='mamba-0', tags=['VIP','FC27-high',tag], ignore_flow='Y'), event['data'])
+        self.assertEqual(dict(items=[dict(email='b4@example.invalid', tags=[tag])], filtered_count=0),
+                         campaigns.export(tag))
+        self.now = send_at + timedelta(days=8)
+        self.source.current = self.now.replace(hour=0)
+        self.source.revision = '2'
+        campaigns.record_sent('admin', tag, send_at.isoformat(), 'mamba-campaign-42', 1,
+                              receipts={'delivered': 1, 'clicked': 0})
+        sent, = campaigns.list()
+        self.assertEqual((2, 2, 1), tuple(sent[key] for key in ('count','final_count','sent_count')))
+        self.assertEqual(dict(delivered=1, clicked=0), sent['receipts'])
+        for i, hours, gid, amount, coupons in [(0, 1, '1327', '25.25', [{}]), (4, 2, '1327', '50', []),
+                                              (1, 2, '1327', '75', []), (0, 3, '833', '80', []),
+                                              (0, 168, '1327', '90', [])]:
+            self.source.orders.append(dict(order(f'{i}-{hours}-{gid}', f'buyer-{i}', i, f'b{i}@example.invalid'),
+                paid_at=(send_at + timedelta(hours=hours)).isoformat(), gid=gid, amount_usd=amount, coupons=coupons))
+        review = campaigns.review(tag)
+        self.assertEqual((2, '75.25', 1, None), tuple(review[key] for key in
+                         ('orders','amount_usd','coupon_orders','utm_orders')))
+        self.assertEqual('any_coupon', review['coupon_scope'])
+
+    def test_campaign_retry_recovers_original_event_and_continues_only_pending_members(self):
+        from maintenance_campaigns import Campaigns
+        self.source.orders = [order(str(i), f'buyer-{i}', i+1, f'b{i}@example.invalid') for i in range(4)]
+        activity = lambda **_: dict(suppressed={}, sends={})
+        contacts = {f'b{i}@example.invalid': dict(origin=f'original-{i}', tags=['keep'], subscribed=True)
+                    for i in (0, 1, 3)}
+        attempts = []
+        def write(event):
+            attempts.append(event)
+            if len(attempts) == 2:
+                raise OSError('fixture timed out')
+            return 'accepted'
+        adapter = SimpleNamespace(audience=lambda wanted: {key: contacts[key] for key in wanted if key in contacts},
+                                  write=write)
+        campaigns = Campaigns(self.service, adapter, activity)
+        preview = campaigns.preview({})
+        tag = campaigns.prepare('admin', dict(name='Retry', slug='retry', planned_at=self.now.isoformat(),
+            filters={}, fingerprint=preview['fingerprint'], method='events'))['tag']
+        campaigns.run()
+        self.assertEqual('attention', campaigns.list()[0]['state'])
+        self.assertEqual(2, len(attempts))
+        self.assertEqual([dict(email='b2@example.invalid', tags=[tag])], campaigns.export(tag)['items'])
+        original = attempts[1]
+        restarted = Campaigns(self.service, adapter, activity)
+        restarted.retry_import(tag)
+        restarted.run()
+        self.assertEqual(original, attempts[2])
+        self.assertEqual(['original-0','original-1','original-1','original-3'],
+                         [event['data']['id'] for event in attempts])
+        row, = restarted.list()
+        self.assertEqual((3, 0, 'ready'), tuple(row[key] for key in ('accepted','unresolved','state')))
+
+    def test_campaign_attention_send_counts_and_reviews_only_eligible_exported_members(self):
+        from maintenance_campaigns import Campaigns
+        self.source.orders = [order(str(i), f'buyer-{i}', i+1, f'b{i}@example.invalid') for i in range(6)]
+        blocked = {}
+        activity = lambda **_: dict(suppressed=blocked, sends={})
+        contacts = {'b5@example.invalid': dict(origin='original-5', tags=[], subscribed=True)}
+        def write(event):
+            raise OSError('fixture timed out')
+        campaigns = Campaigns(self.service, SimpleNamespace(audience=lambda _: contacts, write=write), activity)
+        preview = campaigns.preview({})
+        sent_at = self.now
+        tag = campaigns.prepare('admin', dict(name='Partial', slug='partial', planned_at=sent_at.isoformat(),
+            filters={}, fingerprint=preview['fingerprint'], method='events'))['tag']
+        campaigns.run()
+        blocked['b4@example.invalid'] = {'mamba_blacklist'}
+        first_csv = campaigns.export(tag)
+        self.assertEqual((4, 1), (len(first_csv['items']), first_csv['filtered_count']))
+        blocked['b3@example.invalid'] = {'list_unsubscribe'}
+        second_csv = campaigns.export(tag)
+        self.assertEqual((3, 1), (len(second_csv['items']), second_csv['filtered_count']))
+        row, = campaigns.list()
+        self.assertEqual((6, 4, 1, 1), tuple(row[key] for key in ('count','final_count','excluded','unresolved')))
+        campaigns.record_sent('admin', tag, sent_at.isoformat(), None, 2, coupon_id='812')
+        row, = campaigns.list()
+        self.assertEqual((4, 2, '812', {}), tuple(row[key] for key in ('final_count','sent_count','coupon_id','receipts')))
+        blocked['b2@example.invalid'] = {'spam_complaint'}
+        self.now = sent_at + timedelta(days=8)
+        self.source.current = self.now.replace(hour=0)
+        self.source.revision = '2'
+        when = (sent_at + timedelta(hours=4)).isoformat()
+        for i in range(6):
+            self.source.orders.append(dict(order(f'paid-{i}', f'buyer-{i}', i+1, f'b{i}@example.invalid'),
+                                           paid_at=when, amount_usd='10'))
+        self.admin.logs = lambda *_: [
+            dict(order_no='paid-0', use_time=when, memberCoupon=dict(coupon_id=812)),
+            dict(order_no='paid-0', use_time=when, coupon_id=812),
+            dict(order_no='paid-1', use_time=when, coupon_id=999),
+            dict(order_no='paid-2', use_time=when, coupon_id=812),
+        ]
+        report = campaigns.review(tag)
+        self.assertEqual((2, '20.00', 1, 'campaign_coupon'), tuple(report[key] for key in
+                         ('orders','amount_usd','coupon_orders','coupon_scope')))
+
+    def test_campaign_recovers_submitting_from_same_origin_tag_readback(self):
+        from maintenance_campaigns import Campaigns
+        self.source.orders = [order()]
+        activity = lambda **_: dict(suppressed={}, sends={})
+        contact = dict(origin='same-original', tags=['VIP'], subscribed=True)
+        def interrupted(event):
+            contact['tags'] = event['data']['tags']
+            raise KeyboardInterrupt
+        adapter = SimpleNamespace(audience=lambda _: {'buyer@example.net': contact}, write=interrupted)
+        campaigns = Campaigns(self.service, adapter, activity)
+        preview = campaigns.preview({})
+        tag = campaigns.prepare('admin', dict(name='Readback', slug='readback', planned_at=self.now.isoformat(),
+            filters={}, fingerprint=preview['fingerprint'], method='events'))['tag']
+        with self.assertRaises(KeyboardInterrupt):
+            campaigns.run()
+        self.now += timedelta(minutes=21)
+        restarted = Campaigns(self.service, adapter, activity)
+        restarted.run()
+        self.assertEqual('attention', restarted.list()[0]['state'])
+        restarted.retry_import(tag)
+        restarted.run()
+        self.assertEqual((1, 0, 'ready'),
+                         tuple(restarted.list()[0][key] for key in ('accepted','unresolved','state')))
+
+    def test_campaign_reconciles_unknown_after_recording_send_without_writing_again(self):
+        from maintenance_campaigns import Campaigns
+        sent_at = self.now
+        self.source.orders = [order()]
+        contact = dict(origin='original', tags=['VIP'], subscribed=True)
+        reads, writes = [], []
+
+        def audience(wanted, *, scan_suppressions=True):
+            reads.append(scan_suppressions)
+            self.assertEqual({'buyer@example.net'}, wanted)
+            return {'buyer@example.net': contact}
+
+        def write(event):
+            self.assertFalse(writes)
+            writes.append(event['source_id'])
+            contact['tags'] = event['data']['tags']
+            raise OSError('fixture timed out after tagging')
+
+        campaigns = Campaigns(self.service, SimpleNamespace(audience=audience, write=write),
+                              lambda **_: dict(suppressed={}, sends={}))
+        preview = campaigns.preview({})
+        tag = campaigns.prepare('admin', dict(name='Unknown', slug='unknown', planned_at=sent_at.isoformat(),
+            filters={}, fingerprint=preview['fingerprint'], method='events'))['tag']
+        campaigns.run()
+        campaigns.record_sent('admin', tag, sent_at.isoformat(), None, 1)
+        self.source.orders.append(dict(order('paid'), amount_usd='25',
+                                       paid_at=(sent_at + timedelta(hours=2)).isoformat()))
+        self.now = sent_at + timedelta(days=8)
+        self.source.current = self.now.replace(hour=0)
+        self.source.revision = '2'
+        before = campaigns.review(tag)
+        self.assertEqual(0, before['orders'])
+        contact['origin'] = 'different-origin'
+        campaigns.retry_import(tag)
+        campaigns.run()
+        self.assertEqual(1, before['pending_members'])
+        self.assertEqual(1, campaigns.review(tag)['pending_members'])
+        contact['origin'] = 'original'
+        campaigns.retry_import(tag)
+        campaigns.run()
+        self.assertEqual([True, False, False], reads)
+        self.assertEqual(1, len(writes))
+        entry, = campaigns.list()
+        self.assertEqual((1, 1, 0), tuple(entry[key] for key in ('final_count','sent_count','unresolved')))
+        report = campaigns.review(tag)
+        self.assertEqual((1, '25.00', 0), tuple(report[key] for key in ('orders','amount_usd','pending_members')))
+
+    def test_campaign_post_send_unsubscribe_keeps_export_history_and_excludes_orders(self):
+        from maintenance_campaigns import Campaigns
+        ledger = self.receipt_ledger()
+        sent_at = self.now
+        self.source.orders = [order()]
+        campaigns = Campaigns(self.service, SimpleNamespace(audience=lambda _: {}))
+        preview = campaigns.preview({})
+        tag = campaigns.prepare('admin', dict(name='Export history', slug='export-history', planned_at=sent_at.isoformat(),
+            filters={}, fingerprint=preview['fingerprint'], method='csv'))['tag']
+        campaigns.run()
+        self.assertEqual([dict(email='buyer@example.net', tags=[tag])], campaigns.export(tag)['items'])
+        with ledger.connect() as db:
+            db.execute('INSERT INTO external_suppressions VALUES(?,?,?,?)',
+                       ('BUYER@example.net', 'list_unsubscribe', 'mamba_callback',
+                        (sent_at + timedelta(hours=1)).timestamp()))
+        self.now = sent_at + timedelta(days=8)
+        self.source.current = self.now.replace(hour=0)
+        self.source.revision = '2'
+        self.source.orders.append(dict(order('paid'), amount_usd='25',
+                                       paid_at=(sent_at + timedelta(hours=2)).isoformat()))
+        campaigns.record_sent('admin', tag, sent_at.isoformat(), None, 1)
+        entry, = campaigns.list()
+        self.assertEqual((1, 1, 1, 0), tuple(entry[key] for key in ('final_count','manual','sent_count','excluded')))
+        report = campaigns.review(tag)
+        self.assertEqual((0, '0.00', 1), tuple(report[key] for key in ('orders','amount_usd','post_send_suppressed')))
+
+    def test_campaign_batch_review_counts_exact_matching_payment_once(self):
+        from maintenance_campaigns import coupon_orders
+        start = self.now
+        end = start + timedelta(days=7)
+        sample = [dict(order_no='paid', use_time=start.isoformat(), memberCoupon=dict(grant_batch_no='bundle_1'))]
+        orders = [dict(order_no='paid')]
+        admin = SimpleNamespace(logs=lambda *_: sample * 2)
+        self.assertEqual(1, coupon_orders(admin, orders, start, end, None, 'bundle_1'))
+        self.assertEqual(0, coupon_orders(admin, orders, start, end, None, 'bundle_2'))
+        admin.logs = lambda *_: (_ for _ in ()).throw(OSError('fixture unavailable'))
+        self.assertIsNone(coupon_orders(admin, orders, start, end, None, 'bundle_1'))
 
     def test_mamba_weekly_marks_suppression_write_failure_and_alerts_immediately(self):
         import maintenance_email as email
@@ -1385,6 +1798,53 @@ class Integration(unittest.TestCase):
         self.assertEqual('needs_review', live['state'])
         self.assertEqual([dict(source_id=attempts[0], status='unknown')], live['pending_requests'])
         self.assertIn('mamba_sync_unknown', events)
+
+    def test_mamba_weekly_holds_existing_contact_until_original_request_is_reconciled(self):
+        from maintenance_mamba_sync import WeeklySync
+
+        self.source.orders = [order()]
+        contacts = {'buyer@example.net': dict(origin='original', tags=['VIP','FC27-other'], subscribed=True)}
+        attempts = []
+
+        def write(event):
+            attempts.append(event)
+            if len(attempts) == 1:
+                raise OSError('fixture timed out')
+            return 'accepted'
+
+        adapter = SimpleNamespace(audience=lambda _: contacts, write=write)
+        sync = WeeklySync(self.service, adapter)
+        week = sync.preview()['week']
+        sync.run()
+        sync.configure('admin', True, 0)
+        sync.run()
+        original, = attempts
+        self.assertEqual('customers/update', original['endpoint'])
+        first = next(row for row in sync.state()['runs'] if row['week'] == week and row['mode'] == 'live')
+        self.assertEqual([dict(source_id=original['source_id'], status='unknown')], first['pending_requests'])
+
+        self.tick(7, run=False)
+        self.source.orders.append(dict(order('other','customer-B',101,'elsewhere@example.net'),
+                                       paid_at='2026-10-13T10:00:00+08:00'))
+        contacts['elsewhere@example.net'] = dict(origin='other-contact', tags=['FC27-other'], subscribed=True)
+        sync.run()
+        self.assertEqual(['original','other-contact'], [event['data']['id'] for event in attempts])
+        next_week = next(row for row in sync.state()['runs'] if row['mode'] == 'live')
+        self.assertEqual(1, next_week['exclusions']['mamba_sync_request_needs_review'])
+
+        contacts['buyer@example.net']['tags'] = original['data']['tags']
+        contacts['elsewhere@example.net']['tags'] = attempts[-1]['data']['tags']
+        # Simulate the existing original-ID reconciliation recording the confirmed result.
+        with self.db() as db:
+            db.execute("UPDATE maintenance_mamba_sync_requests SET status='accepted' WHERE source_id=? AND status='unknown'",
+                       (original['source_id'],))
+        self.tick(7, run=False)
+        self.source.orders.append(dict(order('larger'), amount_usd='3000', paid_at='2026-10-22T10:00:00+08:00'))
+        sync.run()
+        resumed = [event for event in attempts if event['data']['id'] == 'original']
+        self.assertEqual(2, len(resumed))
+        self.assertNotEqual(original['source_id'], resumed[-1]['source_id'])
+        self.assertIn('FC27-ultra', resumed[-1]['data']['tags'])
 
     def test_mamba_weekly_runs_requested_preview_while_enabled(self):
         from maintenance_mamba_sync import WeeklySync
@@ -1725,6 +2185,46 @@ class Integration(unittest.TestCase):
         with closing(sqlite3.connect(path)) as db, db:
             db.execute("INSERT INTO orders VALUES('266','customer-B')")
         self.assertTrue(projection.read(self.now).email_conflict('customer-A', 'buyer@example.net'))
+
+    def test_campaign_reads_order_dimensions_and_coupon_use_from_shared_projection(self):
+        from shared_es_facts import SCHEMA
+        path = self.path.with_name('customers.sqlite3')
+        published = self.source.current.isoformat()
+        publication = dict(contract=PUBLICATION_CONTRACT, cadence='daily', cutoff=published,
+                           published_at=self.now.isoformat(), captured_at=self.now.isoformat(),
+                           refresh_health={}, coverage_context={}, source_status_rule_versions=[],
+                           data_version='1', config=dict(sites=['266']), flag_manifests=[], jobs=[])
+        publication['publication_id'] = 'uw_' + publication_digest(publication)[:32]
+        with closing(sqlite3.connect(path)) as db, db:
+            db.executescript("""
+                CREATE TABLE meta(key TEXT PRIMARY KEY, value TEXT);
+                INSERT INTO meta VALUES('revision','1'),('shared_es_publication','active');
+                CREATE TABLE orders(order_key TEXT,site TEXT,gid TEXT,paid_at TEXT,valid INTEGER,
+                                    customer_id TEXT,body TEXT,revision INTEGER);
+                CREATE TABLE identities(customer_id TEXT,email TEXT);
+                INSERT INTO identities VALUES('buyer-a','buyer@example.invalid');
+            """)
+            for statement in SCHEMA:
+                db.execute(statement)
+            db.execute('INSERT INTO meta VALUES (?,?)', (PUBLICATION_META, json.dumps(publication)))
+            db.execute('INSERT INTO orders VALUES(?,?,?,?,?,?,?,?)', ('admin:266:1','266','1327',
+                '2026-10-09T10:00:00+08:00', 1, 'buyer-a', json.dumps(dict(order_no='1', amount_usd='500')), 1))
+            key = hashlib.sha256(b'1').hexdigest()
+            for pin, version, country, platform, coupons in (
+                    ('old','v1','US','PS',[]), ('active','v2','GB','XBOX',[dict(id='used')])):
+                body = dict(order_no='1', tracking=dict(country=country, coupons=coupons),
+                            fc27_coins=dict(platform=platform))
+                db.execute('INSERT INTO shared_es_publication_days VALUES(?,?,?,?)',
+                           (pin, '2026-10-09', version, published))
+                db.execute('INSERT INTO shared_es_native VALUES(?,?,?,?,?,?)',
+                           ('2026-10-09', version,'266','1327',key,json.dumps(body)))
+        facts = UserProjection(path).read(self.now, latest=True)
+        with patch.object(UserProjection, '_flags', side_effect=AssertionError('campaign does not need flags')):
+            _, (latest,) = next(facts.customer_groups(audience_before=self.source.current, include_new_flags=False))
+        self.assertEqual(('GB', 'XBOX'), (latest['country'], latest['platform']))
+        start = datetime(2026, 10, 9, 0, tzinfo=SH)
+        matched, = facts.campaign_orders({'buyer-a'}, start, start + timedelta(days=1))
+        self.assertEqual([dict(id='used')], matched['coupons'])
 
     def test_true_email_conflict_is_visible_in_the_review_queue(self):
         entry = self.create()

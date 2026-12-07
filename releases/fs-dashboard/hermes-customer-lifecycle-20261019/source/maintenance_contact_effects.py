@@ -410,6 +410,8 @@ def outreach_mail(db, rows, now, selected):
         suppression = activity['suppressed'].get(email_key(row['email']), set())
         if suppression & {'list_unsubscribe', 'link_unsubscribe', 'mamba_unsubscribe'}:
             status = 'unsubscribed'
+        elif 'mamba_blacklist' in suppression:
+            status = 'blacklisted'
         elif 'spam_complaint' in suppression:
             status = 'complained'
         elif 'bounce' in suppression:

@@ -541,6 +541,12 @@ class Maintenance:
 
     def sync_mamba_audience(self):
         self.mamba_sync.run()
+        self.campaigns.run()
+
+    @cached_property
+    def campaigns(self):
+        from maintenance_campaigns import Campaigns
+        return Campaigns(self, self.mamba_sync.adapter)
 
     def advance(self, facts, config):
         at = self.clock()
