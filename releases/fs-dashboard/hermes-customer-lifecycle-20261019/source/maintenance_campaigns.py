@@ -1,9 +1,10 @@
 """Prepare and audit Mamba campaign tags against a frozen FC27 audience."""
+from base64 import b64encode
 from collections import Counter
 import csv
 from datetime import datetime, timedelta
 from decimal import Decimal, InvalidOperation
-from io import StringIO
+from io import BytesIO, StringIO
 import json
 import logging
 import re
@@ -24,6 +25,8 @@ SLUG = re.compile(r'[a-z0-9]+(?:-[a-z0-9]+)*')
 TAG = re.compile(r'CAMP-[0-9]{8}-[a-z0-9]+(?:-[a-z0-9]+)*')
 RECEIPTS = ('delivered', 'opened', 'clicked', 'unsubscribed', 'bounced')
 UNRESOLVED = {'unknown','submitting'}
+MAMBA_IMPORT_NOTE = '说明：不要删除和修改黄色背景行，手机号码、邮箱必须填写一个。如果手机号没有国家区号，填写国家二字代码即可'
+MAMBA_IMPORT_HEADERS = ('First name', 'Last name', '邮箱', '手机号码(包含国家区号例：+1**********)', '国家二字代码')
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS maintenance_campaigns (
     tag TEXT PRIMARY KEY, name TEXT NOT NULL, count INTEGER NOT NULL, fingerprint TEXT NOT NULL,
@@ -80,6 +83,28 @@ def import_blacklist(content):
                        ((address, 'mamba_blacklist', 'mamba_blacklist', time()) for address in addresses))
         added = db.total_changes - before
         return dict(added=added, skipped=skipped + len(addresses) - added)
+
+
+def mamba_import_xlsx(addresses):
+    from openpyxl import Workbook
+    from openpyxl.styles import PatternFill
+
+    workbook = Workbook()
+    sheet = workbook.active
+    sheet.title = 'Sheet1'
+    sheet.merge_cells('A1:E1')
+    yellow = PatternFill(fill_type='solid', fgColor='FFFFFF00')
+    sheet['A1'] = MAMBA_IMPORT_NOTE
+    sheet['A1'].fill = yellow
+    for column, header in enumerate(MAMBA_IMPORT_HEADERS, 1):
+        sheet.cell(row=2, column=column, value=header).fill = yellow
+    for column, width in zip('ABCDE', (25.75, 23.5, 35.375, 76.25, 51.0)):
+        sheet.column_dimensions[column].width = width
+    for row, address in enumerate(addresses, 3):
+        sheet.cell(row=row, column=3, value=address).data_type = 's'
+    with BytesIO() as output:
+        workbook.save(output)
+        return b64encode(output.getvalue()).decode('ascii')
 
 
 def campaign_filters(raw):
@@ -461,7 +486,9 @@ class Campaigns:
             self._save_states(tag, results)
         return blocked
 
-    def export(self, tag):
+    def export(self, tag, *, format='csv'):
+        if format not in ('csv', 'xlsx'):
+            raise ValueError('campaign_export_format')
         with self.ledger.db(write=True) as db:
             campaign = self._load(db, tag)
             if campaign['state'] not in ('ready','attention') or campaign['actual_at']:
@@ -483,6 +510,9 @@ class Campaigns:
                            (tag, email))
                 rows.append(dict(email=email, tags=[tag]))
             self._record_contacts(db, tag, (row['email'] for row in rows), now)
+            if format == 'xlsx':
+                return dict(filename=f'{tag}-mamba.xlsx', count=len(rows), filtered_count=filtered_count,
+                            xlsx=mamba_import_xlsx(row['email'] for row in rows) if rows else None)
             return dict(items=rows, filtered_count=filtered_count)
 
     def record_sent(self, actor, tag, actual_at, mamba_id, sent_count, *, coupon_id=None, coupon_batch=None, receipts=None):

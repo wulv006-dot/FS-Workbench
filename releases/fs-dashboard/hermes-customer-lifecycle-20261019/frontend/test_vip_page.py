@@ -1,4 +1,5 @@
 """Browser regression for the original FS tracking entry and weekly follow-up workflow."""
+from base64 import b64encode
 import csv
 from datetime import datetime, timezone
 import io
@@ -17,6 +18,7 @@ CAPTURE = Path(sys.argv[2]) if len(sys.argv) > 2 else None
 ROUTE = "/dashboard/customers/"
 WEB = "https://fs.invalid" + ROUTE
 EMAIL_IMAGES = ('edm-7-1-mmoexp-logo-darkbg.png', 'edm-7-1-max-mascot.png')
+XLSX_FIXTURE = b'mamba-workbook-file'
 WEEK = "2026-11-16"
 CASE_ID = "7" * 32
 RETURNED_ID = "8" * 32
@@ -140,6 +142,9 @@ def install(page, *, admin=True, bulk=False, weekly=True, late_phase=False, heal
             if body['action'] == 'phase_campaign_export':
                 assert body['tag'] == state['campaign']['tag']
                 state['campaign'].update(final_count=12, manual=1, excluded=1)
+                if body.get('format') == 'xlsx':
+                    return request.fulfill(json=dict(filename=body['tag']+'-mamba.xlsx', count=1,
+                        xlsx=b64encode(XLSX_FIXTURE).decode('ascii'), filtered_count=1))
                 return request.fulfill(json=dict(filtered_count=1,
                     items=[dict(email='campaign-fixture@example.invalid', tags=[body['tag']])]))
             if body['action'] == 'phase_campaign_void':
@@ -1289,6 +1294,15 @@ def check_campaigns(browser):
         settings.get_by_role('button', name='准备导入名单').click()
         expect(settings.get_by_text('Winter Sale', exact=True)).to_be_visible()
         expect(settings.get_by_role('button', name='继续核对与导入')).to_be_visible()
+        expect(settings.get_by_role('button', name='下载 Mamba 导入表（xlsx）')).to_be_visible()
+        settings.get_by_text('Mamba 导入步骤', exact=True).click()
+        expect(settings.get_by_text('关闭「导入后同步生成用户分组」', exact=False)).to_be_visible()
+        expect(settings.get_by_text('会被建成「未订阅」', exact=False)).to_be_visible()
+        with page.expect_download() as mamba:
+            settings.get_by_role('button', name='下载 Mamba 导入表（xlsx）').click()
+        assert mamba.value.suggested_filename == 'CAMP-20261220-winter-sale-mamba.xlsx'
+        assert Path(mamba.value.path()).read_bytes() == XLSX_FIXTURE
+        expect(page.locator('#phase-status')).to_contain_text('本次过滤 1 人')
         with page.expect_download() as exported:
             settings.get_by_role('button', name='下载待导入 CSV').click()
         csv_rows = list(csv.DictReader(io.StringIO(Path(exported.value.path()).read_bytes().decode('utf-8-sig'))))

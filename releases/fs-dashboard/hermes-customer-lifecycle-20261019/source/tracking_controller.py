@@ -589,8 +589,8 @@ class TrackingController:
             keys(data, 'csv')
             return import_blacklist(data['csv'])
         if action == 'phase_campaign_export':
-            keys(data, 'tag')
-            return phase.campaigns.export(data['tag'])
+            keys(data, 'tag format' if 'format' in data else 'tag')
+            return phase.campaigns.export(**data)
         if action == 'phase_campaign_retry':
             keys(data, 'tag')
             return phase.campaigns.retry_import(data['tag'])

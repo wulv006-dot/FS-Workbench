@@ -2157,6 +2157,22 @@
       items.map(item => [item.email, item.tags.join(',')]), filename);
     status.textContent = items.length ? '已导出 ' + count(items.length) + ' 人。' : '当前没有可导出的联系人。';
   }
+  function downloadMambaWorkbook(file) {
+    if (file.count) {
+      const bytes = Uint8Array.from(atob(file.xlsx), char => char.charCodeAt(0));
+      const url = URL.createObjectURL(new Blob([bytes], {
+        type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'
+      }));
+      const link = node('a');
+      link.href = url;
+      link.download = file.filename;
+      document.body.append(link);
+      link.click();
+      link.remove();
+      setTimeout(() => URL.revokeObjectURL(url), 0);
+    }
+    status.textContent = file.count ? '已导出 ' + count(file.count) + ' 人。' : '当前没有可导出的联系人。';
+  }
   async function backgroundTask(action, fields, current = () => true, view = 'read_task') {
     const accepted = await post(action, fields, {signal: AbortSignal.timeout(8000)});
     if (!accepted.task_id) throw Error(accepted.error || 'campaign_task_failed');
@@ -2302,7 +2318,7 @@
     const planned = control(details, '计划发送（北京时间）', 'planned_at', 'datetime-local');
     planned.required = true;
     const method = control(details, '导入方式', 'method', 'select', 'events',
-      [['events','Events API + 补充 CSV'],['csv','全部导出为 CSV']]);
+      [['events','Events API + 手工补充'],['csv','全部手工导入']]);
     const ledger = board('活动账', '发送时在 Mamba 后台同时选择活动标签和「近 90 天打开/点击」分组。发送后回填实际人数和活动汇总回执。');
     const history = node('div', undefined, 'phase-campaign-history');
     const review = board('发送后复盘', '统计最终导入或导出名单中未被拉黑的客户，观察实发后 7 天内的有效 FC27 订单。');
@@ -2350,7 +2366,7 @@
           node('p', item.actual_at ? '实际发送 ' + shanghaiTime(item.actual_at) : campaignStates[item.state]),
           node('p', '候选 ' + count(item.count) + ' 人，已导入或导出 ' + count(item.final_count) +
             ' 人，实发 ' + (item.sent_count == null ? '未回填' : count(item.sent_count) + ' 人')),
-          node('p', 'API 已受理 ' + count(item.accepted) + '，CSV ' + count(item.manual) +
+          node('p', 'API 已受理 ' + count(item.accepted) + '，手工名单 ' + count(item.manual) +
             '，排除 ' + count(item.excluded) + (item.unresolved ? '，待核原请求 ' + count(item.unresolved) : '')));
         if (item.mamba_id) entry.append(node('p', 'Mamba 活动 ID ' + item.mamba_id, 'hint'));
         if (item.actual_at) {
@@ -2380,12 +2396,19 @@
             })));
         }
         if (['ready','attention'].includes(item.state) && !item.actual_at) {
-          if (item.manual) entry.append(button('下载待导入 CSV', event => campaignAction(event.currentTarget, async () => {
-            const response = await post('campaign_export', {tag: item.tag});
-            downloadMambaTags(response.items, item.tag + '.csv');
-            if (response.filtered_count) status.textContent += ' 本次过滤 ' + count(response.filtered_count) + ' 人。';
-            await refresh();
-          })));
+          if (item.manual) {
+            const downloads = node('div', undefined, 'phase-actions');
+            for (const [format, title] of [['xlsx', '下载 Mamba 导入表（xlsx）'], ['csv', '下载待导入 CSV']]) {
+              downloads.append(button(title, event => campaignAction(event.currentTarget, async () => {
+                const response = await post('campaign_export', {tag: item.tag, format});
+                if (format === 'xlsx') downloadMambaWorkbook(response);
+                else downloadMambaTags(response.items, item.tag + '.csv');
+                if (response.filtered_count) status.textContent += ' 本次过滤 ' + count(response.filtered_count) + ' 人。';
+                await refresh();
+              })));
+            }
+            entry.append(downloads);
+          }
           const sent = node('form', undefined, 'phase-form phase-campaign-form');
           const actual = control(sent, '实际发送（北京时间）', 'actual_at', 'datetime-local');
           actual.required = true;
@@ -2485,8 +2508,17 @@
       await refresh();
       status.textContent = '已加入队列。可刷新活动账查看处理结果。';
     }));
-    panel.append(filters, result, details, node('p',
-      '缺少 originId 的联系人需下载 CSV。后台使用「覆盖导入 + 叠加标签」，关闭「设置为订阅」。正式发送在 Mamba 后台完成。', 'hint'));
+    const guide = node('details', undefined, 'phase-guide');
+    const steps = node('ol');
+    for (const step of [
+      '下载 Mamba 导入表（xlsx），在 Mamba 后台的「绑定标签」选择「活动」下的该活动标签。',
+      '开启「覆盖导入」，选择「叠加标签」。',
+      '关闭「设置为订阅」。',
+      '关闭「导入后同步生成用户分组」。'
+    ]) steps.append(node('li', step));
+    guide.append(node('summary', 'Mamba 导入步骤'), steps, node('p',
+      '导入表只填邮箱。Mamba 中原本没有的联系人会被建成「未订阅」，收不到群发。', 'hint'));
+    panel.append(filters, result, details, guide);
     content.replaceChildren(panel, ledger, review);
   }
   function selectZone(key, mode, focus = false) {

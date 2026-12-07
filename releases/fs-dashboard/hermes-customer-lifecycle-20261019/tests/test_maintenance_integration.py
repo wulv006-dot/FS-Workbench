@@ -2041,6 +2041,49 @@ class Integration(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'campaign_void_unavailable'):
             campaigns.void('admin', tag)
 
+    def test_mamba_xlsx_export_preserves_template_and_reuses_campaign_handoff(self):
+        from base64 import b64decode
+        from io import BytesIO
+        from openpyxl import load_workbook
+        from maintenance_campaigns import Campaigns
+        from maintenance_email import campaign_mail_history
+
+        channel = self.receipt_ledger()
+        addresses = ['first@example.invalid', 'second@example.invalid', 'blocked@example.invalid']
+        self.source.orders = [order(str(i), f'buyer-{i}', i+1, address) for i, address in enumerate(addresses)]
+        campaigns = Campaigns(self.service, SimpleNamespace(audience=lambda _: {}))
+        tag = self.prepare_frequency_campaign(campaigns, 'mamba-template')
+        campaigns.run()
+        with channel.connect() as db:
+            db.execute('INSERT INTO external_suppressions VALUES(?,?,?,?)',
+                       (addresses[2], 'mamba_blacklist', 'fixture', self.now.timestamp()))
+        self.receipt_send(channel, 'recent', self.now - timedelta(hours=1), address=addresses[1])
+        controller = TrackingController(self.path.with_name('xlsx-auth'), lambda user: user == 'admin',
+                                        auto_start=False)
+        controller.maintenance = self.service
+        payload = dict(kind='hermes_customer_tracking', action='phase_campaign_export', tag=tag, format='xlsx')
+        with self.assertRaises(PermissionError):
+            controller.post('guest', payload)
+        status, export = controller.post('admin', payload)
+        self.assertEqual((200, f'{tag}-mamba.xlsx', 1, 2),
+                         (status, export['filename'], export['count'], export['filtered_count']))
+        workbook = load_workbook(BytesIO(b64decode(export['xlsx'])))
+        self.addCleanup(workbook.close)
+        self.assertEqual(['Sheet1'], workbook.sheetnames)
+        sheet = workbook['Sheet1']
+        self.assertEqual('说明：不要删除和修改黄色背景行，手机号码、邮箱必须填写一个。如果手机号没有国家区号，填写国家二字代码即可',
+                         sheet['A1'].value)
+        self.assertEqual(('First name', 'Last name', '邮箱', '手机号码(包含国家区号例：+1**********)', '国家二字代码'),
+                         tuple(cell.value for cell in sheet[2]))
+        self.assertEqual('A1:E1', str(sheet.merged_cells))
+        self.assertEqual('FFFFFF00', sheet['C2'].fill.fgColor.rgb)
+        self.assertEqual([(None, None, addresses[0], None, None)], list(sheet.values)[2:])
+        exported_at = self.now.timestamp()
+        self.now += timedelta(hours=1)
+        self.assertEqual(dict(items=[dict(email=addresses[0], tags=[tag])], filtered_count=0),
+                         campaigns.export(tag))
+        self.assertEqual([exported_at], campaign_mail_history(self.service.ledger, self.now)[addresses[0]])
+
     def test_campaign_post_send_unsubscribe_keeps_export_history_and_excludes_orders(self):
         from maintenance_campaigns import Campaigns
         ledger = self.receipt_ledger()

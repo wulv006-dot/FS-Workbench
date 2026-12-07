@@ -37,7 +37,7 @@ jobs:
           if git diff --name-only "$PR_BASE" "$PR_HEAD" | grep -Eq '^(fc27_players_cloud/(player_web/|tests_cloud/)|releases/fc-players/direct-json-20261029/)'; then
             python -m pip install --disable-pip-version-check --no-deps Pillow==9.0.1
           fi
-          if git diff --name-only "$PR_BASE" "$PR_HEAD" | grep -Eq '^releases/(fc-players/direct-json-20261029/|fs-dashboard/hermes-conversation-20261018/)'; then
+          if git diff --name-only "$PR_BASE" "$PR_HEAD" | grep -Eq '^releases/(fc-players/direct-json-20261029/|fs-dashboard/hermes-conversation-20261018/|fs-dashboard/hermes-customer-lifecycle-20261019/)'; then
             python -m pip install --disable-pip-version-check --no-deps openpyxl==3.1.5 et_xmlfile==2.0.0
           fi
       - name: Prepare affected Lucky Loot runtime dependency
