@@ -167,6 +167,14 @@ class Integration(unittest.TestCase):
         self.source.orders = [dict(order(cid, cid, 100 + i, cid + '@example.invalid'),
                                    amount_usd=spend, paid_at='2026-10-29T12:00:00+08:00')
                               for i, (cid, spend) in enumerate(selected)]
+        # An earlier correction can leave a high stock event for the same last order.
+        from maintenance_stages import stock_event
+        cid = ids['treatment'][0]
+        created = stock_event(dict(customer_id=cid, stage='lost', last_order_key='admin:266:' + cid,
+                                   config_version=0, tier='high'), self.now)
+        with self.db() as db:
+            db.execute("INSERT INTO maintenance_events VALUES(?,?,?,?,?,'active',0)",
+                       (created['id'], cid, created['last_order_key'], created['event_at'], json.dumps(created)))
         self.service.save_rule('admin', dict(id='mid-lost', expected_version=0, tier='mid', stage='lost',
                                customer_type=None, enabled=True, priority=0, daily_quota=50,
                                coupon_id=123, alert=False, owner=None))

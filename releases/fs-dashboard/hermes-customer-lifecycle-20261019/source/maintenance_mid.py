@@ -170,6 +170,7 @@ class MidRetention:
             ident = None
             if arm == 'treatment':
                 event = dict(stock_event(customer, now), origin='mid', payment_start=cutoff.isoformat())
+                event['id'] = 'me_' + digest([EXPERIMENT, event['id']])
                 db.execute("INSERT OR IGNORE INTO maintenance_events VALUES(?,?,?,?,?,'active',0)",
                            (event['id'], cid, event['last_order_key'], event['event_at'], canonical(event)))
                 ident = enqueue_entry(db, event['id'], cid, customer['email'], rule, now)
