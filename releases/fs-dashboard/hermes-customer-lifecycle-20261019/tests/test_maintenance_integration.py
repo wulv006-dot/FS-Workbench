@@ -1157,6 +1157,25 @@ class Integration(unittest.TestCase):
         self.assertNotIn('example.invalid', json.dumps(failures))
         self.assertNotIn('fixture-secret', json.dumps(failures))
 
+    def test_coupon_mail_payload_matches_the_accepted_mamba_open_api_shape(self):
+        import maintenance_email as email
+
+        module = ROOT.parent / 'email-channels-20261103' / 'source' / 'email_channels.py'
+        with patch.object(email, 'CHANNEL_SOURCE', module):
+            channel = email.channel(self.path.with_name('mail-shape'))
+        channel.save(dict(provider='mamba', secret='fixture', from_email='sender@example.invalid',
+                          from_name='FS', reply_to='reply@example.invalid'))
+        sent = []
+        channel.sender = lambda url, data, headers: (sent.append(json.loads(data)) or
+                                                     (200, dict(batch_id='ok', status='all_success',
+                                                                total_accepted_recipients=1)))
+        outbox = email.MambaOutbox(lambda: channel)
+        state = outbox.send(dict(batch=f'FCSM_{30:032X}', email='fixture@example.invalid'),
+                            dict(revision='fixture', subject='Coupon', html='<p>Coupon</p>'), self.now)
+        self.assertEqual('accepted', state)
+        self.assertEqual({'request_id', 'campaign_id', 'from', 'from_name', 'reply_to', 'emails', 'total',
+                          'subject', 'content'}, set(sent[0]))
+
     def test_mamba_weekly_dry_run_counts_new_existing_and_skipped_without_writes(self):
         controller = TrackingController(self.path.parent / 'mamba-auth', lambda user: user == 'admin',
                                         auto_start=False)

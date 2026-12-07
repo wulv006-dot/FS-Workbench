@@ -325,8 +325,8 @@ class MambaOutbox:
                 raise ValueError('maintenance_email_channel_unavailable')
             payload = dict(request_id=request_id, campaign_id=request_id, from_name=config['from_name'],
                            reply_to=config['reply_to'], emails=recipient, total=1, subject=message['subject'],
-                           content=re.sub(r'<meta\b[^>]*>', '', message['html'], flags=re.I),
-                           biz_param={'notification_key':request_id})
+                           content=re.sub(r'<meta\b[^>]*>', '', message['html'], flags=re.I))
+            # Mamba rejects the optional biz_param shape (email-channels STATUS.md); receipts match on batch_id.
             payload['from'] = config['from_email']
             db.execute('INSERT INTO sends VALUES (?,?,?,?,?,?,?,?,?)',
                        (request_id, message['revision'], 'mamba', recipient, 'sending', None,
