@@ -40,7 +40,7 @@ Reino 排名事实保留 400 天；其他基础事实默认35天；当前和上�
 
 ## FC27 Reino（候选版本）
 
-基础源完成后才读 Reino；daily 认证使用 `/etc/fs-seo/reino.env`（root 0600），变量为 `REINO_SUPABASE_URL`、`REINO_PUBLISHABLE_KEY`、`REINO_EMAIL`、`REINO_PASSWORD`。只用获准的服务身份；不跟随重定向，不触发抓取、不写表。仅查询 FC27，首夜从 2026-10-30 回补，之后从完整日游标向前重读 3 天，若有更早的未完成日则从该日恢复。每页至多 1000 行，按日期和关键词排序；按词合并，部分重读不删除缺席词、不跳过待重读日。最晚等到 03:45，所有请求和等待还受夜间发布收尾线约束。采样时间按北京时间与报告日期不一致时标为 `stale`、覆盖为 partial，不作当日排名告警。首发保留现场 Bright Data 配置，daily 同时可选加载两个 env 文件；连续 3 个自然夜间验收通过后才关闭 Bright Data。旧 `rankings/markets` 接口仍可读已保留的旧快照。
+基础源完成后才读 Reino；daily 认证使用 `/etc/fs-seo/reino.env`（root 0600），变量为 `REINO_SUPABASE_URL`、`REINO_PUBLISHABLE_KEY`、`REINO_EMAIL`、`REINO_PASSWORD`。只用获准的服务身份；不跟随重定向，不触发抓取、不写表。仅查询 FC27，首夜从 2026-10-30 回补，之后从完整日游标向前重读 3 天，若有更早的未完成日则从该日恢复。每页至多 1000 行，按日期和关键词排序；按词合并，部分重读不删除缺席词、不跳过待重读日。最晚等到 03:45，所有请求和等待还受夜间发布收尾线约束。Reino 遇到资源准入暂停时，每 30 秒重查，最长 10 分钟，并遵守本轮采集截止线。持续暂停记为 REINO_RESOURCE_DEFERRED。采样时间按北京时间与报告日期不一致时标为 `stale`、覆盖为 partial，不作当日排名告警。首发保留现场 Bright Data 配置，daily 同时可选加载两个 env 文件；连续 3 个自然夜间验收通过后才关闭 Bright Data。旧 `rankings/markets` 接口仍可读已保留的旧快照。
 
 每天北京时间 02:30，独立的 `fs-seo-reino-sync.timer` 临时补齐 Reino 夜间同步。它使用同一份 `reino.env` 登录，只查配置项目及其国家，并逐国调用 `serp-rank-check`（双端、`force:false`）。仅当回执明确为 partial 或 remaining 大于零时，对同国最多再试 3 次。504、546 或请求超时会记入该国回执并继续；以北京时间配置的 deadline 为绝对截止，默认 03:15。每国计数取最后一次有效响应，耗时包含该国的全部尝试。通过 `journalctl -u fs-seo-reino-sync.service` 核对 JSON，另查 03:20 daily 的当天排名覆盖。daily 沿用当天 03:00 后的 Reino 全局同步时间作为就绪条件；若该标记未更新，即使预同步成功，当日覆盖也可能仍报陈旧。Reino 修复自身定时同步并核实 FC27 覆盖后，将 `sources.reino.presync.enabled` 设为 `false`；未配置时默认关闭，03:20 daily 独立运行。
 
