@@ -1985,6 +1985,16 @@
           [day, count(counts.accepted), count(counts.ignored), count(counts.blocked), count(counts.rejected)]),
           '回调每日计数', true));
       results.append(callbacks);
+      const failures = receipts.failures || [];
+      if (failures.length) {
+        const failed = node('details', undefined, 'phase-guide');
+        failed.append(node('summary', '查看近 7 天拒绝或待核原因（' + failures.length + ' 笔）'),
+          node('p', '原因取自 Mamba 返回的状态和说明，邮箱已隐去。此前的记录未保存原因，显示为“未记录”。'),
+          table(['时间', '结果', 'HTTP', '原因'], failures.map(item =>
+            [String(item.at || ''), item.state === 'rejected' ? '拒绝' : '结果待核',
+              item.http == null ? '—' : String(item.http), item.reason ? String(item.reason) : '未记录']), '拒绝原因', true));
+        results.append(failed);
+      }
       get('zone-email-receipts').replaceChildren(results, blocks);
     } else {
       get('zone-email-receipts').replaceChildren(results);

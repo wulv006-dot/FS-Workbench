@@ -1127,6 +1127,36 @@ class Integration(unittest.TestCase):
             self.assertEqual(expected, send(number, self.now + timedelta(seconds=number), code, {}))
         self.assertEqual(['mamba_api_error'] * 3 + ['coupon_send_streak'], events)
 
+    def test_rejected_coupon_mail_keeps_masked_mamba_reason_for_the_zone(self):
+        import maintenance_email as email
+
+        module = ROOT.parent / 'email-channels-20261103' / 'source' / 'email_channels.py'
+        with patch.object(email, 'CHANNEL_SOURCE', module):
+            channel = email.channel(self.path.with_name('mail-reasons'))
+        channel.save(dict(provider='mamba', secret='fixture-secret', from_email='sender@example.invalid',
+                          from_name='FS', reply_to='reply@example.invalid'))
+        outbox = email.MambaOutbox(lambda: channel)
+        message = dict(revision='fixture', subject='Coupon', html='<p>Coupon</p>')
+        cases = [(200, dict(status='fail', total_accepted_recipients=0,
+                            message='fixture@example.invalid is in blacklist, key fixture-secret'), 'rejected'),
+                 (429, dict(code=429, msg='Too many requests'), 'rejected'),
+                 (200, dict(batch_id='ok', status='all_success', total_accepted_recipients=1), 'accepted')]
+        for number, (code, body, expected) in enumerate(cases):
+            channel.sender = lambda *args, code=code, body=body: (code, body)
+            self.assertEqual(expected, outbox.send(dict(batch=f'FCSM_{number + 10:032X}', email='fixture@example.invalid'),
+                                                   message, self.now + timedelta(seconds=number)))
+        def broken(*args):
+            raise OSError('timeout')
+        channel.sender = broken
+        self.assertEqual('unknown', outbox.send(dict(batch=f'FCSM_{20:032X}', email='other@example.invalid'),
+                                                message, self.now + timedelta(seconds=9)))
+        failures = outbox.state(self.now + timedelta(minutes=1))['failures']
+        self.assertEqual([('unknown', None, 'transport_OSError'), ('rejected', 429, '429 / Too many requests'),
+                          ('rejected', 200, 'fail / [email] is in blacklist, key [REDACTED]')],
+                         [(item['state'], item['http'], item['reason']) for item in failures])
+        self.assertNotIn('example.invalid', json.dumps(failures))
+        self.assertNotIn('fixture-secret', json.dumps(failures))
+
     def test_mamba_weekly_dry_run_counts_new_existing_and_skipped_without_writes(self):
         controller = TrackingController(self.path.parent / 'mamba-auth', lambda user: user == 'admin',
                                         auto_start=False)
