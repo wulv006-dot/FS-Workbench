@@ -16,7 +16,7 @@ test('untrusted inputs, binding, batching, stale reads, restart, and a notice ar
   let current = 10000, bound = shop, reads = 0, tick, during;
   const args = {dir, binding: () => bound, now: () => current,
     timers: {setTimeout(fn) { assert.equal(tick,undefined); tick = fn; return 1; }, clearTimeout() {tick=undefined;}},
-    refresh: async () => { reads++; const start=current; during?.(); return reads===1 ? 9000 : start; }};
+    refresh: async () => { reads++; const start=current; during?.(); return {startedAt:reads===1 ? 9000 : start}; }};
   const run = async () => {const fn=tick; tick=undefined; fn(); await new Promise(resolve=>setImmediate(resolve));};
   const file=path.join(dir,'state','state.json'), state=()=>JSON.parse(fs.readFileSync(file));
   let r=noticeReceiver(args);

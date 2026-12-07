@@ -32,7 +32,12 @@ function noticeReceiver({dir, binding, refresh, now = Date.now, timers = globalT
   async function processPending() {
     nextAttempt = now() + 65000;
     if (binding() !== settings.shop) return;
-    const startedAt = await refresh(settings.shop);
+    const result = await refresh(settings.shop, state.pendingAt);
+    if (result?.retryAfterMs > 0) {
+      nextAttempt = now() + Math.min(65000, Math.max(500,result.retryAfterMs));
+      return;
+    }
+    const startedAt = result?.startedAt;
     if (!Number.isSafeInteger(startedAt) || startedAt <= state.pendingAt || binding() !== settings.shop) return;
     save({...state, pendingAt: 0, checkedAt: now()});
   }

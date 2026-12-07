@@ -42,12 +42,20 @@ def verify(expected):
         require(pub.sha(file_for(key)) == value, 'File changed: ' + key)
 
 def prepare(stage):
+    crlf_files = []
     for key in OLD:
         if key != 'gateway' and OLD[key]:
             dest = stage / key
             dest.parent.mkdir(parents=True, exist_ok=True)
-            shutil.copyfile(str(file_for(key)), str(dest))
+            data = file_for(key).read_bytes()
+            if b'\r\n' in data:
+                require(data.count(b'\r\n') == data.count(b'\n'), 'Mixed line endings: '+key)
+                crlf_files.append(dest)
+                data = data.replace(b'\r\n', b'\n')
+            dest.write_bytes(data)
     subprocess.run(['patch','-p1','--batch','--fuzz=0','-i',str(HERE/'hub.patch')],cwd=str(stage),check=True)
+    for dest in crlf_files:
+        dest.write_bytes(dest.read_bytes().replace(b'\n',b'\r\n'))
     shutil.copyfile(str(HERE/'aoeah-notice.js'), str(stage/'lib/aoeah-notice.js'))
     (stage/'gateway').write_bytes(GATE.read_bytes() + b'\n' + (HERE/'location.conf').read_bytes())
     for key in OLD:

@@ -44,14 +44,21 @@
  process.once('SIGTERM',shutdown);
 --- a/lib/platforms/aoeah.js
 +++ b/lib/platforms/aoeah.js
-@@ -494,6 +494,7 @@
+@@ -493,6 +493,14 @@
+       return { ok: false, message: '❌ 密钥错误 —— 请到 AOEAH 用户中心重新生成密钥并复制完整的 32 位 token（当前 token 被平台拒绝）' };
      }
      return { ok: false, message: 'AOEAH 未返回有效连接信息' };
-   },
++  },
 +  snapshotStartedAt(items) { return orderSnapshots.get(items)?.startedAt || 0; },
++  noticeReadDelay(cfg, after) {
++    const key = identity(NAME,cfg).key + '|' + String(cfg.gamesort || '');
++    if (_itemsCache.key === key && _itemsCache.startedAt <= after) {
++      return Math.max(0,_itemsCache.at + ITEMS_CACHE_MS + 1 - Date.now());
++    }
++    return 0;
+   },
    async fetchItems(cfg,{requireTotal=false}={}) {
      if (!cfg.token) throw new Error('未配置 AOEAH token');
-     if (!cfg.gamesort) throw new Error('未配置 AOEAH gamesort，请先调用 GetGameInfo 确认暗黑4的分类值');
 --- a/lib/sync.js
 +++ b/lib/sync.js
 @@ -297,6 +297,7 @@
@@ -62,7 +69,7 @@
        return detail;
      });
  }
-@@ -323,6 +324,20 @@
+@@ -323,6 +324,22 @@
      pollJobs.set(key,job);
    }
    return pollJobs.get(key);
@@ -74,16 +81,18 @@
 +  const key = identity('aoeah',shop).key;
 +  return key === store.meta().platformBindings?.aoeah?.key ? key : '';
 +}
-+async function refreshForNotice(shop) {
-+  if (!shop || noticeShop() !== shop) return 0;
++async function refreshForNotice(shop, after) {
++  if (!shop || noticeShop() !== shop) return;
++  const retryAfterMs = adapters.aoeah.noticeReadDelay(configProvider().platforms.aoeah,after);
++  if (retryAfterMs > 0) return {retryAfterMs};
 +  const detail = await startPollJob('aoeah',() => pollInventory('aoeah'));
-+  if (!detail?.sourceStartedAt || noticeShop() !== shop) return 0;
++  if (!detail?.sourceStartedAt || detail.sourceStartedAt <= after || noticeShop() !== shop) return;
 +  await withInventoryLock(() => noticeShop() === shop && retryPendingDelists(configProvider()));
-+  return detail.sourceStartedAt;
++  return {startedAt:detail.sourceStartedAt};
  }
  function scheduledPoll() {
    const platforms=activePlatforms(configProvider());
-@@ -821,5 +836,5 @@
+@@ -821,5 +838,5 @@
    fullSync: () => withInventoryLock(async () => (await runManualSync('full')).result),
    manualDelist: id => withInventoryLock(() => manualDelist(id)),
    handleWebhook: (pid,body) => withInventoryLock(() => handleWebhook(pid,body)),
