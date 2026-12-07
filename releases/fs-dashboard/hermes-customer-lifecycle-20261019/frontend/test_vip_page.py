@@ -129,7 +129,7 @@ def install(page, *, admin=True, bulk=False, weekly=True, late_phase=False, heal
                 if state.pop('fail_campaign_preview', False):
                     return campaign_task(None, error='campaign_email_ledger_unavailable')
                 return campaign_task(dict(count=14, fingerprint='fixture', as_of=NOW,
-                    excluded=dict(blacklisted=2, recent_auto_email=3), engagement='近 90 天 FS 互动或 FC27 付款'),
+                    excluded=dict(blacklisted=2, recent_auto_email=3, frequency_30d=1), engagement='近 90 天 FS 互动或 FC27 付款'),
                     pending=True)
             if body['action'] == 'phase_campaign_prepare':
                 assert body['fingerprint'] == 'fixture' and body['planned_at'] == '2026-12-20T18:00+08:00'
@@ -142,6 +142,10 @@ def install(page, *, admin=True, bulk=False, weekly=True, late_phase=False, heal
                 state['campaign'].update(final_count=12, manual=1, excluded=1)
                 return request.fulfill(json=dict(filtered_count=1,
                     items=[dict(email='campaign-fixture@example.invalid', tags=[body['tag']])]))
+            if body['action'] == 'phase_campaign_void':
+                assert body['tag'] == state['campaign']['tag'] and state['campaign']['actual_at'] is None
+                state['campaign']['state'] = 'void'
+                return request.fulfill(json=dict(tag=body['tag'], state='void'))
             if body['action'] == 'phase_campaign_retry':
                 assert body['tag'] == state['campaign']['tag'] and state['campaign']['actual_at']
                 state['campaign'].update(state='ready', accepted=12, final_count=13, unresolved=0, issue=None)
@@ -1271,6 +1275,7 @@ def check_campaigns(browser):
         expect(settings.get_by_text('近 90 天打开/点击', exact=False)).to_be_visible()
         expect(settings.get_by_text('在拉黑名单 2 人')).to_be_visible()
         expect(settings.get_by_text('近 7 天已收自动邮件 3 人')).to_be_visible()
+        expect(settings.get_by_text('30 天频率上限 1 人')).to_be_visible()
         method = settings.get_by_label('导入方式').bounding_box()
         submit = settings.get_by_role('button', name='准备导入名单').bounding_box()
         assert (method['x'] + method['width'] <= submit['x']
@@ -1320,6 +1325,25 @@ def check_campaigns(browser):
         page.close()
 
 
+def check_campaign_void(browser):
+    page = browser.new_page(viewport=dict(width=390, height=844), color_scheme='dark')
+    state = install(page)
+    state['campaign'] = dict(tag='CAMP-20261220-fixture', name='Unsent campaign', planned_at=NOW,
+                             actual_at=None, count=1, state='ready', accepted=0, manual=1, final_count=1, excluded=0)
+    page.get_by_role('tab', name='规则与设置').click()
+    page.get_by_role('button', name='活动群发', exact=True).click()
+    void = page.get_by_role('button', name='作废未发活动')
+    page.once('dialog', lambda dialog: dialog.dismiss())
+    void.click()
+    expect(void).to_be_visible()
+    assert state['campaign']['state'] == 'ready'
+    page.once('dialog', lambda dialog: dialog.accept())
+    void.click()
+    expect(page.get_by_text('已作废', exact=True)).to_be_visible()
+    expect(page.get_by_role('button', name='下载待导入 CSV')).to_have_count(0)
+    page.close()
+
+
 if __name__ == "__main__":
     with sync_playwright() as playwright:
         browser = playwright.chromium.launch(executable_path=os.environ.get('FS_BROWSER_EXECUTABLE'))
@@ -1338,5 +1362,6 @@ if __name__ == "__main__":
         check_reminders(browser)
         check_blacklist_encoding(browser)
         check_campaigns(browser)
+        check_campaign_void(browser)
         browser.close()
     print("VIP tracking browser checks passed")

@@ -2004,7 +2004,7 @@
     card.append(edit, node('p', '近 7 天受理满 50 封时，退信率达到 2% 或投诉率达到 0.1% 即熔断。' +
       '不足 50 封时，累计退信 3 封或投诉 1 封即熔断。', 'hint'),
       node('p', '钉钉告警 ' + alertLabels[alertState], alertState === 'failed' ? 'phase-alert' : 'hint'));
-    card.append(node('p', '每个邮箱过去 72 小时最多 1 封，过去 30 天最多 4 封。计入自动邮件及活动账已登记实发的群发。', 'hint'));
+    card.append(node('p', '每个邮箱过去 72 小时最多 1 封，过去 30 天最多 4 封。自动邮件与活动名单共用额度。', 'hint'));
     const simulate = board('模拟模式', '可查看符合条件的收件人数与渲染结果。');
     const simulation = node('div');
     simulation.setAttribute('role', 'status');
@@ -2022,6 +2022,7 @@
           ' / 模板待核 ' + count(stats.template_unavailable || 0)));
         if (stats.frequency_72h || stats.frequency_30d) simulation.append(node('p',
           '频率排除 ' + count((stats.frequency_72h || 0) + (stats.frequency_30d || 0))));
+        if (stats.quiet_hours) simulation.append(node('p', '静默时段排除 ' + count(stats.quiet_hours)));
         if (!result.available) simulation.append(node('p', '通道回执未读取，抑制及去重结果待核。', 'phase-alert'));
         for (const [state, message] of Object.entries(result.previews)) emailMessage(simulation, message, state);
       } catch (error) { simulation.textContent = '模拟结果暂不可用。' + error.message; }
@@ -2050,7 +2051,7 @@
     if (config.reminders) {
       const grid = node('div', undefined, 'phase-rec-grid');
       grid.append(...Object.keys(reminderKinds).map(kind => reminderCard(kind, config.reminders[kind], receipts?.reminders?.[kind])));
-      host.append(node('p', '提醒避开客户当地 00:00–07:00。多时区国家使用主要时区，国家未知时使用 UTC。', 'hint'), grid);
+      host.append(node('p', '自动邮件避开客户当地 00:00–07:00。美国等多时区国家按多个主要时区判断，国家未知时使用 UTC。', 'hint'), grid);
     }
     const results = board('Mamba 发送回执', receipts?.available
       ? '按通知批次去重。送达、打开、点击和退信率均以同期已受理通知为分母。' : '回执数据待齐');
@@ -2145,11 +2146,12 @@
     absent_existing_buyer: '既有买家未在 Mamba 找到', audience_identity_unverified: 'Mamba 联系人身份待核',
     already_tagged: '标签一致', missing_origin_id: '缺少 originId', event_412: 'Mamba 拒绝（412）'
   };
-  const campaignStates = {queued: '等待处理', importing: '正在处理', ready: '名单已准备', attention: '导入待核对'};
+  const campaignStates = {queued: '等待处理', importing: '正在处理', ready: '名单已准备', attention: '导入待核对', void: '已作废'};
   const campaignReceipts = [['delivered','送达'], ['opened','打开'], ['clicked','点击'],
     ['unsubscribed','退订'], ['bounced','退信']];
   const campaignReasons = {identity_unverified: '邮箱身份待核', blacklisted: '在拉黑名单',
-    recent_auto_email: '近 7 天已收自动邮件', not_engaged: '近 90 天未见互动'};
+    recent_auto_email: '近 7 天已收自动邮件', not_engaged: '近 90 天未见互动',
+    frequency_72h: '72 小时频率上限', frequency_30d: '30 天频率上限'};
   function downloadMambaTags(items, filename) {
     if (items.length) window.fsTrackingDownloadCsv(['Email', 'Tags'],
       items.map(item => [item.email, item.tags.join(',')]), filename);
@@ -2194,6 +2196,7 @@
         campaign_tag_exists: '同一天已有这个活动标签，请核对活动账。',
         campaign_sent_count: '实发人数应为非负整数，且不超过候选人数。',
         campaign_email_ledger_unavailable: '邮件回执暂时不可用，无法排除近 7 天收件人。',
+        campaign_void_unavailable: '活动正在导入或已回填实发，请刷新活动账核对。',
         campaign_task_failed: '活动任务计算失败，请重试。',
         campaign_task_expired: '任务结果已过期，请重新提交。',
         campaign_task_busy: '当前待处理任务较多，请稍后重试。',
@@ -2413,6 +2416,16 @@
             await refresh();
           }));
           entry.append(sent);
+        }
+        if (['queued','ready','attention'].includes(item.state) && !item.actual_at) {
+          entry.append(button('作废未发活动', event => {
+            if (!window.confirm('请确认已取消 Mamba 中的发送。作废 FS 活动将释放本场活动占用的邮件频率额度。')) return;
+            return campaignAction(event.currentTarget, async () => {
+              await post('campaign_void', {tag: item.tag});
+              await refresh();
+              status.textContent = '活动已作废，邮件频率额度已释放。';
+            });
+          }));
         }
         if (item.actual_at) entry.append(button('复盘此活动', () => {
           reviewTag.value = item.tag;

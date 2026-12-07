@@ -12,7 +12,7 @@ from time import perf_counter, thread_time, time
 
 from customer_segments import SHANGHAI, load_config
 from maintenance_audience import COUNTRY, PLATFORMS, STAGE_TAGS, buyers
-from maintenance_email import channel, read_coupon_activity
+from maintenance_email import campaign_mail_history, channel, frequency_reason, read_coupon_activity
 from maintenance_mamba_sync import MambaAudience, MambaEventRejected
 from maintenance_review import canonical, coupon_time, digest, email_key, valid_email
 from maintenance_stages import GID, payment
@@ -43,6 +43,10 @@ CREATE TABLE IF NOT EXISTS maintenance_campaign_delivery (
     tag TEXT PRIMARY KEY, final_count INTEGER NOT NULL, sent_count INTEGER NOT NULL,
     coupon_id TEXT, coupon_batch TEXT, receipts TEXT NOT NULL
 );
+CREATE TABLE IF NOT EXISTS maintenance_campaign_contacts (
+    tag TEXT NOT NULL, email TEXT NOT NULL, contacted_at REAL NOT NULL, PRIMARY KEY(tag,email)
+);
+CREATE INDEX IF NOT EXISTS maintenance_campaign_contacts_email ON maintenance_campaign_contacts(email,contacted_at);
 """
 
 
@@ -171,15 +175,16 @@ class Campaigns:
     def now(self):
         return self.maintenance.clock().astimezone(SHANGHAI)
 
-    def _receipt_activity(self, **options):
-        activity = self.activity(suppressions=True, **options)
+    def _receipt_activity(self, *, suppressions=True, **options):
+        activity = self.activity(suppressions=suppressions, **options)
         if activity is None:
             raise LookupError('campaign_email_ledger_unavailable')
         return activity
 
-    def _activity(self, now, *, engagement=False):
+    def _activity(self, now, *, engagement=False, tag=None, db=None, recipient=None):
         since = now - timedelta(days=90)
-        activity = self._receipt_activity(engagement=engagement, engagement_since=since, include_reminders=True)
+        activity = self._receipt_activity(engagement=engagement, engagement_since=since, include_reminders=True,
+                                          frequency_at=now, recipient=recipient, suppressions=recipient is None)
         recent, engaged = set(), set()
         for send in activity['sends'].values():
             address = email_key(send['recipient'])
@@ -188,13 +193,17 @@ class Campaigns:
             if engagement and any(since <= when <= now for kind, when in send['events'].items()
                                   if kind in ('open', 'click')):
                 engaged.add(address)
-        return activity['suppressed'], recent, engaged
+        campaigns = campaign_mail_history(self.ledger, now, recipient, skip_tag=tag, db=db)
+        automatic = activity.get('history', {})
+        limits = {address: frequency_reason(automatic.get(address, []) + campaigns[address], now)
+                  for address in automatic.keys() | campaigns.keys()}
+        return activity['suppressed'], recent, engaged, limits
 
     def _select(self, filters):
         selected, minimum, maximum, spend, engaged = campaign_filters(filters)
         now = self.now()
         started, cpu_started = perf_counter(), thread_time()
-        blacklisted, recent, interacted = self._activity(now, engagement=engaged)
+        blacklisted, recent, interacted, limits = self._activity(now, engagement=engaged)
         receipts_done = perf_counter()
         facts_timing = {}
         facts = self.maintenance.facts(latest=True, timing=facts_timing)
@@ -211,6 +220,8 @@ class Campaigns:
                 excluded['blacklisted'] += 1
             elif address in recent:
                 excluded['recent_auto_email'] += 1
+            elif limits.get(address):
+                excluded[limits[address]] += 1
             elif engaged and address not in interacted and buyer['updated'] < now - timedelta(days=90):
                 excluded['not_engaged'] += 1
             else:
@@ -303,10 +314,28 @@ class Campaigns:
                              WHERE tag=? AND state IN ('unknown','submitting')""", (tag,)).fetchone()[0]
 
     def _save_states(self, tag, states):
+        now = self.now()
         with self.ledger.db(write=True) as db:
             db.executemany('UPDATE maintenance_campaign_members SET state=? WHERE tag=? AND email=?',
                            ((state, tag, email) for email, state in states))
-            db.execute('UPDATE maintenance_campaigns SET updated_at=? WHERE tag=?', (self.now().isoformat(), tag))
+            self._record_contacts(db, tag, (email for email, state in states if state == 'accepted'), now)
+            db.execute('UPDATE maintenance_campaigns SET updated_at=? WHERE tag=?', (now.isoformat(), tag))
+
+    @staticmethod
+    def _record_contacts(db, tag, addresses, now):
+        db.executemany('INSERT OR IGNORE INTO maintenance_campaign_contacts VALUES(?,?,?)',
+                       ((tag, email, now.timestamp()) for email in addresses))
+
+    def void(self, actor, tag):
+        with self.ledger.db(write=True) as db:
+            campaign = self._load(db, tag)
+            if campaign['state'] == 'void':
+                return dict(tag=tag, state='void')
+            if campaign['state'] not in ('queued', 'ready', 'attention') or campaign['actual_at']:
+                raise ValueError('campaign_void_unavailable')
+            db.execute("UPDATE maintenance_campaigns SET state='void',actor=?,updated_at=? WHERE tag=?",
+                       (actor, self.now().isoformat(), tag))
+        return dict(tag=tag, state='void')
 
     def retry_import(self, tag):
         with self.ledger.db(write=True) as db:
@@ -355,6 +384,8 @@ class Campaigns:
             with self.ledger.db(write=True) as db:
                 db.executemany("UPDATE maintenance_campaign_members SET state='accepted' WHERE tag=? AND email=?",
                                ((tag, email) for email in confirmed))
+                self._record_contacts(db, tag, confirmed, coupon_time(
+                    db.execute('SELECT actual_at FROM maintenance_campaigns WHERE tag=?', (tag,)).fetchone()[0]))
                 db.execute("""UPDATE maintenance_campaign_delivery SET final_count=(
                                   SELECT count(*) FROM maintenance_campaign_members
                                   WHERE tag=? AND state IN ('accepted','exported')
@@ -363,6 +394,10 @@ class Campaigns:
 
     def _submit_event(self, tag, email, event):
         with self.ledger.db(write=True) as db:
+            now = self.now()
+            _, recent, _, limits = self._activity(now, tag=tag, db=db, recipient=email)
+            if email in recent or limits.get(email):
+                return 'excluded'
             payload = canonical(event)
             prior = db.execute('SELECT payload FROM maintenance_campaign_requests WHERE tag=? AND email=?',
                                (tag, email)).fetchone()
@@ -400,12 +435,12 @@ class Campaigns:
         # The audience scan imports Mamba opt-outs. Check after the scan and
         # during long imports so FS receipts can continue arriving.
         for offset in range(0, len(members), 128):
-            suppressed, recent, _ = self._activity(self.now())
+            suppressed, recent, _, limits = self._activity(self.now(), tag=tag)
             results = []
             for member in members[offset:offset + 128]:
                 email = member['email']
                 contact = contacts.get(email)
-                if email in suppressed or email in recent or (contact and not contact['subscribed']):
+                if email in suppressed or email in recent or limits.get(email) or (contact and not contact['subscribed']):
                     result = 'excluded'
                 elif member['state'] in UNRESOLVED:
                     result = self._recover_event(tag, email, contact, requests.get(email), blocked)
@@ -427,17 +462,18 @@ class Campaigns:
         return blocked
 
     def export(self, tag):
-        suppressed, recent, _ = self._activity(self.now())
         with self.ledger.db(write=True) as db:
             campaign = self._load(db, tag)
             if campaign['state'] not in ('ready','attention') or campaign['actual_at']:
                 raise ValueError('campaign_export_unavailable')
+            now = self.now()
+            suppressed, recent, _, limits = self._activity(now, tag=tag, db=db)
             members = self._members(db, tag, {'manual','exported'})
             rows = []
             filtered_count = 0
             for item in members:
                 email = item['email']
-                if email in suppressed or email in recent:
+                if email in suppressed or email in recent or limits.get(email):
                     if item['state'] == 'manual':
                         db.execute("UPDATE maintenance_campaign_members SET state='excluded' WHERE tag=? AND email=?",
                                    (tag, email))
@@ -446,6 +482,7 @@ class Campaigns:
                 db.execute("UPDATE maintenance_campaign_members SET state='exported' WHERE tag=? AND email=?",
                            (tag, email))
                 rows.append(dict(email=email, tags=[tag]))
+            self._record_contacts(db, tag, (row['email'] for row in rows), now)
             return dict(items=rows, filtered_count=filtered_count)
 
     def record_sent(self, actor, tag, actual_at, mamba_id, sent_count, *, coupon_id=None, coupon_batch=None, receipts=None):
@@ -467,6 +504,10 @@ class Campaigns:
             members = self._members(db, tag, {'accepted','exported'})
             if sent_count > campaign['count']:
                 raise ValueError('campaign_sent_count')
+            if sent_count:
+                # Existing handoffs already have a timestamp. Older records only have the campaign clock.
+                self._record_contacts(db, tag, (member['email'] for member in members),
+                                      min(actual, coupon_time(campaign['updated_at'])))
             db.execute('INSERT INTO maintenance_campaign_delivery VALUES(?,?,?,?,?,?)', (tag, len(members), *details))
             db.execute('UPDATE maintenance_campaigns SET actual_at=?,mamba_id=?,sent_by=?,updated_at=? WHERE tag=?',
                        (actual.isoformat(), mamba_id, actor, now.isoformat(), tag))

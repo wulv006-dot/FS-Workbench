@@ -594,6 +594,9 @@ class TrackingController:
         if action == 'phase_campaign_retry':
             keys(data, 'tag')
             return phase.campaigns.retry_import(data['tag'])
+        if action == 'phase_campaign_void':
+            keys(data, 'tag')
+            return phase.campaigns.void(user, data['tag'])
         if action == 'phase_campaign_sent':
             keys(data, 'tag actual_at mamba_id sent_count coupon_id coupon_batch receipts')
             return phase.campaigns.record_sent(user, **data)

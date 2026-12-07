@@ -1,6 +1,6 @@
 """Maintenance coupon notifications backed by the existing Mamba send ledger."""
 from collections import Counter, defaultdict
-from contextlib import closing
+from contextlib import ExitStack, closing, nullcontext
 from datetime import datetime, timedelta, timezone
 from decimal import Decimal, InvalidOperation
 from hashlib import sha256
@@ -10,12 +10,14 @@ import json
 from pathlib import Path
 import re
 import sqlite3
+from subprocess import SubprocessError
 from time import time
 from urllib.parse import parse_qsl, urlencode, urlsplit
+from zoneinfo import ZoneInfo
 
 from maintenance_alerts import DingTalkAlerts
 from maintenance_ledger import SHANGHAI
-from maintenance_outreach import COUPONS, SHOP, STAGES, coupon_validity
+from maintenance_outreach import COUPONS, COUNTRIES, SHOP, STAGES, coupon_validity
 from maintenance_review import canonical, coupon_time, email_key, valid_email
 from maintenance_stages import FOLLOW_UP
 
@@ -43,6 +45,41 @@ SCHEMA = """CREATE TABLE IF NOT EXISTS maintenance_email_policy (
     id INTEGER PRIMARY KEY CHECK(id=1), revision INTEGER NOT NULL, enabled INTEGER NOT NULL,
     daily_limit INTEGER NOT NULL, changed_at TEXT, actor TEXT, reason TEXT, enabled_at TEXT
 )"""
+DEFER_REASONS = {'frequency_72h', 'frequency_30d', 'quiet_hours'}
+MULTI_ZONE_COUNTRIES = {
+    'US': ('America/New_York', 'America/Los_Angeles'),
+    'CA': ('America/Vancouver', 'America/Edmonton', 'America/Winnipeg', 'America/Toronto',
+           'America/Halifax', 'America/St_Johns'),
+    'AU': ('Australia/Perth', 'Australia/Darwin', 'Australia/Adelaide', 'Australia/Brisbane', 'Australia/Sydney'),
+    'BR': ('America/Rio_Branco', 'America/Manaus', 'America/Sao_Paulo', 'America/Noronha'),
+    'MX': ('America/Tijuana', 'America/Hermosillo', 'America/Chihuahua', 'America/Mexico_City', 'America/Cancun'),
+    'RU': ('Europe/Kaliningrad', 'Europe/Moscow', 'Europe/Samara', 'Asia/Yekaterinburg', 'Asia/Omsk',
+           'Asia/Krasnoyarsk', 'Asia/Irkutsk', 'Asia/Yakutsk', 'Asia/Vladivostok', 'Asia/Magadan', 'Asia/Kamchatka'),
+}
+
+
+def quiet_hours(now, country):
+    country = str(country).strip().upper()
+    if country in MULTI_ZONE_COUNTRIES:
+        zones = MULTI_ZONE_COUNTRIES[country]
+    else:
+        zone = COUNTRIES.get(country, (None, '', False))[1]
+        zones = (zone or 'UTC',)
+    return any(now.astimezone(ZoneInfo(zone)).hour < 7 for zone in zones)
+
+
+def mail_countries(admin, rows):
+    countries, orders = {}, {}
+    for row in rows:
+        address = email_key(row['email'])
+        customer = json.loads(row['body'])
+        countries[address] = customer.get('country')
+        key = customer.get('last_order_key') or ''
+        if not countries[address] and key.startswith('admin:266:'):
+            orders[key.removeprefix('admin:266:')] = address
+    if orders:
+        countries.update(admin.reminder_countries(orders))
+    return countries
 
 
 def coupon_expiry(terms, dispatch_at):
@@ -178,18 +215,21 @@ def coupon_receipts_available():
 
 
 def read_coupon_activity(*, engagement=False, suppressions=False, engagement_since=None, suppression_times=False,
-                         include_reminders=False):
+                         include_reminders=False, frequency_at=None, recipient=None):
     try:
         with closing(_coupon_receipt_db()) as db:
             db.execute('BEGIN')
-            return _read_coupon_activity(db, engagement, suppressions, engagement_since, suppression_times,
-                                         include_reminders)
+            activity = _read_coupon_activity(db, engagement, suppressions, engagement_since, suppression_times,
+                                             include_reminders, recipient)
+            if frequency_at is not None:
+                activity['history'] = _mail_history(db, frequency_at, recipient)
+            return activity
     except (OSError, sqlite3.Error):
         return None
 
 
 def _read_coupon_activity(db, engagement, suppressions, engagement_since=None, suppression_times=False,
-                          include_reminders=False):
+                          include_reminders=False, recipient=None):
     # Legacy receipts only record when the request started.
     clock = 's.created'
     join = ''
@@ -198,13 +238,15 @@ def _read_coupon_activity(db, engagement, suppressions, engagement_since=None, s
         join = 'LEFT JOIN maintenance_coupon_acceptances a ON a.send_id=s.id'
     modes = AUTO_MODES if include_reminders else (MODE,)
     slots = ','.join('?' for _ in modes)
+    mailbox = 'AND s.recipient=?' if recipient is not None else ''
+    params = (*modes, recipient) if recipient is not None else modes
     batch = 's.id'
     if include_reminders and db.execute(
             "SELECT 1 FROM sqlite_master WHERE name='maintenance_reminder_sends'").fetchone():
         join += ' LEFT JOIN maintenance_reminder_sends r ON r.send_id=s.id'
         batch = 'coalesce(r.coupon_batch,s.id)'
     rows = db.execute(f"""SELECT s.id,s.recipient,{clock},s.mode,{batch} FROM sends s {join}
-                          WHERE s.provider='mamba' AND s.mode IN ({slots}) AND s.state='accepted'""", modes)
+                          WHERE s.provider='mamba' AND s.mode IN ({slots}) AND s.state='accepted' {mailbox}""", params)
     sends = {}
     for ident, recipient, accepted, mode, original_batch in rows:
         if mode != MODE and original_batch == ident:
@@ -216,10 +258,10 @@ def _read_coupon_activity(db, engagement, suppressions, engagement_since=None, s
     if engagement:
         rows = db.execute(f"""SELECT s.id,e.status,min(e.occurred) FROM events e JOIN sends s
                              ON s.provider_id=e.batch_id AND s.recipient=e.recipient
-                             WHERE s.provider='mamba' AND s.mode IN ({slots}) AND s.state='accepted'
+                             WHERE s.provider='mamba' AND s.mode IN ({slots}) AND s.state='accepted' {mailbox}
                                AND e.status IN ('delivery','open','click') AND e.occurred>=CAST(s.created AS INTEGER)
                                AND e.occurred>=?
-                             GROUP BY s.id,e.status""", (*modes, engagement_since.timestamp() if engagement_since else 0))
+                             GROUP BY s.id,e.status""", (*params, engagement_since.timestamp() if engagement_since else 0))
         for ident, status, occurred in rows:
             if ident in sends:
                 sends[ident]['events'][status] = datetime.fromtimestamp(occurred, timezone.utc)
@@ -294,21 +336,38 @@ def _callback_daily(db):
     return [dict(day=day, counts=dict(zip(outcomes, counts))) for day, *counts in rows]
 
 
-def campaign_mail_history(ledger, now, recipient=None):
+def campaign_mail_history(ledger, now, recipient=None, *, skip_tag=None, db=None):
     history = defaultdict(list)
     if ledger is None:
         return history
     floor = (now - timedelta(days=30)).astimezone(SHANGHAI).strftime('%Y-%m-%d')
-    with ledger.db() as db:
+    tables = ledger.db() if db is None else nullcontext(db)
+    with tables as db:
+        recorded = db.execute("SELECT 1 FROM sqlite_master WHERE name='maintenance_campaign_contacts'").fetchone()
+        if recorded:
+            sql = """SELECT t.email,t.contacted_at
+                    FROM maintenance_campaign_contacts t JOIN maintenance_campaigns c ON c.tag=t.tag
+                    WHERE t.contacted_at>? AND c.state<>'void'
+                      AND (? IS NULL OR t.tag<>?)"""
+            params = ((now - timedelta(days=30)).timestamp(), skip_tag, skip_tag)
+            if recipient is not None:
+                sql += ' AND t.email=?'
+                params += (recipient,)
+            for address, at in db.execute(sql, params):
+                history[email_key(address)].append(at)
         if not db.execute("SELECT 1 FROM sqlite_master WHERE name='maintenance_campaign_delivery'").fetchone():
             return history
-        # The ledger records aggregate actual volume and the final audience.
-        # For a partially sent campaign it does not identify the individual recipients.
-        sql = """SELECT m.email,c.actual_at FROM maintenance_campaign_delivery d
-                 JOIN maintenance_campaigns c ON c.tag=d.tag
-                 JOIN maintenance_campaign_members m ON m.tag=d.tag
-                 WHERE d.sent_count>0 AND c.actual_at>=? AND m.state IN ('accepted','exported')"""
-        params = (floor,)
+        # Older campaigns may only have aggregate volume and the final audience.
+        sql = """SELECT m.email,coalesce(c.actual_at,c.updated_at) FROM maintenance_campaigns c
+                 LEFT JOIN maintenance_campaign_delivery d ON d.tag=c.tag
+                 JOIN maintenance_campaign_members m ON m.tag=c.tag
+                 WHERE (c.actual_at IS NULL OR d.sent_count>0)
+                   AND coalesce(c.actual_at,c.updated_at)>=? AND c.state<>'void'
+                   AND m.state IN ('accepted','exported') AND (? IS NULL OR c.tag<>?)"""
+        params = (floor, skip_tag, skip_tag)
+        if recorded:
+            sql += """ AND NOT EXISTS (SELECT 1 FROM maintenance_campaign_contacts t
+                                       WHERE t.tag=m.tag AND t.email=m.email)"""
         if recipient is not None:
             sql += ' AND m.email=?'
             params += (recipient,)
@@ -400,7 +459,10 @@ class MambaOutbox:
         if not re.fullmatch(r'FCSM_[A-F0-9]{32}', request_id) or not valid_email(recipient):
             raise ValueError('maintenance_email_recipient')
         service = self.load()
-        with service.connect() as db:
+        with ExitStack() as stack:
+            # Serialize the frequency decision with the campaign CSV handoff.
+            campaign_db = stack.enter_context(self.ledger.db(write=True)) if self.ledger is not None else None
+            db = stack.enter_context(service.connect())
             db.execute('BEGIN IMMEDIATE')
             if db.execute('SELECT 1 FROM sends WHERE id=?', (request_id,)).fetchone():
                 return 'replayed'
@@ -410,7 +472,7 @@ class MambaOutbox:
                              LIMIT 1""", (recipient, *CALLBACK_SUPPRESSIONS, recipient)).fetchone():
                 return 'suppressed'
             reason = frequency_reason(_mail_history(db, now, recipient)[recipient] +
-                                      campaign_mail_history(self.ledger, now, recipient)[recipient], now)
+                                      campaign_mail_history(self.ledger, now, recipient, db=campaign_db)[recipient], now)
             if reason:
                 return reason
             config = service.read().get('mamba', {})
@@ -475,6 +537,7 @@ class CouponMail:
         self.outbox = outbox or MambaOutbox(alerts=self.alerts, ledger=maintenance.ledger)
         with maintenance.ledger.db(write=True) as db:
             db.execute(SCHEMA)
+            db.execute('CREATE TABLE IF NOT EXISTS maintenance_email_deferrals (batch TEXT PRIMARY KEY)')
             db.execute('INSERT OR IGNORE INTO maintenance_email_policy VALUES(1,0,0,20,NULL,NULL,NULL,NULL)')
             db.execute('CREATE TABLE IF NOT EXISTS maintenance_email_pauses (started REAL PRIMARY KEY, ended REAL, reason TEXT)')
             legacy = db.execute("SELECT changed_at FROM maintenance_email_policy WHERE enabled=0 AND reason='circuit_open'").fetchone()
@@ -545,9 +608,11 @@ class CouponMail:
             pauses = db.execute('SELECT started,ended FROM maintenance_email_pauses WHERE ended IS NOT NULL').fetchall() if since else []
             floor = min([earliest.timestamp(), *(pause['started'] for pause in pauses)])
             dispatch_day = datetime.fromtimestamp(floor, SHANGHAI).date().isoformat()
-            rows = db.execute("""SELECT e.batch,e.email,e.state,e.dispatch_at,e.rule_body,c.body,v.body AS event_body
+            rows = db.execute("""SELECT e.batch,e.email,e.state,e.dispatch_at,e.rule_body,e.job_id,c.body,
+                                        v.body AS event_body,d.batch AS deferred
                                  FROM maintenance_entries e JOIN maintenance_customers c USING(customer_id)
                                  JOIN maintenance_events v ON v.id=e.event_id
+                                 LEFT JOIN maintenance_email_deferrals d ON d.batch=e.batch
                                  WHERE e.state IN ('issued','pending_register') AND e.batch IS NOT NULL
                                  AND e.dispatch_day>=? ORDER BY e.dispatch_at,e.batch""", (dispatch_day,)).fetchall()
             for row in rows:
@@ -564,7 +629,7 @@ class CouponMail:
                         or email_key(customer['email']) != email_key(row['email']) or not valid_email(row['email'])):
                     continue
                 terms = json.loads(row['rule_body']).get('template') or {}
-                if not mail_validity(terms, row['dispatch_at'], now, recovering):
+                if not row['deferred'] and not mail_validity(terms, row['dispatch_at'], now, recovering):
                     continue
                 yield dict(row), dict(tier=event['tier'], stage=event['stage']), terms
 
@@ -577,24 +642,68 @@ class CouponMail:
         counts = Counter()
         previews = {}
         campaigns = campaign_mail_history(self.maintenance.ledger, now)
-        for row, customer, terms in self.candidates(now, since):
+        rows = list(self.candidates(now, since))
+        try:
+            countries = mail_countries(self.maintenance.admin, (row for row, _, _ in rows))
+        except (OSError, LookupError, ValueError, TypeError):
+            return dict(counts={'recheck_unavailable': len(rows)}, previews={}, available=measured['available'])
+        for row, customer, terms in rows:
             address = email_key(row['email'])
-            reason = frequency_reason(measured.get('history', {}).get(address, []) + campaigns[address], now)
+            reason = self._delay_reason(address, countries, measured, campaigns, now)
             if row['batch'] in measured['sent']:
                 counts['already_processed'] += 1
             elif address in measured['suppressed']:
                 counts['suppressed'] += 1
             elif reason:
                 counts[reason] += 1
-            elif eligible(row, terms, now):
+            else:
                 try:
-                    message = selected_message(customer['tier'], customer['stage'], row['state'], terms, row['dispatch_at'])
+                    prepared = self._message(row, customer, terms, now, since, eligible)
                 except (ValueError, OSError):
                     counts['template_unavailable'] += 1
                     continue
-                counts[row['state']] += 1
-                previews.setdefault(row['state'], message)
+                if prepared:
+                    state, message = prepared
+                    counts[state] += 1
+                    previews.setdefault(state, message)
         return dict(counts=dict(counts), previews=previews, available=measured['available'])
+
+    @staticmethod
+    def _delay_reason(address, countries, measured, campaigns, now):
+        reason = frequency_reason(measured.get('history', {}).get(address, []) + campaigns[address], now)
+        return reason or ('quiet_hours' if quiet_hours(now, countries[address]) else None)
+
+    def _defer(self, batch):
+        with self.maintenance.ledger.db(write=True) as db:
+            db.execute('INSERT OR IGNORE INTO maintenance_email_deferrals VALUES(?)', (batch,))
+
+    def _message(self, row, customer, terms, now, since, eligible):
+        state, expiry = row['state'], None
+        if row['deferred']:
+            dispatched = coupon_time(row['dispatch_at'])
+            if coupon_validity(terms, row['dispatch_at'], now) == 'not_started':
+                return None
+            try:
+                if state == 'pending_register':
+                    registration = self.maintenance.admin.reminder_registration(row)
+                    if registration == 'confirmed':
+                        state = 'issued'
+                    elif registration != 'pending_register':
+                        return None
+                expiry = (self.maintenance.admin.reminder_expiries({row['batch']}).get(row['batch'])
+                          if state == 'issued' else coupon_expiry(terms, row['dispatch_at']))
+            except (OSError, LookupError, ValueError, TypeError, SubprocessError):
+                return None
+            used = self._redeemed_batches(dispatched, self.maintenance.clock())
+            if expiry is None or used is None or row['batch'] in used:
+                return None
+            remaining = expiry - self.maintenance.clock()
+            if remaining <= timedelta(0) or (since and dispatched < since and remaining < timedelta(hours=48)):
+                return None
+        elif not eligible(row, terms, now):
+            return None
+        return state, selected_message(customer['tier'], customer['stage'], state, terms, row['dispatch_at'],
+                                       expires_at=expiry)
 
     def _trip_if_needed(self, config, measured):
         reason = self.circuit_reason(measured)
@@ -650,7 +759,12 @@ class CouponMail:
             return
         since = coupon_time(config['enabled_at'])
         eligible = self._eligibility(since)
-        for row, customer, terms in self.candidates(now, since):
+        rows = list(self.candidates(now, since))
+        try:
+            countries = mail_countries(self.maintenance.admin, (row for row, _, _ in rows))
+        except (OSError, LookupError, ValueError, TypeError):
+            return
+        for row, customer, terms in rows:
             now = self.maintenance.clock()
             current = self.config()
             if current['revision'] != config['revision']:
@@ -660,14 +774,23 @@ class CouponMail:
                 return
             if measured['today'] >= current['daily_limit']:
                 return
-            if row['batch'] not in measured['sent'] and email_key(row['email']) not in measured['suppressed']:
-                if not eligible(row, terms, now):
+            address = email_key(row['email'])
+            if row['batch'] not in measured['sent'] and address not in measured['suppressed']:
+                campaigns = campaign_mail_history(self.maintenance.ledger, now, address)
+                if self._delay_reason(address, countries, measured, campaigns, now):
+                    self._defer(row['batch'])
+                    continue
+                try:
+                    prepared = self._message(row, customer, terms, now, since, eligible)
+                except (ValueError, OSError):
+                    continue
+                if not prepared:
                     continue
                 now = self.maintenance.clock()
                 if self.config()['revision'] != config['revision']:
                     return
-                try:
-                    message = selected_message(customer['tier'], customer['stage'], row['state'], terms, row['dispatch_at'])
-                except (ValueError, OSError):
+                if quiet_hours(now, countries[address]):
+                    self._defer(row['batch'])
                     continue
-                self.outbox.send(row, message, now)
+                if self.outbox.send(row, prepared[1], now) in DEFER_REASONS:
+                    self._defer(row['batch'])

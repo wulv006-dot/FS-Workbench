@@ -1,18 +1,16 @@
 """Select, preview and send one reminder of each kind per original grant."""
 from collections import Counter
-from datetime import timedelta, timezone
+from datetime import timedelta
 from decimal import Decimal
 from hashlib import sha256
 import json
 import sqlite3
 from subprocess import SubprocessError
-from zoneinfo import ZoneInfo
 
 from maintenance_alerts import DingTalkAlerts
 from maintenance_email import (REMINDER_MODES, CouponMail, MambaOutbox, campaign_mail_history,
-                               frequency_reason, mail_validity, read_delivery_guard,
+                               frequency_reason, mail_countries, mail_validity, quiet_hours, read_delivery_guard,
                                selected_message)
-from maintenance_outreach import COUNTRIES
 from maintenance_review import coupon_time, email_key, valid_email
 from maintenance_stages import FOLLOW_UP
 
@@ -158,21 +156,7 @@ class ReminderMail:
         reason = frequency_reason(measured['history'].get(address, []) + campaigns[address], now)
         if reason:
             return reason
-        zone = COUNTRIES.get(str(country).strip().upper(), (None, '', False))[1]
-        return 'quiet_hours' if now.astimezone(ZoneInfo(zone) if zone else timezone.utc).hour < 7 else None
-
-    def _countries(self, rows):
-        countries, orders = {}, {}
-        for row in rows:
-            address = email_key(row['email'])
-            customer = json.loads(row['body'])
-            countries[address] = customer.get('country')
-            key = customer.get('last_order_key') or ''
-            if not countries[address] and key.startswith('admin:266:'):
-                orders[key.removeprefix('admin:266:')] = address
-        if orders:
-            countries.update(self.maintenance.admin.reminder_countries(orders))
-        return countries
+        return 'quiet_hours' if quiet_hours(now, country) else None
 
     def simulate(self, kind):
         if kind not in REMINDERS:
@@ -197,7 +181,7 @@ class ReminderMail:
         due = candidates
         if candidates:
             try:
-                countries = self._countries(candidates)
+                countries = mail_countries(self.maintenance.admin, candidates)
                 due = []
                 for row in candidates:
                     reason = self._guard_reason(kind, row, now, measured, campaigns, countries[email_key(row['email'])])
@@ -256,7 +240,7 @@ class ReminderMail:
             ident = request_id(row['batch'], kind)
             address = email_key(row['email'])
             try:
-                countries = self._countries([row])
+                countries = mail_countries(self.maintenance.admin, [row])
                 campaigns = campaign_mail_history(self.maintenance.ledger, now)
                 if self._guard_reason(kind, row, now, measured, campaigns, countries[address]):
                     continue
