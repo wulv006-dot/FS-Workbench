@@ -80,6 +80,9 @@ class Admin:
     def contact_orders(self, filters, limit):
         return []
 
+    def reminder_countries(self, orders):
+        return {}
+
     def exceptions(self, orders):
         return list(self.issues)
 
@@ -163,7 +166,7 @@ class Integration(unittest.TestCase):
         return dict(id=ident, member_id=100, site_id=266, status=2, grant_batch_no='manual',
                     start_time=(self.now-timedelta(hours=1)).isoformat())
 
-    def record_coupon_for_email(self, ident, dispatched, terms):
+    def record_coupon_for_email(self, ident, dispatched, terms, *, state='issued', country=None):
         from maintenance_ledger import batch_for, stamp
 
         address = ident + '@example.invalid'
@@ -171,13 +174,13 @@ class Integration(unittest.TestCase):
         at = stamp(dispatched)
         with self.db() as db:
             db.execute('INSERT INTO maintenance_customers VALUES(?,?)',
-                       (ident, json.dumps(dict(tier='high', amount_usd='500', email=address))))
+                       (ident, json.dumps(dict(tier='high', amount_usd='500', email=address, country=country))))
             db.execute('INSERT INTO maintenance_events VALUES(?,?,?,?,?,?,0)',
                        (ident, ident, ident, at, json.dumps(dict(tier='high', stage='silent')), 'open'))
             db.execute('INSERT INTO maintenance_entries (id,event_id,customer_id,email,rule_id,rule_version,'
                        'rule_body,state,created_at,dispatch_at,dispatch_day,batch) VALUES(?,?,?,?,?,1,?,?,?,?,?,?)',
                        (ident, ident, ident, address, 'rule', json.dumps({'template': terms}),
-                        'issued', at, at, dispatched.date().isoformat(), batch))
+                        state, at, at, dispatched.date().isoformat(), batch))
         return batch
 
     def receipt_ledger(self):
@@ -196,12 +199,13 @@ class Integration(unittest.TestCase):
             db.execute("""UPDATE maintenance_entries SET batch=?,dispatch_at=?,state=?
                           WHERE customer_id=?""", (batch, at.isoformat(), state, customer))
 
-    def receipt_send(self, ledger, batch, at, *, state='accepted', address='buyer@example.net', events=()):
+    def receipt_send(self, ledger, batch, at, *, state='accepted', address='buyer@example.net', events=(),
+                     mode='maintenance_coupon'):
         provider_batch = 'mamba-' + batch
         with ledger.connect() as db:
             db.execute('INSERT INTO sends VALUES (?,?,?,?,?,?,?,?,?)',
                        (batch, 'fixture', 'mamba', address, state, provider_batch,
-                        at.timestamp(), 'customer-maintenance', 'maintenance_coupon'))
+                        at.timestamp(), 'customer-maintenance', mode))
             db.executemany('INSERT INTO events VALUES (?,?,?,?,?)',
                            ((f'{provider_batch}-{i}', provider_batch, address, status, int(when.timestamp()))
                             for i, (status, when) in enumerate(events)))
@@ -860,7 +864,7 @@ class Integration(unittest.TestCase):
                             self.assertIn(terms['expiry_utc'], body)
                             self.assertNotRegex(body, r'\{(?:coupon_\w+|expiry_utc|shop_url|coupons_url)\}')
                         self.assertIn(copy['preheader'].format(**terms), unescape(message['html']))
-        self.assertEqual(12, len(table))
+        self.assertEqual(12, len([key for key in table if not key.startswith('reminder-')]))
         self.assertGreater(len(subjects), 2)
 
     def test_coupon_email_button_utm_preserves_query_and_fragment_in_all_renderers(self):
@@ -896,6 +900,7 @@ class Integration(unittest.TestCase):
             self.assertIn('Open & Use Coupon', body)
 
     def test_coupon_mail_rejects_missing_copy_and_unresolved_variables_before_transport(self):
+        self.now += timedelta(hours=8)
         import maintenance_email as email
 
         measured = dict(available=True, recent={}, suppressed={}, sent=set(), today=0)
@@ -974,6 +979,7 @@ class Integration(unittest.TestCase):
     def test_coupon_notification_resumes_paused_coupons_with_two_days_remaining(self):
         from maintenance_email import CouponMail, SAMPLE
 
+        self.now += timedelta(hours=8)
         sent = set()
         recent = {'accepted': 20}
         deliveries = []
@@ -1014,6 +1020,7 @@ class Integration(unittest.TestCase):
     def test_coupon_notification_skips_backfill_when_usage_read_fails_but_sends_current_coupon(self):
         from maintenance_email import CouponMail, SAMPLE
 
+        self.now += timedelta(hours=8)
         state = dict(available=True, recent={}, suppressed={}, sent=set(), today=0)
         delivered = []
         outbox = SimpleNamespace(state=lambda now: state, send=lambda row, *_: delivered.append(row['batch']))
@@ -1048,14 +1055,93 @@ class Integration(unittest.TestCase):
         mail = CouponMail(self.service, outbox)
         mail.save('admin', 0, True, 2)
         beginning = self.now
-        mail.candidates = lambda *args: iter([
-            (dict(batch=str(i), email='buyer@example.net', state='issued', dispatch_at=beginning.isoformat()),
-             dict(tier='high', stage='silent'), dict(SAMPLE,time_effect=2)) for i in range(4)
-        ])
+        for i in range(4):
+            self.record_coupon_for_email(f'daily-{i}', beginning, SAMPLE)
         mail.run()
         self.assertEqual([beginning.date(), self.now.date(), self.now.date()], [at.date() for _, at in sent])
 
+    def test_coupon_after_daily_limit_rechecks_all_waiting_batches_next_day(self):
+        from maintenance_email import CouponMail, MambaOutbox, SAMPLE
+
+        self.now = datetime.fromisoformat('2026-12-07T19:00:00+08:00')
+        channel = self.receipt_ledger()
+        channel.save(dict(provider='mamba', secret='fixture', from_email='sender@example.invalid',
+                          from_name='FS', reply_to='reply@example.invalid'))
+        messages = []
+        channel.sender = lambda _, data, __: (messages.append(json.loads(data)) or
+            (200, dict(batch_id='stub', status='all_success', total_accepted_recipients=1)))
+        mail = CouponMail(self.service, MambaOutbox(lambda: channel, ledger=self.service.ledger))
+        mail.save('admin', 0, True, 20)
+        used = self.record_coupon_for_email('daily-used', self.now, SAMPLE)
+        registered = self.record_coupon_for_email('daily-registered', self.now, SAMPLE, state='pending_register')
+        for i in range(20):
+            self.receipt_send(channel, f'daily-{i}', self.now - timedelta(hours=1), address=f'daily-{i}@example.invalid')
+        mail.run()
+        self.assertEqual([], messages)
+
+        self.now += timedelta(days=1)
+        self.admin.reminder_registration = lambda row: 'confirmed'
+        self.admin.reminder_expiries = lambda batches: {batch: self.now + timedelta(days=2) for batch in batches}
+        with patch.object(self.admin, 'logs', return_value=[{'memberCoupon': {'grant_batch_no': used}}]) as logs:
+            mail.run()
+        logs.assert_called()
+        message, = messages
+        self.assertEqual(registered, message['request_id'])
+        self.assertIn('utm_campaign=coupon_issued_high_silent', message['content'])
+
+    def test_coupon_after_frequency_delay_skips_used_grant_and_renders_latest_registration(self):
+        from maintenance_email import CouponMail, MambaOutbox, SAMPLE
+
+        self.now = datetime.fromisoformat('2026-12-07T18:00:00+00:00')
+        channel = self.receipt_ledger()
+        channel.save(dict(provider='mamba', secret='fixture', from_email='sender@example.invalid',
+                          from_name='FS', reply_to='reply@example.invalid'))
+        messages = []
+        channel.sender = lambda _, data, __: (messages.append(json.loads(data)) or
+            (200, dict(batch_id='stub', status='all_success', total_accepted_recipients=1)))
+        mail = CouponMail(self.service, MambaOutbox(lambda: channel, ledger=self.service.ledger))
+        mail.save('admin', 0, True, 20)
+        used = self.record_coupon_for_email('deferred-used', self.now, SAMPLE)
+        activated = self.record_coupon_for_email('deferred-activated', self.now, SAMPLE, state='pending_register')
+        expired = self.record_coupon_for_email('deferred-expired', self.now, SAMPLE)
+        for index, name in enumerate(('deferred-used', 'deferred-activated', 'deferred-expired')):
+            self.receipt_send(channel, f'frequency-{index}', self.now - timedelta(hours=71), address=name+'@example.invalid')
+        mail.run()
+        self.assertEqual([], messages)
+
+        self.now += timedelta(hours=2)
+        self.admin.logs = lambda start, stop: [{'memberCoupon': {'grant_batch_no': used}}]
+        self.admin.reminder_registration = lambda row: 'confirmed'
+        self.admin.reminder_expiries = lambda batches: {
+            batch: self.now if batch == expired else self.now + timedelta(days=2) for batch in batches}
+        mail.run()
+        message, = messages
+        self.assertEqual((activated, 'deferred-activated@example.invalid'), (message['request_id'], message['emails']))
+        self.assertIn('utm_campaign=coupon_issued_high_silent', message['content'])
+
+    def test_coupon_waits_until_both_us_coasts_are_outside_quiet_hours(self):
+        from maintenance_email import CouponMail, MambaOutbox, SAMPLE
+
+        self.now = datetime.fromisoformat('2026-12-07T12:00:00+00:00')
+        channel = self.receipt_ledger()
+        channel.save(dict(provider='mamba', secret='fixture', from_email='sender@example.invalid',
+                          from_name='FS', reply_to='reply@example.invalid'))
+        messages = []
+        channel.sender = lambda _, data, __: (messages.append(json.loads(data)) or
+            (200, dict(batch_id='stub', status='all_success', total_accepted_recipients=1)))
+        mail = CouponMail(self.service, MambaOutbox(lambda: channel, ledger=self.service.ledger))
+        mail.save('admin', 0, True, 20)
+        batch = self.record_coupon_for_email('us-coupon', self.now, SAMPLE, country='US')
+        self.assertEqual({'quiet_hours': 1}, mail.simulate()['counts'])
+        mail.run()
+        self.assertEqual([], messages)
+        self.admin.reminder_expiries = lambda batches: {key: self.now + timedelta(days=2) for key in batches}
+        self.now += timedelta(hours=3)
+        mail.run()
+        self.assertEqual([batch], [item['request_id'] for item in messages])
+
     def test_coupon_outbox_and_simulation_respect_external_callback_suppression(self):
+        self.now += timedelta(hours=8)
         import maintenance_email as email
 
         module = ROOT.parent / 'email-channels-20261103' / 'source' / 'email_channels.py'
@@ -1131,11 +1217,11 @@ class Integration(unittest.TestCase):
         message = dict(revision='fixture', subject='Coupon', html='<p>Coupon</p>')
         def send(number, at, code, result):
             channel.sender = lambda *args: (code, result)
-            return outbox.send(dict(batch=f'FCSM_{number:032X}', email='fixture@example.invalid'), message, at)
+            return outbox.send(dict(batch=f'FCSM_{number:032X}', email=f'fixture-{number}@example.invalid'), message, at)
         for number, age in enumerate((8, 7, 2)):
             accepted = dict(batch_id=f'fixture-{number}', status='all_success', total_accepted_recipients=1)
             self.assertEqual('accepted', send(number, self.now - timedelta(days=age), 200, accepted))
-            channel.callback('a' * 64, {'results': [dict(batch_id=f'fixture-{number}', email='fixture@example.invalid',
+            channel.callback('a' * 64, {'results': [dict(batch_id=f'fixture-{number}', email=f'fixture-{number}@example.invalid',
                 deliver_status='click', timestamp=str(int(self.now.timestamp())))]})
         state = outbox.state(self.now)
         self.assertEqual((3, 3, 2, 2), (state['total']['accepted'], state['total']['click'],
@@ -1192,6 +1278,107 @@ class Integration(unittest.TestCase):
         self.assertEqual('accepted', state)
         self.assertEqual({'request_id', 'campaign_id', 'from', 'from_name', 'reply_to', 'emails', 'total',
                           'subject', 'content'}, set(sent[0]))
+
+    def test_reminder_preview_respects_age_and_expiry_boundaries(self):
+        from maintenance_reminders import ReminderMail
+        from maintenance_email import SAMPLE
+
+        self.now = datetime.fromisoformat('2026-12-07T15:00:00+00:00')
+        self.receipt_ledger()
+        self.admin.reminder_registration = lambda row: 'pending_register'
+        self.admin.reminder_orders = lambda emails, start, stop: {}
+        for hour in (47, 48):
+            self.record_coupon_for_email(f'register-{hour}', self.now - timedelta(hours=hour),
+                                         SAMPLE, state='pending_register')
+        expires = {}
+        for hour in (35, 36, 48, 49):
+            batch = self.record_coupon_for_email(
+                f'expiry-{hour}', self.now - timedelta(days=5),
+                dict(SAMPLE, time_effect=1, end_time=(self.now + timedelta(hours=hour if hour == 35 else 49)).isoformat()))
+            expires[batch] = self.now + timedelta(hours=hour)
+        self.admin.reminder_expiries = lambda batches: {batch: expires[batch] for batch in batches}
+        reminders = ReminderMail(self.service)
+        self.assertEqual(dict(revision=0, enabled=False), reminders.config()['register'])
+        self.assertEqual(dict(candidates=1, too_soon=1), reminders.simulate('register')['counts'])
+        self.assertEqual(dict(candidates=2, outside_expiry_window=2), reminders.simulate('expiry')['counts'])
+
+    def test_reminder_run_rechecks_orders_usage_and_registration_before_submitting_to_mamba(self):
+        from maintenance_reminders import ReminderMail
+        from maintenance_email import MambaOutbox, SAMPLE
+
+        self.now = datetime.fromisoformat('2026-12-07T15:00:00+00:00')
+        channel = self.receipt_ledger()
+        channel.save(dict(provider='mamba', secret='fixture', from_email='sender@example.invalid',
+                          from_name='FS', reply_to='reply@example.invalid'))
+        deliveries = []
+        channel.sender = lambda url, data, headers: (deliveries.append(json.loads(data)) or
+            (200, dict(batch_id='stub', status='all_success', total_accepted_recipients=1)))
+        reminders = ReminderMail(self.service, MambaOutbox(lambda: channel))
+        batches = {}
+        for name in ('a-ordered', 'b-used', 'c-registered', 'd-ready'):
+            batches[name] = self.record_coupon_for_email(name, self.now - timedelta(days=3),
+                                                        SAMPLE, state='pending_register')
+        self.admin.reminder_registration = lambda row: (
+            'confirmed' if row['email'].startswith('c-registered@') else 'pending_register')
+        self.admin.reminder_orders = lambda emails, start, stop: (
+            {'a-ordered@example.invalid': int(self.now.timestamp())} if len(emails) == 1 else {})
+        self.admin.logs = lambda start, stop: [{'memberCoupon': {'grant_batch_no': batches['b-used']}}]
+
+        reminders.run()
+        self.assertEqual([], deliveries)
+        reminders.save('admin', 'register', 0, True)
+        with patch('maintenance_email.time', return_value=self.now.timestamp()):
+            reminders.run()
+        reminders.run()
+        self.assertEqual(['d-ready@example.invalid'], [payload['emails'] for payload in deliveries])
+        self.assertEqual({'request_id', 'campaign_id', 'from', 'from_name', 'reply_to', 'emails', 'total',
+                          'subject', 'content'}, set(deliveries[0]))
+        self.assertIn('utm_campaign=reminder_register_high_silent', deliveries[0]['content'])
+        self.assertEqual(1, reminders.receipts()['register']['recent']['accepted'])
+        funnel = self.service.email_funnel_view(7, {}, current_week=True)
+        self.assertEqual(1, funnel['by_mode']['maintenance_reminder_register']['counts']['accepted'])
+        self.assertEqual(0, funnel['by_mode']['maintenance_coupon']['counts']['accepted'])
+
+    def test_reminder_preview_and_outbox_apply_shared_frequency_caps_campaigns_and_quiet_hours(self):
+        from maintenance_campaigns import SCHEMA as CAMPAIGN_SCHEMA
+        from maintenance_reminders import ReminderMail
+        from maintenance_email import MambaOutbox, SAMPLE
+
+        self.now = datetime.fromisoformat('2026-12-07T15:00:00+00:00')
+        channel = self.receipt_ledger()
+        self.admin.reminder_registration = lambda row: 'pending_register'
+        self.admin.reminder_orders = lambda emails, start, stop: {}
+        for name, country in [('cooldown', None), ('at-72', None), ('cap', None), ('at-30', None),
+                              ('campaign', None), ('quiet', 'JP'), ('blocked', None)]:
+            self.record_coupon_for_email(name, self.now - timedelta(days=3), SAMPLE,
+                                         state='pending_register', country=country)
+        for recipient, hours in [('cooldown', 71), ('at-72', 72), ('cap', 100), ('cap', 150),
+                                 ('cap', 250), ('cap', 500), ('at-30', 100), ('at-30', 200),
+                                 ('at-30', 300), ('at-30', 720)]:
+            self.receipt_send(channel, f'{recipient}-{hours}', self.now - timedelta(hours=hours),
+                              address=recipient + '@example.invalid',
+                              mode='maintenance_reminder_expiry' if recipient == 'cooldown' else 'maintenance_coupon')
+        with self.db() as db:
+            db.executescript(CAMPAIGN_SCHEMA)
+            actual = (self.now - timedelta(hours=50)).isoformat()
+            db.execute("INSERT INTO maintenance_campaigns VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                       ('CAMP-20261205-fixture', 'fixture', 1, 'hash', actual, actual, 'mamba', 'ready',
+                        'csv', 'admin', actual, 'admin', None))
+            db.execute("INSERT INTO maintenance_campaign_members VALUES(?,?,?,?)",
+                       ('CAMP-20261205-fixture', 'campaign', 'campaign@example.invalid', 'exported'))
+            db.execute("INSERT INTO maintenance_campaign_delivery VALUES(?,1,1,NULL,NULL,'{}')",
+                       ('CAMP-20261205-fixture',))
+        with channel.connect() as db:
+            db.execute("INSERT INTO external_suppressions VALUES(?,?,?,?)",
+                       ('blocked@example.invalid', 'mamba_blacklist', 'fixture', self.now.timestamp()))
+
+        reminders = ReminderMail(self.service)
+        result = reminders.simulate('register')
+        self.assertEqual(dict(candidates=2, frequency_72h=2, frequency_30d=1, quiet_hours=1, suppressed=1),
+                         result['counts'])
+        outbox = MambaOutbox(lambda: channel, ledger=self.service.ledger)
+        self.assertEqual('frequency_72h', outbox.send(
+            dict(batch='FCSM_' + 'C' * 32, email='campaign@example.invalid'), {}, self.now))
 
     def test_mamba_weekly_dry_run_counts_new_existing_and_skipped_without_writes(self):
         controller = TrackingController(self.path.parent / 'mamba-auth', lambda user: user == 'admin',
@@ -1633,7 +1820,8 @@ class Integration(unittest.TestCase):
     def test_campaign_retry_recovers_original_event_and_continues_only_pending_members(self):
         from maintenance_campaigns import Campaigns
         self.source.orders = [order(str(i), f'buyer-{i}', i+1, f'b{i}@example.invalid') for i in range(4)]
-        activity = lambda **_: dict(suppressed={}, sends={})
+        auto_sends = {}
+        activity = lambda **_: dict(suppressed={}, sends=auto_sends)
         contacts = {f'b{i}@example.invalid': dict(origin=f'original-{i}', tags=['keep'], subscribed=True)
                     for i in (0, 1, 3)}
         attempts = []
@@ -1653,6 +1841,7 @@ class Integration(unittest.TestCase):
         self.assertEqual(2, len(attempts))
         self.assertEqual([dict(email='b2@example.invalid', tags=[tag])], campaigns.export(tag)['items'])
         original = attempts[1]
+        auto_sends['prior-auto'] = dict(recipient='b1@example.invalid', at=self.now, events={})
         restarted = Campaigns(self.service, adapter, activity)
         restarted.retry_import(tag)
         restarted.run()
@@ -1661,6 +1850,55 @@ class Integration(unittest.TestCase):
                          [event['data']['id'] for event in attempts])
         row, = restarted.list()
         self.assertEqual((3, 0, 'ready'), tuple(row[key] for key in ('accepted','unresolved','state')))
+
+    def test_campaign_events_timeout_keeps_handoff_and_recovers_despite_recent_mail(self):
+        from maintenance_campaigns import Campaigns
+        from maintenance_email import campaign_mail_history
+
+        channel = self.receipt_ledger()
+        address = 'buyer@example.net'
+        self.source.orders = [order()]
+        contact = dict(origin='fixture', subscribed=True, tags=[])
+        attempts, submitting_history = [], []
+
+        def submit(event):
+            attempts.append(event)
+            submitting_history.extend(campaign_mail_history(self.service.ledger, self.now)[address])
+            contact['tags'] = event['data']['tags']
+            raise TimeoutError('fixture: provider applied the tag before timeout')
+
+        campaigns = Campaigns(self.service, SimpleNamespace(audience=lambda _: {address: contact}, write=submit))
+        tag = self.prepare_frequency_campaign(campaigns, 'timeout-precontact', 'events')
+        started = self.now.timestamp()
+        campaigns.run()
+        self.assertEqual(1, campaigns.list()[0]['unresolved'])
+        self.assertEqual([started], submitting_history)
+        self.assertEqual([started], campaign_mail_history(self.service.ledger, self.now)[address])
+
+        self.now += timedelta(hours=1)
+        self.receipt_send(channel, 'prior-auto', self.now, address=address)
+        campaigns.retry_import(tag)
+        campaigns.run()
+        self.assertEqual(1, len(attempts))
+        self.assertEqual((1, 0, 'ready'), tuple(campaigns.list()[0][key] for key in ('accepted','unresolved','state')))
+        self.assertEqual([started], campaign_mail_history(self.service.ledger, self.now)[address])
+
+    def test_campaign_events_explicit_rejection_releases_handoff(self):
+        from maintenance_campaigns import Campaigns
+        from maintenance_email import campaign_mail_history
+        from maintenance_mamba_sync import MambaEventRejected
+
+        self.receipt_ledger()
+        address = 'buyer@example.net'
+        self.source.orders = [order()]
+        def reject(event):
+            raise MambaEventRejected('fixture rejection')
+        campaigns = Campaigns(self.service, SimpleNamespace(
+            audience=lambda _: {address: dict(origin='fixture', subscribed=True, tags=[])}, write=reject))
+        self.prepare_frequency_campaign(campaigns, 'explicit-rejection', 'events')
+        campaigns.run()
+        self.assertEqual(1, campaigns.list()[0]['manual'])
+        self.assertEqual([], campaign_mail_history(self.service.ledger, self.now)[address])
 
     def test_campaign_attention_send_counts_and_reviews_only_eligible_exported_members(self):
         from maintenance_campaigns import Campaigns
@@ -1775,6 +2013,156 @@ class Integration(unittest.TestCase):
         self.assertEqual((1, 1, 0), tuple(entry[key] for key in ('final_count','sent_count','unresolved')))
         report = campaigns.review(tag)
         self.assertEqual((1, '25.00', 0), tuple(report[key] for key in ('orders','amount_usd','pending_members')))
+
+    def test_campaign_excludes_recent_reminders_from_preview_and_csv_export(self):
+        from maintenance_campaigns import Campaigns
+        from maintenance_email import MambaOutbox, REMINDER_MODES
+
+        channel = self.receipt_ledger()
+        channel.save(dict(provider='mamba', secret='fixture', from_email='sender@example.invalid',
+                          from_name='FS', reply_to='reply@example.invalid'))
+        channel.sender = lambda *_: (200, dict(batch_id='fixture', status='all_success', total_accepted_recipients=1))
+        self.source.orders = [order()]
+        campaigns = Campaigns(self.service, SimpleNamespace(audience=lambda _: {}))
+        preview = campaigns.preview({})
+        tag = campaigns.prepare('admin', dict(name='Reminder gate', slug='reminder-gate', planned_at=self.now.isoformat(),
+            filters={}, fingerprint=preview['fingerprint'], method='csv'))['tag']
+        campaigns.run()
+        with patch('maintenance_email.time', return_value=self.now.timestamp()):
+            result = MambaOutbox(lambda: channel).send(
+                dict(batch='FCSM_' + '1' * 32, email='buyer@example.net'),
+                dict(revision='fixture', subject='Reminder', html='<p>Reminder</p>'), self.now,
+                mode=REMINDER_MODES['register'], original_batch='FCSM_' + '2' * 32)
+        self.assertEqual('accepted', result)
+
+        preview = campaigns.preview({})
+        self.assertEqual((0, {'recent_auto_email': 1}), (preview['count'], preview['excluded']))
+        self.assertEqual(dict(items=[], filtered_count=1), campaigns.export(tag))
+
+    def test_campaign_frequency_rechecks_preview_events_and_export(self):
+        from maintenance_campaigns import Campaigns
+        from maintenance_email import REMINDER_MODES
+
+        channel = self.receipt_ledger()
+        self.source.orders = [order()]
+        writes = []
+        campaigns = Campaigns(self.service, SimpleNamespace(
+            audience=lambda _: {'buyer@example.net': dict(origin='fixture', subscribed=True, tags=[])},
+            write=writes.append))
+        csv = self.prepare_frequency_campaign(campaigns, 'csv', 'csv')
+        campaigns.run()
+        self.prepare_frequency_campaign(campaigns, 'next-event', 'events')
+        for days, state, mode in ((8, 'accepted', 'maintenance_coupon'), (13, 'sending', REMINDER_MODES['register']),
+                                  (18, 'unknown', REMINDER_MODES['expiry']), (23, 'accepted', 'maintenance_coupon')):
+            self.receipt_send(channel, f'frequency-{days}', self.now - timedelta(days=days), state=state, mode=mode)
+        preview = campaigns.preview({})
+        self.assertEqual((0, {'frequency_30d': 1}), (preview['count'], preview['excluded']))
+        campaigns.run()
+        self.assertEqual([], writes)
+        self.assertEqual(dict(items=[], filtered_count=1), campaigns.export(csv))
+
+    def prepare_frequency_campaign(self, campaigns, slug, method='csv'):
+        preview = campaigns.preview({})
+        return campaigns.prepare('admin', dict(name=slug, slug=slug, planned_at=self.now.isoformat(), filters={},
+                                 fingerprint=preview['fingerprint'], method=method))['tag']
+
+    def test_campaign_events_recheck_new_auto_receipts_between_recipients(self):
+        from maintenance_campaigns import Campaigns
+        from maintenance_email import REMINDER_MODES
+
+        channel = self.receipt_ledger()
+        addresses = ['first@example.invalid', 'second@example.invalid']
+        self.source.orders = [order(str(i), f'buyer-{i}', i + 1, address) for i, address in enumerate(addresses)]
+        submitted = []
+
+        def write(event):
+            submitted.append(event['data']['id'])
+            self.receipt_send(channel, 'in-flight', self.now, address=addresses[1], state='sending',
+                              mode=REMINDER_MODES['register'])
+
+        adapter = SimpleNamespace(audience=lambda _: {address: dict(origin=address.split('@')[0], subscribed=True, tags=[])
+                                  for address in addresses}, write=write)
+        campaigns = Campaigns(self.service, adapter)
+        self.prepare_frequency_campaign(campaigns, 'events-shared-frequency', 'events')
+        campaigns.run()
+        self.assertEqual(['first'], submitted)
+        self.assertEqual(1, campaigns.list()[0]['excluded'])
+        from maintenance_email import campaign_mail_history
+        self.assertEqual([self.now.timestamp()], campaign_mail_history(self.service.ledger, self.now)[addresses[0]])
+
+    def test_campaign_export_reserves_once_until_void_or_send_backfill(self):
+        from maintenance_campaigns import Campaigns
+        from maintenance_email import MambaOutbox, campaign_mail_history
+
+        channel = self.receipt_ledger()
+        self.source.orders = [order()]
+        campaigns = Campaigns(self.service, SimpleNamespace(audience=lambda _: {}))
+        tag = self.prepare_frequency_campaign(campaigns, 'first')
+        campaigns.run()
+        duplicate = self.prepare_frequency_campaign(campaigns, 'second')
+        campaigns.run()
+        initial = self.now
+        self.assertEqual(1, len(campaigns.export(tag)['items']))
+        self.assertEqual('frequency_72h', MambaOutbox(lambda: channel, ledger=self.service.ledger).send(
+            dict(batch='FCSM_' + 'E' * 32, email='buyer@example.net'), {}, self.now))
+        self.now += timedelta(hours=1)
+        self.assertEqual([initial.timestamp()], campaign_mail_history(self.service.ledger, self.now)['buyer@example.net'])
+        self.assertEqual(1, len(campaigns.export(tag)['items']))
+        self.assertEqual(dict(items=[], filtered_count=1), campaigns.export(duplicate))
+        campaigns.void('admin', tag)
+        tag = self.prepare_frequency_campaign(campaigns, 'final')
+        campaigns.run()
+        self.assertEqual(1, len(campaigns.export(tag)['items']))
+        first_export = self.now
+        self.now += timedelta(hours=1)
+        campaigns.record_sent('admin', tag, self.now.isoformat(), None, 1)
+        self.assertEqual([first_export.timestamp()], campaign_mail_history(self.service.ledger, self.now)['buyer@example.net'])
+        self.assertEqual({'frequency_72h': 1}, campaigns.preview({})['excluded'])
+        with self.assertRaisesRegex(ValueError, 'campaign_void_unavailable'):
+            campaigns.void('admin', tag)
+
+    def test_mamba_xlsx_export_preserves_template_and_reuses_campaign_handoff(self):
+        from base64 import b64decode
+        from io import BytesIO
+        from openpyxl import load_workbook
+        from maintenance_campaigns import Campaigns
+        from maintenance_email import campaign_mail_history
+
+        channel = self.receipt_ledger()
+        addresses = ['first@example.invalid', 'second@example.invalid', 'blocked@example.invalid']
+        self.source.orders = [order(str(i), f'buyer-{i}', i+1, address) for i, address in enumerate(addresses)]
+        campaigns = Campaigns(self.service, SimpleNamespace(audience=lambda _: {}))
+        tag = self.prepare_frequency_campaign(campaigns, 'mamba-template')
+        campaigns.run()
+        with channel.connect() as db:
+            db.execute('INSERT INTO external_suppressions VALUES(?,?,?,?)',
+                       (addresses[2], 'mamba_blacklist', 'fixture', self.now.timestamp()))
+        self.receipt_send(channel, 'recent', self.now - timedelta(hours=1), address=addresses[1])
+        controller = TrackingController(self.path.with_name('xlsx-auth'), lambda user: user == 'admin',
+                                        auto_start=False)
+        controller.maintenance = self.service
+        payload = dict(kind='hermes_customer_tracking', action='phase_campaign_export', tag=tag, format='xlsx')
+        with self.assertRaises(PermissionError):
+            controller.post('guest', payload)
+        status, export = controller.post('admin', payload)
+        self.assertEqual((200, f'{tag}-mamba.xlsx', 1, 2),
+                         (status, export['filename'], export['count'], export['filtered_count']))
+        workbook = load_workbook(BytesIO(b64decode(export['xlsx'])))
+        self.addCleanup(workbook.close)
+        self.assertEqual(['Sheet1'], workbook.sheetnames)
+        sheet = workbook['Sheet1']
+        self.assertEqual('说明：不要删除和修改黄色背景行，手机号码、邮箱必须填写一个。如果手机号没有国家区号，填写国家二字代码即可',
+                         sheet['A1'].value)
+        self.assertEqual(('First name', 'Last name', '邮箱', '手机号码(包含国家区号例：+1**********)', '国家二字代码'),
+                         tuple(cell.value for cell in sheet[2]))
+        self.assertEqual('A1:E1', str(sheet.merged_cells))
+        self.assertEqual('FFFFFF00', sheet['C2'].fill.fgColor.rgb)
+        self.assertEqual([(None, None, addresses[0], None, None)], list(sheet.values)[2:])
+        exported_at = self.now.timestamp()
+        self.now += timedelta(hours=1)
+        self.assertEqual(dict(items=[dict(email=addresses[0], tags=[tag])], filtered_count=0),
+                         campaigns.export(tag))
+        self.assertEqual([exported_at], campaign_mail_history(self.service.ledger, self.now)[addresses[0]])
 
     def test_campaign_post_send_unsubscribe_keeps_export_history_and_excludes_orders(self):
         from maintenance_campaigns import Campaigns

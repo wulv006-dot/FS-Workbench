@@ -1705,12 +1705,23 @@
       side.append(registration, followup);
       layout.append(side);
       panel.append(layout);
+      if (data.by_mode) {
+        const labels = {maintenance_coupon: '券到账通知', maintenance_reminder_register: '待注册提醒',
+          maintenance_reminder_expiry: '券到期提醒'};
+        panel.append(table(['邮件类型', '受理', '送达', '打开', '点击', '转注册', '用券付款'],
+          Object.entries(data.by_mode).map(([mode, item]) => {
+            const stats = item.counts;
+            return [labels[mode] || mode, count(stats.accepted), count(stats.delivered), count(stats.opened),
+              count(stats.clicked), count(stats.registered), item.coupon_paid_missing ?
+                count(stats.coupon_paid) + '（部分待核）' : count(stats.coupon_paid)];
+          }), '分邮件类型的转化', true, 'zone-mail-kind-table'));
+      }
     }
     if (data.observing && !compact) panel.append(node('p', count(data.observing) + ' 封尚未满窗。', 'hint'));
     if (data.coupon_paid_through && compact) {
       panel.append(node('p', '付款数据截至 ' + shanghaiTime(data.coupon_paid_through) + '（北京时间）', 'hint'));
     }
-    if (!compact) panel.append(node('p', '漏斗用券付款按每封邮件关联的原券批次计，同一客户使用多张券可计多次。', 'hint'));
+    if (!compact) panel.append(node('p', '用券付款按每封邮件关联的原券批次统计。同一次用券可能进入多封邮件的观察窗。', 'hint'));
     if (data.coupon_paid_missing) {
       panel.append(node('p', count(data.coupon_paid_missing) + ' 封的用券付款证据待核。', 'hint'));
     }
@@ -1904,12 +1915,82 @@
     box.append(frame, text);
     host.append(box);
   }
+  const reminderKinds = {
+    register: ['待注册提醒', '发券满 48 小时、尚未注册且券仍有效。', 'pending_register'],
+    expiry: ['券到期提醒', '券已到账、未使用，距到期还有 36–48 小时。', 'issued']
+  };
+  const mailExclusions = {
+    too_soon: '发券未满 48 小时', outside_expiry_window: '超出到期提醒窗口', coupon_inactive: '券已失效',
+    customer_ineligible: '客户资格不符', already_processed: '原批次已处理', suppressed: '拉黑名单',
+    frequency_72h: '72 小时频率上限', frequency_30d: '30 天频率上限', quiet_hours: '当地静默时段',
+    ordered: '发券后已下单', coupon_used: '已用券', registered: '已注册', duplicate_mailbox: '同邮箱已有候选',
+    recheck_unavailable: '实时状态待核', template_unavailable: '模板资料待核',
+    mail_ledger_unavailable: '邮件账本待核'
+  };
+  const mailStatuses = [['accepted', '已受理'], ['delivery', '送达'], ['open', '打开'], ['click', '点击'], ['bounce', '退信'],
+    ['spam_complaint', '投诉'], ['unsubscribe', '退订'], ['rejected', '拒绝'], ['unknown', '结果待核']];
+
+  function renderMailFailures(card, failures) {
+    if (!failures?.length) return;
+    const failed = node('details', undefined, 'phase-guide');
+    failed.append(node('summary', '查看近 7 天拒绝或待核原因（' + failures.length + ' 笔）'),
+      node('p', '原因取自 Mamba 返回的状态和说明，邮箱已隐去。此前的记录未保存原因，显示为“未记录”。'),
+      table(['时间', '结果', 'HTTP', '原因'], failures.map(item =>
+        [String(item.at || ''), item.state === 'rejected' ? '拒绝' : '结果待核',
+          item.http == null ? '—' : String(item.http), item.reason ? String(item.reason) : '未记录']), '拒绝原因', true));
+    card.append(failed);
+  }
+
+  function reminderCard(kind, config, receipts) {
+    const [title, description, state] = reminderKinds[kind];
+    const card = board(title, description, 'zone-reminder');
+    card.setAttribute('aria-label', title);
+    const edit = node('form', undefined, 'phase-form');
+    const flag = control(edit, '启用' + title, 'enabled', 'checkbox', config.enabled);
+    formRun(edit, '保存设置', submit => write(submit, 'reminder_config', {
+      kind_name: kind, expected_revision: config.revision, enabled: flag.checked
+    }));
+    const result = node('div');
+    const progress = node('p', undefined, 'hint');
+    progress.setAttribute('role', 'status');
+    const simulate = button('模拟预览', async event => {
+      const submit = event.currentTarget;
+      submit.disabled = true;
+      result.replaceChildren();
+      progress.textContent = '正在计算候选人数…';
+      try {
+        const data = await backgroundTask('reminder_preview', {kind_name: kind}, () => card.isConnected);
+        if (!data) return;
+        const {candidates, ...exclusions} = data.counts;
+        progress.textContent = data.available ? '候选 ' + count(candidates || 0) + ' 人。' : '邮件账本待核，候选数暂不可用。';
+        if (Object.keys(exclusions).length) {
+          result.append(table(['排除原因', '数量'], Object.entries(exclusions).map(([key, value]) =>
+            [mailExclusions[key] || key, count(value)]), '模拟排除原因', true));
+        }
+        if (data.preview) emailMessage(result, data.preview, state);
+      } catch (error) {
+        progress.textContent = error.message === 'campaign_task_wait' ? '预览仍在计算，请稍后重试。' : '预览失败，请重试。';
+      } finally { submit.disabled = false; }
+    });
+    card.append(node('p', config.enabled ? '已启用' : '未启用', 'phase-chip'));
+    if (Object.hasOwn(circuitReasons, config.reason)) card.append(node('p', circuitReasons[config.reason], 'phase-alert'));
+    card.append(edit, simulate, progress, result, node('h4', '近 7 天发送回执'));
+    if (receipts?.available) {
+      card.append(table(['回执', '数量'], mailStatuses.map(([key, label]) =>
+        [label, count(receipts.recent[key] || 0)]), title + '近 7 天回执', true));
+      renderMailFailures(card, receipts.failures);
+    } else {
+      card.append(node('p', '回执数据待齐。', 'hint'));
+    }
+    return card;
+  }
+
   function showEmail(config, receipts) {
     const host = get('zone-email-settings');
     const card = board('券到账通知', '仅限 FC27 累计有效消费满 $500 的维护池客户。');
     const policy = node('p', config.enabled ? '已启用' : '未启用', 'phase-chip');
     const edit = node('form', undefined, 'phase-form');
-    const limit = control(edit, '上海自然日上限', 'daily_limit', 'number', config.daily_limit);
+    const limit = control(edit, '自动邮件上海自然日总上限', 'daily_limit', 'number', config.daily_limit);
     limit.min = 1;
     limit.max = 20;
     limit.required = true;
@@ -1923,6 +2004,7 @@
     card.append(edit, node('p', '近 7 天受理满 50 封时，退信率达到 2% 或投诉率达到 0.1% 即熔断。' +
       '不足 50 封时，累计退信 3 封或投诉 1 封即熔断。', 'hint'),
       node('p', '钉钉告警 ' + alertLabels[alertState], alertState === 'failed' ? 'phase-alert' : 'hint'));
+    card.append(node('p', '每个邮箱过去 72 小时最多 1 封，过去 30 天最多 4 封。自动邮件与活动名单共用额度。', 'hint'));
     const simulate = board('模拟模式', '可查看符合条件的收件人数与渲染结果。');
     const simulation = node('div');
     simulation.setAttribute('role', 'status');
@@ -1931,12 +2013,16 @@
       submit.disabled = true;
       simulation.textContent = '正在生成模拟结果…';
       try {
-        const result = await post('email_simulate', {});
+        const result = await backgroundTask('email_simulate', {}, () => simulate.isConnected);
+        if (!result) return;
         const stats = result.counts;
         simulation.replaceChildren(node('p', '符合条件 ' + count((stats.issued || 0) + (stats.pending_register || 0)) +
           ' 人 / 已到账 ' + count(stats.issued || 0) + ' / 待注册 ' + count(stats.pending_register || 0) +
           ' / 抑制 ' + count(stats.suppressed || 0) + ' / 已处理 ' + count(stats.already_processed || 0) +
           ' / 模板待核 ' + count(stats.template_unavailable || 0)));
+        if (stats.frequency_72h || stats.frequency_30d) simulation.append(node('p',
+          '频率排除 ' + count((stats.frequency_72h || 0) + (stats.frequency_30d || 0))));
+        if (stats.quiet_hours) simulation.append(node('p', '静默时段排除 ' + count(stats.quiet_hours)));
         if (!result.available) simulation.append(node('p', '通道回执未读取，抑制及去重结果待核。', 'phase-alert'));
         for (const [state, message] of Object.entries(result.previews)) emailMessage(simulation, message, state);
       } catch (error) { simulation.textContent = '模拟结果暂不可用。' + error.message; }
@@ -1962,16 +2048,19 @@
     });
     templates.append(preview, template);
     host.replaceChildren(card, simulate, templates);
+    if (config.reminders) {
+      const grid = node('div', undefined, 'phase-rec-grid');
+      grid.append(...Object.keys(reminderKinds).map(kind => reminderCard(kind, config.reminders[kind], receipts?.reminders?.[kind])));
+      host.append(node('p', '自动邮件避开客户当地 00:00–07:00。美国等多时区国家按多个主要时区判断，国家未知时使用 UTC。', 'hint'), grid);
+    }
     const results = board('Mamba 发送回执', receipts?.available
       ? '按通知批次去重。送达、打开、点击和退信率均以同期已受理通知为分母。' : '回执数据待齐');
     if (receipts?.available) {
-      const statuses = [['accepted', '已受理'], ['delivery', '送达'], ['open', '打开'], ['click', '点击'], ['bounce', '退信'],
-        ['spam_complaint', '投诉'], ['unsubscribe', '退订'], ['rejected', '拒绝'], ['unknown', '结果待核']];
       const rateStatuses = new Set(['delivery', 'open', 'click', 'bounce']);
       const receiptValue = (metrics, key) => count(metrics[key] || 0) +
         (rateStatuses.has(key) ? '（' + mailRate(metrics, key) + '）' : '');
       results.append(table(['回执', '累计', '近 7 天'],
-        statuses.map(([key, title]) => [title, receiptValue(receipts.counts, key), receiptValue(receipts.recent, key)]),
+        mailStatuses.map(([key, title]) => [title, receiptValue(receipts.counts, key), receiptValue(receipts.recent, key)]),
         '发送回执', true));
       const blocks = board('拉黑名单', '按来源或原因统计去重邮箱数，同一邮箱可计入多项。');
       const sources = [['fs_unsubscribe', 'FS 退订'], ['mamba_unsubscribe', 'Mamba 退订'],
@@ -1985,16 +2074,7 @@
           [day, count(counts.accepted), count(counts.ignored), count(counts.blocked), count(counts.rejected)]),
           '回调每日计数', true));
       results.append(callbacks);
-      const failures = receipts.failures || [];
-      if (failures.length) {
-        const failed = node('details', undefined, 'phase-guide');
-        failed.append(node('summary', '查看近 7 天拒绝或待核原因（' + failures.length + ' 笔）'),
-          node('p', '原因取自 Mamba 返回的状态和说明，邮箱已隐去。此前的记录未保存原因，显示为“未记录”。'),
-          table(['时间', '结果', 'HTTP', '原因'], failures.map(item =>
-            [String(item.at || ''), item.state === 'rejected' ? '拒绝' : '结果待核',
-              item.http == null ? '—' : String(item.http), item.reason ? String(item.reason) : '未记录']), '拒绝原因', true));
-        results.append(failed);
-      }
+      renderMailFailures(results, receipts.failures);
       get('zone-email-receipts').replaceChildren(results, blocks);
     } else {
       get('zone-email-receipts').replaceChildren(results);
@@ -2066,15 +2146,32 @@
     absent_existing_buyer: '既有买家未在 Mamba 找到', audience_identity_unverified: 'Mamba 联系人身份待核',
     already_tagged: '标签一致', missing_origin_id: '缺少 originId', event_412: 'Mamba 拒绝（412）'
   };
-  const campaignStates = {queued: '等待处理', importing: '正在处理', ready: '名单已准备', attention: '导入待核对'};
+  const campaignStates = {queued: '等待处理', importing: '正在处理', ready: '名单已准备', attention: '导入待核对', void: '已作废'};
   const campaignReceipts = [['delivered','送达'], ['opened','打开'], ['clicked','点击'],
     ['unsubscribed','退订'], ['bounced','退信']];
   const campaignReasons = {identity_unverified: '邮箱身份待核', blacklisted: '在拉黑名单',
-    recent_auto_email: '近 7 天已收自动邮件', not_engaged: '近 90 天未见互动'};
+    recent_auto_email: '近 7 天已收自动邮件', not_engaged: '近 90 天未见互动',
+    frequency_72h: '72 小时频率上限', frequency_30d: '30 天频率上限'};
   function downloadMambaTags(items, filename) {
     if (items.length) window.fsTrackingDownloadCsv(['Email', 'Tags'],
       items.map(item => [item.email, item.tags.join(',')]), filename);
     status.textContent = items.length ? '已导出 ' + count(items.length) + ' 人。' : '当前没有可导出的联系人。';
+  }
+  function downloadMambaWorkbook(file) {
+    if (file.count) {
+      const bytes = Uint8Array.from(atob(file.xlsx), char => char.charCodeAt(0));
+      const url = URL.createObjectURL(new Blob([bytes], {
+        type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'
+      }));
+      const link = node('a');
+      link.href = url;
+      link.download = file.filename;
+      document.body.append(link);
+      link.click();
+      link.remove();
+      setTimeout(() => URL.revokeObjectURL(url), 0);
+    }
+    status.textContent = file.count ? '已导出 ' + count(file.count) + ' 人。' : '当前没有可导出的联系人。';
   }
   async function backgroundTask(action, fields, current = () => true, view = 'read_task') {
     const accepted = await post(action, fields, {signal: AbortSignal.timeout(8000)});
@@ -2115,6 +2212,7 @@
         campaign_tag_exists: '同一天已有这个活动标签，请核对活动账。',
         campaign_sent_count: '实发人数应为非负整数，且不超过候选人数。',
         campaign_email_ledger_unavailable: '邮件回执暂时不可用，无法排除近 7 天收件人。',
+        campaign_void_unavailable: '活动正在导入或已回填实发，请刷新活动账核对。',
         campaign_task_failed: '活动任务计算失败，请重试。',
         campaign_task_expired: '任务结果已过期，请重新提交。',
         campaign_task_busy: '当前待处理任务较多，请稍后重试。',
@@ -2127,6 +2225,17 @@
       control.disabled = false;
     }
   }
+  function decodeBlacklist(bytes) {
+    try {
+      const utf8 = new TextDecoder('utf-8', {fatal: true}).decode(bytes);
+      const header = utf8.split(/[\r\n]/, 1)[0].split(',');
+      if (header.some(cell => ['email', '邮箱', '电子邮件', '邮箱地址'].includes(
+        cell.trim().replace(/^"|"$/g, '').trim().toLowerCase()))) return utf8;
+    } catch (error) {
+      if (!(error instanceof TypeError)) throw error;
+    }
+    return new TextDecoder('gb18030').decode(bytes);
+  }
   function blacklistPanel() {
     const panel = board('导入 Mamba 黑名单', '选择后台导出的黑名单 CSV。文件需包含 Email 或邮箱列，已有记录会保留。');
     const form = node('form', undefined, 'phase-form phase-campaign-form');
@@ -2134,7 +2243,7 @@
     file.accept = '.csv,text/csv';
     file.required = true;
     formRun(form, '加入 FS 拉黑名单', submit => campaignAction(submit, async () => {
-      const source = (await file.files[0].text()).replace(/^\uFEFF/, '');
+      const source = decodeBlacklist(await file.files[0].arrayBuffer()).replace(/^\uFEFF/, '');
       const records = Array.from(source.matchAll(/(?:"(?:[^"]|"")*"|[^"\r\n])*(?:\r\n|\n|\r|$)/gy), match => match[0]);
       if (records.join('') !== source) throw Error('mamba_blacklist_csv');
       const header = records.shift();
@@ -2209,7 +2318,7 @@
     const planned = control(details, '计划发送（北京时间）', 'planned_at', 'datetime-local');
     planned.required = true;
     const method = control(details, '导入方式', 'method', 'select', 'events',
-      [['events','Events API + 补充 CSV'],['csv','全部导出为 CSV']]);
+      [['events','Events API + 手工补充'],['csv','全部手工导入']]);
     const ledger = board('活动账', '发送时在 Mamba 后台同时选择活动标签和「近 90 天打开/点击」分组。发送后回填实际人数和活动汇总回执。');
     const history = node('div', undefined, 'phase-campaign-history');
     const review = board('发送后复盘', '统计最终导入或导出名单中未被拉黑的客户，观察实发后 7 天内的有效 FC27 订单。');
@@ -2257,7 +2366,7 @@
           node('p', item.actual_at ? '实际发送 ' + shanghaiTime(item.actual_at) : campaignStates[item.state]),
           node('p', '候选 ' + count(item.count) + ' 人，已导入或导出 ' + count(item.final_count) +
             ' 人，实发 ' + (item.sent_count == null ? '未回填' : count(item.sent_count) + ' 人')),
-          node('p', 'API 已受理 ' + count(item.accepted) + '，CSV ' + count(item.manual) +
+          node('p', 'API 已受理 ' + count(item.accepted) + '，手工名单 ' + count(item.manual) +
             '，排除 ' + count(item.excluded) + (item.unresolved ? '，待核原请求 ' + count(item.unresolved) : '')));
         if (item.mamba_id) entry.append(node('p', 'Mamba 活动 ID ' + item.mamba_id, 'hint'));
         if (item.actual_at) {
@@ -2287,12 +2396,19 @@
             })));
         }
         if (['ready','attention'].includes(item.state) && !item.actual_at) {
-          if (item.manual) entry.append(button('下载待导入 CSV', event => campaignAction(event.currentTarget, async () => {
-            const response = await post('campaign_export', {tag: item.tag});
-            downloadMambaTags(response.items, item.tag + '.csv');
-            if (response.filtered_count) status.textContent += ' 本次过滤 ' + count(response.filtered_count) + ' 人。';
-            await refresh();
-          })));
+          if (item.manual) {
+            const downloads = node('div', undefined, 'phase-actions');
+            for (const [format, title] of [['xlsx', '下载 Mamba 导入表（xlsx）'], ['csv', '下载待导入 CSV']]) {
+              downloads.append(button(title, event => campaignAction(event.currentTarget, async () => {
+                const response = await post('campaign_export', {tag: item.tag, format});
+                if (format === 'xlsx') downloadMambaWorkbook(response);
+                else downloadMambaTags(response.items, item.tag + '.csv');
+                if (response.filtered_count) status.textContent += ' 本次过滤 ' + count(response.filtered_count) + ' 人。';
+                await refresh();
+              })));
+            }
+            entry.append(downloads);
+          }
           const sent = node('form', undefined, 'phase-form phase-campaign-form');
           const actual = control(sent, '实际发送（北京时间）', 'actual_at', 'datetime-local');
           actual.required = true;
@@ -2323,6 +2439,16 @@
             await refresh();
           }));
           entry.append(sent);
+        }
+        if (['queued','ready','attention'].includes(item.state) && !item.actual_at) {
+          entry.append(button('作废未发活动', event => {
+            if (!window.confirm('请确认已取消 Mamba 中的发送。作废 FS 活动将释放本场活动占用的邮件频率额度。')) return;
+            return campaignAction(event.currentTarget, async () => {
+              await post('campaign_void', {tag: item.tag});
+              await refresh();
+              status.textContent = '活动已作废，邮件频率额度已释放。';
+            });
+          }));
         }
         if (item.actual_at) entry.append(button('复盘此活动', () => {
           reviewTag.value = item.tag;
@@ -2382,8 +2508,17 @@
       await refresh();
       status.textContent = '已加入队列。可刷新活动账查看处理结果。';
     }));
-    panel.append(filters, result, details, node('p',
-      '缺少 originId 的联系人需下载 CSV。后台使用「覆盖导入 + 叠加标签」，关闭「设置为订阅」。正式发送在 Mamba 后台完成。', 'hint'));
+    const guide = node('details', undefined, 'phase-guide');
+    const steps = node('ol');
+    for (const step of [
+      '下载 Mamba 导入表（xlsx），在 Mamba 后台的「绑定标签」选择「活动」下的该活动标签。',
+      '开启「覆盖导入」，选择「叠加标签」。',
+      '关闭「设置为订阅」。',
+      '关闭「导入后同步生成用户分组」。'
+    ]) steps.append(node('li', step));
+    guide.append(node('summary', 'Mamba 导入步骤'), steps, node('p',
+      '导入表只填邮箱。Mamba 中原本没有的联系人会被建成「未订阅」，收不到群发。', 'hint'));
+    panel.append(filters, result, details, guide);
     content.replaceChildren(panel, ledger, review);
   }
   function selectZone(key, mode, focus = false) {

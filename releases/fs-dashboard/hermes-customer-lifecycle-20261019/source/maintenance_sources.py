@@ -87,6 +87,52 @@ class AdminFacts:
             raise ValueError('maintenance_contact_read_incomplete')
         return rows
 
+    def reminder_orders(self, addresses, start, stop):
+        """Latest new order per mailbox on MMOEXP, including unpaid orders."""
+        latest = {}
+        lower, upper = int(start.timestamp()), int(stop.timestamp())
+        for group in batches(addresses):
+            for row in self.pages('orders', [('site_id', '=', SITE), ('email', 'IN', ','.join(group)),
+                                             ('timestamp', 'RANGE', f'{lower},{upper}')]):
+                address, created = email_key(row.get('email')), int(row['timestamp'])
+                if str(row.get('site_id')) != SITE or address not in group or not lower <= created <= upper:
+                    raise ValueError('maintenance_reminder_order_scope')
+                latest[address] = max(latest.get(address, 0), created)
+        return latest
+
+    def reminder_countries(self, last_orders):
+        countries = {}
+        for group in batches(last_orders):
+            for row in self.pages('orders', [('site_id', '=', SITE), ('order_no', 'IN', ','.join(group))]):
+                number, address = str(row.get('order_no')), email_key(row.get('email'))
+                if str(row.get('site_id')) != SITE or number not in group or last_orders[number] != address:
+                    raise ValueError('maintenance_reminder_country_scope')
+                countries[address] = row.get('country_code')
+        return countries
+
+    def reminder_registration(self, row):
+        from maintenance_reconcile import read_job
+
+        grants = self.pages('grants', [('site_id', '=', SITE), ('grant_batch_no', '=', row['batch'])])
+        if grants:
+            if not all(str(grant.get('site_id')) == SITE and grant.get('grant_batch_no') == row['batch']
+                       for grant in grants):
+                raise ValueError('maintenance_reminder_grant_scope')
+            return 'confirmed'
+        if row['job_id']:
+            return read_job(row['job_id'], email_key(row['email']), row['batch'])['state']
+        return 'unknown'
+
+    def reminder_expiries(self, grant_batches):
+        expiries = {}
+        for group in batches(grant_batches):
+            for row in self.pages('grants', [('site_id', '=', SITE), ('grant_batch_no', 'IN', ','.join(group))]):
+                batch = row.get('grant_batch_no')
+                if str(row.get('site_id')) != SITE or batch not in group or batch in expiries:
+                    raise ValueError('maintenance_reminder_grant_scope')
+                expiries[batch] = coupon_time(row.get('end_time'))
+        return expiries
+
     def pages(self, kind, filters):
         params = self._params(filters, 100)
         previous_total, found = None, {}

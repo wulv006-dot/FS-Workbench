@@ -1,4 +1,5 @@
 """Browser regression for the original FS tracking entry and weekly follow-up workflow."""
+from base64 import b64encode
 import csv
 from datetime import datetime, timezone
 import io
@@ -17,6 +18,7 @@ CAPTURE = Path(sys.argv[2]) if len(sys.argv) > 2 else None
 ROUTE = "/dashboard/customers/"
 WEB = "https://fs.invalid" + ROUTE
 EMAIL_IMAGES = ('edm-7-1-mmoexp-logo-darkbg.png', 'edm-7-1-max-mascot.png')
+XLSX_FIXTURE = b'mamba-workbook-file'
 WEEK = "2026-11-16"
 CASE_ID = "7" * 32
 RETURNED_ID = "8" * 32
@@ -129,7 +131,7 @@ def install(page, *, admin=True, bulk=False, weekly=True, late_phase=False, heal
                 if state.pop('fail_campaign_preview', False):
                     return campaign_task(None, error='campaign_email_ledger_unavailable')
                 return campaign_task(dict(count=14, fingerprint='fixture', as_of=NOW,
-                    excluded=dict(blacklisted=2, recent_auto_email=3), engagement='近 90 天 FS 互动或 FC27 付款'),
+                    excluded=dict(blacklisted=2, recent_auto_email=3, frequency_30d=1), engagement='近 90 天 FS 互动或 FC27 付款'),
                     pending=True)
             if body['action'] == 'phase_campaign_prepare':
                 assert body['fingerprint'] == 'fixture' and body['planned_at'] == '2026-12-20T18:00+08:00'
@@ -140,8 +142,15 @@ def install(page, *, admin=True, bulk=False, weekly=True, late_phase=False, heal
             if body['action'] == 'phase_campaign_export':
                 assert body['tag'] == state['campaign']['tag']
                 state['campaign'].update(final_count=12, manual=1, excluded=1)
+                if body.get('format') == 'xlsx':
+                    return request.fulfill(json=dict(filename=body['tag']+'-mamba.xlsx', count=1,
+                        xlsx=b64encode(XLSX_FIXTURE).decode('ascii'), filtered_count=1))
                 return request.fulfill(json=dict(filtered_count=1,
                     items=[dict(email='campaign-fixture@example.invalid', tags=[body['tag']])]))
+            if body['action'] == 'phase_campaign_void':
+                assert body['tag'] == state['campaign']['tag'] and state['campaign']['actual_at'] is None
+                state['campaign']['state'] = 'void'
+                return request.fulfill(json=dict(tag=body['tag'], state='void'))
             if body['action'] == 'phase_campaign_retry':
                 assert body['tag'] == state['campaign']['tag'] and state['campaign']['actual_at']
                 state['campaign'].update(state='ready', accepted=12, final_count=13, unresolved=0, issue=None)
@@ -162,8 +171,24 @@ def install(page, *, admin=True, bulk=False, weekly=True, late_phase=False, heal
             if body['action'] == 'phase_email_simulate':
                 html = ''.join(f'<img src="https://www.mmoexp.com/events/assets/{name}" alt="{name}">'
                                for name in EMAIL_IMAGES)
-                return request.fulfill(json=dict(available=True, counts=dict(issued=1),
+                return campaign_task(dict(available=True, counts=dict(issued=1),
                     previews=dict(issued=dict(subject='Coupon preview', html=html, text='Coupon preview'))))
+            if body['action'] == 'phase_reminder_preview':
+                assert body['kind_name'] in ('register', 'expiry')
+                return campaign_task(dict(available=True, counts=dict(candidates=2, frequency_72h=1),
+                                          preview=None), pending=True)
+            if body['action'] == 'phase_reminder_config':
+                kind = body['kind_name']
+                previous = state['reminders'][kind]
+                assert body['expected_revision'] == previous['revision']
+                state['reminders'][kind] = dict(enabled=body['enabled'], revision=previous['revision'] + 1)
+                return request.fulfill(json=state['reminders'][kind])
+            if body['action'] == 'phase_mamba_blacklist_import':
+                state['blacklist_csv'] = body['csv']
+                header = body['csv'].splitlines()[0].split(',')
+                if '邮箱' not in [cell.strip() for cell in header]:
+                    return request.fulfill(status=400, json=dict(error='mamba_blacklist_email_header'))
+                return request.fulfill(json=dict(added=2, skipped=0))
             if body['action'] == 'phase_dispatched':
                 assert set(body) == {'kind', 'action', 'day'} and not url.query
                 day = body['day']
@@ -320,12 +345,16 @@ def install(page, *, admin=True, bulk=False, weekly=True, late_phase=False, heal
             value = dict(enabled=health and not anomaly, daily_limit=20, revision=0,
                          reason='circuit_bounce' if anomaly else None, alerts_configured=health,
                          alerts_status='failed' if anomaly else 'configured' if health else 'unconfigured')
+            value['reminders'] = state.setdefault('reminders', {
+                kind: dict(enabled=False, revision=0) for kind in ('register', 'expiry')})
         elif view == 'phase_email_records':
             metrics = dict(accepted=20, delivery=16, open=8, click=2,
                            bounce=3 if state.get('health_anomaly') else 1, spam_complaint=0)
             value = dict(available=True, counts=metrics, recent=metrics,
                          suppression_counts=dict(fs_unsubscribe=2, mamba_unsubscribe=3, complaint=1, bounce=4),
                          callback_daily=[dict(day='2026-11-20', counts=dict(accepted=1, ignored=2, blocked=3, rejected=4))])
+            value['reminders'] = {kind: dict(available=True, recent=dict(accepted=1, click=1), failures=[])
+                                  for kind in ('register', 'expiry')}
         elif view == 'phase_mamba_sync':
             value = dict(enabled=health, revision=0, last_success_at=NOW if health else None,
                          health='anomaly' if state.get('health_anomaly') else 'ready' if health else 'pending', runs=[
@@ -370,6 +399,8 @@ def install(page, *, admin=True, bulk=False, weekly=True, late_phase=False, heal
             value = dict(status='ready', channel='email_auto', days=int(query['days'][0]), counts=counts,
                          observing=9, coupon_paid_missing=0, coupon_paid_through=NOW, email_auto_whatsapp_followup=8,
                          accepted_people=23 if weekly else 47)
+            value['by_mode'] = {mode: dict(counts=counts, coupon_paid_missing=0) for mode in
+                                ('maintenance_coupon', 'maintenance_reminder_register', 'maintenance_reminder_expiry')}
             if state.get('email_receipts_missing'):
                 value.update(status='partial', email_receipts_missing=True, email_receipts_as_of=NOW)
             if weekly:
@@ -634,7 +665,7 @@ def check_customer_zone_tabs(browser):
     expect(tabs.nth(3)).to_have_attribute('aria-selected', 'true')
     expect(page.get_by_role('button', name='待人工核对', exact=True)).to_have_attribute('aria-pressed', 'true')
     tabs.nth(4).click()
-    expect(page.get_by_role('tabpanel', name='自动邮件').get_by_text('未启用', exact=True)).to_be_visible()
+    expect(page.get_by_role('heading', name='券到账通知').locator('..').get_by_text('未启用', exact=True)).to_be_visible()
     page.get_by_role('button', name='生成模拟结果').click()
     page.locator('.zone-email-preview > summary').click()
     expect(page.locator('iframe[title="已到账邮件预览"]')).to_have_attribute('sandbox', '')
@@ -1125,7 +1156,10 @@ def check_retention_email(browser):
             effects.get_by_text('这块怎么读？', exact=True).click()
             expect(effects.get_by_text('同一末购周期由首次联系渠道归因。', exact=False)).to_be_visible()
             expect(effects.get_by_text('首次联系后用券付款（人数）', exact=True)).to_have_count(3)
-            expect(detail.get_by_text('按每封邮件关联的原券批次计', exact=False)).to_be_visible()
+            expect(detail.get_by_text('按每封邮件关联的原券批次统计', exact=False)).to_be_visible()
+            modes = detail.get_by_role('region', name='分邮件类型的转化')
+            expect(modes.get_by_role('rowheader', name='券到期提醒')).to_be_visible()
+            assert modes.evaluate('table => table.scrollWidth <= table.clientWidth'), (width, theme)
             expect(effects.get_by_text('当前邮件漏斗有 11 张券付款，自动邮件渠道卡有 6 位客户用券付款。', exact=True)).to_be_visible()
             capture(effects, 'effects')
 
@@ -1175,6 +1209,52 @@ def check_retention_email(browser):
             page.close()
 
 
+def check_reminders(browser):
+    for width, theme in ((1366, 'light'), (1366, 'dark'), (390, 'light'), (390, 'dark')):
+        page = browser.new_page(viewport=dict(width=width, height=880), color_scheme=theme)
+        state = install(page, weekly=False, health=True, retention=True)
+        page.locator('#theme').select_option(theme)
+        expect(page.locator('html')).to_have_attribute('data-fs-theme', theme)
+        page.get_by_role('tab', name='自动邮件').click()
+        register = page.get_by_role('region', name='待注册提醒', exact=True)
+        expiry = page.get_by_role('region', name='券到期提醒', exact=True)
+        for card, name in ((register, '待注册提醒'), (expiry, '券到期提醒')):
+            expect(card.get_by_role('checkbox', name='启用' + name)).not_to_be_checked()
+            expect(card.get_by_role('heading', name='近 7 天发送回执')).to_be_visible()
+            card.get_by_role('button', name='模拟预览').click()
+            expect(card.get_by_role('status')).to_contain_text('正在计算候选人数')
+            expect(card.get_by_role('status')).to_contain_text('候选 2 人')
+            expect(card.get_by_text('72 小时频率上限')).to_be_visible()
+            for table in card.locator('.phase-table').all():
+                assert table.evaluate('table => table.scrollWidth <= table.clientWidth'), (name, width, theme)
+        assert page.evaluate('document.documentElement.scrollWidth === innerWidth'), (width, theme)
+        if CAPTURE:
+            page.evaluate('window.scrollTo({top: 0, behavior: "instant"})')
+            page.screenshot(path=CAPTURE / f'reminders-{width}-{theme}.png', full_page=True)
+        register.get_by_role('checkbox').check()
+        register.get_by_role('button', name='保存设置').click()
+        expect(register.get_by_text('已启用', exact=True)).to_be_visible()
+        expect(expiry.get_by_role('checkbox')).not_to_be_checked()
+        assert state['reminders']['register'] == dict(enabled=True, revision=1)
+        page.close()
+
+
+def check_blacklist_encoding(browser):
+    page = browser.new_page(viewport=dict(width=1366, height=880))
+    state = install(page, weekly=False)
+    page.get_by_role('tab', name='规则与设置').click()
+    page.get_by_role('button', name='Mamba 每周同步').click()
+    csv = ('黑名单编号, 邮箱, 手机号, 加入时间, 来源, 状态\r\n'
+           '1,one@example.invalid,,2026-12-05,后台,黑名单\r\n'
+           '2,two@example.invalid,,2026-12-05,后台,黑名单\r\n')
+    page.get_by_label('黑名单 CSV').set_input_files(
+        dict(name='blacklist.csv', mimeType='text/csv', buffer=csv.encode('gb18030')))
+    page.get_by_role('button', name='加入 FS 拉黑名单').click()
+    expect(page.get_by_text('已新增 2 人，跳过 0 行。', exact=True)).to_be_visible()
+    assert state['blacklist_csv'] == csv
+    page.close()
+
+
 def check_campaigns(browser):
     for width, theme in ((1366, 'light'), (1366, 'dark'), (390, 'light'), (390, 'dark')):
         page = browser.new_page(viewport=dict(width=width, height=880), color_scheme=theme)
@@ -1200,6 +1280,7 @@ def check_campaigns(browser):
         expect(settings.get_by_text('近 90 天打开/点击', exact=False)).to_be_visible()
         expect(settings.get_by_text('在拉黑名单 2 人')).to_be_visible()
         expect(settings.get_by_text('近 7 天已收自动邮件 3 人')).to_be_visible()
+        expect(settings.get_by_text('30 天频率上限 1 人')).to_be_visible()
         method = settings.get_by_label('导入方式').bounding_box()
         submit = settings.get_by_role('button', name='准备导入名单').bounding_box()
         assert (method['x'] + method['width'] <= submit['x']
@@ -1213,6 +1294,15 @@ def check_campaigns(browser):
         settings.get_by_role('button', name='准备导入名单').click()
         expect(settings.get_by_text('Winter Sale', exact=True)).to_be_visible()
         expect(settings.get_by_role('button', name='继续核对与导入')).to_be_visible()
+        expect(settings.get_by_role('button', name='下载 Mamba 导入表（xlsx）')).to_be_visible()
+        settings.get_by_text('Mamba 导入步骤', exact=True).click()
+        expect(settings.get_by_text('关闭「导入后同步生成用户分组」', exact=False)).to_be_visible()
+        expect(settings.get_by_text('会被建成「未订阅」', exact=False)).to_be_visible()
+        with page.expect_download() as mamba:
+            settings.get_by_role('button', name='下载 Mamba 导入表（xlsx）').click()
+        assert mamba.value.suggested_filename == 'CAMP-20261220-winter-sale-mamba.xlsx'
+        assert Path(mamba.value.path()).read_bytes() == XLSX_FIXTURE
+        expect(page.locator('#phase-status')).to_contain_text('本次过滤 1 人')
         with page.expect_download() as exported:
             settings.get_by_role('button', name='下载待导入 CSV').click()
         csv_rows = list(csv.DictReader(io.StringIO(Path(exported.value.path()).read_bytes().decode('utf-8-sig'))))
@@ -1249,6 +1339,25 @@ def check_campaigns(browser):
         page.close()
 
 
+def check_campaign_void(browser):
+    page = browser.new_page(viewport=dict(width=390, height=844), color_scheme='dark')
+    state = install(page)
+    state['campaign'] = dict(tag='CAMP-20261220-fixture', name='Unsent campaign', planned_at=NOW,
+                             actual_at=None, count=1, state='ready', accepted=0, manual=1, final_count=1, excluded=0)
+    page.get_by_role('tab', name='规则与设置').click()
+    page.get_by_role('button', name='活动群发', exact=True).click()
+    void = page.get_by_role('button', name='作废未发活动')
+    page.once('dialog', lambda dialog: dialog.dismiss())
+    void.click()
+    expect(void).to_be_visible()
+    assert state['campaign']['state'] == 'ready'
+    page.once('dialog', lambda dialog: dialog.accept())
+    void.click()
+    expect(page.get_by_text('已作废', exact=True)).to_be_visible()
+    expect(page.get_by_role('button', name='下载待导入 CSV')).to_have_count(0)
+    page.close()
+
+
 if __name__ == "__main__":
     with sync_playwright() as playwright:
         browser = playwright.chromium.launch(executable_path=os.environ.get('FS_BROWSER_EXECUTABLE'))
@@ -1264,6 +1373,9 @@ if __name__ == "__main__":
         check_daily_dispatch(browser)
         check_maintenance_health(browser)
         check_retention_email(browser)
+        check_reminders(browser)
+        check_blacklist_encoding(browser)
         check_campaigns(browser)
+        check_campaign_void(browser)
         browser.close()
     print("VIP tracking browser checks passed")

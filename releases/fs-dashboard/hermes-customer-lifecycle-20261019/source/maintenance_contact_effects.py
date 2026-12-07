@@ -5,7 +5,7 @@ from decimal import Decimal
 import json
 
 from customer_segments import SHANGHAI, is_repeat, load_config
-from maintenance_email import coupon_receipts_available, read_coupon_activity
+from maintenance_email import AUTO_MODES, MODE, coupon_receipts_available, read_coupon_activity
 from maintenance_ledger import marks
 from maintenance_review import CouponIndex, canonical, coupon_time, digest, email_key
 from maintenance_stages import FOLLOW_UP, GID, day_end, latest_fc_order_keys, payment
@@ -43,17 +43,21 @@ def _batch_rows(db, query, sends):
 
 
 def automatic_contacts(db, sends):
+    by_batch = defaultdict(list)
+    for ident, send in sends.items():
+        by_batch[send.get('batch', ident)].append((ident, send))
     rows = _batch_rows(db, """SELECT e.batch,e.customer_id,e.email,v.body
                              FROM maintenance_entries e JOIN maintenance_events v ON v.id=e.event_id
-                             WHERE e.batch IN ({batches})""", sends)
+                             WHERE e.batch IN ({batches})""", by_batch)
     result = []
     for batch, customer, email, body in rows:
-        send = sends[batch]
-        if email_key(email) == email_key(send['recipient']):
-            snapshot = json.loads(body)
-            result.append(dict(id=batch, customer=customer, channel='email_auto', at=send['at'],
-                               snapshot={key: snapshot[key] for key in SNAPSHOT_FIELDS}
-                               if all(key in snapshot for key in SNAPSHOT_FIELDS) else None))
+        snapshot = json.loads(body)
+        for ident, send in by_batch[batch]:
+            if email_key(email) == email_key(send['recipient']):
+                result.append(dict(id=ident, batch=batch, mode=send.get('mode', MODE),
+                                   customer=customer, channel='email_auto', at=send['at'],
+                                   snapshot={key: snapshot[key] for key in SNAPSHOT_FIELDS}
+                                   if all(key in snapshot for key in SNAPSHOT_FIELDS) else None))
     return result
 
 
@@ -106,7 +110,7 @@ def selected_cohort(tier, week, filters):
 
 
 def refresh_contact_effects(maintenance, facts, now):
-    activity = read_coupon_activity(engagement=True)
+    activity = read_coupon_activity(engagement=True, include_reminders=True)
     if activity is None:
         return
     sends = activity['sends']
@@ -163,6 +167,7 @@ def refresh_contact_effects(maintenance, facts, now):
             if at < through and facts.covered(at, through):
                 paid = contact_coupon(event, through, owner_index, indexed, matches)[2]
             email[batch] = dict(customer=event['customer'], tier=event['tier'], week=event['week'],
+                                batch=event['batch'], mode=event['mode'],
                                 mature=end <= now, paid=paid if through == end else None, paid_to_date=paid,
                                 whatsapp_followup=bool(event['whatsapp_after'] and event['whatsapp_after'] < end),
                                 **receipts[batch])
@@ -255,7 +260,7 @@ def contact_coupon(event, end, owner_index, orders, grants):
     automatic = event['channel'] == 'email_auto'
     matching = grants[customer]
     if automatic:
-        matching = [grant for grant in matching if grant['batch'] == event['id']]
+        matching = [grant for grant in matching if grant['batch'] == event['batch']]
     paid = {str(order.get('order_no')) for order in orders[customer]
             if at <= payment(order) < end and (not automatic or str(order['gid']) == GID)}
     return coupon_outcome(customer, at, end, owner_index, matching, paid)
@@ -319,11 +324,10 @@ def read_contact_effects(db, days, filters):
 
 
 def read_email_funnel(db, days, filters, now, *, current_week=False):
-    activity = read_coupon_activity(engagement=True)
-    counts = dict(accepted=0, delivered=0, opened=0, clicked=0, pending_register=0, registered=0, coupon_paid=0)
-    result = dict(status='ready', channel='email_auto', days=days, counts=counts, observing=0,
-                  coupon_paid_missing=0, coupon_paid_updated_at=None, email_auto_whatsapp_followup=None,
-                  accepted_people=None, email_receipts_missing=activity is None)
+    activity = read_coupon_activity(engagement=True, include_reminders=True)
+    result = dict(status='ready', channel='email_auto', days=days, observing=0, coupon_paid_missing=0,
+                  coupon_paid_updated_at=None, email_auto_whatsapp_followup=None, accepted_people=None,
+                  email_receipts_missing=activity is None)
     if current_week:
         week = week_of(now)
         filters = dict(start_week=week, end_week=week)
@@ -351,10 +355,24 @@ def read_email_funnel(db, days, filters, now, *, current_week=False):
                                         min(CASE WHEN t.next='issued' THEN t.at END)
                                     FROM maintenance_entries e JOIN maintenance_transitions t ON t.entry_id=e.id
                                     WHERE e.batch IN ({batches})
-                                      AND t.next IN ('pending_register','issued') GROUP BY e.batch""", [row['id'] for row in mail])
+                                      AND t.next IN ('pending_register','issued') GROUP BY e.batch""",
+                              {row.get('batch', row['id']) for row in mail})
     registrations = {batch: (coupon_time(pending), coupon_time(issued) if issued else None)
                      for batch, pending, issued in transitions if pending}
-    accepted, opened, clicked, followed = set(), set(), set(), set()
+    outcomes = _measure_mail(mail, events_by_batch, evidence, registrations, now, days, filters, current_week)
+    result.update(outcomes)
+    result['by_mode'] = {mode: _measure_mail(
+        [row for row in mail if row.get('mode', MODE) == mode],
+        events_by_batch, evidence, registrations, now, days, filters, current_week) for mode in AUTO_MODES}
+    if result['coupon_paid_missing']:
+        result['status'] = 'partial'
+    return result
+
+
+def _measure_mail(mail, events_by_batch, evidence, registrations, now, days, filters, current_week):
+    counts = dict(accepted=0, delivered=0, opened=0, clicked=0, pending_register=0, registered=0, coupon_paid=0)
+    result = dict(counts=counts, observing=0, coupon_paid_missing=0, email_auto_whatsapp_followup=None)
+    accepted, opened, clicked, followed, paid_batches = set(), set(), set(), set(), set()
     for row in mail:
         at, batch = row['at'], row['id']
         outcome = (evidence or {}).get(batch, {})
@@ -377,24 +395,23 @@ def read_email_funnel(db, days, filters, now, *, current_week=False):
             opened.add(row['customer'])
         if events.get('click', end) < end:
             clicked.add(row['customer'])
-        pending, issued = registrations.get(batch, (None, None))
+        pending, issued = registrations.get(row.get('batch', batch), (None, None))
         if pending and pending <= at and (issued is None or issued >= at):
             counts['pending_register'] += 1
             counts['registered'] += issued is not None and issued < end
         payment_confirmed = outcome.get('paid_to_date' if current_week else 'paid')
-        counts['coupon_paid'] += payment_confirmed is True
+        if payment_confirmed is True:
+            paid_batches.add(row.get('batch', batch))
         result['coupon_paid_missing'] += payment_confirmed is None
-    counts.update(opened=len(opened), clicked=len(clicked))
+    counts.update(opened=len(opened), clicked=len(clicked), coupon_paid=len(paid_batches))
     result['accepted_people'] = len(accepted)
     if evidence is not None:
         result['email_auto_whatsapp_followup'] = len(followed)
-    if result['coupon_paid_missing']:
-        result['status'] = 'partial'
     return result
 
 
 def outreach_mail(db, rows, now, selected):
-    activity = read_coupon_activity(engagement=True, suppressions=True)
+    activity = read_coupon_activity(engagement=True, suppressions=True, include_reminders=True)
     if activity is None:
         for row in rows:
             row['email_auto'] = None

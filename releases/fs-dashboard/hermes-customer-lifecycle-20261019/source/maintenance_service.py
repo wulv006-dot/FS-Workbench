@@ -546,6 +546,12 @@ class Maintenance:
 
     def notify_coupon_email(self):
         self.coupon_mail.run()
+        self.reminder_mail.run()
+
+    @cached_property
+    def reminder_mail(self):
+        from maintenance_reminders import ReminderMail
+        return ReminderMail(self)
 
     @cached_property
     def mamba_sync(self):

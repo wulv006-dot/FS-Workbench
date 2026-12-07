@@ -381,6 +381,11 @@ main{max-width:1280px;margin:auto;padding:24px 20px 64px}.intro{margin-bottom:18
 .zone-email-preview summary { cursor: pointer; color: var(--fs-brand); }
 .zone-email-preview iframe { display: block; width: 100%; min-height: 460px; border: 1px solid var(--fs-line); margin-block: 10px; }
 #zone-email-receipts .phase-table table { min-width: 0; }
+.zone-reminder .phase-table table, .phase-table .zone-mail-kind-table { min-width: 0; }
+.zone-reminder .phase-table :is(th, td), .phase-table .zone-mail-kind-table :is(th, td) {
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
 .zone-chart { display: block; width: min(100%, 640px); height: auto; margin-block: 10px; }
 .zone-chart text { fill: var(--fs-muted); font-size: 11px; }
 .zone-chart-grid { stroke: var(--fs-line); }
