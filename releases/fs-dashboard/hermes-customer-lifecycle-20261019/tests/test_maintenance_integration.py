@@ -8,6 +8,7 @@ import json
 import io
 import logging
 from pathlib import Path
+import re
 import sqlite3
 import stat
 import subprocess
@@ -404,6 +405,14 @@ class Integration(unittest.TestCase):
             self.service.coupon_mail.outbox.send(dict(batch=unknown_batch, email='next-lost@example.invalid'),
                                                 {}, self.now, mode='test_coupon_email')
 
+    def test_customer_email_copy_never_advertises_the_discount_cap(self):
+        templates = Path(__file__).resolve().parents[1] / 'source' / 'coupon-email-templates'
+        for path in sorted(templates.iterdir()):
+            with self.subTest(path=path.name):
+                text = path.read_text('utf-8').lower()
+                self.assertNotIn('up to $', text)
+                self.assertNotIn('capped at', text)
+
     def test_mid_template_covers_neon_copy_for_both_stages_and_registration_states(self):
         from maintenance_email import sample_coupon, selected_message
 
@@ -415,7 +424,8 @@ class Integration(unittest.TestCase):
                     result = selected_message('mid', stage, state, sample_coupon('mid', stage), now=self.now)
                     self.assertIn(f'{percent}% FC 27 Coins coupon', result['subject'])
                     for body in (unescape(result['html']), result['text']):
-                        self.assertIn(f'up to ${cap} off', body)
+                        self.assertNotIn('up to $', body.lower())
+                        self.assertIn(f'Max discount: ${cap}', re.sub(r'<[^>]+>', '', body))
                         self.assertIn(intro, body)
                         self.assertIn(path, body)
                         self.assertIn(f'utm_medium=retention&utm_campaign=coupon_{state}_mid_{slug}', body)
