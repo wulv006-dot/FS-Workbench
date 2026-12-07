@@ -5,7 +5,6 @@ We added a coupon for {coupon_percent}% off (valid for {coupon_valid_days} days)
 ----------------------------------------
 ACCOUNT COUPON (NO CODE NEEDED)
 Discount: {coupon_percent}% OFF
-Max discount: ${coupon_cap_usd}
 Valid for: {coupon_valid_days} days
 How to use: Sign in or register with this same email to load it in My Coupons.
 ----------------------------------------
