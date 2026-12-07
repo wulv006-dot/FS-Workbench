@@ -1,0 +1,101 @@
+--- a/server.js
++++ b/server.js
+@@ -1248,6 +1248,16 @@
+   return send(res, 404, { error: 'unknown api: ' + pathname });
+ }
+ 
++let notices;
++try {
++  notices = require('./lib/aoeah-notice').noticeReceiver({
++    dir: '/opt/d4-hub-live/aoeah-notify',
++    binding: sync.noticeShop, refresh: sync.refreshForNotice
++  });
++} catch {
++  logger.error('aoeah','notice','通知接收器未能启动，定时同步继续');
++}
++
+ const server = http.createServer(async (req, res) => {
+   const parsed = url.parse(req.url, true);
+   const pathname = parsed.pathname;
+@@ -1259,6 +1269,14 @@
+   req.auth = { user: cur ? cur.user : null, session: cur ? cur.session : null };
+ 
+   try {
++    if (pathname === '/supplier-notice/aoeah') {
++      if (req.method !== 'POST') return send(res,405,{ok:false});
++      if (!notices) return send(res,503,{ok:false});
++      if (!notices.authorized(parsed.query.key)) return send(res,403,{ok:false});
++      if (!/^application\/json(?:\s*;|$)/i.test(req.headers['content-type'] || '')) return send(res,415,{ok:false});
++      const status = notices.accept(await readBody(req,16384));
++      return send(res,status,{ok:status === 200});
++    }
+     if (pathname.startsWith('/api/_deploy/')) {
+       if (pathname !== '/api/_deploy/data' || req.method !== 'GET') return send(res,404,{ok:false});
+       if (parsed.search || !security.exportAllowed(req.headers)) {
+@@ -1417,7 +1435,8 @@
+ 
+ function shutdown() {
+   if (timer) clearInterval(timer);
+-  server.close(() => { sync.drainInventory().then(() => process.exit(0), () => process.exit(1)); });
++  const noticeWork = notices?.stop();
++  server.close(() => { Promise.resolve(noticeWork).then(() => sync.drainInventory()).then(() => process.exit(0), () => process.exit(1)); });
+ }
+ process.once('SIGINT',shutdown);
+ process.once('SIGTERM',shutdown);
+--- a/lib/platforms/aoeah.js
++++ b/lib/platforms/aoeah.js
+@@ -493,6 +493,14 @@
+       return { ok: false, message: '❌ 密钥错误 —— 请到 AOEAH 用户中心重新生成密钥并复制完整的 32 位 token（当前 token 被平台拒绝）' };
+     }
+     return { ok: false, message: 'AOEAH 未返回有效连接信息' };
++  },
++  snapshotStartedAt(items) { return orderSnapshots.get(items)?.startedAt || 0; },
++  noticeReadDelay(cfg, after) {
++    const key = identity(NAME,cfg).key + '|' + String(cfg.gamesort || '');
++    if (_itemsCache.key === key && _itemsCache.startedAt <= after) {
++      return Math.max(0,_itemsCache.at + ITEMS_CACHE_MS + 1 - Date.now());
++    }
++    return 0;
+   },
+   async fetchItems(cfg,{requireTotal=false}={}) {
+     if (!cfg.token) throw new Error('未配置 AOEAH token');
+--- a/lib/sync.js
++++ b/lib/sync.js
+@@ -297,6 +297,7 @@
+       const reason = Object.entries(detail).filter(([,v]) => !v.ok).map(([k,v]) => k + ' ' + v.error).join(' / ');
+       store.setLastSync(platform,ok,reason || (platform==='aoeah'?'库存与订单同步完成':'库存同步完成'),detail);
+       if (!ok) log.error(platform,'poll',reason);
++      if (ok && platform === 'aoeah') detail.sourceStartedAt = adapters.aoeah.snapshotStartedAt(items);
+       return detail;
+     });
+ }
+@@ -323,6 +324,22 @@
+     pollJobs.set(key,job);
+   }
+   return pollJobs.get(key);
++}
++function noticeShop() {
++  const cfg = configProvider(), shop = cfg.platforms?.aoeah;
++  if (!cfg.polling?.enabled || !shop?.enabled || shop.ownershipBlocked || shop.gamesort !== 'D4' ||
++      !shop.token || !/^https:\/\/game7power\.com\/?$/.test(shop.baseUrl)) return '';
++  const key = identity('aoeah',shop).key;
++  return key === store.meta().platformBindings?.aoeah?.key ? key : '';
++}
++async function refreshForNotice(shop, after) {
++  if (!shop || noticeShop() !== shop) return;
++  const retryAfterMs = adapters.aoeah.noticeReadDelay(configProvider().platforms.aoeah,after);
++  if (retryAfterMs > 0) return {retryAfterMs};
++  const detail = await startPollJob('aoeah',() => pollInventory('aoeah'));
++  if (!detail?.sourceStartedAt || detail.sourceStartedAt <= after || noticeShop() !== shop) return;
++  await withInventoryLock(() => noticeShop() === shop && retryPendingDelists(configProvider()));
++  return {startedAt:detail.sourceStartedAt};
+ }
+ function scheduledPoll() {
+   const platforms=activePlatforms(configProvider());
+@@ -821,5 +838,5 @@
+   fullSync: () => withInventoryLock(async () => (await runManualSync('full')).result),
+   manualDelist: id => withInventoryLock(() => manualDelist(id)),
+   handleWebhook: (pid,body) => withInventoryLock(() => handleWebhook(pid,body)),
+-  pollCycle: scheduledPoll, refreshPendingLinks, syncOrders:()=>withInventoryLock(syncOrders), syncOrdersForPlatform, pushShipped, returnOrder, reconcileOrder, adapters
++  noticeShop, refreshForNotice, pollCycle: scheduledPoll, refreshPendingLinks, syncOrders:()=>withInventoryLock(syncOrders), syncOrdersForPlatform, pushShipped, returnOrder, reconcileOrder, adapters
+ };

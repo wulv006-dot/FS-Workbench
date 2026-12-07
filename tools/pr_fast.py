@@ -808,6 +808,8 @@ RELEASE_CHECK_GROUPS = {
 def select(paths):
     groups=set();unmapped=[]
     for name in paths:
+        if name.startswith('releases/d4-inventory/aoeah-notify/'):
+            groups.add('d4-aoeah-notify');continue
         if name == "releases/fs-dashboard/daily-archive-20261021/source/range_api.py":
             groups.add("user-analytics")
         if name in ('tools/knowledge_directory.py', 'tools/knowledge_directory_topics.py', 'tools/knowledge_external.py',
@@ -1162,6 +1164,9 @@ def main():
             if not python:
                 raise RuntimeError('connector_python_312_required')
             units('fs_mcp_connector/tests', ['test_auth', 'test_portal', 'test_backend', 'test_server', 'test_catalog_extended', 'test_knowledge', 'test_documents', 'test_g2g', 'test_players', 'test_gallery', 'test_accounts', 'test_consent', 'test_sales', 'test_evolutions', 'test_tracking', 'test_redaction', 'test_data_methods', 'test_response_view', 'test_scm'], python=python)
+            continue
+        if group == 'd4-aoeah-notify':
+            node('releases/d4-inventory/aoeah-notify/test-notice.cjs')
             continue
         if group == 'fc27-gallery':
             units('releases/fc27-gallery', ['test_gallery'])
