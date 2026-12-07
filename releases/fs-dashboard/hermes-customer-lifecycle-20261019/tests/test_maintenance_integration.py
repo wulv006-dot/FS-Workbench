@@ -412,6 +412,8 @@ class Integration(unittest.TestCase):
                 text = path.read_text('utf-8').lower()
                 self.assertNotIn('up to $', text)
                 self.assertNotIn('capped at', text)
+                self.assertNotIn('max discount', text)
+                self.assertNotIn('coupon_cap_usd', text)
 
     def test_mid_template_covers_neon_copy_for_both_stages_and_registration_states(self):
         from maintenance_email import sample_coupon, selected_message
@@ -425,7 +427,7 @@ class Integration(unittest.TestCase):
                     self.assertIn(f'{percent}% FC 27 Coins coupon', result['subject'])
                     for body in (unescape(result['html']), result['text']):
                         self.assertNotIn('up to $', body.lower())
-                        self.assertIn(f'Max discount: ${cap}', re.sub(r'<[^>]+>', '', body))
+                        self.assertNotIn(f'${cap}', re.sub(r'<[^>]+>', '', body))
                         self.assertIn(intro, body)
                         self.assertIn(path, body)
                         self.assertIn(f'utm_medium=retention&utm_campaign=coupon_{state}_mid_{slug}', body)
