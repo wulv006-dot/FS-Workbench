@@ -36,6 +36,10 @@ ACTOR = 'system-maintenance-stage'
 REVIEW_READ_ERRORS = (LookupError, OSError, ValueError, TypeError, sqlite3.Error)
 WHATSAPP_DAILY_LIMIT = 20
 APPROVED_MANUAL_COUPONS = frozenset((1539, 1541, 1543, 1545))
+# Rule ids of maintenance_mid.TERMS. Mid entries never enter manual queues or rule effects,
+# including older entries left behind when a customer moves from lost to long_lost.
+MID_RULE_IDS = ('mid-lost', 'mid-long-lost')
+MID_RULE_SQL = "('mid-lost','mid-long-lost')"
 ID = re.compile(r'[A-Za-z0-9_.:-]{1,128}')
 ACCOUNT = re.compile(r'[A-Za-z0-9_.-]{1,64}')
 SCHEMA = '''
@@ -898,7 +902,12 @@ class Maintenance:
 
             address = email_key(current['email'])
             country = mail_countries(self.admin, [dict(email=address, body=canonical(current))])[address]
-            if address in self.admin.reminder_orders({address}, facts.cutoff, self.clock()):
+            # Same window as the mail check: a review deferred across midnight must still see yesterday's order.
+            with self.ledger.db() as db:
+                body = json.loads(db.execute('SELECT body FROM maintenance_events WHERE id=?',
+                                             (row['event_id'],)).fetchone()['body'])
+            since = coupon_time(body['payment_start']) if body.get('payment_start') else facts.cutoff
+            if address in self.admin.reminder_orders({address}, since, self.clock()):
                 reason = 'paid_after_event'
 
         def locked(db, fresh):
@@ -1116,9 +1125,9 @@ class Maintenance:
                                  FROM maintenance_customers s LEFT JOIN maintenance_cases c USING(customer_id)
                                  LEFT JOIN vip_cases v ON v.id=c.case_id LEFT JOIN maintenance_overrides o USING(customer_id)
                                  ORDER BY s.customer_id''')
-            queue_counts = dict(db.execute("""SELECT state,count(*) FROM maintenance_entries e
-                WHERE state NOT IN ('reviewing','held','needs_decision','ready') OR NOT EXISTS
-                  (SELECT 1 FROM maintenance_mid_enrollments m WHERE m.entry_id=e.id) GROUP BY state""").fetchall())
+            queue_counts = dict(db.execute(f"""SELECT state,count(*) FROM maintenance_entries e
+                WHERE state NOT IN ('reviewing','held','needs_decision','ready')
+                   OR rule_id NOT IN {MID_RULE_SQL} GROUP BY state""").fetchall())
             dispatched = db.execute(
                 f'SELECT count(*) FROM maintenance_entries WHERE {DISPATCHED_PENDING}').fetchone()[0]
             sent = dict(issued=queue_counts.get('issued', 0), dispatched=dispatched,
@@ -1254,8 +1263,7 @@ class Maintenance:
                                      params=(MANUAL_RULE,))
         elif view in ('review', 'ready'):
             rows = self.ledger.queue(state_sets[view], limit=21, offset=offset,
-                                     sql_filter='AND NOT EXISTS (SELECT 1 FROM maintenance_mid_enrollments m '
-                                                'WHERE m.entry_id=maintenance_entries.id)')
+                                     sql_filter=f'AND rule_id NOT IN {MID_RULE_SQL}')
         else:
             rows = self.ledger.queue(state_sets[view], limit=21, offset=offset)
         items = []
@@ -1483,10 +1491,10 @@ class Maintenance:
         facts = self.facts()
         with self.ledger.db() as db:
             entries = []
-            rows = db.execute("""SELECT c.*,e.event_at,e.body FROM maintenance_entries c
+            rows = db.execute(f"""SELECT c.*,e.event_at,e.body FROM maintenance_entries c
                                  JOIN maintenance_events e ON c.event_id=e.id
-                                 WHERE (e.status='active' OR c.dispatch_at IS NOT NULL) AND NOT EXISTS
-                                 (SELECT 1 FROM maintenance_mid_enrollments m WHERE m.entry_id=c.id)""")
+                                 WHERE (e.status='active' OR c.dispatch_at IS NOT NULL)
+                                   AND c.rule_id NOT IN {MID_RULE_SQL}""")
             for row in rows:
                 entry = dict(row)
                 entry['config_version'] = json.loads(entry.pop('body'))['config_version']

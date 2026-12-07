@@ -188,6 +188,43 @@ class Integration(unittest.TestCase):
         self.assertEqual({'100-199': 2, '200-499': 0},
                          {row['band']: row['enrolled'] for row in items if row['arm'] == 'treatment'})
 
+    def test_mid_deferred_review_sees_order_placed_before_day_61_rollover(self):
+        mid = self.mid_fixture([('treatment-0', '190')], age=60)
+        self.admin.coupons = [OSError('temporary Admin coupon read'), []]
+        ordered_at = self.now + timedelta(hours=2)
+
+        def live_orders(addresses, start, stop):
+            if start <= ordered_at < stop:
+                return {address: int(ordered_at.timestamp()) for address in addresses
+                        if address.startswith('treatment-0@')}
+            return {}
+
+        self.admin.reminder_orders = live_orders
+        mid.run()
+        self.tick(1, run=False)
+        mid.run()
+        self.assertEqual([], self.bridge.sent)
+
+    def test_mid_entries_left_by_stage_rollover_stay_out_of_manual_queues(self):
+        from maintenance_mid import TERMS
+        from maintenance_service import MID_RULE_IDS, MID_RULE_SQL
+
+        self.assertEqual(MID_RULE_IDS, tuple(ident for ident, *_ in TERMS.values()))
+        self.assertEqual(MID_RULE_SQL, '(' + ','.join(f"'{ident}'" for ident in MID_RULE_IDS) + ')')
+        mid = self.mid_fixture([('treatment-0', '190')], age=60)
+        self.admin.coupons = [OSError('temporary Admin coupon read'), []]
+        mid.run()
+        with self.service.ledger.db(write=True) as db:
+            db.execute("UPDATE maintenance_entries SET state='held' WHERE rule_id='mid-lost'")
+        self.tick(1, run=False)
+        mid.run()
+        with self.service.ledger.db() as db:
+            self.assertEqual(1, db.execute("SELECT count(*) FROM maintenance_entries "
+                                           "WHERE rule_id='mid-lost' AND state='held'").fetchone()[0])
+        self.assertEqual([], [row for row in self.service.queue_view('review')['items']
+                              if row.get('rule_id', '').startswith('mid-')])
+        self.assertNotIn('held', self.service.group_view()['queue_counts'])
+
     def test_mid_simulation_rehearses_launch_limit_without_changing_live_limit(self):
         mid = self.mid_fixture([('treatment-0', '480')], limit=None)
         self.service.mamba_sync.adapter.audience = lambda *args, **kwargs: {}
