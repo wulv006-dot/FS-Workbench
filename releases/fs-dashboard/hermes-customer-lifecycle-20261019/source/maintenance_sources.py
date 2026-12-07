@@ -374,7 +374,7 @@ class ProjectionFacts(Coverage):
             yield db
 
     def _rows(self, db, *, start=None, end=None, customers=None, keys=None, fc=False, valid=False,
-              columns=None, history_only=False):
+              columns=None, history_only=False, games=None):
         from user_version_index import COLUMNS
         upper = min(end, self.cutoff).isoformat() if end else self.cutoff.isoformat()
         lower = max(start, self.lower).isoformat() if start else self.lower.isoformat()
@@ -389,6 +389,9 @@ class ProjectionFacts(Coverage):
         if fc:
             filters.append('gid=?')
             args.append(GID)
+        if games:
+            filters.append(f'gid IN ({marks(games)})')
+            args.extend(games)
         suffix = ' AND ' + ' AND '.join(filters)
         fields = columns or COLUMNS
 
@@ -423,6 +426,7 @@ class ProjectionFacts(Coverage):
                     continue
                 restored.add(key)
                 if (lower <= row['paid_at'] < upper and (not fc or str(row['gid']) == GID)
+                        and (not games or str(row['gid']) in games)
                         and (not valid or row['valid'] == 1)
                         and (customers is None or row['customer_id'] in customers)):
                     yield row

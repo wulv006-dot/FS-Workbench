@@ -2,6 +2,8 @@
 
 ## 硬约束
 
+- **187 发布顺序与仓库归属。** 187 发布使用 [wulv006-dot/FS-Workbench](https://github.com/wulv006-dot/FS-Workbench)，183 使用 [wulv006-dot/mmoexp-tools](https://github.com/wulv006-dot/mmoexp-tools)。187 的每次程序或发布配置变更均须先在 FS-Workbench 提交 PR，通过仓库规定的检查并合并到 main，再从已合并的提交部署到 187。发布记录保留 PR、合并提交和线上核验结果。
+
 - **FS 核心原则。** 吴律拥有最终管理权，可调整目标、授权和规则，监督、暂停或接管任务。Hermes 是 FS 的智能中枢，在吴律明确授予的权限、业务目标和规则内行使最高执行及决策权，成员沿用各自的会话与数据访问边界。
 - **查数按发起人授权。** 管理者查数或经营分析，从已授权本地环境经管理者 SSH 通道调 FS 只读服务，不使用成员 FS 连接器，也不将其作为回退。成员通过各自授权的连接器取数，不借用管理者通道。身份不明、通道不可用或接口拒绝时报告阻塞。见[后台取数路径与指标口径](docs/agents/backend-access.md#read-routing)。
 - **开工与交付。** 改仓库前使用 [`fs-task`](.agents/skills/fs-task/SKILL.md)，核对任务、唯一负责人、工作树、origin、分支和未提交改动；旧任务沿用原工作树，新任务从最新 `origin/main` 建独立分支与工作树并记录基线。执行、验证和提交 PR 遵循 [HOTFIX 全仓唯一执行规则](docs/ops/HOTFIX.md)，Git 与共享发布串行，分别报告 CI、合并、部署和真实入口结果。
