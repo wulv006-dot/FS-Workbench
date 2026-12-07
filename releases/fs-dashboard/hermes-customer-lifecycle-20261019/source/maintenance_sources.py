@@ -111,13 +111,17 @@ class AdminFacts:
         return countries
 
     def reminder_registration(self, row):
+        """Read registration status for a pending ledger batch."""
+        grants = self.pages('grants', [('site_id', '=', SITE), ('grant_batch_no', '=', row['batch'])])
+        if any(str(grant.get('site_id')) != SITE or grant.get('grant_batch_no') != row['batch']
+               for grant in grants):
+            raise ValueError('maintenance_reminder_grant_scope')
+        return 'confirmed' if grants else 'pending_register'
+
+    def deferred_coupon_registration(self, row):
         from maintenance_reconcile import read_job
 
-        grants = self.pages('grants', [('site_id', '=', SITE), ('grant_batch_no', '=', row['batch'])])
-        if grants:
-            if not all(str(grant.get('site_id')) == SITE and grant.get('grant_batch_no') == row['batch']
-                       for grant in grants):
-                raise ValueError('maintenance_reminder_grant_scope')
+        if self.reminder_registration(row) == 'confirmed':
             return 'confirmed'
         if row['job_id']:
             return read_job(row['job_id'], email_key(row['email']), row['batch'])['state']

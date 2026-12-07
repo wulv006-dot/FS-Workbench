@@ -1080,7 +1080,7 @@ class Integration(unittest.TestCase):
         self.assertEqual([], messages)
 
         self.now += timedelta(days=1)
-        self.admin.reminder_registration = lambda row: 'confirmed'
+        self.admin.deferred_coupon_registration = lambda row: 'confirmed'
         self.admin.reminder_expiries = lambda batches: {batch: self.now + timedelta(days=2) for batch in batches}
         with patch.object(self.admin, 'logs', return_value=[{'memberCoupon': {'grant_batch_no': used}}]) as logs:
             mail.run()
@@ -1111,7 +1111,7 @@ class Integration(unittest.TestCase):
 
         self.now += timedelta(hours=2)
         self.admin.logs = lambda start, stop: [{'memberCoupon': {'grant_batch_no': used}}]
-        self.admin.reminder_registration = lambda row: 'confirmed'
+        self.admin.deferred_coupon_registration = lambda row: 'confirmed'
         self.admin.reminder_expiries = lambda batches: {
             batch: self.now if batch == expired else self.now + timedelta(days=2) for batch in batches}
         mail.run()
@@ -1379,6 +1379,45 @@ class Integration(unittest.TestCase):
         outbox = MambaOutbox(lambda: channel, ledger=self.service.ledger)
         self.assertEqual('frequency_72h', outbox.send(
             dict(batch='FCSM_' + 'C' * 32, email='campaign@example.invalid'), {}, self.now))
+
+    def test_registration_reminder_uses_exact_grant_lookup_after_job_expiry(self):
+        from maintenance_email import SAMPLE
+        from maintenance_reminders import ReminderMail
+
+        self.now = datetime.fromisoformat('2026-12-07T18:00:00+00:00')
+        self.receipt_ledger()
+        batch = self.record_coupon_for_email('expired-job', self.now - timedelta(hours=49), SAMPLE,
+                                             state='pending_register')
+        with self.db() as db:
+            db.execute('UPDATE maintenance_entries SET job_id=? WHERE batch=?', ('fixture-expired-job', batch))
+
+        def read(path, query):
+            if path != AdminFacts.ROUTES['grants']:
+                return dict(total=0, list=[])
+            self.assertEqual(('site_id', '266', 'grant_batch_no', batch),
+                             tuple(query[key] for key in ('search[0][field]', 'search[0][val]',
+                                                         'search[1][field]', 'search[1][val]')))
+            if isinstance(result, OSError):
+                raise result
+            return dict(total=len(result), list=result)
+
+        self.service.admin = AdminFacts(read=read)
+        mail = ReminderMail(self.service)
+        with patch('maintenance_reconcile.read_job', side_effect=subprocess.CalledProcessError(1, ['node'])) as job:
+            for result, expected in (
+                ([], {'candidates': 1}),
+                ([dict(id=1, site_id=266, grant_batch_no=batch)], {'registered': 1}),
+                (OSError('fixture Admin failure'), {'recheck_unavailable': 1}),
+            ):
+                with self.subTest(expected=expected):
+                    self.assertEqual(expected, mail.simulate('register')['counts'])
+            job.assert_not_called()
+
+            result = []
+            with self.assertRaises(subprocess.CalledProcessError):
+                self.service.admin.deferred_coupon_registration(
+                    dict(batch=batch, job_id='fixture-expired-job', email='expired-job@example.invalid'))
+            job.assert_called_once()
 
     def test_mamba_weekly_dry_run_counts_new_existing_and_skipped_without_writes(self):
         controller = TrackingController(self.path.parent / 'mamba-auth', lambda user: user == 'admin',

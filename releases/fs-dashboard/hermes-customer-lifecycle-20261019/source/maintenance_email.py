@@ -686,7 +686,7 @@ class CouponMail:
                 return None
             try:
                 if state == 'pending_register':
-                    registration = self.maintenance.admin.reminder_registration(row)
+                    registration = self.maintenance.admin.deferred_coupon_registration(row)
                     if registration == 'confirmed':
                         state = 'issued'
                     elif registration != 'pending_register':
