@@ -170,7 +170,7 @@ def event_for(week, buyer, existing, tags):
     return dict(endpoint=endpoint, source_id=source_id, data=data)
 
 
-def plan_changes(facts, first, stop, config, audience, carryover=None, deferred_updates=()):
+def plan_changes(facts, first, stop, config, audience, carryover=None, deferred_updates=(), *, unresolved_updates=()):
     if not facts.covered(day_start(first), day_start(stop)):
         raise ValueError('mamba_sync_order_coverage')
     excluded = Counter()
@@ -204,6 +204,9 @@ def plan_changes(facts, first, stop, config, audience, carryover=None, deferred_
             current = {tag for tag in existing['tags'] if managed_tag(tag)}
             if current == set(tags):
                 excluded['already_tagged'] += 1
+                continue
+            if existing['origin'] in unresolved_updates:
+                excluded['mamba_sync_request_needs_review'] += 1
                 continue
             if not existing['origin']:
                 excluded['missing_origin_id'] += 1
@@ -249,7 +252,7 @@ class WeeklySync:
                         "AND status IN ('submitting','unknown') ORDER BY source_id", (row['week'],))]
             live_success = db.execute("SELECT max(updated_at) FROM maintenance_mamba_sync_runs "
                                       "WHERE mode='live' AND state='ready'").fetchone()[0]
-            unresolved = self._unresolved(db, now)
+            unresolved = bool(self._unresolved(db, now))
         latest = {mode: next((row for row in runs if row['mode'] == mode), None) for mode in ('live', 'dry_run')}
         live, preview = latest['live'], latest['dry_run']
         anomalous = (unresolved or (live and live['state'] in FAILED_STATES)
@@ -260,10 +263,12 @@ class WeeklySync:
                     changed_at=settings['changed_at'], runs=runs, health=health, last_success_at=live_success)
 
     @staticmethod
-    def _unresolved(db, now):
-        return db.execute("SELECT 1 FROM maintenance_mamba_sync_requests WHERE status='unknown' "
-                          "OR (status='submitting' AND updated_at<?) LIMIT 1",
-                          ((now - timedelta(minutes=20)).isoformat(),)).fetchone() is not None
+    def _unresolved(db, now=None):
+        # Alerts allow time for in-flight requests, while a new update must wait for any original request.
+        cutoff = (now - timedelta(minutes=20)).isoformat() if now is not None else None
+        return db.execute("SELECT payload FROM maintenance_mamba_sync_requests WHERE status='unknown' "
+                          "OR (status='submitting' AND (? IS NULL OR updated_at<?))",
+                          (cutoff, cutoff)).fetchall()
 
     def configure(self, actor, enabled, revision):
         if type(enabled) is not bool or type(revision) is not int:
@@ -353,7 +358,7 @@ class WeeklySync:
             stale = (now - timedelta(minutes=20)).isoformat()
             interrupted = db.execute("UPDATE maintenance_mamba_sync_runs SET state='interrupted' WHERE state='running' "
                                      "AND updated_at<?", (stale,)).rowcount
-            unresolved = self._unresolved(db, now)
+            unresolved = bool(self._unresolved(db, now))
             queued = db.execute("SELECT 1 FROM maintenance_mamba_sync_runs WHERE week=? AND mode='dry_run' "
                                 "AND state='queued'", (week,)).fetchone()
             mode = 'dry_run' if queued or not settings['enabled'] else 'live'
@@ -380,9 +385,11 @@ class WeeklySync:
             with self.maintenance.ledger.db() as db:
                 carryover = dict(db.execute('SELECT customer_id,initial_key FROM maintenance_mamba_deferred_new'))
                 deferred_updates = {customer for (customer,) in db.execute('SELECT customer_id FROM maintenance_mamba_deferred_updates')}
+                unresolved_updates = {event['data']['id'] for (payload,) in self._unresolved(db)
+                                      if (event := json.loads(payload))['endpoint'] == 'customers/update'}
             changes, excluded, manual, pending = plan_changes(
                 facts, first, stop, load_config(self.maintenance.config_path)[0], self.adapter.audience,
-                carryover, deferred_updates)
+                carryover, deferred_updates, unresolved_updates=unresolved_updates)
             counts.update(changes, deferred=max(0, len(pending) - self.limit))
             coverage.update(order_revision=list(facts.token), suppression_scanned=True, update_limit=self.limit,
                             tag_policy=TAG_POLICY)

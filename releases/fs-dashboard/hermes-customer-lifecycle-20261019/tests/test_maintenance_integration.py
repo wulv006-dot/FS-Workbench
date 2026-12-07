@@ -1750,6 +1750,53 @@ class Integration(unittest.TestCase):
         self.assertEqual([dict(source_id=attempts[0], status='unknown')], live['pending_requests'])
         self.assertIn('mamba_sync_unknown', events)
 
+    def test_mamba_weekly_holds_existing_contact_until_original_request_is_reconciled(self):
+        from maintenance_mamba_sync import WeeklySync
+
+        self.source.orders = [order()]
+        contacts = {'buyer@example.net': dict(origin='original', tags=['VIP','FC27-other'], subscribed=True)}
+        attempts = []
+
+        def write(event):
+            attempts.append(event)
+            if len(attempts) == 1:
+                raise OSError('fixture timed out')
+            return 'accepted'
+
+        adapter = SimpleNamespace(audience=lambda _: contacts, write=write)
+        sync = WeeklySync(self.service, adapter)
+        week = sync.preview()['week']
+        sync.run()
+        sync.configure('admin', True, 0)
+        sync.run()
+        original, = attempts
+        self.assertEqual('customers/update', original['endpoint'])
+        first = next(row for row in sync.state()['runs'] if row['week'] == week and row['mode'] == 'live')
+        self.assertEqual([dict(source_id=original['source_id'], status='unknown')], first['pending_requests'])
+
+        self.tick(7, run=False)
+        self.source.orders.append(dict(order('other','customer-B',101,'elsewhere@example.net'),
+                                       paid_at='2026-10-13T10:00:00+08:00'))
+        contacts['elsewhere@example.net'] = dict(origin='other-contact', tags=['FC27-other'], subscribed=True)
+        sync.run()
+        self.assertEqual(['original','other-contact'], [event['data']['id'] for event in attempts])
+        next_week = next(row for row in sync.state()['runs'] if row['mode'] == 'live')
+        self.assertEqual(1, next_week['exclusions']['mamba_sync_request_needs_review'])
+
+        contacts['buyer@example.net']['tags'] = original['data']['tags']
+        contacts['elsewhere@example.net']['tags'] = attempts[-1]['data']['tags']
+        # Simulate the existing original-ID reconciliation recording the confirmed result.
+        with self.db() as db:
+            db.execute("UPDATE maintenance_mamba_sync_requests SET status='accepted' WHERE source_id=? AND status='unknown'",
+                       (original['source_id'],))
+        self.tick(7, run=False)
+        self.source.orders.append(dict(order('larger'), amount_usd='3000', paid_at='2026-10-22T10:00:00+08:00'))
+        sync.run()
+        resumed = [event for event in attempts if event['data']['id'] == 'original']
+        self.assertEqual(2, len(resumed))
+        self.assertNotEqual(original['source_id'], resumed[-1]['source_id'])
+        self.assertIn('FC27-ultra', resumed[-1]['data']['tags'])
+
     def test_mamba_weekly_runs_requested_preview_while_enabled(self):
         from maintenance_mamba_sync import WeeklySync
         writes = []
