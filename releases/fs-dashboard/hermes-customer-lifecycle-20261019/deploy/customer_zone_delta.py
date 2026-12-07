@@ -109,6 +109,12 @@ MID_TARGETS = {
     **{name: '/opt/fs-hermes-fc/' + name.removeprefix('source/') for name in MID_NEW | {
         'source/maintenance_ledger.py', 'source/maintenance_stages.py'}},
 }
+EMAIL_COPY_SCOPE = 'customer-zone-email-copy-20261207'
+EMAIL_COPY_TARGETS = {
+    **{name: target for name, target in EMAIL_TARGETS.items()
+       if name.startswith('source/coupon-email-templates/') and '-email-granted.' in name},
+    COUPON_COPY: RETENTION_EFFECTS_TARGETS[COUPON_COPY],
+}
 RANGE_CANDIDATE = 'runtime/range_api.py'
 RANGE_SOURCE = 'releases/fs-dashboard/daily-archive-20261021/source/range_api.py'
 RANGE_TARGET = '/opt/fs-exact-range-20261001/range_api.py'
@@ -119,6 +125,7 @@ SCOPES = {SCOPE: (TARGETS, NEW_FILES), EMAIL_SCOPE: (EMAIL_TARGETS, EMAIL_FILES)
           CAMPAIGN_ASYNC_SCOPE: (CAMPAIGN_ASYNC_TARGETS, set()),
           REMINDER_SCOPE: (REMINDER_TARGETS, {REMINDER_SOURCE}),
           MID_SCOPE: (MID_TARGETS, MID_NEW),
+          EMAIL_COPY_SCOPE: (EMAIL_COPY_TARGETS, set()),
           CAMPAIGN_PREVIEW_HOTFIX_SCOPE: ({
               'source/maintenance_sources.py': TARGETS['source/maintenance_sources.py'],
               RANGE_CANDIDATE: RANGE_TARGET}, set()),
