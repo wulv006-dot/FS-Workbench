@@ -67,22 +67,27 @@ class ReminderMail:
             result[kind] = {key: measured[key] for key in ('available', 'recent', 'failures')}
         return result
 
-    def _grants(self, kind):
+    def _grants(self, kind, *, mid=False):
         with self.maintenance.ledger.db() as db:
             return [dict(row) for row in db.execute(
-                """SELECT e.id,e.batch,e.email,e.state,e.job_id,e.dispatch_at,e.rule_body,c.body,v.body AS event_body
-                   FROM maintenance_entries e JOIN maintenance_customers c USING(customer_id)
+                """SELECT e.id,e.batch,e.email,e.state,e.job_id,e.dispatch_at,e.rule_body,
+                          CASE WHEN m.entry_id IS NULL THEN c.body ELSE v.body END AS body,v.body AS event_body
+                   FROM maintenance_entries e LEFT JOIN maintenance_customers c USING(customer_id)
                    JOIN maintenance_events v ON v.id=e.event_id
+                   LEFT JOIN maintenance_mid_enrollments m ON m.entry_id=e.id
                    WHERE e.state=? AND e.batch IS NOT NULL AND e.dispatch_at IS NOT NULL
-                   ORDER BY e.dispatch_at,e.batch""", (REMINDERS[kind],))]
+                   AND (m.entry_id IS NOT NULL)=? AND (m.entry_id IS NOT NULL OR c.body IS NOT NULL)
+                   ORDER BY e.dispatch_at,e.batch""", (REMINDERS[kind], mid))]
 
     @staticmethod
     def _window(kind, row, now, expiry):
         customer = json.loads(row['body'])
         event = json.loads(row['event_body'])
-        if (event['tier'] not in ('high', 'ultra') or customer['tier'] not in ('high', 'ultra')
+        mid = event['tier'] == 'mid'
+        tiers = ('mid',) if mid else ('high', 'ultra')
+        if (event['tier'] not in tiers or customer['tier'] not in tiers
                 or event['stage'] not in FOLLOW_UP or customer.get('email_conflict')
-                or Decimal(customer['amount_usd']) < 500
+                or (not mid and Decimal(customer['amount_usd']) < 500)
                 or not valid_email(row['email']) or email_key(customer['email']) != email_key(row['email'])):
             return 'customer_ineligible'
         dispatched = coupon_time(row['dispatch_at'])
@@ -217,16 +222,16 @@ class ReminderMail:
         orders = self.maintenance.admin.reminder_orders({email_key(row['email']) for row in rows}, start, now)
         return used, orders
 
-    def run(self):
+    def run(self, *, mid=False):
         for kind, config in self.config().items():
             if config['enabled']:
-                self._send_due(kind, config)
+                self._send_due(kind, config, mid=mid)
 
-    def _send_due(self, kind, config):
+    def _send_due(self, kind, config, *, mid=False):
         measured = self.outbox.state(self.maintenance.clock())
         if self._trip(kind, config, measured):
             return
-        rows = self._grants(kind)
+        rows = self._grants(kind, mid=mid)
         expiries = self._expiries(kind, rows)
         for row in rows:
             now = self.maintenance.clock()
@@ -235,7 +240,11 @@ class ReminderMail:
             measured = self.outbox.state(now)
             if self._trip(kind, config, measured):
                 return
-            if measured['today'] >= self.maintenance.coupon_mail.config()['daily_limit']:
+            if mid:
+                limit = self.maintenance.mid.reminder_limit(now, measured)
+                if limit is None:
+                    return
+            elif measured['today'] >= self.maintenance.coupon_mail.config()['daily_limit']:
                 return
             ident = request_id(row['batch'], kind)
             address = email_key(row['email'])
@@ -263,8 +272,11 @@ class ReminderMail:
             if (fresh and all(fresh[key] == row[key] for key in ('state', 'batch', 'email', 'dispatch_at'))
                     and not self._window(kind, row, now, expiry)
                     and not self._guard_reason(kind, row, now, measured, campaigns, countries[address])):
+                if mid and not self.maintenance.mid.mail_eligible(row, now):
+                    continue
+                options = {'mid_limit': limit} if mid else {}
                 self.outbox.send(dict(batch=ident, email=address), message, now,
-                                 mode=REMINDER_MODES[kind], original_batch=row['batch'])
+                                 mode=REMINDER_MODES[kind], original_batch=row['batch'], **options)
 
     def _trip(self, kind, config, measured):
         reason = CouponMail.circuit_reason(measured)

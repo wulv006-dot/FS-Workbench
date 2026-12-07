@@ -122,7 +122,8 @@ CAMPAIGN_ACTIONS = {
     'phase_campaign_review': ('review', {'tag'}),
 }
 SLOW_READ_ACTIONS = {'phase_recommendations', 'phase_outreach_list', 'phase_outreach_export',
-                     'phase_customer_search', 'phase_zone', 'phase_email_simulate', 'phase_reminder_preview'}
+                     'phase_customer_search', 'phase_zone', 'phase_email_simulate', 'phase_reminder_preview',
+                     'phase_mid_simulate', 'phase_mid_effects'}
 CAMPAIGN_ERRORS = {'campaign_preview_changed', 'campaign_tag_exists', 'campaign_email_ledger_unavailable'}
 
 
@@ -537,7 +538,7 @@ class TrackingController:
         if view == 'phase_email_config':
             alert_status = phase.coupon_mail.alerts.status()
             return dict(phase.coupon_mail.config(), alerts_configured=alert_status != 'unconfigured',
-                        alerts_status=alert_status, reminders=phase.reminder_mail.config())
+                        alerts_status=alert_status, reminders=phase.reminder_mail.config(), mid=phase.mid.config())
         if view == 'phase_email_records':
             return dict(phase.coupon_mail.receipts(), reminders=phase.reminder_mail.receipts())
         if view == 'phase_mamba_sync':
@@ -609,8 +610,18 @@ class TrackingController:
             keys(data, 'tag actual_at mamba_id sent_count coupon_id coupon_batch receipts')
             return phase.campaigns.record_sent(user, **data)
         if action == 'phase_email_config':
+            reason = data.pop('reason', None)
             keys(data, 'expected_revision enabled daily_limit')
-            return phase.coupon_mail.save(user, data['expected_revision'], data['enabled'], data['daily_limit'])
+            return phase.coupon_mail.save(user, data['expected_revision'], data['enabled'], data['daily_limit'], reason)
+        if action == 'phase_mid_config':
+            keys(data, 'expected_revision enabled reason')
+            return phase.mid.save(user, data['expected_revision'], data['enabled'], data['reason'])
+        if action == 'phase_mid_simulate':
+            keys(data, '')
+            return phase.mid.simulate()
+        if action == 'phase_mid_effects':
+            keys(data, 'as_of period')
+            return phase.mid.effects(data['as_of'], data['period'])
         if action == 'phase_reminder_config':
             keys(data, 'kind_name expected_revision enabled')
             return phase.reminder_mail.save(user, data['kind_name'], data['expected_revision'], data['enabled'])
@@ -621,9 +632,10 @@ class TrackingController:
             keys(data, '')
             return phase.coupon_mail.simulate()
         if action == 'phase_email_template_preview':
-            from maintenance_email import SAMPLE, selected_message
+            from maintenance_email import sample_coupon, selected_message
             keys(data, 'tier stage state')
-            return selected_message(data['tier'], data['stage'], data['state'], SAMPLE, now=phase.clock())
+            coupon = sample_coupon(data['tier'], data['stage'])
+            return selected_message(data['tier'], data['stage'], data['state'], coupon, now=phase.clock())
         if action == 'phase_dispatched':
             keys(data, 'day')
             return phase.dispatched_view(data['day'])

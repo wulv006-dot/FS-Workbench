@@ -4,6 +4,7 @@ from datetime import date, datetime, timedelta
 from decimal import Decimal
 from functools import cached_property
 import json
+import os
 import logging
 from pathlib import Path
 import re
@@ -25,7 +26,7 @@ from maintenance_review import (CouponIndex, canonical, coupon_time, digest, ema
                                 manual_evidence, member_id, review_evidence, valid_email)
 from maintenance_sources import AdminFacts, UserProjection, locally_flagged_order
 from maintenance_stages import (BANDS, FOLLOW_UP, GID, RANK, cohort, coupon_terms, day_end, matches_rule,
-                                new_event, payment, rank_customers, stock_event)
+                                mid_band, new_event, payment, rank_customers, stock_event)
 from vip_maintenance import PREFERRED, UK_US, case_closed, events_for
 
 
@@ -547,6 +548,12 @@ class Maintenance:
     def notify_coupon_email(self):
         self.coupon_mail.run()
         self.reminder_mail.run()
+        self.mid.run(dispatch=os.environ.get('FS_CUSTOMER_MAINTENANCE_DISPATCH') == '1')
+
+    @cached_property
+    def mid(self):
+        from maintenance_mid import MidRetention
+        return MidRetention(self)
 
     @cached_property
     def reminder_mail(self):
@@ -685,7 +692,8 @@ class Maintenance:
         for email, ident in ids.items():
             orders = facts.customer_orders(ident)
             customer = cohort(orders, facts.day, config, facts.covered, include_other=True).get(ident)
-            if not customer or email_key(customer['email']) != email:
+            if (not customer or email_key(customer['email']) != email
+                    or (customer['tier'] not in ('high', 'ultra') and mid_band(Decimal(customer['amount_usd'])))):
                 continue
             customer['sources'] = sorted(memberships[email])
             result[ident] = customer
@@ -768,7 +776,7 @@ class Maintenance:
         body = json.loads(event['body'])
         # Stock is selected from the completed observation day. Recheck any
         # payment since that snapshot, including before the stock event was written.
-        payment_start = (coupon_time(body['payment_start']) if body.get('origin') == 'manual'
+        payment_start = (coupon_time(body['payment_start']) if body.get('origin') in ('manual', 'mid')
                          else day_end(date.fromisoformat(body['observation_date'])) if body.get('origin') == 'stock'
                          else event_at)
         if not orders or not facts.covered(payment_start, facts.cutoff):
@@ -821,6 +829,12 @@ class Maintenance:
             if status == 'pending_identity':
                 raise PendingIdentity(reason)
             contacts = []
+        elif entry['rule_body'].get('tier') == 'mid':
+            case_id, status, exact, _, reason = case_binding(db, current, entering_stage=True)
+            if status == 'pending_identity':
+                raise PendingIdentity(reason)
+            cases = [case_id] if case_id else exact
+            contacts = [contact for case in cases for contact in case_contacts(db, case)]
         else:
             contacts = contact_evidence(db, current)
         approval = db.execute(
@@ -851,8 +865,11 @@ class Maintenance:
         config, version, _ = load_config(self.config_path)
         customer = row['customer_id']
         orders = facts.customer_orders(customer)
-        current = cohort(orders, facts.day, config, facts.covered).get(customer)
         rule = row['rule_body']
+        mid = rule.get('tier') == 'mid'
+        day = when.astimezone(SHANGHAI).date() if mid else facts.day
+        covered = facts.covered_snapshot if mid else facts.covered
+        current = cohort(orders, day, config, covered, include_mid=mid).get(customer)
         manual = row['rule_id'] == MANUAL_RULE
         reason = None
         evidence = None
@@ -866,6 +883,8 @@ class Maintenance:
             raise PendingIdentity('email_conflict')
         elif not manual and rule['customer_type'] is not None and current['customer_type'] != rule['customer_type']:
             reason = 'customer_type_changed'
+        elif mid and (current['stage'] != rule['stage'] or current['last_order_key'] != event['last_order_key']):
+            reason = 'stage_changed'
         elif not manual and RANK.get(current['stage'], -1) < RANK[rule['stage']]:
             reason = 'stage_changed'
         if reason is None or (not manual and reason in ('stage_changed', 'tier_changed', 'customer_type_changed')):
@@ -873,6 +892,14 @@ class Maintenance:
             if evidence['payments']:
                 reason = None
         identity = self._review_identity(row, facts, orders) if reason is None else None
+        country = None
+        if mid and reason is None and not evidence['payments']:
+            from maintenance_email import mail_countries
+
+            address = email_key(current['email'])
+            country = mail_countries(self.admin, [dict(email=address, body=canonical(current))])[address]
+            if address in self.admin.reminder_orders({address}, facts.cutoff, self.clock()):
+                reason = 'paid_after_event'
 
         def locked(db, fresh):
             if self.source.token() != facts.token or load_config(self.config_path)[1] != version:
@@ -887,7 +914,11 @@ class Maintenance:
             checked_at = self.clock()
             result = self._local_evidence(db, fresh, checked_at, evidence, identity)
             record_dispatch_identity(db, fresh['id'], checked_at)
-            return result if result['decision'] != 'pass' else None
+            if result['decision'] != 'pass':
+                return result
+            if mid and not self.mid.can_claim(db, fresh, self.clock(), day, country):
+                return 'mid_mail_unavailable'
+            return None
         return locked
 
     def update(self):
@@ -961,9 +992,13 @@ class Maintenance:
         return self.config_view()
 
     def save_rule(self, actor, body):
+        from maintenance_mid import TERMS, check_rule
+
         keys(body, 'id expected_version tier stage customer_type enabled priority daily_quota coupon_id alert owner')
         ident = strict_id(body['id'])
-        if (ident == MANUAL_RULE or body['tier'] not in ('high', 'ultra') or body['stage'] not in FOLLOW_UP
+        if body['tier'] != 'mid' and ident in {term[0] for term in TERMS.values()}:
+            raise ValueError('maintenance_mid_rule')
+        if (ident == MANUAL_RULE or body['tier'] not in ('high', 'ultra', 'mid') or body['stage'] not in FOLLOW_UP
                 or body['customer_type'] not in (None, 'new', 'old')
                 or any(type(body[key]) is not bool for key in ('enabled', 'alert'))
                 or any(type(body[key]) is not int for key in ('expected_version', 'priority', 'daily_quota'))
@@ -977,6 +1012,8 @@ class Maintenance:
         template = None
         if coupon and body['enabled']:
             template = checked_template(self.bridge.detail(coupon), coupon, self.clock())
+        if body['tier'] == 'mid':
+            check_rule(body, template)
         stored = {field: body[field] for field in (
             'tier', 'stage', 'customer_type', 'enabled', 'priority', 'daily_quota', 'alert', 'owner', 'coupon_id')}
         return self.ledger.save_rule(ident, body['expected_version'], dict(stored, template=template), actor, self.clock())
@@ -1079,7 +1116,9 @@ class Maintenance:
                                  FROM maintenance_customers s LEFT JOIN maintenance_cases c USING(customer_id)
                                  LEFT JOIN vip_cases v ON v.id=c.case_id LEFT JOIN maintenance_overrides o USING(customer_id)
                                  ORDER BY s.customer_id''')
-            queue_counts = dict(db.execute('SELECT state,count(*) FROM maintenance_entries GROUP BY state').fetchall())
+            queue_counts = dict(db.execute("""SELECT state,count(*) FROM maintenance_entries e
+                WHERE state NOT IN ('reviewing','held','needs_decision','ready') OR NOT EXISTS
+                  (SELECT 1 FROM maintenance_mid_enrollments m WHERE m.entry_id=e.id) GROUP BY state""").fetchall())
             dispatched = db.execute(
                 f'SELECT count(*) FROM maintenance_entries WHERE {DISPATCHED_PENDING}').fetchone()[0]
             sent = dict(issued=queue_counts.get('issued', 0), dispatched=dispatched,
@@ -1213,6 +1252,10 @@ class Maintenance:
             condition = ' AND rule_id=?' if source == 'manual' else ' AND rule_id<>?'
             rows = self.ledger.queue(state_sets[view], limit=21, offset=offset, sql_filter=condition,
                                      params=(MANUAL_RULE,))
+        elif view in ('review', 'ready'):
+            rows = self.ledger.queue(state_sets[view], limit=21, offset=offset,
+                                     sql_filter='AND NOT EXISTS (SELECT 1 FROM maintenance_mid_enrollments m '
+                                                'WHERE m.entry_id=maintenance_entries.id)')
         else:
             rows = self.ledger.queue(state_sets[view], limit=21, offset=offset)
         items = []
@@ -1442,7 +1485,8 @@ class Maintenance:
             entries = []
             rows = db.execute("""SELECT c.*,e.event_at,e.body FROM maintenance_entries c
                                  JOIN maintenance_events e ON c.event_id=e.id
-                                 WHERE e.status='active' OR c.dispatch_at IS NOT NULL""")
+                                 WHERE (e.status='active' OR c.dispatch_at IS NOT NULL) AND NOT EXISTS
+                                 (SELECT 1 FROM maintenance_mid_enrollments m WHERE m.entry_id=c.id)""")
             for row in rows:
                 entry = dict(row)
                 entry['config_version'] = json.loads(entry.pop('body'))['config_version']

@@ -99,6 +99,16 @@ REMINDER_TARGETS = {
     'source/maintenance_campaigns.py': CAMPAIGN_TARGETS['source/maintenance_campaigns.py'],
     REMINDER_SOURCE: '/opt/fs-hermes-fc/maintenance_reminders.py',
 }
+MID_SCOPE = 'customer-zone-retention-mid-20261207'
+MID_NEW = {'source/maintenance_mid.py', 'source/maintenance_mid_effects.py'}
+MID_TARGETS = {
+    **{name: REMINDER_TARGETS[name] for name in (
+        'source/tracking_controller.py', 'source/maintenance_contact_effects.py', 'source/maintenance_email.py',
+        'source/maintenance_reminders.py', 'source/maintenance_service.py', 'source/maintenance_sources.py',
+        'frontend/index.html', 'frontend/phase.js', COUPON_COPY)},
+    **{name: '/opt/fs-hermes-fc/' + name.removeprefix('source/') for name in MID_NEW | {
+        'source/maintenance_ledger.py', 'source/maintenance_stages.py'}},
+}
 RANGE_CANDIDATE = 'runtime/range_api.py'
 RANGE_SOURCE = 'releases/fs-dashboard/daily-archive-20261021/source/range_api.py'
 RANGE_TARGET = '/opt/fs-exact-range-20261001/range_api.py'
@@ -108,6 +118,7 @@ SCOPES = {SCOPE: (TARGETS, NEW_FILES), EMAIL_SCOPE: (EMAIL_TARGETS, EMAIL_FILES)
           CAMPAIGN_SCOPE: (CAMPAIGN_TARGETS, CAMPAIGN_NEW),
           CAMPAIGN_ASYNC_SCOPE: (CAMPAIGN_ASYNC_TARGETS, set()),
           REMINDER_SCOPE: (REMINDER_TARGETS, {REMINDER_SOURCE}),
+          MID_SCOPE: (MID_TARGETS, MID_NEW),
           CAMPAIGN_PREVIEW_HOTFIX_SCOPE: ({
               'source/maintenance_sources.py': TARGETS['source/maintenance_sources.py'],
               RANGE_CANDIDATE: RANGE_TARGET}, set()),

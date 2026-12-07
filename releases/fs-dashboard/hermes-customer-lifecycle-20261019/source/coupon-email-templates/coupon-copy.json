@@ -1,4 +1,32 @@
 {
+  "mid-churn-issued": {
+    "subject": "Your {coupon_percent}% FC 27 Coins coupon is in your account",
+    "preheader": "Save up to ${coupon_cap_usd} on your next FC 27 Coins order before {expiry_utc}. Sign in and apply at checkout.",
+    "intro": "It has been over a month since your last FC 27 Coins order on MMOEXP. If you are updating your squad for the upcoming Weekend League or a new SBC, we added a {coupon_percent}% off coupon (up to ${coupon_cap_usd} off) directly to the account tied to this email.",
+    "instructions": "Sign in and select the coupon at checkout before {expiry_utc}. No promo code is needed, and Comfort Trade delivery runs 24/7 on PS, Xbox, and PC.",
+    "cta": "Use My Coupon"
+  },
+  "mid-churn-pending_register": {
+    "subject": "Claim your {coupon_percent}% FC 27 Coins coupon with quick signup",
+    "preheader": "Reserved under this email for up to ${coupon_cap_usd} off before {expiry_utc}. Create an account to load it automatically.",
+    "intro": "It has been over a month since your last FC 27 Coins order on MMOEXP. If you are updating your squad for the upcoming Weekend League or a new SBC, we reserved a {coupon_percent}% off coupon (up to ${coupon_cap_usd} off) under this email.",
+    "instructions": "Register with this email and the coupon will appear automatically in My Coupons. Select it at checkout before {expiry_utc}. No promo code is needed, and Comfort Trade delivery runs 24/7 on PS, Xbox, and PC.",
+    "cta": "Register & Claim Coupon"
+  },
+  "mid-long_churn-issued": {
+    "subject": "Your {coupon_percent}% FC 27 Coins coupon is in your account",
+    "preheader": "Save up to ${coupon_cap_usd} on your next FC 27 Coins order before {expiry_utc}. Sign in and apply at checkout.",
+    "intro": "It has been a couple of months since your last FC 27 Coins order on MMOEXP. If you are updating your squad for the upcoming Weekend League or a new SBC, we added a {coupon_percent}% off coupon (up to ${coupon_cap_usd} off) directly to the account tied to this email.",
+    "instructions": "Sign in and select the coupon at checkout before {expiry_utc}. No promo code is needed, and Comfort Trade delivery runs 24/7 on PS, Xbox, and PC. No worries if you are taking a break from FC 27 right now.",
+    "cta": "Use My Coupon"
+  },
+  "mid-long_churn-pending_register": {
+    "subject": "Claim your {coupon_percent}% FC 27 Coins coupon with quick signup",
+    "preheader": "Reserved under this email for up to ${coupon_cap_usd} off before {expiry_utc}. Create an account to load it automatically.",
+    "intro": "It has been a couple of months since your last FC 27 Coins order on MMOEXP. If you are updating your squad for the upcoming Weekend League or a new SBC, we reserved a {coupon_percent}% off coupon (up to ${coupon_cap_usd} off) under this email.",
+    "instructions": "Register with this email and the coupon will appear automatically in My Coupons. Select it at checkout before {expiry_utc}. No promo code is needed, and Comfort Trade delivery runs 24/7 on PS, Xbox, and PC. No worries if you are taking a break from FC 27 right now.",
+    "cta": "Register & Claim Coupon"
+  },
   "reminder-register": {
     "subject": "Quick reminder: your {coupon_percent}% FC 27 coupon is still waiting",
     "preheader": "Takes 30 seconds — sign up with this email to unlock up to ${coupon_cap_usd} off.",

@@ -1,0 +1,345 @@
+"""Run the FC27 mid retention experiment through the coupon and mail ledgers."""
+from collections import Counter, defaultdict
+from datetime import date, timedelta
+from decimal import Decimal, InvalidOperation
+from functools import lru_cache
+import json
+import sqlite3
+from subprocess import SubprocessError
+
+from customer_segments import load_config
+from maintenance_email import (CouponMail, campaign_mail_history, frequency_reason, mail_countries,
+                               mail_slots, quiet_hours)
+from maintenance_ledger import AWAITING, enqueue_entry, fetch_entry, fetch_rule, quota_used, stamp
+from maintenance_review import SHANGHAI, canonical, coupon_time, digest, email_key, valid_email
+from maintenance_stages import cohort, day_end, day_start, stock_event
+
+
+EXPERIMENT = 'fc27-mid-retention-20261207'
+TERMS = {'lost': ('mid-lost', 94, 12, 7), 'long_lost': ('mid-long-lost', 93, 15, 14)}
+BANDS = ('100-199', '200-499')
+ERRORS = (LookupError, OSError, ValueError, TypeError, sqlite3.Error, SubprocessError)
+SCHEMA = '''
+CREATE TABLE IF NOT EXISTS maintenance_mid_policy (
+    id INTEGER PRIMARY KEY CHECK(id=1), revision INTEGER NOT NULL, enabled INTEGER NOT NULL,
+    changed_at TEXT, actor TEXT, reason TEXT
+);
+INSERT OR IGNORE INTO maintenance_mid_policy VALUES(1,0,0,NULL,NULL,NULL);
+CREATE TABLE IF NOT EXISTS maintenance_mid_simulation (
+    day TEXT PRIMARY KEY, body TEXT NOT NULL
+);
+'''
+
+
+def assignment(customer_id):
+    return 'control' if int(digest([EXPERIMENT, customer_id]), 16) % 100 < 20 else 'treatment'
+
+
+def check_rule(body, template):
+    terms = TERMS.get(body['stage'])
+    if (not terms or body['id'] != terms[0] or body['owner'] is not None or body['alert']
+            or body['customer_type'] is not None):
+        raise ValueError('maintenance_mid_rule')
+    if body['enabled']:
+        try:
+            actual = tuple(Decimal(str((template or {}).get(key))) for key in
+                           ('mode_type', 'time_effect', 'reduce', 'max_reduce', 'days'))
+        except InvalidOperation:
+            raise ValueError('maintenance_mid_coupon_terms') from None
+        if actual != (2, 2, *terms[1:]):
+            raise ValueError('maintenance_mid_coupon_terms')
+
+
+class MidRetention:
+    def __init__(self, maintenance):
+        self.maintenance = maintenance
+        self.ledger = maintenance.ledger
+        with self.ledger.db() as db:
+            db.executescript(SCHEMA)
+
+    def config(self, db=None):
+        if db is None:
+            with self.ledger.db() as connection:
+                return self.config(connection)
+        row = dict(db.execute('SELECT revision,enabled,changed_at,actor,reason FROM maintenance_mid_policy').fetchone())
+        return dict(row, enabled=bool(row['enabled']))
+
+    def save(self, actor, expected, enabled, reason):
+        if type(expected) is not int or type(enabled) is not bool or not isinstance(reason, str) or not 1 <= len(reason.strip()) <= 300:
+            raise ValueError('maintenance_mid_setting')
+        with self.ledger.db(write=True) as db:
+            changed = db.execute('UPDATE maintenance_mid_policy SET revision=revision+1,enabled=?,changed_at=?,'
+                                 'actor=?,reason=? WHERE revision=?',
+                                 (enabled, stamp(self.maintenance.clock()), actor, reason.strip(), expected)).rowcount
+            if changed != 1:
+                raise ValueError('maintenance_mid_revision')
+            return self.config(db)
+
+    @lru_cache(maxsize=2)
+    def _cohort(self, facts, day, version):
+        config = load_config(self.maintenance.config_path)[0]
+        return sorted((row for row in facts.stage_cohort(day, config, include_mid=True).values()
+                       if row['tier'] == 'mid'), key=lambda row: (-Decimal(row['amount_usd']), row['customer_id']))
+
+    def _candidates(self, now):
+        facts = self.maintenance.facts(latest=True)
+        day = now.astimezone(SHANGHAI).date()
+        if facts.cutoff < day_start(day):
+            raise LookupError('maintenance_mid_snapshot_late')
+        rows = self._cohort(facts, day, load_config(self.maintenance.config_path)[1])
+        return facts, rows
+
+    def _rules(self, db):
+        return {phase: rule for phase, (ident, *_) in TERMS.items()
+                if (rule := fetch_rule(db, ident)) and rule['enabled'] and rule['tier'] == 'mid'}
+
+    @staticmethod
+    def _remaining(db, now, limit, measured):
+        day = now.astimezone(SHANGHAI).date().isoformat()
+        outbox = mail_slots(limit, measured['today'], measured.get('mid_today', 0), mid=True)
+        outstanding = db.execute("""SELECT e.batch FROM maintenance_entries e
+                                    JOIN maintenance_mid_enrollments m ON m.entry_id=e.id
+                                    WHERE e.dispatch_day=? AND e.state IN ('dispatching','unknown','issued','pending_register')""",
+                                 (day,))
+        return max(0, outbox - sum(batch not in measured['sent'] for batch, in outstanding))
+
+    def reminder_limit(self, now, measured):
+        if not self.config()['enabled']:
+            return None
+        policy = self.maintenance.coupon_mail.config()
+        # The existing reminder switches remain independent of the receipt switch.
+        with self.ledger.db() as db:
+            if self._remaining(db, now, policy['daily_limit'], measured):
+                return policy['daily_limit']
+        return None
+
+    def _policy(self, now):
+        mail = self.maintenance.coupon_mail
+        config = mail.config()
+        measured = mail.outbox.state(now)
+        return config, measured, self._mail_ready(config, measured)
+
+    @staticmethod
+    def _mail_ready(config, measured):
+        return bool(config['enabled'] and not CouponMail.circuit_reason(measured))
+
+    def can_claim(self, db, entry, now, day, country):
+        member = db.execute('SELECT arm FROM maintenance_mid_enrollments WHERE experiment=? AND entry_id=?',
+                            (EXPERIMENT, entry['id'])).fetchone()
+        if not member or member['arm'] != 'treatment' or not self.config(db)['enabled']:
+            return False
+        config = db.execute('SELECT enabled,daily_limit FROM maintenance_email_policy WHERE id=1').fetchone()
+        measured = self.maintenance.coupon_mail.outbox.state(now)
+        address = email_key(entry['email'])
+        if (now.astimezone(SHANGHAI).date() != day or quiet_hours(now, country)
+                or not self._mail_ready(config, measured) or address in measured['suppressed']
+                or frequency_reason(measured.get('history', {}).get(address, []) +
+                                    campaign_mail_history(self.ledger, now, address, db=db)[address], now)
+                or not self._remaining(db, now, config['daily_limit'], measured)):
+            raise LookupError('maintenance_mid_mail_unavailable')
+        return True
+
+    def mail_eligible(self, row, now):
+        if not self.config()['enabled']:
+            return False
+        event = json.loads(row['event_body'])
+        cid, address = event['customer_id'], email_key(row['email'])
+        try:
+            facts = self.maintenance.facts(latest=True)
+            latest = facts.latest_fc_order_keys({cid}, now)
+            config = load_config(self.maintenance.config_path)[0]
+            current = cohort(facts.customer_orders(cid), now.astimezone(SHANGHAI).date(), config,
+                             facts.covered_snapshot, include_mid=True).get(cid)
+            live = self.maintenance.admin.reminder_orders({address}, coupon_time(event['payment_start']), now)
+            return (current and current['tier'] == 'mid' and not current['unknown_amount_orders']
+                    and latest.get(cid) == event['last_order_key'] and facts.exact_customers({address}).get(address) == cid
+                    and not facts.email_conflict(cid, address) and address not in live)
+        except ERRORS:
+            return False
+
+    def _enroll(self, customer, rule, now, cutoff):
+        cid = customer['customer_id']
+        arm = assignment(cid)
+        with self.ledger.db(write=True) as db:
+            prior = db.execute('SELECT entry_id FROM maintenance_mid_enrollments WHERE experiment=? AND customer_id=?',
+                               (EXPERIMENT, cid)).fetchone()
+            if prior:
+                return prior['entry_id']
+            if not self.config(db)['enabled']:
+                return None
+            ident = None
+            if arm == 'treatment':
+                event = dict(stock_event(customer, now), origin='mid', payment_start=cutoff.isoformat())
+                db.execute("INSERT OR IGNORE INTO maintenance_events VALUES(?,?,?,?,?,'active',0)",
+                           (event['id'], cid, event['last_order_key'], event['event_at'], canonical(event)))
+                ident = enqueue_entry(db, event['id'], cid, customer['email'], rule, now)
+            db.execute('INSERT INTO maintenance_mid_enrollments VALUES(?,?,?,?,?,?,?)',
+                       (EXPERIMENT, cid, stamp(now), customer['mid_band'], customer['stage'], arm, ident))
+            return ident
+
+    def _filters(self, now, facts, rows, measured, *, live_orders=None):
+        latest = facts.latest_fc_order_keys({row['customer_id'] for row in rows}, now)
+        campaigns = campaign_mail_history(self.ledger, now)
+        for row in rows:
+            cid, address = row['customer_id'], email_key(row['email'])
+            if (row['unknown_amount_orders'] or latest.get(cid) != row['last_order_key']
+                    or (live_orders and address in live_orders)):
+                yield row, 'in_stage'
+            elif not valid_email(address) or facts.email_conflict(cid, address):
+                yield row, 'order_eligible'
+            elif address in measured['suppressed'] or frequency_reason(
+                    measured.get('history', {}).get(address, []) + campaigns[address], now):
+                yield row, 'unique_email'
+            else:
+                yield row, 'after_guards'
+
+    def run(self, *, dispatch=True):
+        if not self.config()['enabled']:
+            return
+        mail = self.maintenance.coupon_mail
+        mail.run(mid=True)
+        self.maintenance.reminder_mail.run(mid=True)
+        if not dispatch:
+            return
+        now = self.maintenance.clock()
+        config, measured, ready = self._policy(now)
+        if not ready:
+            return
+        with self.ledger.db() as db:
+            rules = self._rules(db)
+            if not rules or not self._remaining(db, now, config['daily_limit'], measured):
+                return
+            used = {phase: quota_used(db, rule['id'], now.astimezone(SHANGHAI).date().isoformat())
+                    for phase, rule in rules.items()}
+            prior = {row['customer_id']: row for row in db.execute(
+                'SELECT m.customer_id,e.state,e.deferred_day,r.retry_at AS review_retry,d.retry_at AS dispatch_retry '
+                'FROM maintenance_mid_enrollments m LEFT JOIN maintenance_entries e ON e.id=m.entry_id '
+                'LEFT JOIN maintenance_review_retries r ON r.entry_id=e.id '
+                'LEFT JOIN maintenance_dispatch_checks d ON d.entry_id=e.id WHERE m.experiment=?', (EXPERIMENT,))}
+        facts, rows = self._candidates(now)
+        candidates = []
+        shanghai_day = now.astimezone(SHANGHAI).date().isoformat()
+        until = stamp(now)
+        for row, step in self._filters(now, facts, rows, measured):
+            enrolled = prior.get(row['customer_id'])
+            if enrolled and (enrolled['state'] not in ('reviewing', *AWAITING)
+                             or (enrolled['deferred_day'] or '') >= shanghai_day
+                             or (enrolled['review_retry'] or '') > until or (enrolled['dispatch_retry'] or '') > until):
+                continue
+            if step == 'after_guards' and row['stage'] in rules:
+                candidates.append(row)
+        evidence_rows = [dict(email=row['email'], body=canonical(row)) for row in candidates]
+        countries = mail_countries(self.maintenance.admin, evidence_rows)
+        for row in candidates:
+            at = self.maintenance.clock()
+            if at.astimezone(SHANGHAI).date() != now.astimezone(SHANGHAI).date():
+                return
+            config, measured, ready = self._policy(at)
+            with self.ledger.db() as db:
+                if not ready or not self._remaining(db, at, config['daily_limit'], measured):
+                    return
+            address = email_key(row['email'])
+            rule = rules[row['stage']]
+            if used[row['stage']] >= rule['daily_quota'] or quiet_hours(at, countries[address]):
+                continue
+            ident = self._enroll(row, rule, at, facts.cutoff)
+            if not ident:
+                continue
+            try:
+                entry = self.ledger.entry(ident)
+                if entry['rule_body']['stage'] != row['stage']:
+                    continue
+                if entry['state'] == 'reviewing' and not self.maintenance.review(
+                        entry, facts, at, self.maintenance.usage(facts, at)):
+                    raise LookupError('maintenance_review_input_changed')
+                self.maintenance.dispatcher.once(ident)
+                entry = self.ledger.entry(ident)
+                if entry['batch']:
+                    used[row['stage']] += 1
+                    if entry['state'] in ('issued', 'pending_register'):
+                        mail.run(mid=True, batch=entry['batch'])
+            except ERRORS as error:
+                # Keep the original enrollment and entry for the next safe read/recheck.
+                code = type(error).__name__
+                self.ledger.fail_review(ident, at, code)
+                self.ledger.defer_dispatch(ident, at, code)
+
+    def simulate(self, *, subscription=True):
+        now = self.maintenance.clock()
+        day = now.astimezone(SHANGHAI).date()
+        counts = {(band, phase): Counter() for band in BANDS for phase in TERMS}
+        config, measured, _ = self._policy(now)
+        facts, rows = self._candidates(now)
+        with self.ledger.db() as db:
+            prior = {cid for cid, in db.execute('SELECT customer_id FROM maintenance_mid_enrollments '
+                                                'WHERE experiment=?', (EXPERIMENT,))}
+            remaining = self._remaining(db, now, config['daily_limit'], measured)
+            rules = self._rules(db)
+            quotas = {phase: max(0, rule['daily_quota'] - quota_used(db, rule['id'], day.isoformat()))
+                      for phase, rule in rules.items()}
+        eligible_addresses = set()
+        slots = remaining
+        addresses = {email_key(row['email']) for row in rows if valid_email(row['email'])}
+        live = self.maintenance.admin.reminder_orders(addresses, facts.cutoff, now) if addresses and measured['available'] else {}
+        staged = list(self._filters(now, facts, rows, measured, live_orders=live)) if measured['available'] else []
+        countries = mail_countries(self.maintenance.admin, (dict(email=row['email'], body=canonical(row))
+                                  for row, step in staged if step == 'after_guards'))
+        for row, step in staged:
+            if step in ('unique_email', 'after_guards'):
+                eligible_addresses.add(email_key(row['email']))
+        subscriptions = {}
+        if eligible_addresses and subscription:
+            try:
+                subscriptions = self.maintenance.mamba_sync.adapter.audience(eligible_addresses, scan_suppressions=False)
+            except ERRORS:
+                subscriptions = dict.fromkeys(eligible_addresses)
+        order = ('in_stage', 'order_eligible', 'unique_email', 'after_guards')
+        for row, step in staged:
+            bucket = counts[row['mid_band'], row['stage']]
+            bucket.update(order[:order.index(step) + 1])
+            if step in ('unique_email', 'after_guards') and subscription:
+                address = email_key(row['email'])
+                match = subscriptions.get(address)
+                state = ('subscribed' if match['subscribed'] else 'unsubscribed') if match else (
+                    'unknown' if address in subscriptions else 'missing')
+                bucket[state] += 1
+            phase = row['stage']
+            if (step == 'after_guards' and row['customer_id'] not in prior and slots and quotas.get(phase, 0)
+                    and not quiet_hours(now, countries[email_key(row['email'])])):
+                arm = assignment(row['customer_id'])
+                bucket['enrollment'] += 1
+                bucket[arm] += 1
+                if arm == 'treatment':
+                    slots -= 1
+                    quotas[phase] -= 1
+        if not measured['available']:
+            for row in rows:
+                counts[row['mid_band'], row['stage']]['in_stage'] += 1
+        report = dict(day=day.isoformat(), mail_available=measured['available'], remaining=remaining,
+                      rows=[dict(band=band, stage=phase, **dict.fromkeys(
+                          (*order, 'enrollment', 'control', 'treatment', 'subscribed', 'unsubscribed', 'missing', 'unknown'), 0)
+                          | dict(values)) for (band, phase), values in counts.items()])
+        with self.ledger.db(write=True) as db:
+            db.execute('INSERT OR REPLACE INTO maintenance_mid_simulation VALUES(?,?)', (day.isoformat(), canonical(report)))
+            previous = {key: json.loads(body) for key, body in db.execute(
+                'SELECT day,body FROM maintenance_mid_simulation WHERE day>=?',
+                ((day - timedelta(days=6)).isoformat(),))}
+        return dict(days=[previous.get(key.isoformat(), dict(day=key.isoformat(), status='unobserved'))
+                          for key in (day - timedelta(days=offset) for offset in range(6, -1, -1))])
+
+    def effects(self, as_of=None, period='realized'):
+        from maintenance_mid_effects import measure
+
+        if period not in ('realized', 'mature'):
+            raise ValueError('maintenance_mid_effect_period')
+        now = self.maintenance.clock()
+        today = now.astimezone(SHANGHAI).date()
+        day = date.fromisoformat(as_of) if as_of else today - timedelta(days=1)
+        if day > today:
+            raise ValueError('maintenance_mid_effect_date')
+        with self.ledger.db() as db:
+            members = [dict(row) for row in db.execute(
+                'SELECT m.*,e.batch FROM maintenance_mid_enrollments m LEFT JOIN maintenance_entries e '
+                'ON e.id=m.entry_id WHERE m.experiment=? AND enrolled_at<?',
+                (EXPERIMENT, stamp(min(day_end(day), now + timedelta(microseconds=1)))))]
+        return measure(self.maintenance, members, BANDS, day, period, now)
