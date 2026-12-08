@@ -1268,14 +1268,14 @@ class Integration(unittest.TestCase):
 
     def test_coupon_notification_trips_on_exact_mamba_threshold_before_any_send(self):
         from maintenance_email import CouponMail
-        metrics = dict(available=True, recent={'accepted': 200, 'bounce': 3})
+        metrics = dict(available=True, recent={'accepted': 200, 'bounce': 9})
         sender = SimpleNamespace(state=lambda now: metrics)
         service = CouponMail(self.service, sender)
         self.assertFalse(service.config()['enabled'])
         service.run()
         enabled = service.save('admin', 0, True, 20)
         self.assertTrue(enabled['enabled'])
-        metrics['recent']['bounce'] = 4
+        metrics['recent']['bounce'] = 10
         service.run()
         self.assertFalse(service.config()['enabled'])
         self.assertEqual('circuit_bounce', service.config()['reason'])
@@ -1292,8 +1292,9 @@ class Integration(unittest.TestCase):
         self.assertIsNone(reason(50, bounce=1))
         self.assertIsNone(reason(149, bounce=2))
         self.assertEqual('circuit_bounce', reason(50, bounce=3))
-        self.assertIsNone(reason(500, bounce=9))
-        self.assertEqual('circuit_bounce', reason(500, bounce=10))
+        self.assertIsNone(reason(97, bounce=3))  # 12/08 15:24 shape under the 5% line
+        self.assertIsNone(reason(500, bounce=24))
+        self.assertEqual('circuit_bounce', reason(500, bounce=25))
         self.assertEqual('circuit_complaint', reason(50, spam_complaint=1))
         self.assertIsNone(reason(2000, spam_complaint=1))
         self.assertEqual('circuit_complaint', reason(2000, spam_complaint=2))
@@ -1583,10 +1584,10 @@ class Integration(unittest.TestCase):
         self.now = datetime.now(SH)
         outbox = email.MambaOutbox(lambda: channel)
         mail = email.CouponMail(self.service, outbox)
-        # 12/08 shape: 60 deliveries elsewhere, 3 instant Apple bounces from before the pause.
+        # 60 deliveries elsewhere plus 6 instant Apple bounces from before the pause.
         with channel.connect() as db:
-            for number in range(63):
-                apple = number < 3
+            for number in range(66):
+                apple = number < 6
                 address = f'fixture-{number}@icloud.com' if apple else f'fixture-{number}@example.invalid'
                 db.execute('INSERT INTO sends VALUES (?,?,?,?,?,?,?,?,?)',
                            (f'FCSM_{number:032X}', 'fixture', 'mamba', address, 'accepted', f'batch-{number}',
@@ -1594,7 +1595,7 @@ class Integration(unittest.TestCase):
                 db.execute('INSERT INTO events VALUES (?,?,?,?,?)', (f'event-{number}', f'batch-{number}', address,
                            'bounce' if apple else 'delivery', int(self.now.timestamp())))
         state = outbox.state(self.now)
-        self.assertEqual(3, state['recent']['bounce'])
+        self.assertEqual(6, state['recent']['bounce'])
         self.assertEqual('circuit_bounce', mail.circuit_reason(dict(state, circuit_recent=state['recent'])))
         self.assertEqual((60, 0), (state['circuit_recent']['accepted'], state['circuit_recent'].get('bounce', 0)))
         self.assertIsNone(mail.circuit_reason(state))

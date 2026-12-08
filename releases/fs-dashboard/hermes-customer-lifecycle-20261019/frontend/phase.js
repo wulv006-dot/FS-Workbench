@@ -2113,8 +2113,8 @@
     else if (config.changed_at) card.append(node('p', shanghaiTime(config.changed_at) + ' ' +
       config.actor + (config.reason ? ' · ' + config.reason : ''), 'hint'));
     const alertState = alertStatus(config);
-    card.append(edit, node('p', '近 7 天受理满 50 封时，退信率达到 2% 或投诉率达到 0.1% 即熔断。' +
-      '不足 50 封时，累计退信 3 封或投诉 1 封即熔断。', 'hint'),
+    card.append(edit, node('p', '近 7 天退信至少 3 封且退信率达到 5%，或投诉至少 1 封且投诉率达到 0.1%，即熔断。' +
+      '苹果邮箱（iCloud）暂停自动邮件，其退信不计入。', 'hint'),
       node('p', '钉钉告警 ' + alertLabels[alertState], alertState === 'failed' ? 'phase-alert' : 'hint'));
     card.append(node('p', '每个邮箱过去 72 小时最多 1 封，过去 30 天最多 4 封。自动邮件与活动名单共用额度。', 'hint'));
     const simulate = board('高档到账通知模拟', '可查看高与超高的收件人数及渲染结果。');
