@@ -7,11 +7,13 @@ import json
 from pathlib import Path
 import sys
 from datetime import datetime, timezone
+from heapq import nlargest
 import subprocess
 
 sys.dont_write_bytecode = True
 APP = Path('/opt/fc27-cloud-browser')
 ROOT = Path('/var/lib/fc27-cloud')
+GALLERY = Path('/var/lib/fc27-gallery')
 
 def read(path, default=None):
     try:
@@ -22,15 +24,24 @@ def read(path, default=None):
 def selected(value, keys):
     return {k: value.get(k) for k in keys}
 
-def summary_jobs(directory, kind=None):
-    rows = [read(p) for p in directory.glob('*.json')]
-    rows = [r for r in rows if r and (kind is None or r.get('kind') == kind)]
-    rows.sort(key=lambda r: r.get('created_at', ''), reverse=True)
+def summarize_jobs(rows):
+    recent = nlargest(5, (r for r in rows if r), key=lambda r: r.get('created_at', ''))
     return [selected(r, ('job_id','id','kind','created_at','completed_at','finished_at','status','error','error_detail')) |
             {'result_status': (r.get('result') or r.get('sync_result') or {}).get('status'),
              'cache_status': (r.get('cache_refresh') or {}).get('status'),
              'public_readback_status': (r.get('public_page_readback') or {}).get('status')}
-            for r in rows[:5]]
+            for r in recent]
+
+def recent_coin_jobs(directory, kinds):
+    by_kind = {kind: [] for kind in kinds}
+    for path in directory.glob('*.json'):
+        row = read(path)
+        if row and row.get('kind') in kinds:
+            latest = by_kind[row['kind']]
+            latest.append(row)
+            latest.sort(key=lambda job: job.get('created_at', ''), reverse=True)
+            del latest[5:]
+    return {kind:summarize_jobs(rows) for kind,rows in by_kind.items()}
 
 def assess(value):
     """Proposed read-only thresholds, not automatic remediation or price policy."""
@@ -147,7 +158,9 @@ def collect():
     sys.path.insert(0, str(APP))
     import fc27_cloud_api as api
     monitor = api.monitor_view()
-    gallery = Path('/var/lib/fc27-gallery')
+    # monitor_view already projected the current V3 ledger for its automation view.
+    v3 = monitor['automation'].get('v3', {'enabled':False})
+    gallery = GALLERY
     cfg = read(gallery/'settings.json', {})
     latest = read(gallery/'latest.json', {})
     gallery_jobs = [read(p) for p in (gallery/'jobs').glob('*.json')]
@@ -170,6 +183,8 @@ def collect():
                           '--output','/dev/null','--write-out','%{http_code} %{ssl_verify_result}',
                           'https://47.85.224.112/dashboard/'], capture_output=True, text=True, timeout=20)
     fields = tls.stdout.split()
+    kinds = ('auto_cycle', 'v3_cycle') if v3['enabled'] else ('auto_cycle',)
+    recent_jobs = recent_coin_jobs(ROOT/'jobs', kinds)
     value = {
         'captured_at': datetime.now(timezone.utc).isoformat(),
         'gateway': {'transport_ok':tls.returncode == 0,
@@ -192,22 +207,21 @@ def collect():
         'publication': selected(monitor['publication'], ('status', 'basis')) |
                        {'platforms':[{k:r.get(k) for k in ('platform','status','public_checked_at')}
                                      for r in monitor['publication'].get('platforms',[])]},
-        'recent_auto_jobs': summary_jobs(ROOT/'jobs','auto_cycle'),
+        'recent_auto_jobs': recent_jobs['auto_cycle'],
         'gallery': {'config': selected(cfg,('revision','updated_at','pause_reason')),
                     'settings': selected(cfg.get('settings',{}),('enabled','interval_minutes')),
                     'blocked': any(j.get('status') in ('uncertain','running','dispatching') for j in gallery_jobs),
-                    'job_count':len(gallery_jobs), 'recent_jobs':summary_jobs(gallery/'jobs'),
+                    'job_count':len(gallery_jobs), 'recent_jobs':summarize_jobs(gallery_jobs),
                     'latest': selected(latest,('checked_at','applied_at','scope','revision')),
                     'schedule':read(gallery/'schedule.json',{})},
         'hashes': {str(p):hashlib.sha256(p.read_bytes()).hexdigest()
                    for p in [APP/'player_sync_job.py',APP/'fc27_cloud_api.py',APP/'automation_tick.py',
                              Path('/opt/fc27-gallery/api.py'),Path('/opt/fc27-gallery/runner.py')]
                    if p.exists()}}
-    from fc_pricing_v3.monitoring import projection
-    value['v3']=projection(ROOT)
-    if value['v3']['enabled']:
+    value['v3']=v3
+    if v3['enabled']:
         value['legacy_recent_auto_jobs']=value['recent_auto_jobs']
-        value['recent_auto_jobs']=summary_jobs(ROOT/'jobs','v3_cycle')
+        value['recent_auto_jobs']=recent_jobs['v3_cycle']
         return value
     # Only a fresh usable collection can clear an independently proven no-write rejection.
     from hooks import controls
