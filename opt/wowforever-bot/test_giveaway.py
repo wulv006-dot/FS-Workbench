@@ -173,6 +173,44 @@ class GiveawayTests(unittest.IsolatedAsyncioTestCase):
         for prize in self.m.prizes:
             self.assertNotIn("· %g%%" % prize["chance"], panel.description)
 
+    async def test_fallback_stock_decrement_is_staged_in_single_spin_flush(self):
+        self.feature["bypass_users"] = []
+        self.feature["fallback_prize"] = "bag8"
+        self.m.store.set("giveaway_stock", {"bag10": 0, "bag8": 2})
+        self.m.refresh_panel = AsyncMock(return_value=True)
+        with patch("modules.giveaway.weighted_pick", return_value=self.m.prize_by_key("bag10")), \
+                patch("modules.giveaway.asyncio.sleep", new_callable=AsyncMock), \
+                patch.object(self.m.store, "_flush", wraps=self.m.store._flush) as flush:
+            await self.m.do_spin(self.interaction())
+            flush.assert_called_once()
+        reloaded = GiveawayModule(self.bot, self.config, Store(self.path))
+        self.assertEqual(reloaded.stock_left("bag10"), 0)
+        self.assertEqual(reloaded.stock_left("bag8"), 1)
+        self.assertEqual(reloaded.spins_used(55), 1)
+        self.assertEqual(reloaded.find_pending(55)["prize"], "bag8")
+
+    async def test_discount_win_persists_spin_counter_cooldown_and_stock(self):
+        self.feature["bypass_users"] = []
+        discount_prize = {
+            "key": "disc5", "type": "discount", "label": "5% Discount",
+            "emoji": "✨", "stock": 2, "chance": 100, "url": "https://example.com/deal",
+        }
+        self.feature["prizes"].append(discount_prize)
+        self.m.refresh_panel = AsyncMock(return_value=True)
+        with patch("modules.giveaway.weighted_pick", return_value=discount_prize), \
+                patch("modules.giveaway.asyncio.sleep", new_callable=AsyncMock), \
+                patch.object(self.m.store, "_flush", wraps=self.m.store._flush) as flush:
+            await self.m.do_spin(self.interaction())
+            flush.assert_called_once()
+        reloaded = GiveawayModule(self.bot, self.config, Store(self.path))
+        self.assertEqual(reloaded.spins_left(55), 0)
+        self.assertIn("55", reloaded.store.get("giveaway_last") or {})
+        self.assertEqual(reloaded.stock_left("disc5"), 1)
+        self.assertEqual((reloaded.store.get("giveaway_stats") or {}).get("disc5"), 1)
+        second = self.interaction()
+        await reloaded.do_spin(second)
+        second.response.send_message.assert_awaited_once()
+
 
 if __name__ == "__main__":
     unittest.main()

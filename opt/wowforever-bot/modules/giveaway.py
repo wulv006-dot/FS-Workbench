@@ -301,7 +301,10 @@ class GiveawayModule(Module):
         prize = self.prize_by_key(key)
         if prize is None or "stock" not in prize:
             return True                     # 不限量
-        st = dict(self.store.get("giveaway_stock") or {})
+        base = (changes.get("giveaway_stock")
+                if changes is not None and "giveaway_stock" in changes
+                else self.store.get("giveaway_stock"))
+        st = dict(base or {})
         cur = int(st.get(key, prize.get("stock") or 0))
         st[key] = max(0, cur - 1)
         if changes is None:
@@ -323,7 +326,7 @@ class GiveawayModule(Module):
         # 两个都没库存就本次不出奖（调用方会提示 "Prize pool is empty"，且不扣次数）。
         fb_key = self.feature.get("fallback_prize") or ""
         fb = self.prize_by_key(fb_key) if fb_key else None
-        if fb is not None and ("stock" not in fb or self.take_stock(fb["key"])):
+        if fb is not None and ("stock" not in fb or self.take_stock(fb["key"], changes)):
             log.warning("奖品 %s 已发完，降级为 %s", prize.get("key"), fb_key)
             return fb
         log.warning("奖品 %s 已发完且兜底 %s 无库存，本次不出奖",
@@ -456,7 +459,8 @@ class GiveawayModule(Module):
                 log.info("抽奖(背包) user=%s(%s) prize=%s pending=%s",
                          itx.user, itx.user.id, prize.get("key"), pid)
             elif kind == "discount":
-                self.record_win(itx.user.id, prize)
+                self.record_win(itx.user.id, prize, changes=changes)
+                self.store.update(**changes)
                 embed, view = (self.discount_win_embed(prize),
                                DiscountView(self, prize))
                 log.info("抽奖(折扣) user=%s(%s) prize=%s",
