@@ -6,7 +6,10 @@ const APP='1570345932699074611',TEST_CHANNEL='1570346273330954270';
 const DATA=process.env.LOOT_DATA||'/var/lib/mmoexp-lucky-loot',KEY=process.env.LOOT_KEY||'/etc/mmoexp-lucky-loot/data.key',TOKEN=process.env.LOOT_TOKEN||'/etc/mmoexp-lucky-loot/token';
 const SOCK=process.env.LOOT_SOCKET||'/run/mmoexp-lucky-loot/control.sock';
 const MC=process.env.LOOT_MESSAGE_CONTENT==='1';
-const store=new Store(path.join(DATA,'state.enc'),KEY);
+const store=new Store(path.join(DATA,'state.enc'),KEY,{onProgressError:e=>{
+ lastError='Chat progress could not be saved';
+ console.error(lastError,e);
+}});
 const client=new Client({intents:[GatewayIntentBits.Guilds,GatewayIntentBits.GuildMessages,...(MC?[GatewayIntentBits.MessageContent]:[])],partials:[Partials.Channel],sweepers:{messages:{interval:60,lifetime:60}},allowedMentions:{parse:[]}});
 let token='',busy=false,connecting=false,lastError='',lastTick=0,mutating=false,lastCleanup=0;
 const privateFlags=MessageFlags.Ephemeral;
@@ -25,17 +28,39 @@ async function postOnce(cid,key,body){const c=activity(cid);if(c[key]?.state)ret
 async function pinStart(cid){const c=activity(cid);if(!c.pin_message||!c.start_message?.id||c.pin_state)return;
  change(cid,x=>x.pin_state='sending');try{await dc('/channels/'+c.channel_id+'/messages/pins/'+c.start_message.id,'PUT');change(cid,x=>x.pin_state='pinned');}catch(e){change(cid,x=>{x.pin_state='unknown';x.error='活动已发布；置顶未确认，请核对频道权限后刷新卡片';});}}
 async function refreshStart(cid){const c=activity(cid);if(!c.start_message?.id)return;const payload=card(c);payload.allowed_mentions={parse:[]};try{await dc('/channels/'+c.channel_id+'/messages/'+c.start_message.id,'PATCH',payload);}catch(e){change(cid,x=>x.card_error='活动卡片刷新失败，可在看板重试');}}
-let announceBusy=false,nextAnnounceAt=0;
-async function flushAnnouncements(){if(announceBusy||Date.now()<nextAnnounceAt||!client.isReady())return;announceBusy=true;
- try{for(const c of Object.values(store.data.campaigns)){for(const [uid,e] of Object.entries(c.entries)){if(e.announcement?.state!=='pending')continue;
-  if(c.status!=='open'||Date.now()>=c.end_at){change(c.id,x=>{if(x.entries[uid])x.entries[uid].announcement.state='skipped';});continue;}
+const pendingAnnouncements=new Map();
+let announceBusy=false,nextAnnounceAt=0,announceTimer=null,shuttingDown=false;
+function enqueueAnnouncement(cid,uid){pendingAnnouncements.set(cid+':'+uid,[cid,uid]);}
+function scheduleAnnouncements(){
+ if(shuttingDown||!pendingAnnouncements.size||announceTimer||!client.isReady())return;
+ announceTimer=setTimeout(()=>{
+  announceTimer=null;
+  flushAnnouncements().catch(()=>{lastError='Join announcement queue failed';});
+ },Math.max(0,nextAnnounceAt-Date.now())).unref();
+}
+async function flushAnnouncements(){
+ if(shuttingDown||announceBusy||!pendingAnnouncements.size||!client.isReady())return;
+ if(Date.now()<nextAnnounceAt){scheduleAnnouncements();return;}
+ announceBusy=true;
+ try{for(const [key,[cid,uid]] of pendingAnnouncements){
+  const c=store.data.campaigns[cid];
+  if(c?.entries[uid]?.announcement?.state!=='pending'){pendingAnnouncements.delete(key);continue;}
+  if(c.status!=='open'||Date.now()>=c.end_at){
+   change(cid,x=>x.entries[uid].announcement.state='skipped');
+   pendingAnnouncements.delete(key);continue;
+  }
   const nonce=String(BigInt('0x'+crypto.createHash('sha256').update(c.id+':join:'+uid).digest('hex').slice(0,16)));
-  change(c.id,x=>x.entries[uid].announcement={state:'sending',nonce,at:Date.now()});nextAnnounceAt=Date.now()+1100;
+  change(c.id,x=>x.entries[uid].announcement={state:'sending',nonce,at:Date.now()});
+  pendingAnnouncements.delete(key);nextAnnounceAt=Date.now()+1100;
   try{const msg=await dc('/channels/'+c.announcement_channel_id+'/messages','POST',{...Cards.announcement(c,uid),nonce,enforce_nonce:true});change(c.id,x=>{if(x.entries[uid])x.entries[uid].announcement={state:'sent',id:msg.id,nonce,at:Date.now()};});}
   catch(e){change(c.id,x=>{if(x.entries[uid])x.entries[uid].announcement={state:'unknown',nonce,at:Date.now()};});}
   return;
- }} }finally{announceBusy=false;}}
-async function joinCampaign(cid,m){let first=false;change(cid,c=>{C.need(Object.keys(c.entries).length<10000||c.entries[m.id],'本活动人数已达上限');first=!c.entries[m.id]?.joined;const e=C.join(c,m,Date.now());if(first&&c.announce_join)e.announcement={state:'pending',at:Date.now()};});await flushAnnouncements();return first;}
+ }}catch(e){nextAnnounceAt=Date.now()+1100;throw e;}
+ finally{announceBusy=false;scheduleAnnouncements();}}
+async function joinCampaign(cid,m){let first=false;change(cid,c=>{C.need(Object.keys(c.entries).length<10000||c.entries[m.id],'本活动人数已达上限');first=!c.entries[m.id]?.joined;const e=C.join(c,m,Date.now());if(first&&c.announce_join)e.announcement={state:'pending',at:Date.now()};});
+ if(first&&activity(cid).announce_join)enqueueAnnouncement(cid,m.id);
+ await flushAnnouncements();return first;
+}
 async function recoverMessage(cid,key){const c=activity(cid);if(!['unknown','sending'].includes(c[key]?.state))return;
  const list=await dc('/channels/'+c.channel_id+'/messages?limit=100');const custom='ll:'+(key==='result_message'?'claim:':'join:')+cid;const hits=list.filter(m=>m.author.id===APP&&(m.components?.some(row=>row.components?.some(b=>b.custom_id===custom))||m.embeds?.some(e=>e.footer?.text==='Lucky Loot · '+cid+(key==='result_message'?' · Results':' · Seed '+c.commitment.slice(0,16)))));
  if(hits.length===1)change(cid,x=>x[key]={...x[key],state:'sent',id:hits[0].id});}
@@ -48,14 +73,40 @@ async function preflight(c){C.need(client.isReady(),'机器人未连接 Discord'
  C.need(c.mode!=='keyword'||c.keyword_requires_mention||MC,'未开启消息正文权限：口令参与请加 @机器人');
  for(const p of c.prizes)if(p.type==='coupon')p.coupon_snapshot=coupon.validate(await coupon.detail(p.coupon_id));
 }
-async function tick(){if(busy||!client.isReady())return;busy=true;lastTick=Date.now();try{
+async function drawCampaign(c,now){
+ store.flushProgressSync();
+ const {entrants,hash}=C.drawOrder(c),winners=[];
+ const count=c.prizes.reduce((total,p)=>total+p.quantity,0);
+ if(entrants.length&&count){
+  const guild=await client.guilds.fetch(C.GUILD);
+  for(const uid of entrants){
+   try{
+    const m=memberInfo(await guild.members.fetch({user:uid,force:true}));
+    if(C.eligible(c,m,now))winners.push(uid);
+   }catch(e){
+    if(e.code===10007)continue;
+    throw Error('成员资格复核失败，开奖暂缓');
+   }
+   if(winners.length===count)break;
+  }
+ }
+ change(c.id,x=>{
+  C.need(winners.every(uid=>C.qualified(x,x.entries[uid])),'参与名单已变化，开奖暂缓');
+  C.finishDraw(x,winners,Date.now());
+  x.draw_algorithm='shuffle-then-verify-v1';
+  x.candidate_hash=hash;
+  x.candidate_count=entrants.length;
+ });
+}
+async function tick(){if(shuttingDown||busy||!client.isReady())return;busy=true;lastTick=Date.now();try{
+ scheduleAnnouncements();
  for(const cid of Object.keys(store.data.campaigns)){let c=activity(cid),now=Date.now();
   if(c.status==='scheduled'&&now>=c.start_at){if(now>=c.end_at){change(cid,x=>{x.status='expired';x.error='机器人离线期间活动已过期，未发布';});continue;}
    try{await preflight(c);if(activity(cid).status!=='scheduled')continue;change(cid,x=>{x.status='open';});await postOnce(cid,'start_message',card(activity(cid)));await pinStart(cid);}catch(e){change(cid,x=>{if(x.status==='scheduled'){x.status='attention';x.error=e.message;}});}c=activity(cid);}
   if(c.status==='open'&&now>=c.end_at)change(cid,x=>x.status='closed');
   c=activity(cid);
-  if(['open','closed'].includes(c.status)&&now>=c.draw_at){try{const valid=new Set();for(const uid of Object.keys(c.entries)){if(!C.qualified(c,c.entries[uid]))continue;try{const m=await member(uid);if(C.eligible(c,m,now))valid.add(uid);}catch(e){if(e.code===10007)continue;throw Error('成员资格复核失败，开奖暂缓');}}
-    change(cid,x=>C.draw(x,valid,Date.now()));await postOnce(cid,'result_message',card(activity(cid),true));await refreshStart(cid);
+   if(['open','closed'].includes(c.status)&&now>=c.draw_at){try{await drawCampaign(c,now);
+     await postOnce(cid,'result_message',card(activity(cid),true));await refreshStart(cid);
    }catch(e){change(cid,x=>x.error=e.message);} }
   c=activity(cid);if(c.status==='drawn'&&!c.result_message)await postOnce(cid,'result_message',card(c,true));
   for(const w of c.winners||[]){if(w.state==='pending'&&w.job_id){try{await reconcileWinner(cid,w.claim_id);}catch(e){/* retained for explicit review; no re-dispatch */}}}
@@ -103,12 +154,22 @@ client.on('interactionCreate',async i=>{try{
  }catch(e){try{if(i.deferred)await i.editReply({content:String(e.message).slice(0,500)});else await respond(i,String(e.message).slice(0,500));}catch(_){lastError='Interaction response failed';}}});
 client.on('messageCreate',m=>{if(m.guildId!==C.GUILD||m.author.bot||m.webhookId||![MessageType.Default,MessageType.Reply].includes(m.type)||!m.member)return;
  try{const info=memberInfo(m.member),event={id:m.id,at:m.createdTimestamp,channel_id:m.channelId,content:m.content,mentioned:m.mentions.users.has(APP)};const candidates=Object.values(store.data.campaigns).filter(c=>c.status==='open'&&c.chat_channel_id===m.channelId&&c.mode!=='button');if(!candidates.length)return;
-  store.update(s=>{for(const c of Object.values(s.campaigns)){if(Object.keys(c.entries).length>=10000&&!c.entries[info.id])continue;C.message(c,info,event,Date.now());}});
+  store.recordProgress(()=>{
+   let changed=false;
+   for(const c of candidates){if(Object.keys(c.entries).length>=10000&&!c.entries[info.id])continue;if(C.message(c,info,event,Date.now()))changed=true;}
+   return changed;
+  });
  }catch(e){lastError='Chat progress could not be saved';}});
 client.on('error',()=>{lastError='Discord connection error';});
 client.once('ready',async()=>{lastError='';try{await client.application.commands.set([{name:'privacy',description:'Data use and privacy for MMOEXP Lucky Loot'},{name:'privacy-delete',description:'Privately delete your Lucky Loot records'}],C.GUILD);}catch(e){lastError='Privacy command registration failed';}await tick();});
 async function connect(value){C.need(!connecting,'正在连接');connecting=true;try{token=value.trim();C.need(/^[A-Za-z0-9_.-]{40,200}$/.test(token),'令牌格式不正确');const who=await dc('/users/@me');C.need(who.id===APP&&who.bot,'令牌不属于本次新机器人');fs.writeFileSync(TOKEN,token,{mode:0o600});await client.login(token);return {hasToken:true};}finally{connecting=false;}}
-function status(){return {ok:true,application_id:APP,guild_id:C.GUILD,test_channel_id:TEST_CHANNEL,connected:client.isReady(),hasToken:fs.existsSync(TOKEN),message_content:MC,last_error:lastError,last_tick:lastTick,version:'1.1.0',policy:privacy,campaigns:Object.values(store.data.campaigns).map(C.publicCampaign).sort((a,b)=>b.created_at-a.created_at)};}
+let cachedCampaigns={revision:-1};
+function status(){
+ if(cachedCampaigns.revision!==store.revision){
+  cachedCampaigns={revision:store.revision,campaigns:Object.values(store.data.campaigns).map(C.publicCampaign).sort((a,b)=>b.created_at-a.created_at)};
+ }
+ return {ok:true,application_id:APP,guild_id:C.GUILD,test_channel_id:TEST_CHANNEL,connected:client.isReady(),hasToken:fs.existsSync(TOKEN),message_content:MC,last_error:lastError,last_tick:lastTick,version:'1.1.0',policy:privacy,campaigns:cachedCampaigns.campaigns};
+}
 async function api(method,url,b){const u=new URL(url,'http://local');const route=u.pathname;
  if(method==='GET'&&route==='/status')return status();
  if(method==='GET'&&route==='/coupon'){const n=Number(u.searchParams.get('id'));C.need(Number.isInteger(n)&&n>0,'券编号无效');return {coupon:coupon.validate(await coupon.detail(n))};}
@@ -128,10 +189,28 @@ async function api(method,url,b){const u=new URL(url,'http://local');const route
  throw Error('未知操作');}
 const server=http.createServer(async(req,res)=>{let raw='',ownsMutation=false;try{for await(const part of req){raw+=part.toString('utf8');C.need(raw.length<=100000,'请求过大');}const b=raw?JSON.parse(raw):{};
   C.need(!mutating||req.method==='GET','已有操作处理中，请稍后');if(req.method==='POST'){mutating=true;ownsMutation=true;}
-  const result=await api(req.method,req.url,b);res.writeHead(200,{'Content-Type':'application/json','Cache-Control':'no-store'});res.end(JSON.stringify(result));
+  const result=await api(req.method,req.url,b);
+  const headers={'Content-Type':'application/json','Cache-Control':'no-store'};
+  if(req.method==='GET'&&new URL(req.url,'http://local').pathname==='/status'){
+   // The scheduler heartbeat is diagnostic and does not change the view.
+   const {last_tick,...view}=result;
+   const tag='"'+crypto.createHash('sha256').update(JSON.stringify(view)).digest('hex')+'"';
+   headers.ETag='W/'+tag;
+   headers['Cache-Control']='private, no-cache';
+   const matches=req.headers['if-none-match']?.split(',').some(value=>{
+    const etag=value.trim();
+    return etag==='*'||etag.replace(/^W\//,'')===tag;
+   });
+   if(matches){res.writeHead(304,headers);res.end();return;}
+  }
+  res.writeHead(200,headers);res.end(JSON.stringify(result));
  }catch(e){res.writeHead(400,{'Content-Type':'application/json','Cache-Control':'no-store'});res.end(JSON.stringify({ok:false,error:String(e.message).slice(0,500)}));}
  finally{if(ownsMutation)mutating=false;}});
-function recoverState(){store.update(s=>{for(const c of Object.values(s.campaigns)){for(const e of Object.values(c.entries))if(e.announcement?.state==='sending')e.announcement.state='unknown';for(const w of c.winners||[])if(w.state==='dispatching'){w.state='unknown';w.reason='服务重启前发券结果未确认，请核对原批次';}}});}
+function recoverState(){store.update(s=>{for(const c of Object.values(s.campaigns)){for(const e of Object.values(c.entries))if(e.announcement?.state==='sending')e.announcement.state='unknown';for(const w of c.winners||[])if(w.state==='dispatching'){w.state='unknown';w.reason='服务重启前发券结果未确认，请核对原批次';}}});
+ pendingAnnouncements.clear();
+ for(const c of Object.values(store.data.campaigns))for(const [uid,e] of Object.entries(c.entries))if(e.announcement?.state==='pending')enqueueAnnouncement(c.id,uid);
+ scheduleAnnouncements();
+}
 if(require.main===module){
  const lock=path.join(DATA,'instance.lock');
  if(fs.existsSync(lock)){const pid=Number(fs.readFileSync(lock,'utf8'));let alive=true;try{process.kill(pid,0);}catch(e){if(e.code==='ESRCH')alive=false;}C.need(!alive,'Another instance is active');fs.unlinkSync(lock);}
@@ -139,9 +218,21 @@ if(require.main===module){
  fs.mkdirSync(path.dirname(SOCK),{recursive:true,mode:0o700});if(fs.existsSync(SOCK))fs.unlinkSync(SOCK);server.listen(SOCK,()=>fs.chmodSync(SOCK,0o600));
  recoverState();
  if(fs.existsSync(TOKEN))connect(fs.readFileSync(TOKEN,'utf8')).catch(()=>{lastError='Discord token could not connect; check installation and token';});
- setInterval(()=>flushAnnouncements().catch(()=>{lastError='Join announcement queue failed';}),1100).unref();
  setInterval(()=>tick().catch(()=>{lastError='Scheduler failed; check campaign status';}),10000).unref();
  setInterval(()=>{const now=Date.now();for(const [k,v] of deleteTokens)if(v.expires<now)deleteTokens.delete(k);},60000).unref();
- process.on('SIGTERM',()=>{client.destroy();server.close(()=>{if(fs.existsSync(lock))fs.unlinkSync(lock);process.exit(0);});});
+ const shutdown=()=>{
+  if(shuttingDown)return;
+  shuttingDown=true;
+  clearTimeout(announceTimer);
+  client.destroy();
+  server.close(()=>{
+   try{store.flushProgressSync();}
+   catch(e){console.error('Chat progress shutdown flush failed',e);process.exitCode=1;}
+   if(fs.existsSync(lock))fs.unlinkSync(lock);
+   process.exit(process.exitCode||0);
+  });
+ };
+ process.on('SIGINT',shutdown);
+ process.on('SIGTERM',shutdown);
 }
-module.exports={api,tick,claim,store,client,card,recoverState,cleanup,joinCampaign,flushAnnouncements};
+module.exports={api,tick,claim,store,client,card,recoverState,cleanup,joinCampaign,flushAnnouncements,server};

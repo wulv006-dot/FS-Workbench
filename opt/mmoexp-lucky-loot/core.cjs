@@ -59,16 +59,25 @@ function message(c,m,event,now){
  e.count++;e.last=event.at;e.seen.push(event.id);if(digest)e.hashes.push(digest);if(c.mode==='keyword')e.keyword=true;return true;
 }
 function commitment(seed){return crypto.createHash('sha256').update(seed).digest('hex');}
-function draw(c,allowedIds,now=Date.now()){
- need(['open','closed'].includes(c.status)&&now>=c.draw_at,'未到开奖时间或已开奖');
- const entrants=Object.keys(c.entries).filter(uid=>allowedIds.has(uid)&&qualified(c,c.entries[uid])).sort();
- c.eligible_hash=crypto.createHash('sha256').update(entrants.join('\n')).digest('hex');c.eligible_count=entrants.length;
- let counter=0;const rand=n=>{const max=0x100000000-(0x100000000%n);let x;do{x=crypto.createHmac('sha256',c.seed).update(c.eligible_hash+':'+counter++).digest().readUInt32BE();}while(x>=max);return x%n;};
+function drawOrder(c,allowedIds){
+ const entrants=Object.keys(c.entries).filter(uid=>(!allowedIds||allowedIds.has(uid))&&qualified(c,c.entries[uid])).sort();
+ const hash=crypto.createHash('sha256').update(entrants.join('\n')).digest('hex');
+ let counter=0;const rand=n=>{const max=0x100000000-(0x100000000%n);let x;do{x=crypto.createHmac('sha256',c.seed).update(hash+':'+counter++).digest().readUInt32BE();}while(x>=max);return x%n;};
  for(let i=entrants.length-1;i>0;i--){const j=rand(i+1);[entrants[i],entrants[j]]=[entrants[j],entrants[i]];}
+ return {entrants,hash};
+}
+function finishDraw(c,entrants,now){
+ need(['open','closed'].includes(c.status)&&now>=c.draw_at,'未到开奖时间或已开奖');
  c.winners=[];let i=0;
  for(let pi=0;pi<c.prizes.length;pi++){for(let q=0;q<c.prizes[pi].quantity&&i<entrants.length;q++)c.winners.push({user_id:entrants[i++],prize_index:pi,state:'unclaimed',claim_id:crypto.randomUUID(),created_at:now});}
  c.status='drawn';c.drawn_at=now;c.claim_deadline=now+c.claim_hours*3600000;
  return c.winners;
+}
+function draw(c,allowedIds,now=Date.now()){
+ const {entrants,hash}=drawOrder(c,allowedIds);
+ const winners=finishDraw(c,entrants,now);
+ c.eligible_hash=hash;c.eligible_count=entrants.length;
+ return winners;
 }
 function email(value){need(typeof value==='string'&&value.length<=254&&/^[^\s@,;，；<>]+@[^\s@,;，；<>]+\.[^\s@,;，；<>]+$/.test(value),'请填写一个有效的注册邮箱');return value.trim().toLowerCase();}
 function grantResult(d,emailValue,batch,job){
@@ -92,4 +101,4 @@ function grantResult(d,emailValue,batch,job){
 }
 function publicCampaign(c){const out=structuredClone(c);delete out.entries;delete out.seed;out.entry_count=Object.values(c.entries||{}).filter(e=>qualified(c,e)).length;
  out.joined_count=Object.keys(c.entries||{}).length;out.winners=(c.winners||[]).map(w=>({user_id:w.user_id,prize_index:w.prize_index,state:w.state,reason:w.reason,claim_id:w.claim_id}));return out;}
-module.exports={GUILD,normalize,eligible,qualified,join,message,draw,commitment,email,grantResult,publicCampaign,need};
+module.exports={GUILD,normalize,eligible,qualified,join,message,draw,drawOrder,finishDraw,commitment,email,grantResult,publicCampaign,need};

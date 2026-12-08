@@ -37,8 +37,25 @@ def handle(handler,method,path,query):
         body=json.dumps(handler._read_body(),ensure_ascii=False).encode('utf8') if method=='POST' else None
         conn=UnixConnection('localhost',timeout=110)
         try:
-            conn.request(method,target,body,{'Content-Type':'application/json'})
-            response=conn.getresponse();raw=response.read(2000000)
+            headers={'Content-Type':'application/json'}
+            if action=='status' and handler.headers.get('If-None-Match'):
+                headers['If-None-Match']=handler.headers['If-None-Match']
+            conn.request(method,target,body,headers)
+            response=conn.getresponse()
+            etag=response.getheader('ETag') if action=='status' else None
+            if etag and response.status in (200,304):
+                extra=[('ETag',etag),('Cache-Control','private, no-cache')]
+                if response.status==304:
+                    handler.send_response(304)
+                    for key,value in extra:
+                        handler.send_header(key,value)
+                    handler.end_headers()
+                else:
+                    raw=response.read(2000000)
+                    json.loads(raw)  # Reject a truncated response before forwarding it.
+                    handler._send(200,raw,'application/json; charset=utf-8',extra)
+                return True
+            raw=response.read(2000000)
             handler._json(response.status,json.loads(raw))
         finally:conn.close()
     except Exception:

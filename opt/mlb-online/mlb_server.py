@@ -45,6 +45,7 @@ import sqlite3
 import argparse
 import threading
 import mimetypes
+from contextlib import contextmanager
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import urlparse, parse_qs
 
@@ -122,11 +123,17 @@ CREATE INDEX IF NOT EXISTS idx_tasks_status ON tasks(status, created_at);
 """
 
 
+@contextmanager
 def db():
-    conn = sqlite3.connect(os.path.join(HERE, "data", "mlb.db"), timeout=20)
-    conn.row_factory = sqlite3.Row
-    conn.execute("PRAGMA journal_mode=WAL")
-    return conn
+    conn = sqlite3.connect(os.path.join(HERE, "data", "mlb.db"), timeout=5)
+    try:
+        conn.row_factory = sqlite3.Row
+        # WAL persists on disk. Synchronous and the busy timeout are connection-local.
+        conn.execute("PRAGMA synchronous=NORMAL")
+        with conn:
+            yield conn
+    finally:
+        conn.close()
 
 
 def init_db():
@@ -135,6 +142,7 @@ def init_db():
     os.makedirs(WB_WORKDIR, exist_ok=True)
     os.makedirs(RATE_DIR, exist_ok=True)
     with db() as c:
+        c.execute("PRAGMA journal_mode=WAL")
         c.executescript(SCHEMA)
 
 
@@ -253,7 +261,22 @@ def task_brief(r, full=False):
     return d
 
 
+class Server(ThreadingHTTPServer):
+    request_queue_size = 128
+    daemon_threads = True
+
+
 class Handler(BaseHTTPRequestHandler):
+    protocol_version = "HTTP/1.1"
+    timeout = 45
+
+    def parse_request(self):
+        if not super().parse_request():
+            return False
+        if (self.command not in ("GET", "HEAD") or self.headers.get("Transfer-Encoding")
+                or self.headers.get("Content-Length") not in (None, "0")):
+            self.close_connection = True
+        return True
     server_version = "MLBDeploy/" + SERVER_VERSION
     protocol_version = "HTTP/1.1"
 
@@ -275,17 +298,34 @@ class Handler(BaseHTTPRequestHandler):
         # 浏览器取第一个 -> 调用方指定的 MIME 被无声忽略）
         extra = dict(extra_headers or {})
         ctype = extra.pop("Content-Type", ctype)
-        if "Content-Length" in extra:
-            extra.pop("Content-Length")   # 长度由这里统一算，防止不一致
+        self._send_headers(code, len(body), ctype, extra)
+        if self.command != "HEAD" and code != 204:
+            self.wfile.write(body)
+
+    def _send_headers(self, code, length, ctype, extra):
         self.send_response(code)
         self.send_header("Content-Type", ctype)
-        self.send_header("Content-Length", str(len(body)))
+        if code != 204:
+            self.send_header("Content-Length", str(length))
         self.send_header("Cache-Control", "no-store")
+        if self.close_connection:
+            self.send_header("Connection", "close")
         for k, v in extra.items():
             self.send_header(k, v)
         self.end_headers()
-        if self.command != "HEAD":
-            self.wfile.write(body)
+
+    def _download(self, stream, ctype, disposition):
+        remaining = os.fstat(stream.fileno()).st_size
+        self._send_headers(200, remaining, ctype, {"Content-Disposition": disposition})
+        if self.command == "HEAD":
+            return
+        while remaining:
+            chunk = stream.read(min(64 * 1024, remaining))
+            if not chunk:
+                self.close_connection = True
+                return
+            self.wfile.write(chunk)
+            remaining -= len(chunk)
 
     def _json_body(self):
         try:
@@ -412,8 +452,6 @@ class Handler(BaseHTTPRequestHandler):
             fp = next((c for c in cands if os.path.isfile(c)), None)
             if not fp:
                 return self._send(404, {"error": "not found"})
-            with open(fp, "rb") as f:
-                data = f.read()
             ext = os.path.splitext(fn)[1].lower()
             ctype = {
                 ".xlsx": "application/vnd.openxmlformats-officedocument"
@@ -427,11 +465,8 @@ class Handler(BaseHTTPRequestHandler):
             }.get(ext, "application/octet-stream")
             from urllib.parse import quote
             disp = "attachment; filename*=UTF-8''%s" % quote(fn)
-            return self._send(200, data, {
-                "Content-Type": ctype,
-                "Content-Disposition": disp,
-                "Content-Length": str(len(data)),
-            })
+            with open(fp, "rb") as f:
+                return self._download(f, ctype, disp)
 
         if path.startswith("/assets/"):
             return self._static(path.lstrip("/"))
@@ -672,7 +707,7 @@ def main():
     load_cfg(ARGS.config)
     init_db()
     mark_interrupted_writebacks()
-    srv = ThreadingHTTPServer((ARGS.host, ARGS.port), Handler)
+    srv = Server((ARGS.host, ARGS.port), Handler)
     print("[+] MLB 在线工作台 已启动：http://%s:%d/  root=%s" % (ARGS.host, ARGS.port, ARGS.root))
     try:
         srv.serve_forever()
