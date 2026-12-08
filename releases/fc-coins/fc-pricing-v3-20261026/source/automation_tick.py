@@ -168,13 +168,16 @@ def player_price_readback_waived(record):
         return False
 
 
-def player_sync_gate():
+def _job_records(folder):
+    return (read_record(path) for path in (ROOT / folder).glob("*.json"))
+
+
+def player_sync_gate(load_records=_job_records, *, on_error=None):
     """Block unresolved requests, excluding the retired player price verification."""
     config = load_player_sync_policy()
     if not config["enabled"]:
         return "ready"
-    for path in (ROOT / "jobs").glob("*.json"):
-        record = json.loads(path.read_text(encoding="utf-8"))
+    for record in load_records("jobs"):
         intent = record.get("player_sync_intent") or {}
         if (record.get("kind") == "auto_cycle" and record.get("status") == "ready"
                 and ((record.get("result") or {}).get("status") == "confirmed"
@@ -184,8 +187,7 @@ def player_sync_gate():
             return "needs_reconcile"
     records = []
     for folder in ("queue", "jobs"):
-        for path in (ROOT / folder).glob("*.json"):
-            record = json.loads(path.read_text(encoding="utf-8"))
+        for record in load_records(folder):
             if (record.get("kind") == "player_sync"
                     and (record.get("request") or {}).get("config_revision") == config["revision"]):
                 records.append(record)
@@ -210,7 +212,10 @@ def player_sync_gate():
                 if key not in ['jobs/'+last['job_id']+'.json','player-sync/'+last['job_id']+'.json'] or hashlib.sha256(supersession_bytes(key)).hexdigest()!=wanted:return 'needs_reconcile'
             if len(approval['after_sha256'])!=2:return 'needs_reconcile'
             return 'ready'
-        except (OSError,ValueError,KeyError,TypeError):return 'needs_reconcile'
+        except (OSError,ValueError,KeyError,TypeError):
+            if on_error is not None:
+                on_error()
+            return 'needs_reconcile'
     if last.get("status") != "ready" or (last.get("result") or {}).get("status") != "confirmed":
         return "needs_reconcile"
     return "ready"
@@ -239,16 +244,15 @@ def utc(value):
     return date.astimezone(timezone.utc)
 
 
-def latest_cycle():
+def latest_cycle(load_records=_job_records):
     records = []
     for folder in ("queue", "jobs"):
-        for path in (ROOT / folder).glob("*.json"):
-            try:
-                job = json.loads(path.read_text(encoding="utf-8"))
+        try:
+            for job in load_records(folder):
                 if job.get("kind") == "auto_cycle":
                     records.append(job)
-            except (OSError, ValueError):
-                raise ValueError("automation_job_unreadable") from None
+        except (OSError, ValueError):
+            raise ValueError("automation_job_unreadable") from None
     return max(records, key=lambda job: utc(job["created_at"])) if records else None
 
 
@@ -433,24 +437,26 @@ def proven_prewrite_retry(job, revision):
     return proven_prewrite_timeout(job, revision) or proven_prewrite_rejection(job, revision)
 
 
-def retry_guard():
+def retry_guard(load_records=None, *, on_error=None):
     if any(not (ROOT / folder).is_dir() for folder in ("queue", "jobs", "executions", "all-coin-sync")):
         return "ledger_unavailable"
-    if any((ROOT / "queue").glob("*.json")):
+    queued = load_records("queue") if load_records is not None else (ROOT / "queue").glob("*.json")
+    if any(True for _ in queued):
         return "queue_busy"
-    if any(read_record(p).get("status") == "running" for p in (ROOT / "jobs").glob("*.json")):
+    if any(record.get("status") == "running" for record in (load_records or _job_records)("jobs")):
         return "job_running"
     # Keep the writer's uncertainty gate, including unknown/corrupt ledgers.
     if any(not resolved_execution(read_record(p)) for p in (ROOT / "executions").glob("*.json")):
         return "write_unconfirmed"
     if any(read_record(p).get("status") != "confirmed" for p in (ROOT / "all-coin-sync").glob("*.json")):
         return "all_sync_unconfirmed"
-    if player_sync_gate() != "ready":
+    gate = player_sync_gate() if load_records is None else player_sync_gate(load_records, on_error=on_error)
+    if gate != "ready":
         return "player_sync_unconfirmed"
     return "ready"
 
 
-def retry_plan(policy, last, now=None):
+def retry_plan(policy, last, now=None, *, load_records=None, on_error=None):
     now = now or datetime.now(timezone.utc)
     try:
         if (not policy["system_enabled"] or policy["mode"] != "auto" or not policy["platforms"]
@@ -480,12 +486,14 @@ def retry_plan(policy, last, now=None):
             return None
         delay = RETRY_MINUTES[min(attempt, len(RETRY_MINUTES) - 1)]
         next_at = completed + timedelta(minutes=delay)
-        guard = retry_guard()
+        guard = retry_guard() if load_records is None else retry_guard(load_records, on_error=on_error)
         if guard == 'ready' and proven_prewrite_rejection(last, policy['revision']):
             from automation_policy import hooks_before_write
             try:
                 hooks_before_write(policy, policy['platforms'], automatic=True)
             except (OSError, ValueError) as exc:
+                if on_error is not None:
+                    on_error()
                 guard = str(exc) if str(exc).startswith('hook_') else 'hook_control_unavailable'
         return {"attempt": attempt, "next_attempt": attempt + 1, "root_job_id": root_id,
                 "retry_of": last["job_id"], "delay_minutes": delay, "next_at": next_at.isoformat(),
@@ -493,6 +501,8 @@ def retry_plan(policy, last, now=None):
                 "status": "retry_blocked" if guard != "ready" else "retry_due" if now >= next_at else
                           "retry_cooldown" if attempt >= 3 else "retry_waiting"}
     except (OSError, ValueError, KeyError, TypeError, AttributeError):
+        if on_error is not None:
+            on_error()
         return None
 
 
@@ -542,7 +552,7 @@ def proven_readonly_cycle_failure(job, revision):
         return False
 
 
-def due(policy, last, now=None):
+def due(policy, last, now=None, *, load_records=None, on_error=None):
     now = now or datetime.now(timezone.utc)
     if not policy["system_enabled"]:
         return "system_off"
@@ -561,7 +571,8 @@ def due(policy, last, now=None):
     if last["status"] in {"queued", "running"}:
         return "in_progress"
     if last["status"] in {"failed", "interrupted"}:
-        retry = retry_plan(policy, last, now)
+        retry = (retry_plan(policy, last, now) if load_records is None else
+                 retry_plan(policy, last, now, load_records=load_records, on_error=on_error))
         if retry:
             return retry["status"]
         if proven_readonly_cycle_failure(last, policy['revision']):

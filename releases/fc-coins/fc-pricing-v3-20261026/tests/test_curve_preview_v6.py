@@ -2,6 +2,7 @@
 import ast
 from contextlib import ExitStack, closing
 from datetime import datetime, timezone
+from email.message import Message
 from io import BytesIO
 import json
 from pathlib import Path
@@ -9,6 +10,7 @@ import re
 import sqlite3
 import sys
 import tempfile
+from types import SimpleNamespace
 import unittest
 from unittest.mock import Mock, patch
 from urllib.parse import urlsplit
@@ -42,9 +44,12 @@ def handler_post(path, payload, *, actor='wulv', origin='https://fs.local'):
     request = namespace['Handler']()
     encoded = json.dumps(payload).encode()
     request.path = '/pricing/v3/' + path
-    request.headers = {'Content-Type': 'application/json', 'Content-Length': str(len(encoded)),
-                       'Host': 'fs.local', 'Origin': origin, 'X-Forwarded-Proto': 'https',
-                       'X-Authenticated-User': actor}
+    request.server = SimpleNamespace(read_views=Mock())
+    request.headers = Message()
+    for name, value in {'Content-Type': 'application/json', 'Content-Length': str(len(encoded)),
+                        'Host': 'fs.local', 'Origin': origin, 'X-Forwarded-Proto': 'https',
+                        'X-Authenticated-User': actor}.items():
+        request.headers[name] = value
     request.rfile = BytesIO(encoded)
     request.respond = Mock()
     request.do_POST()

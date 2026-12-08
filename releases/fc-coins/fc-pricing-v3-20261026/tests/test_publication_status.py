@@ -26,7 +26,7 @@ PRODUCTS = {'PS': (163329311, 21587), 'XBOX': (163329277, 21585), 'PC': (1633293
 def load_view(root, valid_id=lambda value: False):
     namespace = dict(ROOT=root, datetime=datetime, timezone=timezone, timedelta=timedelta,
                      sqlite3=sqlite3, closing=closing, json=json, Decimal=Decimal, ROUND_HALF_UP=ROUND_HALF_UP,
-                     InvalidOperation=InvalidOperation, valid_id=valid_id,
+                     InvalidOperation=InvalidOperation, valid_id=valid_id, _skip_read_cache=lambda: None,
                      read_json=lambda path: json.loads(path.read_text(encoding='utf-8')))
     exec(compile(ast.Module(body=functions, type_ignores=[]), str(SOURCE), 'exec'), namespace)
     return namespace
@@ -128,6 +128,11 @@ class PublicationStatusTest(unittest.TestCase):
         fresh = self.storefront(NOW-timedelta(minutes=5), PS='8.62', XBOX='8.10', PC='8.6')
         result = view(fresh, v3_enabled=True, now=NOW)
         self.assertEqual([r['status'] for r in result['platforms']], ['matched','mismatch','matched'])
+        newer = curve_operation('unbackfilled', {'PS': '8.62'}, NOW-timedelta(minutes=6))
+        with ledger.transaction() as conn:
+            conn.execute('INSERT INTO operations(id,body) VALUES (?,?)', ('unbackfilled', json.dumps(newer)))
+        fallback = view(fresh, v3_enabled=True, now=NOW)
+        self.assertEqual(fallback['platforms'][0]['execution_id'], 'unbackfilled')
 
     def test_v6_missing_mismapped_and_stale_evidence_remain_pending(self):
         ledger = self.owned_ledger()

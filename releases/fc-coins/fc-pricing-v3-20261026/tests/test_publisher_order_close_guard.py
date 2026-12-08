@@ -1,5 +1,5 @@
 """Exercise the original publisher guard functions against a real read-only ledger."""
-import ast,json,sqlite3,sys,tempfile,unittest,os,re,shutil,urllib.request
+import ast,json,sqlite3,sys,tempfile,unittest,os,re
 from contextlib import contextmanager,ExitStack,closing
 from datetime import datetime,timezone
 from pathlib import Path
@@ -89,21 +89,18 @@ class PublisherOrderCloseGuard(unittest.TestCase):
             self.assertEqual(hook.call_count,int(status=='COMPLETED'))
 
     def test_candidate_health_reads_same_sqlite_without_browser_writer_import(self):
+        from test_cloud_api_performance import api
+
         (self.root/'executions').mkdir();(self.root/'queue').mkdir();(self.root/'runs').mkdir()
         path=self.root/'executions'/(self.execution+'.json')
         path.write_text(json.dumps(self.audit(status='PUBLIC_CONFIRMED')))
-        ns=dict(ROOT=self.root,os=os,datetime=datetime,timezone=timezone,urllib=__import__('urllib'),shutil=shutil,
-                writer_status=lambda:'ready',certificate_health=lambda:{},valid_id=lambda _:False,
-                read_json=lambda p:json.loads(p.read_text()))
-        health=function(SOURCE/'fc27_cloud_api.py','health',ns)
-        for status,count in (('COMPLETED',0),('UNKNOWN',1)):
-            body=dict(operation_id=self.execution,status=status,order_close={'reason':'order_write_confirmed_admin_price_matched'})
-            self.db.execute('INSERT OR REPLACE INTO operations VALUES(?,?)',(self.execution,json.dumps(body)));self.db.commit()
-            with patch('urllib.request.urlopen',side_effect=OSError('isolated_no_network')):
-                self.assertEqual(health()['incomplete_executions'],count)
-        path.write_text(json.dumps(self.audit(status='PUBLIC_CONFIRMED',execution_id='other')))
-        with patch('urllib.request.urlopen',side_effect=OSError('isolated_no_network')):
-            self.assertEqual(health()['incomplete_executions'],1)
+        with patch.object(api, 'ROOT', self.root), patch('urllib.request.urlopen',side_effect=OSError('isolated_no_network')):
+            for status,count in (('COMPLETED',0),('UNKNOWN',1)):
+                body=dict(operation_id=self.execution,status=status,order_close={'reason':'order_write_confirmed_admin_price_matched'})
+                self.db.execute('INSERT OR REPLACE INTO operations VALUES(?,?)',(self.execution,json.dumps(body)));self.db.commit()
+                self.assertEqual(api.health()['incomplete_executions'],count)
+            path.write_text(json.dumps(self.audit(status='PUBLIC_CONFIRMED',execution_id='other')))
+            self.assertEqual(api.health()['incomplete_executions'],1)
 
 
 class PausedCodePublish(unittest.TestCase):
@@ -117,6 +114,7 @@ class PausedCodePublish(unittest.TestCase):
         self.ns=dict(ROOT=self.root,read_record=lambda p:json.loads(p.read_text()),
                      resolved_execution=function(SOURCE/'automation_tick.py','resolved_execution',dict(ROOT=self.root)),
                      player_sync_gate=lambda:'needs_reconcile')
+        function(SOURCE/'automation_tick.py', '_job_records', self.ns)
         self.guard=function(SOURCE/'automation_tick.py','retry_guard',self.ns)
         self.tick=SimpleNamespace(ROOT=self.root,retry_guard=self.guard,read_record=self.ns['read_record'],
             resolved_execution=self.ns['resolved_execution'],load_player_sync_policy=lambda:{'revision':10},

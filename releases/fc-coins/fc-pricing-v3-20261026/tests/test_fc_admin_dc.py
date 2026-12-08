@@ -1,4 +1,5 @@
 import ast
+from concurrent.futures import ThreadPoolExecutor
 import hashlib
 from datetime import datetime, timezone
 import importlib.util
@@ -221,7 +222,9 @@ class AdminDcTests(unittest.TestCase):
 
     def health(self, admin_payload):
         tree = ast.parse((SOURCE / 'fc27_cloud_api.py').read_text(encoding='utf8'))
-        function = next(node for node in tree.body if isinstance(node, ast.FunctionDef) and node.name == 'health')
+        functions = [node for node in tree.body if isinstance(node, ast.FunctionDef)
+                     and node.name in {'health', '_health_probe'} or isinstance(node, ast.Assign)
+                     and any(isinstance(target, ast.Name) and target.id == 'HEALTH_PROBES' for target in node.targets)]
         calls = []
         def open_url(request, **kwargs):
             url = request.full_url if isinstance(request, urllib.request.Request) else request
@@ -237,9 +240,11 @@ class AdminDcTests(unittest.TestCase):
             namespace = {'ROOT': Path(directory), 'writer_status': lambda: 'ok',
                          'certificate_health': lambda: 'ok', 'datetime': datetime, 'timezone': timezone,
                          'os': os, 'json': json, 'shutil': shutil, 'valid_id': lambda value: True,
+                         'ThreadPoolExecutor': ThreadPoolExecutor, '_run_paths': lambda: (),
+                         '_skip_read_cache': lambda: None, '_incomplete_executions': lambda: 0,
                          'urllib': SimpleNamespace(request=SimpleNamespace(
                              Request=urllib.request.Request, urlopen=open_url), error=urllib.error)}
-            exec(compile(ast.Module(body=[function], type_ignores=[]), 'health', 'exec'), namespace)
+            exec(compile(ast.Module(body=functions, type_ignores=[]), 'health', 'exec'), namespace)
             return namespace['health'](), calls
 
     def test_health_checks_dc_identity_once_and_keeps_order_separate(self):
