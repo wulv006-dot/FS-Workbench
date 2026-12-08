@@ -23,7 +23,7 @@ from target_map import WEEKLY_DAILY_TARGETS, weekly_daily_prerequisites
 from target_map import CURVE_WEEKLY_SCOPE, CURVE_WEEKLY_TARGET_COUNT, CURVE_WEEKLY_NEW, curve_weekly_targets
 from target_map import CURVE_MARKET_SCOPE, CURVE_MARKET_TARGET_COUNT, curve_market_targets
 from target_map import CURVE_ARAB_QUOTE_SCOPE, CURVE_ARAB_QUOTE_TARGET_COUNT, curve_arab_quote_targets
-from target_map import CURVE_RECOVERY_SCOPES, CURVE_RECOVERY_TARGETS
+from target_map import CURVE_RECOVERY_SCOPES, CURVE_RECOVERY_TARGETS, PRICE_PERCEPTION_NEW
 from target_map import OBSERVER_CONTROL_FILES
 from target_map import ORDER_COST_CHANNEL_OVERLAY, order_cost_channel_overlay
 from target_map import ORDER_HTTP_COST_REPOSITORY_SOURCES
@@ -150,6 +150,8 @@ def prepare(delta=False, shadow=False, operating=False, collection=False, bidire
                    if three_platform else OPERATING_NEW if operating else DELTA_NEW if delta else frozenset())
     if curve_recovery == 'weekly-supply':
         new_targets = frozenset(WEEKLY_DAILY_TARGETS)
+    if curve_recovery == 'price-perception':
+        new_targets = PRICE_PERCEPTION_NEW
     if lootbar:selected=LOOTBAR_CALLER_NAMES
     if curve_stage:selected=tuple(all_expected)
     expected = {name: all_expected[name] for name in selected} if selected else all_expected

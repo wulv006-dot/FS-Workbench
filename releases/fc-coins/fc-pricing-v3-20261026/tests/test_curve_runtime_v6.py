@@ -246,6 +246,32 @@ class CurveRuntime(unittest.TestCase):
             self.assertEqual({k: Decimal(v) for k, v in frozen['final_anchors'].items()}, expected)
             self.assertEqual(frozen['preference']['source'], 'market_anchor')
             self.assertNotIn('U4GM', frozen['market_anchor']['current_quotes'])
+            if loot == '7.5':
+                from copy import deepcopy
+                from fc_pricing_v3.curve_strategy_v6 import market_anchor_parameters
+
+                anchor_parameters = market_anchor_parameters()
+                for bands in anchor_parameters.values():
+                    for terms in bands.values():
+                        terms['p_low'] = '-.10'
+                margin_plan = dict(mode='smart', smart_strategy_version='market-anchor-v1',
+                                   parameters=dict(market_anchor=anchor_parameters,
+                                                   margin_band={'schedule_hours': [now.hour],
+                                                                PLATFORM: {'target': '.35'}}))
+                original = dict(deepcopy(entry), margin_band_context=dict(automatic=False))
+                explicit_off, shadow_entry = deepcopy(original), deepcopy(original)
+                state = dict(reference=reference, episode=episode)
+                evidence = dict(competitor_offers=position_offers(now, loot, u7))
+                runtime._freeze_cost_protection(PLATFORM, original, inputs, state, margin_plan, evidence, now, {})
+                runtime._freeze_cost_protection(PLATFORM, explicit_off, inputs, state, margin_plan, evidence, now, {},
+                                                perception_mode='off')
+                runtime._freeze_cost_protection(PLATFORM, shadow_entry, inputs, state, margin_plan, evidence, now, {},
+                                                perception_mode='shadow')
+                self.assertEqual(json.dumps(explicit_off), json.dumps(original))
+                audit = shadow_entry['temporary_cost_protection']['preference'].pop('price_perception')
+                self.assertEqual(audit['mode'], 'shadow')
+                self.assertFalse(audit['would_apply_live'])
+                self.assertEqual(json.dumps(shadow_entry), json.dumps(original))
             if loot is None:
                 self.assertEqual(frozen['segments']['large']['release_rounds'], 2)
                 later = dict(segments=frozen['segments'])
@@ -1524,6 +1550,9 @@ class CurveRuntime(unittest.TestCase):
     def test_native_candidate_activation_and_execution_use_actual_verifier(self):
         self.run_verified_curve_cycle()
 
+    def test_missing_perception_candidate_blocks_live_and_records_shadow_in_original_operation(self):
+        self.run_verified_curve_cycle(perception=True)
+
     def test_cost_repair_does_not_adopt_the_protected_price(self):
         self.run_verified_curve_cycle(cost_repair=True)
 
@@ -1556,6 +1585,7 @@ class CurveRuntime(unittest.TestCase):
             source = dict(run_id=run, competitor_policy=POLICY)
             observed = dict(captured_at=at.isoformat(), valid_until=(at + timedelta(minutes=10)).isoformat(),
                             primary_curve=curve, primary_inputs={key: proof},
+                            price_perception_mode='shadow',
                             anchor_shadow=dict(status='KEEP', would_write=False, execution_authorized=False,
                                                snapshot_id=run),
                             readbacks=[dict(path='/admin/goods.Goods/edit?id=' + curve['identity']['id'],
@@ -1568,6 +1598,9 @@ class CurveRuntime(unittest.TestCase):
                 self.assertEqual(result['anchor_shadow'][PLATFORM], observed['anchor_shadow'])
                 self.assertEqual(self.db.get('strategy_decisions', run)['anchor_shadow'][PLATFORM],
                                  observed['anchor_shadow'])
+                saved = self.db.get('strategy_decisions', run)['curve'][0]['selection']
+                self.assertEqual(saved['price_perception']['gap'], 'price_perception_candidate_unavailable')
+                self.assertEqual(saved['price_perception']['mode'], 'shadow')
         windows = self.db.all('actual_price_windows')
         self.assertEqual(len(windows), 1)
         window = windows[0]
@@ -1586,7 +1619,7 @@ class CurveRuntime(unittest.TestCase):
         self.assertEqual(self.db.all('readback_receipts'), [])
         self.assertEqual(self.transport.posts, [])
 
-    def run_verified_curve_cycle(self, *, cost_repair=False, initial_activation=False):
+    def run_verified_curve_cycle(self, *, cost_repair=False, initial_activation=False, perception=False):
         from fc_pricing_v3.competitor_offers import POLICY
         from fc_pricing_v3.price_curve import IDENTITY_FIELDS, curve_key, read_curve
         from fc_pricing_v3.pricing_proof_v6 import FAILED
@@ -1678,6 +1711,12 @@ class CurveRuntime(unittest.TestCase):
             self.assertEqual(runtime.collection_scope(self.db, run_id)['scope']['competitor_policy'], POLICY)
             evidence = dict(run_id=run_id, competitor_policy=POLICY)
             platform_inputs['plan_binding'] = runtime._curve_plan_binding(activated)
+            if perception:
+                denied = runtime._prove_curve_inputs(PLATFORM, dict(platform_inputs, price_perception_mode='live'),
+                                                     self.db, now, evidence=evidence, plan=activated)
+                self.assertEqual(denied['status'], 'PROOF_INCOMPLETE')
+                self.assertIn('price_perception_candidate_unavailable', denied['gaps'])
+                platform_inputs['price_perception_mode'] = 'shadow'
             runtime.store_curve_proof_inputs(self.db, evidence, {'PS': platform_inputs})
             result = runtime.calculate(evidence)
             self.assertEqual(result['status'], 'READY')
@@ -1708,9 +1747,13 @@ class CurveRuntime(unittest.TestCase):
                 ):
                     with self.subTest(execution_gap=gap):
                         denied = runtime._prove_curve_inputs(PLATFORM, frozen, self.db, when, evidence=evidence, plan=plan)
-                        self.assertEqual(denied, dict(status='PROOF_INCOMPLETE', gaps=[gap]))
+                    if perception:
+                        self.assertEqual(denied.pop('selection')['price_perception']['mode'], 'shadow')
+                    self.assertEqual(denied, dict(status='PROOF_INCOMPLETE', gaps=[gap]))
                 without_all = dict(frozen, all_inputs={})
                 denied = runtime._prove_curve_inputs(PLATFORM, without_all, self.db, now, evidence=evidence, plan=activated)
+                if perception:
+                    self.assertEqual(denied.pop('selection')['price_perception']['mode'], 'shadow')
                 self.assertEqual(denied, dict(status='PROOF_INCOMPLETE', gaps=['curve_target_all_proof_unavailable']))
                 malformed = dict(frozen, primary_inputs=dict(frozen['primary_inputs']))
                 malformed['primary_inputs'][curve_key(current)] = {}
@@ -1746,6 +1789,11 @@ class CurveRuntime(unittest.TestCase):
             completed = runtime.execute_run(run_id)
             self.assertEqual(completed['status'], 'COMPLETED', completed['steps'])
             self.assertEqual(completed['readback']['execution_id'], OPERATION)
+            if perception:
+                saved = self.db.get('operations', OPERATION)['bundle']['curve_selection'][PLATFORM]['price_perception']
+                self.assertEqual(saved, self.db.get('strategy_decisions', run_id)['curve'][0]['selection']['price_perception'])
+                self.assertEqual(saved['mode'], 'shadow')
+                self.assertEqual(saved['gap'], 'price_perception_candidate_unavailable')
             self.assertEqual(len(self.transport.posts), 1)
             self.assertEqual(runtime.execute_run(run_id)['status'], 'COMPLETED')
             self.assertEqual(len(self.transport.posts), 1)

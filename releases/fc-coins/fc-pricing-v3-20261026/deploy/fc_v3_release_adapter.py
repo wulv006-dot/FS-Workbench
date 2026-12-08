@@ -25,6 +25,7 @@ from target_map import CURVE_WEEKLY_SCOPE, CURVE_WEEKLY_TARGET_COUNT, CURVE_WEEK
 from target_map import CURVE_MARKET_SCOPE, CURVE_MARKET_TARGET_COUNT, curve_market_targets
 from target_map import CURVE_ARAB_QUOTE_SCOPE, curve_arab_quote_targets
 from target_map import CURVE_RECOVERY_SCOPES, CURVE_RECOVERY_TARGETS, ORDER_HTTP_COST_BASELINES, OWN_SUPPLY_COST_BASELINES
+from target_map import PRICE_PERCEPTION_NEW
 from target_map import ORDER_COST_CHANNEL_OVERLAY, ORDER_COST_FC_BASELINES, OUTCOMES_MEMORY_CHANNEL_OVERLAY
 from target_map import CURVE_MARGIN_BAND_SCOPE, curve_margin_band_targets
 from target_map import CURVE_REVIEW_SCOPE, curve_review_targets
@@ -88,6 +89,7 @@ SCOPED_TARGETS = {
 }
 SCOPED_NEW = {CURVE_RECOVERY_SCOPES['weekly-supply']: frozenset(WEEKLY_DAILY_TARGETS), CURVE_WEEKLY_SCOPE: CURVE_WEEKLY_NEW, CURVE_AVERAGE_SCOPE: CURVE_AVERAGE_NEW, CURVE_V6_SCOPE: CURVE_V6_NEW, THREE_PLATFORM_SCOPE: THREE_PLATFORM_NEW,
               OPERATING_SCOPE: OPERATING_NEW, DELTA_SCOPE: DELTA_NEW}
+SCOPED_NEW[CURVE_RECOVERY_SCOPES['price-perception']] = PRICE_PERCEPTION_NEW
 BUNDLE_SOURCE=Path('/opt/fc27-pack-bundles/pack_bundles_server.py')
 BUNDLE_CONFIG=Path('/opt/fc27-pack-bundles/data/config.json')
 

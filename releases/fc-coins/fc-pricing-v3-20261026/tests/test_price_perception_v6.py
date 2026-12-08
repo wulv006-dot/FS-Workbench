@@ -1,0 +1,136 @@
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+from unittest.mock import patch
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'source'))
+
+from fc_pricing_v3 import price_perception_v6
+from fc_pricing_v3.price_perception_v6 import price_perception
+from fc_pricing_v3.price_curve import band_price_usd
+
+QUANTITIES = (10, 50, 80, 100, 200, 300, 500, 600, 800, 1000, 1500, 2000, 3000, 4000, 5000)
+
+
+def scenario(small, large, *, small_cost='6.50', large_cost='69', small_high='10.25', large_low='90',
+             target='.35'):
+    tiers = [
+        dict(purchase_k=str(k), promised_bonus_k=str(k * 3 // 100 if k >= 1000 else 0),
+             native_price_usd=str(band_price_usd(small if k < 1000 else large, 100 if k < 1000 else 1000, k)))
+        for k in QUANTITIES
+    ]
+    paths = [dict(path_id=band, purchase_k=str(k), regular_usd=price, net_receipt_usd=price, safe_cost_usd=cost)
+             for band, k, price, cost in (('small', 100, small, small_cost), ('large', 1000, large, large_cost))]
+    proof = dict(average_discount={'retained_ratio': '1'}, paths=paths,
+                 baskets={'main': {'members': [dict(path_id=row['path_id'], weight='1') for row in paths]}})
+    margin_band = dict(target=target, bands={'small': dict(low='1', high=small_high),
+                                           'large': dict(low=large_low, high='150')})
+    return tiers, proof, margin_band
+
+
+class PricePerception(unittest.TestCase):
+    def test_raises_small_first_for_own_bonus_adjusted_inversion(self):
+        audit = price_perception(*scenario('9.90', '103.00'))
+        self.assertEqual(audit['repair_anchors'], {'small': '10.00', 'large': '103.00'})
+        self.assertEqual([gap['purchase_k'] for gap in audit['old_inversions']], ['1000'])
+        self.assertEqual(audit['new_inversions'], [])
+
+    def test_cuts_large_only_when_small_hits_its_ceiling_and_keeps_28_percent_floor(self):
+        audit = price_perception(*scenario('9.90', '103.00', small_high='9.94'))
+        self.assertEqual(audit['new_anchors'], {'small': '9.90', 'large': '101.96'})
+        self.assertEqual(audit['new_inversions'], [])
+        for limits in ({'large_low': '102'}, {'large_cost': '73.42'}):
+            with self.subTest(limits=limits):
+                audit = price_perception(*scenario('9.90', '103.00', small_high='9.94', **limits))
+                self.assertEqual(audit['gap'], 'inversion_unresolved')
+                self.assertEqual(audit['new_tiers'], audit['old_tiers'])
+                self.assertEqual(audit['new_inversions'][0]['excess_usd_per_delivered_k'], '0.001')
+
+    def test_cent_rounded_internal_inversion_uses_only_the_needed_large_cut(self):
+        audit = price_perception(*scenario('10.00', '97.29', large_cost='63.40'))
+        self.assertEqual([row['purchase_k'] for row in audit['old_inversions']], ['1500'])
+        self.assertEqual(audit['repair_anchors'], {'small': '10.00', 'large': '97.28'})
+        self.assertEqual(audit['new_inversions'], [])
+
+    def test_threshold_rounding_and_final_full_table_guard(self):
+        for previous, ending, small, cost in (('40.40', '39.99', '4.40', '26.15'),
+                                               ('101.20', '99.99', '10.00', '65.00')):
+            with self.subTest(previous=previous):
+                tiers, proof, margin = scenario(small, previous, small_cost='2.86' if small == '4.40' else '6.50',
+                                                large_cost=cost, large_low='30')
+                even_multiples = [row for row in tiers if row['purchase_k'] != '1500']
+                audit = price_perception(even_multiples, proof, margin)
+                self.assertEqual(audit['new_anchors']['large'], ending)
+                self.assertEqual(audit['rounding']['large']['direction'], 'down')
+                full = price_perception(tiers, proof, margin)
+                self.assertEqual(full['new_anchors']['large'], previous)
+                self.assertEqual(full['rounding']['large']['gap'], 'rounding_would_invert')
+
+    def test_modes_default_off_and_follow_the_file_on_the_next_read(self):
+        with tempfile.TemporaryDirectory() as directory:
+            config = Path(directory) / 'config.json'
+            with patch.object(price_perception_v6, 'CONFIG', config):
+                self.assertEqual(price_perception_v6.price_perception_modes(), {})
+                config.write_text('{"PS":"shadow","XBOX":"off","PC":"live"}', encoding='utf-8')
+                self.assertEqual(price_perception_v6.price_perception_modes(), {'PS': 'shadow', 'PC': 'live'})
+                config.write_text('{"XBOX":"shadow","PS":"invalid"}', encoding='utf-8')
+                self.assertEqual(price_perception_v6.price_perception_modes(), {'XBOX': 'shadow'})
+
+    def test_threshold_has_priority_even_when_previous_price_already_ends_in_49(self):
+        tiers, proof, margin = scenario('4.40', '40.49', small_cost='2.86', large_cost='26.15', large_low='38')
+        tiers = [row for row in tiers if row['purchase_k'] != '1500']
+        audit = price_perception(tiers, proof, margin)
+        self.assertEqual(audit['new_anchors']['large'], '39.99')
+
+    def test_shadow_preserves_write_target_and_live_reproves_the_same_proposal(self):
+        from copy import deepcopy
+        from fc_pricing_v3 import runtime
+        from fc_pricing_v3.price_curve import IDENTITY_FIELDS, TWO_BAND_PRICE_EDIT, curve_key, read_curve
+        from test_curve_writer_v6 import ALL_ID, PRIMARY_ID, goods
+        from test_price_curve_v6 import EDITOR_CONTRACT
+        from test_pricing_proof_v6 import fixture
+
+        tiers, proof, margin = scenario('9.90', '103.00')
+        margin['decision_round'] = {'is_decision_round': True}
+        editor = dict(EDITOR_CONTRACT, price_edit_policy=TWO_BAND_PRICE_EDIT)
+        def curve(site, goods_id):
+            row = goods(goods_id, site, '9.90', '103')
+            row['more'] = dict(gold=[r['purchase_k'] for r in tiers], give=[r['promised_bonus_k'] for r in tiers],
+                               price=[r['native_price_usd'] for r in tiers], discount=[100]*15,
+                               hot=[0]*15, delivery_time=['1h']*15)
+            return read_curve(row, {key: row[key] for key in IDENTITY_FIELDS}, editor)
+
+        def inputs(candidate):
+            _, baskets, evidence, domain = fixture()
+            key = curve_key(candidate)
+            domain['curve_key'] = evidence['curve_key'] = evidence['paths'][0]['curve_key'] = key
+            evidence['paths'][0].update(regular_usd='103', net_receipt_usd='103')
+            return dict(baskets=baskets, evidence=evidence, domain=domain)
+
+        current = curve(266, PRIMARY_ID)
+        base = dict(primary_curve=current, all_before=curve(0, ALL_ID), editor_contract=editor,
+                    price_insurance=dict(day_anchors={'small':'9.90', 'large':'103'}, market_per_100k=['10']),
+                    primary_inputs={}, all_inputs={}, all_targets={},
+                    temporary_cost_protection=dict(final_curve=current, final_key=curve_key(current),
+                        stability={}, segments={}, preference={}, market_anchor={}, gaps=[], status='PROVEN'))
+        for mode in ('shadow', 'live'):
+            entry = deepcopy(base)
+            runtime._freeze_price_perception(entry, inputs, proof, mode, margin, schedule_hold=False)
+            frozen = entry['temporary_cost_protection']
+            audit = frozen['preference']['price_perception']
+            self.assertTrue(audit['would_apply_live'], audit)
+            self.assertEqual(audit['new_anchors']['small'], '10.00')
+            if mode == 'shadow':
+                self.assertEqual(frozen['final_curve'], current)
+                self.assertEqual(entry['all_targets'], {})
+            else:
+                key = frozen['final_key']
+                self.assertNotEqual(key, curve_key(current))
+                after = entry['all_targets'][key]
+                self.assertEqual(after['tiers'], frozen['final_curve']['tiers'])
+                self.assertEqual(runtime._validated_curve(after, entry['all_inputs'][curve_key(after)])['status'], 'PROVEN')
+
+
+if __name__ == '__main__':
+    unittest.main()
