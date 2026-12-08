@@ -1467,7 +1467,13 @@ def main():
             node("opt/bot-console/test_player_picker.cjs")
         elif group=="ops-modules":
             units("tools",["pr_fast_tests.OpsModuleContracts"])
-            units("opt/mlb-online",["test_writeback_guards"])
+            mlb_tests = ["test_writeback_guards"]
+            if any(path.startswith("opt/mlb-online/") for path in paths):
+                mlb_tests.append("test_server_performance")
+            units("opt/mlb-online",mlb_tests)
+            if any(path.startswith("opt/iggm-web/") for path in paths):
+                units("opt/iggm-web",["test_state_and_runner"])
+                node("opt/iggm-web/test_polling.cjs")
             if any(path.startswith("opt/nba-reprice/backend/") for path in paths):
                 node("opt/nba-reprice/backend/test_server_refresh.cjs")
         elif group=="iam":

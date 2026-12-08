@@ -6,8 +6,10 @@ IGGM 全站价格抓取 · Web 版入口（Flask）
 可选：设置环境变量 IGGM_ACCESS_CODE 开启「一次性访问口令」（记住 30 天），
       不设置则完全开放（建议配合阿里云安全组只放行团队 IP）。
 """
+import hashlib
 import os
 import re
+import threading
 
 from flask import (Flask, abort, jsonify, make_response, redirect,
                    render_template, request, send_file)
@@ -28,6 +30,10 @@ ACCESS_CODE = (os.environ.get("IGGM_ACCESS_CODE") or "").strip()
 
 db.init_db()
 _runner_recovered = runner.recover_pending()
+_state_lock = threading.Lock()
+_state_version = None
+_state_payload = b""
+_state_etag = ""
 
 
 # ---------------- 可选访问口令 ----------------
@@ -59,7 +65,7 @@ def gate_post():
 
 @app.get("/healthz")
 def healthz():
-    return jsonify({"ok": True, "queue": runner.snapshot()["queue_len"]})
+    return jsonify({"ok": True, "queue": runner.queue_length()})
 
 
 # ---------------- 页面 ----------------
@@ -182,7 +188,21 @@ def api_scrape():
 
 @app.get("/api/state")
 def api_state():
-    return jsonify({"ok": True, **runner.snapshot()})
+    global _state_version, _state_payload, _state_etag
+    with _state_lock:
+        version, snapshot = runner.snapshot_if_changed(_state_version)
+        if snapshot is not None:
+            _state_payload = app.json.dumps({"ok": True, **snapshot}).encode("utf-8")
+            _state_etag = hashlib.sha256(_state_payload).hexdigest()
+            _state_version = version
+        payload, etag = _state_payload, _state_etag
+    if request.if_none_match.contains_weak(etag):
+        response = app.response_class(status=304)
+    else:
+        response = app.response_class(payload, mimetype="application/json")
+    response.set_etag(etag)
+    response.headers["Cache-Control"] = "private, no-cache"
+    return response
 
 
 @app.post("/api/cancel")

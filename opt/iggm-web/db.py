@@ -47,9 +47,15 @@ def now_str():
 
 def connect():
     os.makedirs(DATA_DIR, exist_ok=True)
-    conn = sqlite3.connect(DB_PATH, timeout=20, check_same_thread=False)
-    conn.row_factory = sqlite3.Row
-    return conn
+    conn = sqlite3.connect(DB_PATH, timeout=5)
+    try:
+        conn.row_factory = sqlite3.Row
+        # WAL persists. This setting and the busy timeout belong to each connection.
+        conn.execute("PRAGMA synchronous=NORMAL")
+        return conn
+    except Exception:
+        conn.close()
+        raise
 
 
 def _ensure_schema(conn):
@@ -78,6 +84,7 @@ def init_db():
     with _lock:
         conn = connect()
         try:
+            conn.execute("PRAGMA journal_mode=WAL")
             conn.execute(_CREATE_TASKS)
             _ensure_schema(conn)
             conn.execute("CREATE INDEX IF NOT EXISTS idx_tasks_created "
@@ -129,5 +136,14 @@ def list_tasks(limit=40):
         return [dict(r) for r in conn.execute(
             "SELECT * FROM tasks ORDER BY created_at DESC, rowid DESC LIMIT ?",
             (limit,))]
+    finally:
+        conn.close()
+
+
+def get_task(task_id):
+    conn = connect()
+    try:
+        row = conn.execute("SELECT * FROM tasks WHERE id=?", (task_id,)).fetchone()
+        return dict(row) if row is not None else None
     finally:
         conn.close()

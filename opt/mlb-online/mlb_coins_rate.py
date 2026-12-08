@@ -32,10 +32,14 @@ import json
 import os
 import subprocess
 import sys
+import threading
 import time
+from concurrent.futures import Future
 
 #: 内存缓存：{at, data}。避免同一页面反复刷新时反复登录后台。
 _CACHE = {"at": 0.0, "data": None}
+_REFRESH_LOCK = threading.Lock()
+_REFRESH = None
 
 #: ★ 失败负缓存（秒）。**这条不能少**：取价每次都要登录订单后台并过验证码，
 #: 如果失败就立刻让前端重试，页面 5 秒一轮 = 每小时 720 次登录 ——
@@ -202,27 +206,45 @@ def fetch(c, *, log=print, out_dir=None):
 
 def get(c, *, force=False, log=print, out_dir=None):
     """带缓存的取价。`force=True` 跳过缓存（页面上的「重新取价」）。"""
-    if not force and _fresh(c, _CACHE["data"]):
-        return dict(_CACHE["data"], cached=True)
-    if not force:
-        disk = _read_disk(c)
-        if _fresh(c, disk):
-            _CACHE["data"] = disk
-            return dict(disk, cached=True)
-        # 失败负缓存：冷却期内不重复登录后台
-        if _NEG["data"] and (time.time() - _NEG["at"]) < FAIL_BACKOFF_SEC:
-            return dict(_NEG["data"], cached=True, backoff=True)
+    global _REFRESH
+    with _REFRESH_LOCK:
+        refresh = _REFRESH
+        if refresh is None:
+            cached = _cached(c) if not force else None
+            if cached is not None:
+                return cached
+            _REFRESH = refresh = Future()
+            leader = True
+        else:
+            leader = False
 
-    data = fetch(c, log=log, out_dir=out_dir)
-    if isinstance(data, dict):
-        # ★ 新鲜度时间戳由**这里**盖，不能指望 fetch 记得盖 ——
-        #   否则缓存判定会永远"不新鲜"，每次调用都重新登录后台。
-        data["_cached_at"] = time.time()
-    _CACHE["data"] = data
-    _CACHE["at"] = time.time()
-    if data.get("ok"):
-        _NEG["data"] = None
-    else:
-        _NEG["at"] = time.time()
-        _NEG["data"] = data
-    return data
+    if not leader:
+        return refresh.result()
+
+    try:
+        data = fetch(c, log=log, out_dir=out_dir)
+        now = time.time()
+        data["_cached_at"] = now
+        with _REFRESH_LOCK:
+            _CACHE.update(data=data, at=now)
+            _NEG.update(data=None if data.get("ok") else data, at=now)
+        refresh.set_result(data)
+        return data
+    except Exception as exc:
+        refresh.set_exception(exc)
+        raise
+    finally:
+        with _REFRESH_LOCK:
+            _REFRESH = None
+
+
+def _cached(c):
+    if _fresh(c, _CACHE["data"]):
+        return dict(_CACHE["data"], cached=True)
+    disk = _read_disk(c)
+    if _fresh(c, disk):
+        _CACHE["data"] = disk
+        return dict(disk, cached=True)
+    if _NEG["data"] and (time.time() - _NEG["at"]) < FAIL_BACKOFF_SEC:
+        return dict(_NEG["data"], cached=True, backoff=True)
+    return None

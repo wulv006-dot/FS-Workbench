@@ -8,6 +8,7 @@
 - 复用 core.IGGMCrawler 的 progress / cancel 回调，抓取核心零改动
 """
 import csv
+import logging
 import os
 import queue
 import re
@@ -33,12 +34,21 @@ PRICE_DECIMALS = 3               # 保留小数位
 _PRICE_KEEP = re.compile(r"[^\d.\-]")
 
 MAX_LOG = 400
+MAX_FINISHED = 50
+ACTIVE = ("queued", "running")
+logger = logging.getLogger(__name__)
 
 _tasks = {}
 _task_lock = threading.Lock()
 _q = queue.Queue()
 _worker_started = False
 _worker_lock = threading.Lock()
+_state_version = 0
+
+
+def _invalidate():
+    global _state_version
+    _state_version += 1
 
 
 def fmt_price(value, ndigits=PRICE_DECIMALS):
@@ -101,16 +111,21 @@ def submit(url, categories, game="", submitter="", site=""):
         "stop": threading.Event(),
     }
     with _task_lock:
+        db.insert_task(task)
         _tasks[tid] = task
-    db.insert_task(task)
-    _q.put(tid)
+        _q.put(tid)
+        _invalidate()
     _ensure_worker()
     return tid
 
 
 def get(task_id):
     with _task_lock:
-        return _tasks.get(task_id)
+        task = _tasks.get(task_id)
+        if task is not None:
+            return dict(task, logs=list(task["logs"]))
+        row = db.get_task(task_id)
+        return _from_row(row) if row is not None else None
 
 
 def public(task, queue_pos=None):
@@ -155,16 +170,26 @@ def _from_row(r):
     }
 
 
-def snapshot(history_limit=40):
-    """返回 正在执行 + 排队中（含排队位次）+ 历史任务"""
+def queue_length():
     with _task_lock:
-        items = list(_tasks.values())
-    active = [t for t in items if t["status"] in ("queued", "running")]
+        return sum(t["status"] == "queued" for t in _tasks.values())
+
+
+def snapshot_if_changed(version, history_limit=40):
+    with _task_lock:
+        return _state_version, None if version == _state_version else _snapshot(history_limit)
+
+
+def _snapshot(history_limit):
+    active = [t for t in _tasks.values() if t["status"] in ACTIVE]
     active.sort(key=lambda t: t["created"])
-    queued = [t for t in active if t["status"] == "queued"]
+    queue_len = 0
     out = []
     for t in active:
-        pos = 0 if t["status"] == "running" else queued.index(t) + 1
+        pos = 0
+        if t["status"] == "queued":
+            queue_len += 1
+            pos = queue_len
         out.append(public(t, queue_pos=pos))
 
     hist = []
@@ -173,25 +198,24 @@ def snapshot(history_limit=40):
         # 内存里还活着的用内存态（progress 更实时），否则用库里的
         hist.append(public(mem, queue_pos=0) if mem else _from_row(r))
     return {"active": out, "history": hist,
-            "queue_len": len(queued),
+            "queue_len": queue_len,
             "running": next((t["id"] for t in out if t["status"] == "running"), None)}
 
 
 def cancel(task_id):
-    task = get(task_id)
-    if not task:
-        return False, "任务不存在"
-    if task["status"] in ("done", "failed", "cancelled"):
-        return False, "任务已结束"
-    task["stop"].set()
-    if task["status"] == "queued":
-        task["status"] = "cancelled"
-        task["detail"] = "排队中已取消"
-        task["finished"] = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
-        _sync(task)
-        return True, "已取消（尚未开始）"
-    task["detail"] = "正在停止…（等待当前请求结束）"
-    return True, "已请求停止"
+    with _task_lock:
+        task = _tasks.get(task_id)
+        if not task:
+            return False, "任务已结束" if db.get_task(task_id) else "任务不存在"
+        if task["status"] not in ACTIVE:
+            return False, "任务已结束"
+        if task["status"] == "queued":
+            _finish(task, status="cancelled", detail="排队中已取消")
+            return True, "已取消（尚未开始）"
+        task["stop"].set()
+        task["detail"] = "正在停止…（等待当前请求结束）"
+        _invalidate()
+        return True, "已请求停止"
 
 
 def recover_pending():
@@ -202,9 +226,11 @@ def recover_pending():
             "SELECT id FROM tasks WHERE status IN ('queued','running')").fetchall()
     finally:
         conn.close()
-    for r in rows:
-        db.update_task(r["id"], status="failed",
-                       detail="服务重启，任务中断", finished_at=db.now_str())
+    with _task_lock:
+        for r in rows:
+            db.update_task(r["id"], status="failed",
+                           detail="服务重启，任务中断", finished_at=db.now_str())
+            _invalidate()
     return len(rows)
 
 
@@ -219,11 +245,30 @@ def _ensure_worker():
 
 def _worker():
     while True:
-        tid = _q.get()
-        task = get(tid)
-        if task:
-            _run(task)
-        _q.task_done()
+        task = None
+        tid = None
+        try:
+            tid = _q.get()
+            with _task_lock:
+                task = _tasks.get(tid)
+            if task is not None:
+                _run(task)
+        except Exception as exc:
+            logger.exception("Worker iteration failed for task %s", tid)
+            time.sleep(0.5)
+            if task is None:
+                continue
+            try:
+                with _task_lock:
+                    if task["status"] in ACTIVE:
+                        _finish(task, status="failed", error=str(exc), detail=f"失败：{exc}")
+                    else:
+                        _sync(task)
+            except Exception:
+                logger.exception("Could not persist worker failure for task %s", tid)
+        finally:
+            if tid is not None:
+                _q.task_done()
 
 
 def _sync(task):
@@ -233,29 +278,39 @@ def _sync(task):
                    error=task["error"], finished_at=task["finished"])
 
 
-def _run(task):
-    if task["stop"].is_set():
-        task["status"] = "cancelled"
-        task["detail"] = "已取消"
-        task["finished"] = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
-        _sync(task)
-        return
-
-    task["status"] = "running"
-    task["progress"] = 0.0
-    task["detail"] = "开始抓取"
+def _finish(task, **fields):
+    """Called under _task_lock. Keep recent terminal tasks in completion order."""
+    task.update(fields, finished=db.now_str())
+    _tasks[task["id"]] = _tasks.pop(task["id"])
+    finished = [tid for tid, t in _tasks.items() if t["status"] not in ACTIVE]
+    for tid in finished[:-MAX_FINISHED]:
+        del _tasks[tid]
+    _invalidate()
     _sync(task)
+
+
+def _run(task):
+    with _task_lock:
+        if task["status"] != "queued":
+            return
+        task.update(status="running", progress=0.0, detail="开始抓取")
+        _invalidate()
+        _sync(task)
 
     def log(msg):
         msg = str(msg)
-        task["logs"].append(msg)
-        if len(task["logs"]) > MAX_LOG:
-            task["logs"] = task["logs"][-MAX_LOG:]
+        with _task_lock:
+            task["logs"].append(msg)
+            if len(task["logs"]) > MAX_LOG:
+                task["logs"] = task["logs"][-MAX_LOG:]
 
     def progress(frac, label=""):
-        task["progress"] = max(0.0, min(1.0, float(frac)))
-        if label:
-            task["detail"] = str(label)[:160]
+        with _task_lock:
+            percent = max(0.0, min(1.0, float(frac)))
+            detail = str(label)[:160] if label else task["detail"]
+            if (percent, detail) != (task["progress"], task["detail"]):
+                task.update(progress=percent, detail=detail)
+                _invalidate()
 
     site_key = task.get("site") or sites.detect_site(task["url"]) or ""
     site_label = sites.site_name(site_key)
@@ -302,28 +357,20 @@ def _run(task):
             w.writeheader()
             w.writerows(rows)
 
-        task["file"] = fname
-        task["rows"] = len(rows)
         warn = f"（{fail_n}/{total} 个品类失败，见日志）" if fail_n else ""
-        if not rows and fail_n and not ok_n:
-            # 一个都没抓到：多半是 URL 不对或页面结构变了，别假装成功
-            task["status"] = "failed"
-            task["error"] = f"{fail_n} 个品类全部失败"
-            task["detail"] = f"没有抓到数据：{fail_n} 个品类全部失败，请核对 URL 或看日志"
-        elif task["stop"].is_set():
-            task["status"] = "cancelled"
-            task["detail"] = f"已中止，已导出 {len(rows)} 行"
-        else:
-            task["status"] = "done"
-            task["progress"] = 1.0
-            task["detail"] = (f"完成 {len(rows)} 行 {warn}"
-                              f"耗时 {int(time.time() - t0)}s")
         log(f"已导出: {path}")
-    except Exception as e:
-        task["status"] = "failed"
-        task["error"] = str(e)
-        task["detail"] = f"失败：{e}"
-        log(f"任务异常: {e}")
-    finally:
-        task["finished"] = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
-        _sync(task)
+    except Exception as exc:
+        log(f"任务异常: {exc}")
+        raise
+
+    with _task_lock:
+        if not rows and fail_n and not ok_n:
+            _finish(task, status="failed", file=fname, rows=0,
+                    error=f"{fail_n} 个品类全部失败",
+                    detail=f"没有抓到数据：{fail_n} 个品类全部失败，请核对 URL 或看日志")
+        elif task["stop"].is_set():
+            _finish(task, status="cancelled", file=fname, rows=len(rows),
+                    detail=f"已中止，已导出 {len(rows)} 行")
+        else:
+            _finish(task, status="done", file=fname, rows=len(rows), progress=1.0,
+                    detail=f"完成 {len(rows)} 行 {warn}耗时 {int(time.time() - t0)}s")
