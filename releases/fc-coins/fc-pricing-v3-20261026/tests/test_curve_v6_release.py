@@ -1,3 +1,4 @@
+from configparser import ConfigParser
 import hashlib
 import json
 from pathlib import Path
@@ -945,9 +946,10 @@ SimulationBridge(request=lambda *args: version).versions()
 
     def test_outcomes_memory_recovery_stage_and_manifest(self):
         key = 'outcomes-memory'
+        service_candidate = 'source/systemd/fc-pricing-v3.service'
         expected = {
             'source/channel_source.py': '/opt/fs-hermes-fc/channel_source.py',
-            'source/systemd/fc-pricing-v3.service': '/etc/systemd/system/fc-pricing-v3.service',
+            service_candidate: '/etc/systemd/system/fc-pricing-v3.service',
             'source/fc_pricing_v3/business_source.py': '/opt/fc27-cloud-browser/fc_pricing_v3/business_source.py',
             'source/hermes-copy/fc_pricing_v3/business_source.py': '/opt/fs-hermes-fc/fc_pricing_v3/business_source.py',
             'source/fc_pricing_v3/daily.py': '/opt/fc27-cloud-browser/fc_pricing_v3/daily.py',
@@ -960,9 +962,19 @@ SimulationBridge(request=lambda *args: version).versions()
         updated = original.replace(previous_refresh, updated_refresh)
         live = b'# live archive_access header\n' + original
         expected_content = b'# live archive_access header\n' + updated
-        service_text = (ROOT / 'releases/fc-coins/fc-pricing-v3-20261026/source/systemd/fc-pricing-v3.service').read_text('utf-8')
-        self.assertIn('MemoryLimit=2G', service_text)
-        self.assertNotIn('MemoryLimit=768M', service_text)
+        service_bytes = (DEPLOY.parent / service_candidate).read_bytes()
+        unit = ConfigParser(interpolation=None, delimiters=('=',))
+        unit.optionxform = str
+        unit.read_string(service_bytes.decode('utf-8'))
+        for section in unit.sections():
+            for directive in ('CPUQuota', 'MemoryMax', 'StartLimitIntervalSec'):
+                self.assertNotIn(directive, unit[section])
+        service = unit['Service']
+        self.assertEqual(service['MemoryLimit'], '4G')
+        self.assertEqual(service['OOMScoreAdjust'], '-900')
+        self.assertEqual(service['Restart'], 'always')
+        self.assertEqual(service['RestartSec'], '2')
+        self.assertEqual(service['StartLimitInterval'], '0')
         with tempfile.TemporaryDirectory() as folder:
             root = Path(folder)
             baseline = root / 'live-channel.py'
@@ -990,7 +1002,7 @@ SimulationBridge(request=lambda *args: version).versions()
                 self.assertEqual(provenance['sourceBaseCommit'], target_map.OUTCOMES_MEMORY_CHANNEL_BASE)
                 self.assertEqual(provenance['liveSourceOverlays'], [target_map.OUTCOMES_MEMORY_CHANNEL_OVERLAY])
                 self.assertEqual(files['source/channel_source.py'], expected_content)
-                self.assertIn(b'MemoryLimit=2G', files['source/systemd/fc-pricing-v3.service'])
+                self.assertEqual(files[service_candidate], service_bytes)
                 self.assertEqual(adapter.SCOPED_TARGETS[provenance['scope']], expected)
 
                 stage = root / 'stage'

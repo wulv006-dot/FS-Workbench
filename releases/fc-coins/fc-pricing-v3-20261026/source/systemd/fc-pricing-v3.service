@@ -10,14 +10,15 @@ WorkingDirectory=/opt/fc27-cloud-browser
 UMask=0027
 Environment=PYTHONDONTWRITEBYTECODE=1
 ExecStart=/opt/python39/bin/python3 -B -m fc_pricing_v3.scheduler
-Restart=on-failure
-RestartSec=10
+Restart=always
+RestartSec=2
+StartLimitInterval=0
 NoNewPrivileges=yes
 PrivateTmp=yes
 ProtectHome=yes
 ProtectSystem=full
-MemoryLimit=2G
-CPUQuota=50%
+MemoryLimit=4G
+OOMScoreAdjust=-900
 
 [Install]
 WantedBy=multi-user.target
