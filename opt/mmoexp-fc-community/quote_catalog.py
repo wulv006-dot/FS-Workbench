@@ -1,6 +1,13 @@
 """Restricted read-only FC product quotes, using the existing AdminClient."""
 import time
+from collections import OrderedDict, defaultdict, deque
+from concurrent.futures import Future, ThreadPoolExecutor
 from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
+from http.client import HTTPConnection, HTTPException, HTTPSConnection
+from io import BytesIO
+from threading import Lock
+from urllib.error import HTTPError, URLError
+from urllib.response import addinfourl
 
 
 GID, SITE = 1327, 266
@@ -23,6 +30,86 @@ BOOSTING = {
     10265: ('Ultimate Gauntlet', 'https://www.mmoexp.com/Fc-27/Boosting.html'),
     9999: ('Unlock Transfer Market', 'https://www.mmoexp.com/Fc-27/Boosting.html'),
 }
+
+
+class PooledOpener:
+    """Buffered opener for the quote worker's fixed, read-only upstreams."""
+
+    def __init__(self, limit=None):
+        self.limit = limit
+        self._idle = defaultdict(deque)
+        self._lock = Lock()
+
+    def __call__(self, request, timeout):
+        with self._lock:
+            idle = self._idle[request.type, request.host]
+            while idle and idle[0][0] <= time.monotonic():
+                idle.popleft()[1].close()
+            connection = idle.pop()[1] if idle else None
+        if connection is None:
+            factory = HTTPSConnection if request.type == 'https' else HTTPConnection
+            connection = factory(request.host, timeout=timeout)
+        try:
+            if connection.sock is not None:
+                connection.sock.settimeout(timeout)
+            connection.request(request.get_method(), request.selector, request.data, dict(request.header_items()))
+            with connection.getresponse() as upstream:
+                if not 200 <= upstream.status < 300:
+                    raise HTTPError(request.full_url, upstream.status, upstream.reason, upstream.headers, None)
+                body = upstream.read() if self.limit is None else upstream.read(self.limit + 1)
+                if self.limit is not None and len(body) > self.limit:
+                    raise ValueError('Source response too large')
+                response = addinfourl(BytesIO(body), upstream.headers, request.full_url, upstream.status)
+            if connection.sock is not None:
+                with self._lock:
+                    if len(idle) < 4:
+                        idle.append((time.monotonic() + 30, connection))
+                        connection = None
+            return response
+        except (HTTPException, OSError) as exc:
+            if isinstance(exc, HTTPError):
+                raise
+            raise URLError(exc) from exc
+        finally:
+            if connection is not None:
+                connection.close()
+
+
+class ReadCache:
+    def __init__(self):
+        self._values = OrderedDict()
+        self._pending = {}
+        self._lock = Lock()
+
+    def get(self, key, ttl, load):
+        with self._lock:
+            cached = self._values.get(key)
+            if cached is not None and cached[0] > time.monotonic():
+                self._values.move_to_end(key)
+                return cached[1]
+            future = self._pending.get(key)
+            if future is None:
+                future = self._pending[key] = Future()
+                leader = True
+            else:
+                leader = False
+        if not leader:
+            return future.result()
+        try:
+            value = load()
+            with self._lock:
+                self._values[key] = (time.monotonic() + ttl, value)
+                self._values.move_to_end(key)
+                if len(self._values) > 256:
+                    self._values.popitem(last=False)
+            future.set_result(value)
+            return value
+        except BaseException as exc:
+            future.set_exception(exc)
+            raise
+        finally:
+            with self._lock:
+                del self._pending[key]
 
 
 def _integer(value):
@@ -65,6 +152,18 @@ def _product(value):
 class QuoteCatalog:
     def __init__(self, client):
         self.client = client
+        self.reads = ReadCache()
+        self.platform_reads = ThreadPoolExecutor(max_workers=3, thread_name_prefix='quote-platform')
+
+    def category_tree(self):
+        return self.reads.get('category_tree', 300, lambda: self.client.category_tree(gid=GID))
+
+    def get_model(self, mid):
+        return self.reads.get(('get_model', mid), 20, lambda: self.client.get_model(mid))
+
+    def list_goods(self, **filters):
+        return self.reads.get(('list_goods', tuple(sorted(filters.items()))), 20,
+                              lambda: self.client.list_goods(**filters))
 
     def _leaves(self, kind):
         def find(nodes, parent):
@@ -87,7 +186,7 @@ class QuoteCatalog:
                     result.add(_integer(node.get('id')))
             return result
 
-        tree = self.client.category_tree(gid=GID)
+        tree = self.category_tree()
         result = {}
         for parent, label, url in CATEGORIES[kind]:
             leaves = find(tree, parent)
@@ -100,6 +199,10 @@ class QuoteCatalog:
         return result
 
     def _rows(self, **filters):
+        return self.reads.get(('all_goods', tuple(sorted(filters.items()))), 20,
+                              lambda: self._load_rows(**filters))
+
+    def _load_rows(self, **filters):
         rows = []
         seen = set()
         total = None
@@ -141,7 +244,7 @@ class QuoteCatalog:
             return False
 
     def _model(self, mid, leaves):
-        payload = self.client.get_model(mid)
+        payload = self.get_model(mid)
         row = payload.get('data', {}).get('row', {})
         try:
             valid = (_integer(row['id']) == mid and _integer(row['gid']) == GID
@@ -161,7 +264,7 @@ class QuoteCatalog:
                 if find(children):
                     return True
             return False
-        if not find(self.client.category_tree(gid=GID)):
+        if not find(self.category_tree()):
             raise ValueError('category unavailable')
 
     def _coins(self, quantity, aid):
@@ -264,14 +367,16 @@ class QuoteCatalog:
     def options(self, product_id):
         kind, mid = _product(product_id)
         if kind in ('coins', 'boosting'):
-            options = []
-            for aid, label in AREAS.items():
+            resolve = self._coins if kind == 'coins' else self._boost
+
+            def option(aid):
                 try:
-                    (self._coins if kind == 'coins' else self._boost)(mid, aid)
-                    options.append({'id': str(aid), 'label': label})
+                    resolve(mid, aid)
                 except ValueError:
-                    continue
-            return options
+                    return None
+                return {'id': str(aid), 'label': AREAS[aid]}
+
+            return [item for item in self.platform_reads.map(option, AREAS) if item is not None]
         leaves = self._leaves(kind)
         self._model(mid, leaves)
         rows = self._rows(mid=mid)

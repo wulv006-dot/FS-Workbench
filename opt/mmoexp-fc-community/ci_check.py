@@ -3,6 +3,7 @@ import os
 from pathlib import Path
 import socket
 import sys
+import tempfile
 import unittest
 
 
@@ -17,6 +18,11 @@ REAL_CONNECT = socket.socket.connect
 def local_connect(sock, address):
     if isinstance(address, tuple) and address[0] in ('127.0.0.1', 'localhost', '::1'):
         return REAL_CONNECT(sock, address)
+    if isinstance(address, str):
+        path = Path(address)
+        if (path.parent.parent.resolve() == Path(tempfile.gettempdir()).resolve()
+                and path.parent.name.startswith('fc-quote-offline-') and path.name == 'quote.sock'):
+            return REAL_CONNECT(sock, address)
     raise AssertionError('FC community tests must not connect to external services')
 
 

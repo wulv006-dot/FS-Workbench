@@ -1,7 +1,10 @@
 import json
 import unittest
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
+from threading import Barrier, Event
 from types import SimpleNamespace
+from unittest.mock import Mock, patch
 
 from quote_catalog import QuoteCatalog
 
@@ -45,6 +48,39 @@ class QuoteCatalogTests(unittest.TestCase):
         self.client = Client()
         self.catalog = QuoteCatalog(self.client)
 
+    def test_catalog_reads_coalesce_and_expire_at_their_own_ttls(self):
+        enter = Barrier(12)
+        read_started, allow_read = Event(), Event()
+        original = self.client.category_tree
+
+        def slow_category(**kwargs):
+            read_started.set()
+            self.assertTrue(allow_read.wait(2))
+            return original(**kwargs)
+
+        self.client.category_tree = Mock(side_effect=slow_category)
+        self.client.list_goods = Mock(wraps=self.client.list_goods)
+        self.client.get_model = Mock(wraps=self.client.get_model)
+
+        def options(_):
+            enter.wait(2)
+            return self.catalog.options('packs:44656527')
+
+        with patch('quote_catalog.time.monotonic', return_value=100) as clock, ThreadPoolExecutor(12) as workers:
+            pending = [workers.submit(options, i) for i in range(12)]
+            try:
+                self.assertTrue(read_started.wait(2))
+            finally:
+                allow_read.set()
+            self.assertTrue(all(task.result(2) == [{'id': '185327195', 'label': 'PlayStation 5'}]
+                                for task in pending))
+            for expected, now in ((1, 119), (2, 120), (3, 400)):
+                clock.return_value = now
+                self.catalog.options('packs:44656527')
+                self.assertEqual(self.client.get_model.call_count, expected)
+                self.assertEqual(self.client.list_goods.call_count, expected)
+                self.assertEqual(self.client.category_tree.call_count, 1 if now < 400 else 2)
+
     def test_uses_actual_sale_price_not_strikethrough_price(self):
         self.assertEqual(self.catalog.catalog('packs'), [{'id': 'packs:44656527', 'title': 'ManCity11-PlayerBundle'}])
         self.assertEqual(self.catalog.options('packs:44656527'), [{'id': '185327195', 'label': 'PlayStation 5'}])
@@ -65,7 +101,7 @@ class QuoteCatalogTests(unittest.TestCase):
                     self.catalog.quote('packs:44656527', '185327195')
         self.client.rows = [dict(SAMPLE)]
         self.client.model['status'] = 0
-        with self.assertRaises(ValueError):
+        with patch('quote_catalog.time.monotonic', return_value=float('inf')), self.assertRaises(ValueError):
             self.catalog.quote('packs:44656527', '185327195')
         with self.assertRaises(ValueError):
             self.catalog.quote('packs:1', '185327195')
@@ -138,7 +174,7 @@ class QuoteCatalogTests(unittest.TestCase):
             self.catalog.quote('coins:100', '21587')
         row['site_id'] = 266
         self.client.model['status'] = 0
-        with self.assertRaises(ValueError):
+        with patch('quote_catalog.time.monotonic', return_value=float('inf')), self.assertRaises(ValueError):
             self.catalog.quote('coins:100', '21587')
 
     def test_boosting_from_uses_minimum_current_verified_simple_goods(self):
@@ -170,7 +206,7 @@ class QuoteCatalogTests(unittest.TestCase):
         self.client.rows[0].update(price=9999, unit_price=9999, discount=100)
         self.assertEqual(self.catalog.quote('boosting:9711', '21587')['amount'], '55.00')
         self.client.models[42608123]['status'] = 0
-        with self.assertRaises(ValueError):
+        with patch('quote_catalog.time.monotonic', return_value=float('inf')), self.assertRaises(ValueError):
             self.catalog.quote('boosting:9711', '21587')
 
     def test_other_boosting_groups_use_their_own_category_and_url(self):

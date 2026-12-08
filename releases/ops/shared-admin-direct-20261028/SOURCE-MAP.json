@@ -18,5 +18,10 @@
   "local_tests_passed": 9,
   "business_writes_executed": 0,
   "deployment_executed": false,
+  "dc_proxy_candidate": {
+    "source": "source/dc_proxy.py",
+    "target": "/opt/p2pah-dc-fs/dc_proxy.py",
+    "live_baseline_sha256": "a6cd8a73746827465f6a60478dc4cd8b229aaa5680cd6fd3ead04b51147b3dc1"
+  },
   "loading_boundary": "New host subprocesses and newly mounted RPG containers import the replacement. Existing imports and bind-mounted old inodes must be audited before final 8767 retirement. No RPG scheduling or business changes."
 }

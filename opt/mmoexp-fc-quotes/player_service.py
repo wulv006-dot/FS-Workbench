@@ -1,9 +1,11 @@
 """Player configuration and the read-only adapter shared by the bot and FS."""
 import json
+from os import fstat
 from pathlib import Path
+from threading import Lock
 
 from player_catalog import PlayerCatalog, _card
-from quote_catalog import AREAS, GID
+from quote_catalog import AREAS, GID, QuoteCatalog, _integer
 
 from player_config import validate_player_config
 
@@ -12,13 +14,26 @@ class ProductProvider:
     def __init__(self, catalog, client, config_path, tag_client=None):
         self.base_catalog, self.client = catalog, client
         self.config_path, self.tag_client = Path(config_path), tag_client
+        self._catalog = catalog if isinstance(catalog, QuoteCatalog) else QuoteCatalog(client)
+        self._config_lock = Lock()
+        self._config_key = None
+        self._players = None
 
     def players(self, require_enabled=True):
-        cfg = validate_player_config(json.loads(self.config_path.read_text(encoding='utf-8'))['player_panel'])
+        with self._config_lock:
+            with self.config_path.open(encoding='utf-8') as stream:
+                info = fstat(stream.fileno())
+                key = (info.st_mtime_ns, info.st_ino, info.st_size)
+                if key != self._config_key:
+                    cfg = validate_player_config(json.load(stream)['player_panel'])
+                    player = PlayerCatalog(self.client, cfg['verified_prices'], self.tag_client,
+                                           cfg['allowed_tag_ids'], catalog=self._catalog)
+                    self._players = (player, cfg)
+                    self._config_key = key
+            player, cfg = self._players
         if require_enabled and not cfg['enabled']:
             raise ValueError('Players are disabled')
-        return PlayerCatalog(self.client, cfg['verified_prices'], self.tag_client,
-                             cfg['allowed_tag_ids']), cfg
+        return player, cfg
 
     def catalog(self, kind):
         if kind != 'players':
@@ -88,18 +103,21 @@ class ProductProvider:
             return player.quote(product_id, option_id)
         seen_platforms = set()
         for target in targets:
+            mid = int(target.removeprefix('players:'))
             try:
-                options = player.options(target)
+                card = player._model(mid)
+                rows = player._offered_goods(mid, card)
             except ValueError:
                 if target == product_id:
                     raise
                 continue
-            for option in options:
-                if option['label'] not in seen_platforms and option['id'] == str(option_id):
-                    quote = player.quote(target, option_id)
+            for row in rows:
+                aid = _integer(row['aid'])
+                if aid not in seen_platforms and str(row['id']) == str(option_id):
+                    quote = player._quote_row(card, row)
                     quote.update(requested_product_id=product_id, quoted_product_id=target)
                     return quote
-                seen_platforms.add(option['label'])
+                seen_platforms.add(aid)
         raise ValueError('Selected player option is no longer available')
 
     def quote_for_platform(self, product_id, platform):
@@ -169,7 +187,7 @@ class ProductProvider:
         if query.isascii() and query.isdigit():
             if not 1 <= int(query) < 10**12 or page != 1:
                 raise ValueError('Invalid model ID')
-            row = self.client.get_model(int(query))['data']['row']
+            row = self._catalog.get_model(int(query))['data']['row']
             if int(row['id']) != int(query):
                 raise ValueError('Model mismatch')
             return {'items': [self._management_card(row, config)], 'page': 1, 'has_more': False}
@@ -194,7 +212,7 @@ class ProductProvider:
         items = []
         for mid in config['featured_model_ids']:
             try:
-                row = self.client.get_model(mid)['data']['row']
+                row = self._catalog.get_model(mid)['data']['row']
                 if int(row['id']) != mid:
                     raise ValueError('Model mismatch')
                 items.append(self._management_card(row, config))

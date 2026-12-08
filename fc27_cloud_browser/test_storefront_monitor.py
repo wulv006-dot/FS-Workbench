@@ -1,8 +1,11 @@
 """Contract checks for read-only MMOEXP 100K monitoring."""
 import json
+from http.client import HTTPConnection
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 import sys
 import tempfile
+from threading import Barrier, Thread
 from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
@@ -135,7 +138,10 @@ class StorefrontMonitorTest(unittest.TestCase):
     def test_collection_stamps_verified_display_but_keeps_invalid_display_base_available(self):
         with tempfile.TemporaryDirectory() as directory, patch.object(monitor, 'STATE_FILE', Path(directory)/'state.json'):
             payload = public_display_response()
-            def fetch(url, form=None, limit=2000000, cookie_jar=None):
+            simultaneous = Barrier(3, timeout=2)
+            def fetch(url, form=None, limit=2000000, session=None):
+                if form is not None:
+                    simultaneous.wait()
                 return PAGE if form is None else json.dumps(payload)
             with patch.object(monitor, 'fetch', side_effect=fetch):
                 result = monitor.collect('display-contract')
@@ -170,26 +176,53 @@ class StorefrontMonitorTest(unittest.TestCase):
         self.assertEqual(monitor.offer_from_response(payload)["usd_per_k"], "0.126190")
 
     def test_public_requests_reuse_one_temporary_session_and_bypass_local_cache(self):
-        with tempfile.TemporaryDirectory() as directory:
-            jar = Path(directory) / "cookies.txt"
-            result = SimpleNamespace(returncode=0, stdout=b"ok")
-            with patch.object(monitor.subprocess, "run", return_value=result) as run:
-                monitor.fetch(monitor.PAGE_URL, cookie_jar=jar)
-                first = run.call_args.args[0]
-                self.assertIn("--cookie-jar", first)
-                self.assertNotIn("--cookie", first)
-                self.assertIn("Cache-Control: no-cache", first)
-                jar.touch()
-                monitor.fetch(monitor.GOODS_URL, form={"aid": "123"}, cookie_jar=jar)
-                second = run.call_args.args[0]
-                self.assertEqual(second[second.index("--cookie") + 1], str(jar))
+        calls = []
+
+        class Fixture(BaseHTTPRequestHandler):
+            protocol_version = 'HTTP/1.1'
+
+            def do_GET(self):
+                calls.append((self.client_address, self.headers, b''))
+                self.reply()
+
+            def do_POST(self):
+                calls.append((self.client_address, self.headers, self.rfile.read(int(self.headers['Content-Length']))))
+                self.reply()
+
+            def reply(self):
+                self.send_response(200)
+                self.send_header('Set-Cookie', 'storefront=fixture; Path=/; Secure')
+                self.send_header('Content-Length', '2')
+                self.end_headers()
+                self.wfile.write(b'ok')
+
+            def log_message(self, *args):
+                pass
+
+        with ThreadingHTTPServer(('127.0.0.1', 0), Fixture) as server:
+            worker = Thread(target=server.serve_forever, daemon=True)
+            worker.start()
+            try:
+                with patch('urllib.request.getproxies', return_value={}), \
+                     patch.object(monitor, 'HTTPSConnection', side_effect=lambda *a, **k: HTTPConnection(*server.server_address)), \
+                     monitor.PublicSession() as session:
+                    self.assertEqual(monitor.fetch(monitor.PAGE_URL, session=session), 'ok')
+                    self.assertEqual(monitor.fetch(monitor.GOODS_URL, {'aid': '123'}, session=session), 'ok')
+            finally:
+                server.shutdown()
+                worker.join(2)
+        self.assertEqual(calls[0][0], calls[1][0])
+        self.assertIsNone(calls[0][1].get('Cookie'))
+        self.assertEqual(calls[1][1]['Cookie'], 'storefront=fixture')
+        self.assertTrue(all(headers.get('Cache-Control') == 'no-cache' for _, headers, _ in calls))
+        self.assertEqual(calls[1][2], b'aid=123')
 
     def test_failed_refresh_keeps_last_value_but_marks_unavailable(self):
         with tempfile.TemporaryDirectory() as directory:
             state = Path(directory) / "storefront.json"
             with patch.object(monitor, "STATE_FILE", state):
-                def first(url, form=None, limit=2000000, cookie_jar=None):
-                    self.assertIsNotNone(cookie_jar)
+                def first(url, form=None, limit=2000000, session=None):
+                    self.assertIsNotNone(session)
                     return PAGE if form is None else response("13.25")
                 with patch.object(monitor, "fetch", side_effect=first):
                     complete = monitor.collect("test-run")

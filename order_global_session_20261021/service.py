@@ -1,5 +1,6 @@
 """One Order session owner with an in-memory HTTP cookie jar."""
 from collections import deque
+from contextlib import contextmanager, ExitStack
 from datetime import datetime, timezone
 from gzip import GzipFile
 from html.parser import HTMLParser
@@ -13,6 +14,7 @@ from pathlib import Path
 import re
 import socket
 import socketserver
+from ssl import SSLEOFError, SSLZeroReturnError
 import stat
 import struct
 import subprocess
@@ -54,6 +56,7 @@ TRANSPORT_GRACE = 300
 REJECTED_RETRY = 1800
 TRANSIENT_ERRORS = {'order_probe_transport_unavailable', 'order_probe_unavailable'}
 WAIT_TIMEOUT = 34
+HEALTHY_PROBE_INTERVAL = 45
 RESPONSE_LIMIT = 1048576
 OCR_COMMAND = (sys.executable, str(Path(__file__).resolve()), '--recognize-captcha')
 LOGIN_POST_PATH = '/admin/public/dologin.html'
@@ -138,6 +141,51 @@ class OrderHTTPSHandler(HTTPSHandler):
             return OrderHTTPSConnection(host, req, **kwargs)
 
         return self.do_open(connection, req, context=self._context)
+
+
+class ProbeTransport:
+    """Keep one connection for the read-only identity probe under Session.lock."""
+
+    def __init__(self, jar):
+        self.jar = jar
+        self.idle = None
+
+    @contextmanager
+    def open(self, req, timeout):
+        self.jar.add_cookie_header(req)
+        headers = dict(req.header_items())
+        connection, self.idle = self.idle, None
+        try:
+            if connection is not None:
+                connection.deadline = req.deadline
+                connection.sock.settimeout(timeout)
+                try:
+                    response = self._get(connection, req, headers)
+                except (ConnectionError, SSLEOFError, SSLZeroReturnError):
+                    connection.close()
+                    connection = None
+            if connection is None:
+                remaining = req.deadline - time.monotonic()
+                if remaining <= 0:
+                    raise TimeoutError()
+                connection = OrderHTTPSConnection(req.host, req, timeout=min(REQUEST_TIMEOUT, remaining))
+                response = self._get(connection, req, headers)
+            with response:
+                self.jar.extract_cookies(response, req)
+                if not 200 <= response.status < 300:
+                    raise HTTPError(req.full_url, response.status, response.reason, response.headers, None)
+                yield response
+                drained = response.isclosed() or response.length == 0
+            if drained and connection.sock is not None:
+                self.idle, connection = connection, None
+        finally:
+            if connection is not None:
+                connection.close()
+
+    @staticmethod
+    def _get(connection, req, headers):
+        connection.request('GET', req.selector, headers=headers)
+        return connection.getresponse()
 
 
 class OrderPage(HTMLParser):
@@ -249,6 +297,7 @@ class Session:
         self.jar = CookieJar()
         self.opener = build_opener(ProxyHandler({}), NoRedirect(), OrderHTTPSHandler(),
                                    HTTPCookieProcessor(self.jar))
+        self.probe_transport = ProbeTransport(self.jar)
         self.probe = probe or self.http_probe
 
     @staticmethod
@@ -269,8 +318,10 @@ class Session:
             raise RequestNotSent('order_login_deadline')
         post_maybe_sent = form is not None
         try:
+            stack = ExitStack()
             try:
-                response = self.opener.open(req, timeout=min(REQUEST_TIMEOUT, remaining))
+                transport = self.probe_transport if path == PROBE_PATH and form is None else self.opener
+                response = stack.enter_context(transport.open(req, timeout=min(REQUEST_TIMEOUT, remaining)))
             except HTTPError as error:
                 with error:
                     return error.code, error.headers, b''
@@ -279,7 +330,7 @@ class Session:
                     post_maybe_sent = False
                     raise error.reason from error
                 raise
-            with response:
+            with stack:
                 encoding = response.headers.get('Content-Encoding', '').strip().lower()
                 if encoding not in ('', 'identity', 'gzip', 'deflate'):
                     raise HTTPException('order_response_encoding_unsupported')
@@ -318,6 +369,7 @@ class Session:
                 if len(body) > RESPONSE_LIMIT:
                     raise HTTPException('order_response_too_large')
                 return response.status, response.headers, body
+
         finally:
             if post_maybe_sent:
                 # Age the budget from completion so network delay cannot let an
@@ -492,7 +544,8 @@ class Session:
         if not self.lock.acquire(timeout=WAIT_TIMEOUT):
             return self.failure('order_probe_wait_timeout')
         try:
-            if not self.checked or time.monotonic() - self.checked >= 20:
+            interval = HEALTHY_PROBE_INTERVAL if self.result.get('ready') and not self.degraded else 20
+            if not self.checked or time.monotonic() - self.checked >= interval:
                 started = time.monotonic()
                 self.probing = True
                 try:
@@ -566,6 +619,10 @@ class UnixServer(socketserver.ThreadingMixIn, getattr(socketserver, 'UnixStreamS
     daemon_threads = True
 
 
+class HealthServer(ThreadingHTTPServer):
+    request_queue_size = 128
+
+
 class Health(BaseHTTPRequestHandler):
     def do_GET(self):
         if self.path != '/health':
@@ -604,7 +661,7 @@ def main():
             os.chmod(path, 0o666)
             servers.append(server)
             threading.Thread(target=server.serve_forever, daemon=True).start()
-        ThreadingHTTPServer(('127.0.0.1', 8768), Health).serve_forever()
+        HealthServer(('127.0.0.1', 8768), Health).serve_forever()
     finally:
         for server in servers:
             server.server_close()

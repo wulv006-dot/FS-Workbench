@@ -1,5 +1,6 @@
 import io
 import gzip
+import hashlib
 import zlib
 import json
 import socket
@@ -8,7 +9,9 @@ import time
 from concurrent.futures import ThreadPoolExecutor
 from http.cookiejar import Cookie
 from http.client import HTTPException, IncompleteRead
-from threading import Event
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from threading import Event, Thread
 import unittest
 from unittest.mock import Mock, patch
 from urllib.parse import parse_qs
@@ -74,7 +77,7 @@ class SessionTests(unittest.TestCase):
 
         session = Session(probe)
         self.assertTrue(session.get()['ready'])
-        session.checked -= 21
+        session.checked -= service.HEALTHY_PROBE_INTERVAL + 1
         with patch.object(service, 'WAIT_TIMEOUT', 0.05), ThreadPoolExecutor(max_workers=2) as pool:
             owner = pool.submit(session.get, True)
             for _ in range(100):
@@ -88,12 +91,65 @@ class SessionTests(unittest.TestCase):
     def test_consumer_never_triggers_probe_while_recent_result_is_ready(self):
         calls = []
         session = Session(lambda: calls.append(1) or {'ready': True, 'cookies': [], 'error': None})
-        session.get()
-        session.checked -= 21
-        self.assertTrue(session.get()['ready'])
-        self.assertEqual(len(calls), 1)
-        self.assertTrue(session.get(refresh=True)['ready'])
-        self.assertEqual(len(calls), 2)
+        with patch.object(service.time, 'monotonic', return_value=100) as clock:
+            session.get()
+            clock.return_value = 144
+            self.assertTrue(session.get(refresh=True)['ready'])
+            self.assertEqual(len(calls), 1)
+            clock.return_value = 145
+            self.assertTrue(session.get()['ready'])
+            self.assertEqual(len(calls), 1)
+            self.assertTrue(session.get(refresh=True)['ready'])
+            self.assertEqual(len(calls), 2)
+
+    def test_probe_reuses_connection_and_pinned_service_matches(self):
+        requests = []
+        body = b'<a href="/admin/public/logout.html">logout</a>'
+
+        class Fixture(BaseHTTPRequestHandler):
+            protocol_version = 'HTTP/1.1'
+
+            def do_GET(self):
+                requests.append((self.client_address, self.path, self.headers.get('Cookie')))
+                self.send_response(200)
+                self.send_header('Content-Length', str(len(body)))
+                self.send_header('Set-Cookie', 'PHPSESSID=fixture; Path=/; Secure')
+                self.end_headers()
+                self.wfile.write(body)
+
+            def log_message(self, *args):
+                pass
+
+        with ThreadingHTTPServer(('127.0.0.1', 0), Fixture) as server:
+            thread = Thread(target=server.serve_forever, daemon=True)
+            thread.start()
+            session = Session()
+
+            def connect(connection):
+                connection.sock = socket.create_connection(server.server_address, timeout=1)
+
+            try:
+                with patch.object(service.OrderHTTPSConnection, 'connect', connect), \
+                     patch.object(session, 'renew', side_effect=AssertionError('unexpected renewal')):
+                    self.assertTrue(session.get()['ready'])
+                    session.checked -= service.HEALTHY_PROBE_INTERVAL + 1
+                    self.assertTrue(session.get(refresh=True)['ready'])
+            finally:
+                if session.probe_transport.idle is not None:
+                    session.probe_transport.idle.close()
+                server.shutdown()
+                thread.join()
+        self.assertEqual(len(requests), 2)
+        self.assertEqual(requests[0][0], requests[1][0])
+        self.assertTrue(all(row[1] == service.PROBE_PATH for row in requests))
+        self.assertEqual([row[2] for row in requests], [None, 'PHPSESSID=fixture'])
+        self.assertEqual(service.HealthServer.request_queue_size, 128)
+        self.assertEqual((service.STALE_SERVE, service.TRANSPORT_GRACE), (120, 300))
+        source = Path(service.__file__).resolve()
+        manifest = source.parent.parent / 'docs/planning/order-http-access-20261125/release-manifest.json'
+        entry = next(item for item in json.loads(manifest.read_text(encoding='utf-8'))['files']
+                     if item['source'].endswith('/service.py'))
+        self.assertEqual(entry['sha256'], hashlib.sha256(source.read_bytes().replace(b'\r\n', b'\n')).hexdigest())
 
     def test_waiter_does_not_get_stale_result(self):
         session = Session(lambda: {'ready': True, 'cookies': [], 'error': None})
@@ -114,7 +170,7 @@ class SessionTests(unittest.TestCase):
                    {'ready': False, 'cookies': [], 'error': 'order_probe_transport_unavailable'}]
         session = Session(lambda: results.pop(0))
         self.assertTrue(session.get()['ready'])
-        session.checked -= 21
+        session.checked -= service.HEALTHY_PROBE_INTERVAL + 1
         kept = session.get(refresh=True)
         self.assertTrue(kept['ready'])
         self.assertEqual(kept['cookies'], [{'name': 'PHPSESSID', 'value': 'x'}])
@@ -142,7 +198,7 @@ class SessionTests(unittest.TestCase):
         session = Session(lambda: results.pop(0))
         session.get()
         session.last_ready_at -= service.TRANSPORT_GRACE + 1
-        session.checked -= 21
+        session.checked -= service.HEALTHY_PROBE_INTERVAL + 1
         self.assertEqual(session.get(refresh=True)['error'], 'order_probe_transport_unavailable')
 
     def test_identity_failure_is_not_masked_by_grace(self):
@@ -150,7 +206,7 @@ class SessionTests(unittest.TestCase):
                    {'ready': False, 'cookies': [], 'error': 'order_identity_unverified'}]
         session = Session(lambda: results.pop(0))
         session.get()
-        session.checked -= 21
+        session.checked -= service.HEALTHY_PROBE_INTERVAL + 1
         self.assertEqual(session.get(refresh=True)['error'], 'order_identity_unverified')
 
     def test_identity_failure_immediately_drops_ready(self):
@@ -267,6 +323,7 @@ class HTTPTests(unittest.TestCase):
         self.response_stream = io.BytesIO
         self.outcome = (200, LOGIN)
         self.session.opener.open = Mock(side_effect=self.respond)
+        self.session.probe_transport.open = self.session.opener.open
         self.entered = Event()
         self.release = Event()
         self.release.set()
@@ -353,7 +410,7 @@ class HTTPTests(unittest.TestCase):
         self.cookie('PHPSESSID')
         self.outcome = (200, HOME)
         self.assertTrue(self.session.get(refresh=True)['ready'])
-        self.session.checked -= 21
+        self.session.checked -= service.HEALTHY_PROBE_INTERVAL + 1
         self.outcome = (200, LOGIN)
         self.replies = [{'code': 1}]
         real_check = self.session.check_identity
@@ -374,7 +431,7 @@ class HTTPTests(unittest.TestCase):
         self.cookie('PHPSESSID')
         self.outcome = (200, HOME)
         self.assertTrue(self.session.get(refresh=True)['ready'])
-        self.session.checked -= 21
+        self.session.checked -= service.HEALTHY_PROBE_INTERVAL + 1
         self.outcome = (200, LOGIN)
         seen = []
 
@@ -411,7 +468,7 @@ class HTTPTests(unittest.TestCase):
             self.assertEqual(self.session.health()['sessions_lost_externally'], 0)
             self.assertIsNone(self.session.health()['last_external_loss_at'])
 
-            clock[0] += 21
+            clock[0] += service.HEALTHY_PROBE_INTERVAL
             self.outcome = (503, '')
             # A transport blip keeps the last ready session (degraded), no loss counted.
             self.assertTrue(self.session.get(refresh=True)['ready'])
@@ -528,14 +585,14 @@ class HTTPTests(unittest.TestCase):
         with patch.object(service.time, 'monotonic', return_value=100) as clock:
             with patch.object(service, 'ocr_attempts', return_value=2):
                 self.assertTrue(self.session.get(refresh=True)['ready'])
-                clock.return_value = 121
+                clock.return_value = 145
                 self.outcome = (200, LOGIN)
                 self.assertTrue(self.session.get(refresh=True)['ready'])
-                clock.return_value = 142
+                clock.return_value = 190
                 self.outcome = (200, LOGIN)
                 self.assertFalse(self.session.get(refresh=True)['ready'])
                 self.assertEqual(len(self.posts), 2)
-                clock.return_value = 163
+                clock.return_value = 211
                 self.assertFalse(self.session.get(refresh=True)['ready'])
                 self.assertEqual(len(self.posts), 2)
                 clock.return_value = 421

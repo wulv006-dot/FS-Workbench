@@ -209,8 +209,7 @@ def refresh_backend_cache(job):
     return result
 
 
-PUBLIC_READBACK_ATTEMPTS = 5
-PUBLIC_READBACK_INTERVAL = 20
+PUBLIC_READBACK_DELAYS = (5, 10, 15, 20, 30)
 
 
 def _public_page_match(job):
@@ -248,7 +247,11 @@ def verify_public_page(job):
     judgement and never fabricates a pass.
     """
     last = {"status": "unconfirmed", "reason": "public_page_readback_unconfirmed"}
-    for attempt in range(PUBLIC_READBACK_ATTEMPTS):
+    for attempt, delay in enumerate((0, *PUBLIC_READBACK_DELAYS), 1):
+        if delay:
+            time.sleep(delay)
+            job["storefront_after"] = refresh_storefront(job)
+            save_job(job)
         try:
             matched, detail = _public_page_match(job)
         except (OSError, ValueError, KeyError, TypeError):
@@ -256,11 +259,7 @@ def verify_public_page(job):
         if matched:
             state = json.loads((ROOT / "monitor/storefront.json").read_text(encoding="utf-8"))
             return {"status": "verified", "platforms": detail,
-                    "checked_at": state["last_attempt_at"], "attempts": attempt + 1}
-        if attempt + 1 < PUBLIC_READBACK_ATTEMPTS:
-            job["storefront_after"] = refresh_storefront(job)
-            save_job(job)
-            time.sleep(PUBLIC_READBACK_INTERVAL)
+                    "checked_at": state["last_attempt_at"], "attempts": attempt}
     return last
 
 

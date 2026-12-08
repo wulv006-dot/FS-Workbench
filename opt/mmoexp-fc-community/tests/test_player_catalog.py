@@ -1,5 +1,7 @@
 import unittest
+from threading import Barrier
 from types import SimpleNamespace
+from unittest.mock import Mock, patch
 
 from player_catalog import PlayerCatalog
 
@@ -49,6 +51,28 @@ class PlayerCatalogTests(unittest.TestCase):
         self.client = Client()
         self.catalog = PlayerCatalog(self.client)
 
+    def test_options_fan_out_and_warm_quote_reads_only_its_live_goods(self):
+        scope = {201: goods(aid=21587), 202: dict(goods(aid=21585), id=202),
+                 203: dict(goods(aid=21589), id=203)}
+        started = Barrier(3, timeout=2)
+
+        def detail(goods_id):
+            started.wait()
+            return scope[goods_id]
+
+        self.client.list_goods = Mock(return_value=SimpleNamespace(rows=list(scope.values()), total=3))
+        self.client.get_model = Mock(wraps=self.client.get_model)
+        self.client.category_tree = Mock(wraps=self.client.category_tree)
+        self.client.get_goods = detail
+        self.assertEqual([row['id'] for row in self.catalog.options('players:101')], ['201', '202', '203'])
+        self.client.get_goods = Mock(side_effect=scope.__getitem__)
+        quote = self.catalog.quote('players:101', '203')
+        self.assertEqual((quote['amount'], quote['option_label']), ('4.41', 'PC'))
+        self.client.get_goods.assert_called_once_with(203)
+        self.client.list_goods.assert_called_once()
+        self.client.get_model.assert_called_once()
+        self.client.category_tree.assert_called_once()
+
     def test_bounded_search_keeps_variants_and_separate_futbin_id(self):
         result = self.catalog.search('Haaland', limit=2)
         self.assertEqual([x['id'] for x in result['items']], ['players:101', 'players:102'])
@@ -66,7 +90,7 @@ class PlayerCatalogTests(unittest.TestCase):
         result = self.catalog.featured([102, 101])
         self.assertEqual([x['id'] for x in result], ['players:102', 'players:101'])
         self.client.models[0]['cid'] = 9625
-        with self.assertRaises(ValueError):
+        with patch('quote_catalog.time.monotonic', return_value=float('inf')), self.assertRaises(ValueError):
             self.catalog.featured([101])
         with self.assertRaises(ValueError):
             self.catalog.featured([101, 101])
@@ -95,10 +119,10 @@ class PlayerCatalogTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 self.catalog.quote_for_platform('players:101', platform)
         self.client.list_goods = lambda **kwargs: SimpleNamespace(rows=[goods(), dict(goods(), id=202)], total=2)
-        with self.assertRaises(ValueError):
+        with patch('quote_catalog.time.monotonic', return_value=float('inf')), self.assertRaises(ValueError):
             self.catalog.quote_for_platform('players:101', 'PlayStation 5')
         self.client.list_goods = lambda **kwargs: SimpleNamespace(rows=[goods()], total=2)
-        with self.assertRaises(ValueError):
+        with patch('quote_catalog.time.monotonic', return_value=float('inf')), self.assertRaises(ValueError):
             self.catalog.quote_for_platform('players:101', 'PlayStation 5')
         self.client.list_goods = lambda **kwargs: SimpleNamespace(rows=[goods()], total=1)
         self.client.row['mid'] = 102
@@ -121,14 +145,14 @@ class PlayerCatalogTests(unittest.TestCase):
     def test_live_mapping_rejects_duplicate_incomplete_and_wrong_version(self):
         for rows, total in (([goods(), dict(goods(), id=202)], 2), ([goods()], 2)):
             self.client.list_goods = lambda **kwargs: SimpleNamespace(rows=rows, total=total)
-            with self.assertRaises(ValueError):
+            with patch('quote_catalog.time.monotonic', return_value=float('inf')), self.assertRaises(ValueError):
                 self.catalog.quote('players:101', '201')
         self.client.list_goods = lambda **kwargs: SimpleNamespace(rows=[goods()], total=1)
         self.client.row['title'] += '/Signature'
         with self.assertRaises(ValueError):
             self.catalog.quote('players:101', '201')
 
-    def test_mapping_cannot_switch_platform_between_options_and_quote(self):
+    def test_quote_uses_one_validated_detail_and_rejects_a_later_platform_switch(self):
         original = self.client.get_goods
         calls = []
         def changing(goods_id):
@@ -138,6 +162,8 @@ class PlayerCatalogTests(unittest.TestCase):
             calls.append(goods_id)
             return row
         self.client.get_goods = changing
+        self.assertEqual(self.catalog.quote('players:101', '201')['amount'], '4.41')
+        self.assertEqual(calls, [201])
         with self.assertRaises(ValueError):
             self.catalog.quote('players:101', '201')
 
@@ -181,7 +207,7 @@ class PlayerCatalogTests(unittest.TestCase):
                 catalog.quote('players:101', '201')
             self.client.row = original
         self.client.models[0]['status'] = 0
-        with self.assertRaises(ValueError):
+        with patch('quote_catalog.time.monotonic', return_value=float('inf')), self.assertRaises(ValueError):
             catalog.quote('players:101', '201')
 
     def test_tag_browsing_is_configured_and_filters_one_bounded_page(self):

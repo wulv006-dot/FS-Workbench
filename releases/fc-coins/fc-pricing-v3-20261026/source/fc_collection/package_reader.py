@@ -1,4 +1,5 @@
 """Read ordinary, platform-bound FC27 packages through public Scrapling HTTP."""
+import asyncio
 from datetime import datetime, timezone
 from email.utils import parsedate_to_datetime
 from math import ceil
@@ -126,17 +127,20 @@ def parse_packages(source, doc, url, wanted, stamp):
     return list(u4gm_rows(doc, url, {tuple(slot) for slot in wanted}, stamp))
 
 
-def collect(source, wanted, get):
+async def collect(source, wanted, get):
     if source == 'Lootbar':
         urls = [lootbar_url(p) for p in LABELS if any(platform == p for platform, _ in wanted)]
     elif source == 'U4GM':
         urls = [U4GM+details[2] for platform, details in LABELS.items() if any(p==platform for p,q in wanted)]
     else:
         raise ValueError('unknown_package_source')
+    # At most one request per platform. Keep result evaluation in platform order.
+    responses = await asyncio.gather(*(get(url) for url in urls), return_exceptions=True)
     rows, errors, retry_after = [], [], 0
-    for url in urls:
+    for url, response in zip(urls, responses):
         try:
-            response = get(url)
+            if isinstance(response, BaseException):
+                raise response
             if response.status != 200:
                 errors.append('http_'+str(response.status))
                 if response.status == 429:
@@ -166,7 +170,7 @@ def collect(source, wanted, get):
 
 
 def run_request(request):
-    from scrapling.fetchers import Fetcher
+    from scrapling.fetchers import FetcherSession
     if set(request) != {'source','run_id','wanted'} or request['source'] not in ('Lootbar','U4GM'):
         raise ValueError('invalid_package_request')
     run_id = request['run_id']
@@ -174,10 +178,14 @@ def run_request(request):
     if (str(uuid.UUID(run_id)) != run_id or not wanted or len(wanted)>6 or len(set(wanted))!=len(wanted)
             or any(p not in LABELS or q not in QUANTITIES for p,q in wanted)):
         raise ValueError('invalid_package_request')
-    def get(url):
-        return Fetcher.get(url, timeout=7, retries=0, follow_redirects=False, stealthy_headers=False,
-                           impersonate=None, headers={'User-Agent':'FS-FC27-PublicPrices/1.0','Accept':'text/html'})
-    rows, errors, retry_after = collect(request['source'], wanted, get)
+
+    async def read():
+        async with FetcherSession(timeout=7, retries=0, follow_redirects=False, stealthy_headers=False,
+                                  impersonate=None, headers={'User-Agent': 'FS-FC27-PublicPrices/1.0',
+                                                            'Accept': 'text/html'}) as session:
+            return await collect(request['source'], wanted, session.get)
+
+    rows, errors, retry_after = asyncio.run(read())
     return dict(run_id=run_id, source=request['source'], offers=[dict(r,run_id=run_id) for r in rows], errors=errors, retry_after_seconds=retry_after)
 
 
