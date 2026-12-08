@@ -36,6 +36,7 @@ class ChatScopeTests(unittest.IsolatedAsyncioTestCase):
             router=router, surprise=None, topic_threads={}, user=None,
             brain=SimpleNamespace(ready=True, reply=AsyncMock(return_value='Check the live card.')),
             limiter=SimpleNamespace(allow=Mock(return_value=True), record=Mock()),
+            interaction_stats=SimpleNamespace(chat=Mock()),
             history={}, sticker_for=Mock(return_value=None))
         message = SimpleNamespace(
             guild=SimpleNamespace(id=1041923524601851914),
@@ -49,10 +50,12 @@ class ChatScopeTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn('1568663210901504041',
                       message.reply.await_args.kwargs['view'].children[0].url)
         client.limiter.record.assert_called_once()
+        client.interaction_stats.chat.assert_called_once_with(message)
 
         message.content = 'How much is my order?'
         self.assertTrue(await ChatClient.handle_chat(client, message))
         self.assertEqual(message.reply.await_count, 2)
+        self.assertEqual(client.interaction_stats.chat.call_count, 2)
         self.assertIn('1570795908205903873',
                       message.reply.await_args.kwargs['view'].children[0].url)
         client.brain.reply.assert_awaited_once()

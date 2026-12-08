@@ -12,6 +12,7 @@ from pathlib import Path
 import discord
 from discord import app_commands
 from community import CommunityStore, CommunityError
+from interaction_stats import InteractionStats
 
 TEST_GUILD = 1565922092518613064
 OFFICIAL_GUILD = 1041923524601851914
@@ -163,6 +164,7 @@ class ContentClient(discord.Client):
         intents.message_content = bool((config.get('quote_relay') or {}).get('content_filter', False))
         super().__init__(intents=intents, allowed_mentions=discord.AllowedMentions.none())
         self.tree = app_commands.CommandTree(self)
+        self.interaction_stats = InteractionStats('assistant', config.get('staff_user_ids', ()))
         self.store = store
         self.order_panel = None
         self.rate = OrderedDict()
@@ -383,6 +385,7 @@ class ContentClient(discord.Client):
                 print('Quote relay send failed: ' + type(exc).__name__, flush=True)
 
     async def on_ready(self):
+        self.interaction_stats.start()
         status = {'connected': True, 'pid': os.getpid(), 'bot_id': self.user.id,
                   'guild_id': TEST_GUILD, 'test_guild_present': self.get_guild(TEST_GUILD) is not None,
                   'ready_at': int(time.time())}
@@ -693,6 +696,9 @@ class ContentClient(discord.Client):
         await message.channel.send("Hey! What are we exploring in FUT today? Pick a card below.",
                                    embed=home_embed(), view=FutHomeView(self.store),
                                    allowed_mentions=discord.AllowedMentions.none())
+
+    async def on_interaction(self, interaction):
+        self.interaction_stats.interaction(interaction)
 
     async def on_raw_reaction_add(self, payload):
         if self.order_panel is not None:
