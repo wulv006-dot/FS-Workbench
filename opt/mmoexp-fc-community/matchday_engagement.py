@@ -3,11 +3,12 @@
 import datetime as dt
 import json
 import re
-import sqlite3
 from contextlib import closing
 from dataclasses import asdict, dataclass
 from pathlib import Path
 from zoneinfo import ZoneInfo
+
+from community_db import connect, enable_wal
 
 UNIFY_FOOTBALL_ID = 1332364544869142538
 COOLDOWN_SECONDS = 900
@@ -167,7 +168,8 @@ def _routine_blowout_goal(previous_score, current_score):
 class MatchPulseStore:
     def __init__(self, path):
         self.path = str(Path(path))
-        with closing(sqlite3.connect(self.path)) as db, db:
+        with closing(connect(self.path)) as db, db:
+            enable_wal(db)
             db.execute('''CREATE TABLE IF NOT EXISTS match_pulse (
                 guild_id TEXT NOT NULL, match_key TEXT NOT NULL,
                 last_message_id TEXT NOT NULL, last_post_at REAL NOT NULL,
@@ -188,7 +190,7 @@ class MatchPulseStore:
     def claim(self, message_id, pulse, now):
         if not _snowflake(message_id):
             return False
-        with closing(sqlite3.connect(self.path, timeout=5)) as db, db:
+        with closing(connect(self.path)) as db, db:
             db.execute('BEGIN IMMEDIATE')
             row = db.execute('SELECT last_message_id,last_post_at,last_kind FROM match_pulse '
                              'WHERE guild_id=? AND match_key=?',
@@ -231,7 +233,7 @@ class MatchPulseStore:
             return should_post
 
     def due_deliveries(self, now):
-        with closing(sqlite3.connect(self.path, timeout=5)) as db, db:
+        with closing(connect(self.path)) as db, db:
             # Discord only guarantees nonce deduplication for a short period.
             expired = db.execute('''SELECT source_message_id FROM match_pulse_delivery
                 WHERE status='pending' AND first_seen<=?''', (now - 120,)).fetchall()
@@ -245,13 +247,13 @@ class MatchPulseStore:
             [int(row[0]) for row in expired]
 
     def delivery_failed(self, source_message_id, now):
-        with closing(sqlite3.connect(self.path, timeout=5)) as db, db:
+        with closing(connect(self.path)) as db, db:
             db.execute('''UPDATE match_pulse_delivery SET retry_after=?
                 WHERE source_message_id=? AND status='pending' ''',
                 (now + 30, str(source_message_id)))
 
     def delivery_sent(self, source_message_id, sent_message_id):
-        with closing(sqlite3.connect(self.path, timeout=5)) as db, db:
+        with closing(connect(self.path)) as db, db:
             db.execute('''UPDATE match_pulse_delivery SET status='sent',sent_message_id=?
                 WHERE source_message_id=? AND status IN ('pending','superseded')''',
                 (str(sent_message_id), str(source_message_id)))
@@ -262,7 +264,7 @@ class MatchPulseStore:
         local_day = dt.datetime.fromtimestamp(now, dt.timezone.utc).astimezone(LONDON).date()
         key = '{}:{}:{}'.format(pulse.guild_id, pulse.match_key, local_day)
         payload = json.dumps(asdict(pulse), ensure_ascii=False)
-        with closing(sqlite3.connect(self.path, timeout=5)) as db, db:
+        with closing(connect(self.path)) as db, db:
             db.execute('''INSERT OR IGNORE INTO match_followup
                 (event_key,due_at,payload,status) VALUES(?,?,?,'pending')''',
                 (key, followup_due_at(now), payload))
@@ -270,7 +272,7 @@ class MatchPulseStore:
                 WHERE event_key=? AND status='pending' ''', (payload, key))
 
     def due_followups(self, now):
-        with closing(sqlite3.connect(self.path)) as db, db:
+        with closing(connect(self.path)) as db, db:
             rows = db.execute('''SELECT event_key,payload FROM match_followup
                 WHERE status='pending' AND due_at<=? ORDER BY due_at''', (now,)).fetchall()
             ready = []
@@ -286,7 +288,7 @@ class MatchPulseStore:
         return ready
 
     def reserve_followup(self, key):
-        with closing(sqlite3.connect(self.path, timeout=5)) as db, db:
+        with closing(connect(self.path)) as db, db:
             db.execute('BEGIN IMMEDIATE')
             row = db.execute('''SELECT payload FROM match_followup
                 WHERE event_key=? AND status='pending' ''', (key,)).fetchone()
@@ -302,17 +304,17 @@ class MatchPulseStore:
                 WHERE event_key=? AND status='pending' ''', (key,)).rowcount == 1
 
     def finish_followup(self, key, message_id):
-        with closing(sqlite3.connect(self.path, timeout=5)) as db, db:
+        with closing(connect(self.path)) as db, db:
             db.execute('''UPDATE match_followup SET status='sent',message_id=?
                 WHERE event_key=? AND status='sending' ''', (str(message_id), key))
 
     def unknown_followup(self, key):
-        with closing(sqlite3.connect(self.path, timeout=5)) as db, db:
+        with closing(connect(self.path)) as db, db:
             db.execute('''UPDATE match_followup SET status='unknown'
                 WHERE event_key=? AND status='sending' ''', (key,))
 
     def overdue_followups(self, now, guild_id):
-        with closing(sqlite3.connect(self.path)) as db, db:
+        with closing(connect(self.path)) as db, db:
             rows = db.execute('''SELECT f.event_key,f.payload FROM match_followup f
                 LEFT JOIN match_followup_alert a ON a.event_key=f.event_key
                 WHERE f.event_key LIKE ? AND f.status!='sent' AND f.due_at<=?
@@ -321,12 +323,12 @@ class MatchPulseStore:
         return [(key, MatchPulse(**json.loads(payload))) for key, payload in rows]
 
     def claim_followup_alert(self, key):
-        with closing(sqlite3.connect(self.path, timeout=5)) as db, db:
+        with closing(connect(self.path)) as db, db:
             return db.execute('''INSERT OR IGNORE INTO match_followup_alert
                 (event_key) VALUES(?)''', (key,)).rowcount == 1
 
     def finish_followup_alert(self, key, message_id):
-        with closing(sqlite3.connect(self.path, timeout=5)) as db, db:
+        with closing(connect(self.path)) as db, db:
             db.execute('''UPDATE match_followup_alert SET message_id=?
                 WHERE event_key=?''', (str(message_id), key))
 

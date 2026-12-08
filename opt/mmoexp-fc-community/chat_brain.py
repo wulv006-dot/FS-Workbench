@@ -7,6 +7,7 @@ import re
 from zoneinfo import ZoneInfo
 
 import aiohttp
+from community_http import request_session
 import fut_lookup
 
 ARK_BASE_URL = 'https://ark.cn-beijing.volces.com/api/v3'
@@ -141,6 +142,7 @@ class _Provider:
 
 class ChatBrain:
     def __init__(self, config):
+        self.session = None
         primary, fallbacks = _configured_providers(config)
         self.providers = [_Provider(primary, 'primary')]
         self.lookup = fut_lookup.Lookup()
@@ -172,11 +174,11 @@ class ChatBrain:
         if quick_answer and 'reasoning_effort' in payload:
             payload['reasoning_effort'] = 'none'
         try:
-            async with aiohttp.ClientSession(timeout=timeout) as session:
+            async with request_session(self.session) as session:
                 async with session.post(
                     provider.base_url + '/chat/completions',
                     json=payload,
-                    headers=headers,
+                    headers=headers, timeout=timeout,
                 ) as response:
                     body = await response.text()
                     status = response.status
@@ -208,7 +210,7 @@ class ChatBrain:
     async def reply(self, user_name, text, history=()):
         first = self.providers[0]
         if first.model == 'gpt-6-luna' and first.ready and fut_lookup.relevant(text):
-            return await self.lookup.answer(first.api_key, text)
+            return await self.lookup.answer(first.api_key, text, session=self.session)
         messages = build_messages(user_name, text, history)
         errors = []
         for provider in self.providers:

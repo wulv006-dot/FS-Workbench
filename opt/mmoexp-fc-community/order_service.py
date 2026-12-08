@@ -4,9 +4,10 @@ The injected reader must perform an exact site/game/order-number query. Never pa
 its raw result to Discord, logs, or persistent state. Email lookup is not supported.
 """
 import re
-import sqlite3
 import time
 from contextlib import closing
+
+from community_db import connect, enable_wal
 
 ORDER_NUMBER = re.compile(r'D[0-9]{18}', re.ASCII)
 UNAVAILABLE = 'Order service is temporarily unavailable. Please try again shortly.'
@@ -72,6 +73,7 @@ class InteractionStore:
     def __init__(self, path, clock=time.time):
         self.path, self.clock = str(path), clock
         with closing(self.connect()) as db, db:
+            enable_wal(db)
             db.execute('CREATE TABLE IF NOT EXISTS order_attempts '
                        '(guild INTEGER, user INTEGER, at REAL)')
             db.execute('CREATE INDEX IF NOT EXISTS order_attempt_actor '
@@ -80,7 +82,7 @@ class InteractionStore:
                        '(guild INTEGER, user INTEGER, PRIMARY KEY(guild,user))')
 
     def connect(self):
-        return sqlite3.connect(self.path, timeout=5)
+        return connect(self.path)
 
     @staticmethod
     def actor(guild, user):

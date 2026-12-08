@@ -255,13 +255,16 @@ class GiveawayModule(Module):
         last = (self.store.get("giveaway_last") or {}).get(str(user_id)) or 0
         return max(0, int(last + cd * 3600 - time.time()))
 
-    def mark_spin(self, user_id):
+    def mark_spin(self, user_id, changes=None):
         cur = dict(self.store.get("giveaway_last") or {})
         cur[str(user_id)] = int(time.time())
-        self.store.set("giveaway_last", cur)
         spins = dict(self.store.get("giveaway_spins") or {})
         spins[str(user_id)] = int(spins.get(str(user_id), 0)) + 1
-        self.store.set("giveaway_spins", spins)
+        updates = {"giveaway_last": cur, "giveaway_spins": spins}
+        if changes is None:
+            self.store.update(**updates)
+        else:
+            changes.update(updates)
 
     # ------------------------------------------------------------ 库存
     def stock_left(self, key):
@@ -275,51 +278,56 @@ class GiveawayModule(Module):
         # 首次运行：用 config 的初始值播种，不改写 store（首次消耗时落盘）
         return int(prize.get("stock") or 0)
 
-    def take_stock(self, key):
+    def take_stock(self, key, changes=None):
         """扣一件库存；没货返回 False。"""
         prize = self.prize_by_key(key)
         if prize is None or "stock" not in prize:
             return True                     # 不限量
         st = dict(self.store.get("giveaway_stock") or {})
         cur = int(st.get(key, prize.get("stock") or 0))
-        if cur <= 0:
-            st[key] = 0
+        st[key] = max(0, cur - 1)
+        if changes is None:
             self.store.set("giveaway_stock", st)
-            return False
-        st[key] = cur - 1
-        self.store.set("giveaway_stock", st)
-        return True
+        else:
+            changes["giveaway_stock"] = st
+        return cur > 0
 
-    def draw(self):
+    def draw(self, changes=None):
         """抽一次。抽到没库存的奖品就按 config 降级（默认 5% 券）。"""
         prize = weighted_pick(self.prizes)
         if prize is None:
             return None
         if "stock" not in prize:
             return prize
-        if self.take_stock(prize["key"]):
+        if self.take_stock(prize["key"], changes):
             return prize
         fb_key = self.feature.get("fallback_prize") or "coupon5"
         fb = self.prize_by_key(fb_key)
         log.warning("奖品 %s 已发完，降级为 %s", prize.get("key"), fb_key)
         return fb
 
-    def record_win(self, user_id, prize, code=None):
+    def record_win(self, user_id, prize, code=None, changes=None):
+        updates = {}
         stat = dict(self.store.get("giveaway_stats") or {})
         stat[prize["key"]] = int(stat.get(prize["key"], 0)) + 1
-        self.store.set("giveaway_stats", stat)
+        updates["giveaway_stats"] = stat
         if code:
             # 固定码（wowexp / wowexp10）会被所有人共用，不能用 code 当键，
             # 否则每发一次就把上一个人的记录覆盖掉 → 追加式的发放流水才有意义。
             logs = list(self.store.get("giveaway_coupon_log") or [])
             logs.append({"user": str(user_id), "prize": prize["key"],
                          "code": code, "ts": int(time.time())})
-            self.store.set("giveaway_coupon_log", logs[-1000:])
+            updates["giveaway_coupon_log"] = logs[-1000:]
             if not prize.get("code"):          # 唯一码才登记到 codes 表
                 codes = dict(self.store.get("giveaway_codes") or {})
                 codes[code] = {"user": str(user_id), "prize": prize["key"],
                                "ts": int(time.time())}
-                self.store.set("giveaway_codes", codes)
+                updates["giveaway_codes"] = codes
+
+        if changes is None:
+            self.store.update(**updates)
+        else:
+            changes.update(updates)
 
     def add_claim(self, claim):
         claims = list(self.store.get("giveaway_claims") or [])
@@ -327,13 +335,16 @@ class GiveawayModule(Module):
         self.store.set("giveaway_claims", claims[-500:])
 
     # ------------------------------------------------- 待登记（持久化登记入口）
-    def add_pending(self, user_id, prize):
+    def add_pending(self, user_id, prize, changes=None):
         """中包先落一条待登记记录 —— 按钮靠它找回「中的是哪个奖」。"""
         items = list(self.store.get("giveaway_pending") or [])
         pid = "%s-%s" % (prize["key"][:8], secrets.token_hex(3))
         items.append({"id": pid, "user": str(user_id), "prize": prize["key"],
                       "ts": int(time.time()), "status": "awaiting_details"})
-        self.store.set("giveaway_pending", items[-300:])
+        if changes is None:
+            self.store.set("giveaway_pending", items[-300:])
+        else:
+            changes["giveaway_pending"] = items[-300:]
         return pid
 
     def find_pending(self, user_id):
@@ -400,25 +411,30 @@ class GiveawayModule(Module):
                 await itx.edit_original_response(embed=self.reel_embed(frame))
                 await asyncio.sleep(0.35)
 
-            prize = self.draw()
+            changes = {}
+            prize = self.draw(changes)
             if prize is None:
+                if changes:
+                    self.store.update(**changes)
                 await itx.edit_original_response(
                     embed=discord.Embed(description="Prize pool is empty — tell staff.",
                                         colour=GOLD))
                 return
 
-            self.mark_spin(itx.user.id)
+            self.mark_spin(itx.user.id, changes)
             kind = (prize.get("type") or "coupon").lower()
             if kind == "bag":
-                pid = self.add_pending(itx.user.id, prize)
-                self.record_win(itx.user.id, prize)
+                pid = self.add_pending(itx.user.id, prize, changes)
+                self.record_win(itx.user.id, prize, changes=changes)
+                self.store.update(**changes)
                 embed, view = self.bag_win_embed(prize), DeliveryView(self)
                 log.info("抽奖(背包) user=%s(%s) prize=%s pending=%s",
                          itx.user, itx.user.id, prize.get("key"), pid)
             else:
                 # 奖池里配了固定码（wowexp / wowexp10）就用它，否则兜底生成唯一码
                 code = prize.get("code") or gen_code(prize["key"])
-                self.record_win(itx.user.id, prize, code)
+                self.record_win(itx.user.id, prize, code, changes=changes)
+                self.store.update(**changes)
                 embed, view = self.coupon_win_embed(prize, code), CouponView(self, code)
                 log.info("抽奖(券) user=%s(%s) prize=%s code=%s",
                          itx.user, itx.user.id, prize.get("key"), code)

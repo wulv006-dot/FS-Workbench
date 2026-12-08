@@ -175,6 +175,7 @@ class ContentClient(discord.Client):
         self.quote_provider = None
         self.quote_relay = None
         self.relay_task = None
+        self.relay_changed = None
         self.news_store = None
         self.news_tasks = []
         self.news_recovered = False
@@ -277,6 +278,7 @@ class ContentClient(discord.Client):
             except discord.HTTPException as exc:
                 print('Price command registration failed: HTTP ' + str(exc.status), flush=True)
         if self.quote_relay:
+            self.relay_changed = asyncio.Event()
             self.relay_task = asyncio.create_task(self.run_quote_relay())
         if self.news_store:
             if not self.news_recovered:
@@ -297,12 +299,24 @@ class ContentClient(discord.Client):
     async def run_quote_relay(self):
         await self.wait_until_ready()
         while not self.is_closed():
+            self.relay_changed.clear()
             if self.is_ready():
                 try:
                     await self.flush_quote_relay()
+                    due = self.quote_relay.next_due()
+                    if due is None:
+                        await self.relay_changed.wait()
+                        continue
+                    delay = max(5, due - time.time())
                 except Exception as exc:
                     print('Quote relay loop failed: ' + type(exc).__name__, flush=True)
-            await asyncio.sleep(5)
+                    delay = 5
+            else:
+                delay = 5
+            try:
+                await asyncio.wait_for(self.relay_changed.wait(), timeout=delay)
+            except asyncio.TimeoutError:
+                pass
 
     async def collect_news_once(self):
         from news_feed import collect_cycle
@@ -311,13 +325,18 @@ class ContentClient(discord.Client):
     async def run_news_collection(self):
         await self.wait_until_ready()
         while not self.is_closed():
-            if self.is_ready() and self.config['news_publish']['enabled']:
+            settings = self.config['news_publish']
+            delay = 30
+            if self.is_ready() and settings['enabled']:
                 try:
                     await self.collect_news_once()
+                    due = self.news_store.next_collection_due(settings['poll_seconds'])
+                    if due is not None:
+                        delay = min(300, max(1, due - time.time()))
                 except Exception as exc:
                     print('News collection failed: ' + type(exc).__name__, flush=True)
             # Due time is persisted, so restarts/configuration saves cannot replenish the round.
-            await asyncio.sleep(30)
+            await asyncio.sleep(delay)
 
     async def run_news_publication(self):
         await self.wait_until_ready()
@@ -383,6 +402,8 @@ class ContentClient(discord.Client):
                 print('Quote relay send failed: ' + type(exc).__name__, flush=True)
 
     async def on_ready(self):
+        if self.relay_changed is not None:
+            self.relay_changed.set()
         status = {'connected': True, 'pid': os.getpid(), 'bot_id': self.user.id,
                   'guild_id': TEST_GUILD, 'test_guild_present': self.get_guild(TEST_GUILD) is not None,
                   'ready_at': int(time.time())}
@@ -675,7 +696,8 @@ class ContentClient(discord.Client):
 
     async def on_message(self, message):
         if self.quote_relay:
-            self.quote_relay.accept(message, time.time())
+            if self.quote_relay.accept(message, time.time()) and self.relay_changed is not None:
+                self.relay_changed.set()
         if (not message.guild or message.guild.id != TEST_GUILD
                 or message.channel.id != CHAT_QUOTE_CHANNELS[TEST_GUILD] or message.author.bot
                 or message.webhook_id or not self.user

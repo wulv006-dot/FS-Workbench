@@ -8,6 +8,8 @@ import sqlite3
 import uuid
 from contextlib import contextmanager
 
+from community_db import connect, enable_wal
+
 
 class BindingError(Exception):
     """Safe, non-PII workflow rejection."""
@@ -25,6 +27,7 @@ class BindingStore:
         self.guild_id = _identifier(guild_id)
         self.staff_ids = frozenset(_identifier(v) for v in staff_ids)
         with self._db() as conn:
+            enable_wal(conn)
             conn.executescript('''
                 CREATE TABLE IF NOT EXISTS requests (
                     id TEXT PRIMARY KEY, guild TEXT NOT NULL,
@@ -46,7 +49,7 @@ class BindingStore:
 
     @contextmanager
     def _db(self):
-        conn = sqlite3.connect(self.path, timeout=5)
+        conn = connect(self.path)
         conn.row_factory = sqlite3.Row
         try:
             with conn:

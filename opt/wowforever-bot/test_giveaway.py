@@ -102,8 +102,10 @@ class GiveawayTests(unittest.IsolatedAsyncioTestCase):
         itx = self.interaction()
         self.m.refresh_panel = AsyncMock(return_value=True)
         with patch("modules.giveaway.weighted_pick", return_value=prize), \
-                patch("modules.giveaway.asyncio.sleep", new_callable=AsyncMock):
+                patch("modules.giveaway.asyncio.sleep", new_callable=AsyncMock), \
+                patch.object(self.m.store, '_flush', wraps=self.m.store._flush) as flush:
             await self.m.do_spin(itx)
+            flush.assert_called_once()
         calls = itx.edit_original_response.call_args_list
         self.assertEqual(len(calls), 9)
         for stopped in range(1, 4):
@@ -153,11 +155,13 @@ class GiveawayTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.m.spins_allowed(), 1)
         self.m.refresh_panel = AsyncMock(return_value=True)
         with patch("modules.giveaway.weighted_pick", return_value=self.m.prize_by_key("coupon5")) as draw, \
-                patch("modules.giveaway.asyncio.sleep", new_callable=AsyncMock):
+                patch("modules.giveaway.asyncio.sleep", new_callable=AsyncMock), \
+                patch.object(self.m.store, '_flush', wraps=self.m.store._flush) as flush:
             first = self.interaction()
             await self.m.do_spin(first)
             second = self.interaction()
             await self.m.do_spin(second)
+            flush.assert_called_once()
         self.assertEqual(draw.call_count, 1)
         self.assertEqual(self.m.spins_left(55), 0)
         self.assertEqual(len(self.m.store.get("giveaway_coupon_log")), 1)

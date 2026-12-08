@@ -1,14 +1,87 @@
+import json
+from http.client import HTTPConnection
+from http.server import BaseHTTPRequestHandler, HTTPServer
 import tempfile
+import threading
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 from match_rewards import RewardError, RewardStore, coupon_snapshot_fingerprint
-from match_rewards_delivery import RewardDelivery, email_fingerprint
+from match_rewards_delivery import CouponBridge, RewardDelivery, email_fingerprint, grant_result
 
 
 COUPON = dict(id=2001, fetch_scene=4, status=1, mode_type=1,
               attain="10.00", reduce="0.50", limit_qty=10, repeat_qty=1,
               site_id=266, game_id=1327)
+
+
+class CouponHTTPTests(unittest.TestCase):
+    def test_exact_loopback_calls_without_retry_or_redirect(self):
+        batch = 'FC27R_' + 'A' * 32
+        calls = []
+        email = 'member@example.test'
+
+        class Proxy(BaseHTTPRequestHandler):
+            def log_message(self, *_):
+                pass
+
+            def send_data(self, data):
+                self.send_response(200)
+                self.end_headers()
+                self.wfile.write(json.dumps({'code': 1, 'data': data}).encode())
+
+            def do_GET(self):
+                calls.append((self.command, self.path, None))
+                if self.path.startswith('/admin/market.Coupon/edit?'):
+                    self.send_data({'row': dict(COUPON, private_field='do not return')})
+                else:
+                    self.send_data({'rows': [{'email': email, 'member_coupon_id': 3001}],
+                                    'batch_no': batch, 'job_id': 'job:1', 'success': 1})
+
+            def do_POST(self):
+                calls.append((self.command, self.path, json.loads(self.rfile.read(int(self.headers['Content-Length'])))))
+                if len(calls) == 2:
+                    self.send_data({'mode': 'async', 'job_id': 'job:1'})
+                else:
+                    self.send_response(307)
+                    self.send_header('Location', '/duplicate')
+                    self.end_headers()
+
+        with HTTPServer(('127.0.0.1', 0), Proxy) as proxy:
+            worker = threading.Thread(target=proxy.serve_forever, daemon=True)
+            worker.start()
+            try:
+                def loopback(host, port, timeout):
+                    self.assertEqual((host, port, timeout), ('127.0.0.1', 8911, 95))
+                    return HTTPConnection(host, proxy.server_port, timeout=2)
+
+                with patch('match_rewards_delivery.HTTPConnection', side_effect=loopback):
+                    bridge = CouponBridge()
+                    self.assertEqual(bridge.detail(2001), COUPON)
+                    self.assertEqual(bridge.grant(2001, email.upper(), batch)['job_id'], 'job:1')
+                    self.assertEqual(bridge.reconcile('job:1', email, batch)['member_coupon_id'], '3001')
+                    with self.assertRaises(RewardError):
+                        bridge.grant(2001, email, batch)
+                    with self.assertRaises(RewardError):
+                        bridge.grant(2001, email, 'invalid-batch')
+            finally:
+                proxy.shutdown()
+                worker.join()
+        payload = {'site_id': 266, 'coupon_id': 2001, 'grant_batch_no': batch, 'emails': email}
+        self.assertEqual(calls, [('GET', '/admin/market.Coupon/edit?id=2001', None),
+                                 ('POST', '/admin/market.CouponGrant/import', payload),
+                                 ('GET', '/admin/market.CouponGrant/jobStatus?job_id=job%3A1', None),
+                                 ('POST', '/admin/market.CouponGrant/import', payload)])
+
+    def test_grant_receipt_validation_preserves_original_identity(self):
+        email = 'member@example.test'
+        confirmed = {'rows': [{'email': email, 'member_coupon_id': '8'}], 'success': 1}
+        for changes in ({'batch_no': 'different'}, {'job_id': 'different'}, {'total': 2},
+                        {'success': True}, {'success': '1'}, {'not_found': 1}, {'rows': []}):
+            with self.subTest(changes=changes):
+                self.assertEqual(grant_result(dict(confirmed, **changes), email, 'batch', 'job')['state'], 'unknown')
+        self.assertEqual(grant_result(confirmed, email, 'batch', 'job')['state'], 'confirmed')
 
 
 class CouponFake:

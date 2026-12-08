@@ -7,9 +7,17 @@
 - `fs-business-range` 原 2 GiB 上限来自 `50-MemoryLimit.conf`。新 `90-core-guard.conf` 排在现有数字前缀文件之后、`hermes.conf` 之前。现场 `hermes.conf` 无资源设置，继续提供原有依赖、环境和启动配置。
 - `mmoexp-community` 原 fragment 的 `MemoryMax=768M` 在 219 上被忽略。候选 drop-in 以 `MemoryLimit=768M` 设置有效上限，并采用与同批外围服务一致的 30% CPU 配额。后续更新原 fragment 时清理旧键。
 - `mlb-online` 现场上限 512 MiB，本次候选 256 MiB，当前 cgroup 记录峰值约 21 MiB。
-- GuardBot 现场 cgroup RSS 约 270 MiB，`memory.max_usage_in_bytes` 约 397 MiB。本波次先设为 `512M` 覆盖峰值防 OOM 崩环，待 Wave 2B 补齐 `discord.js` `sweepers`/`makeCache` 后再收紧至 `160M`。
+- GuardBot 变更前现场 cgroup RSS 约 270 MiB，`memory.max_usage_in_bytes` 约 397 MiB。Wave 2B 增加缓存上限及清理策略，沿用 `512M` 上限，待生产负载验证后再评估收紧。
 
 已入库的 Bot 与营销日报 unit 由各自的发布路径更新原文件。合并并批准发布后，核对现场 drop-in 顺序，用 187 的 `systemd-analyze verify` 验证合成配置，再读回 `systemctl show` 的 `DropInPaths`、`OOMScoreAdjust`、`MemoryLimit`、`CPUQuotaPerSecUSec` 和 `Nice`。P0 的 CPU 配额读回应为 `infinity`。已合并的定价调度和 Order 会话 unit 随各自发布器更新，此目录提供静态合同检查。
+
+## 压缩交换区和日志候选
+
+`zram-2g.service` 使用 `/usr/local/sbin/fs-zram-setup.sh` 管理 `/dev/zram0`。启动需在列出的 P0 unit 和浏览器容器运行时读回其 cgroup 的 `memory.swappiness=0`。拒绝写入、cgroup 未挂载或设备已被其他服务占用时，脚本会退出。停止时先换回 zram 页面，再清空设备并恢复启动前的系统 swappiness。
+
+cgroup v1 的 `memory.swappiness=0` 只约束 cgroup 内存回收。全局内存压力仍可能触发换页，服务重建 cgroup 后也须重新核对属性。该 unit 保留手动启动，187 的内核行为与 P0 零换页要求需要单独验收。
+
+`journald-300m.conf` 对应 `/etc/systemd/journald.conf.d/90-fs-300m.conf`，持久化日志上限 300 MiB，最长保留 14 天。
 
 ## Docker 容器参考值
 

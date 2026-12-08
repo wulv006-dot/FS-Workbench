@@ -1,7 +1,8 @@
 """FC27 Black Friday 2026. Inputs are normalized, complete server-side order records."""
-import sqlite3
 from contextlib import closing
 from datetime import datetime
+
+from community_db import connect, enable_wal
 
 ORDER_START = datetime.fromisoformat('2026-10-01T00:00:00+08:00')
 BONUS_PERCENT = 15
@@ -30,14 +31,15 @@ class ClaimStore:
     """One DB per campaign and environment. No emails or raw orders are stored."""
     def __init__(self, path):
         self.path = path
-        with closing(sqlite3.connect(path)) as db, db:
+        with closing(connect(path)) as db, db:
+            enable_wal(db)
             db.execute('CREATE TABLE IF NOT EXISTS claims (discord_id INTEGER PRIMARY KEY, '
                        'member_id INTEGER UNIQUE NOT NULL, tier TEXT NOT NULL)')
 
     def claim(self, discord_id, member_id, tier):
         if any(type(i) is not int or i <= 0 for i in (discord_id,member_id)) or tier not in ('one','two','bonus'):
             raise ValueError('Invalid claim')
-        with closing(sqlite3.connect(self.path, timeout=10)) as db, db:
+        with closing(connect(self.path)) as db, db:
             db.execute('BEGIN IMMEDIATE')
             row = db.execute('SELECT discord_id, member_id, tier FROM claims '
                              'WHERE discord_id=? OR member_id=?', (discord_id,member_id)).fetchone()

@@ -19,6 +19,7 @@
 
 const fs = require('fs');
 const path = require('path');
+const { randomUUID } = require('node:crypto');
 const {
   Client,
   GatewayIntentBits,
@@ -29,6 +30,7 @@ const {
   PermissionFlagsBits,
   EmbedBuilder,
   MessageFlags,
+  Options,
   Partials,
 } = require('discord.js');
 
@@ -123,6 +125,18 @@ const state = {
   whitelist: null,
   stats: { kicked: 0, banned: 0, timeout: 0, flagged: 0, since: Date.now(), lastHit: null },
 };
+let compiledBrandPattern = new RegExp(DEFAULTS.brandPattern, 'i');
+
+function writeJsonAtomic(filename, contents) {
+  const temp = `${filename}.${randomUUID()}.tmp`;
+  try {
+    fs.writeFileSync(temp, contents, { encoding: 'utf8', mode: 0o600, flag: 'wx' });
+    if (fs.existsSync(filename)) fs.chmodSync(temp, fs.statSync(filename).mode & 0o777);
+    fs.renameSync(temp, filename);
+  } finally {
+    fs.rmSync(temp, { force: true });
+  }
+}
 
 function loadConfig() {
   let raw = {};
@@ -133,6 +147,7 @@ function loadConfig() {
     process.exit(1);
   }
   state.config = Object.assign({}, DEFAULTS, raw);
+  compiledBrandPattern = new RegExp(state.config.brandPattern, 'i');
   if (process.env.DISCORD_TOKEN) state.config.token = process.env.DISCORD_TOKEN;
 
   let wl = { userIds: [], roleIds: [], note: '' };
@@ -146,7 +161,7 @@ function loadConfig() {
 }
 
 function saveWhitelist() {
-  fs.writeFileSync(WL_PATH, JSON.stringify(state.whitelist, null, 2), 'utf8');
+  writeJsonAtomic(WL_PATH, JSON.stringify(state.whitelist, null, 2));
 }
 
 /* --------------- 片段式匹配：品牌词作为"独立片段"出现在名字任意位置 ---------------
@@ -208,7 +223,7 @@ function classify(rawName) {
   const tk = tokenMatch(rawName);
   if (tk) return tk;
 
-  const m = sq.match(new RegExp(state.config.brandPattern, 'i'));
+  const m = sq.match(compiledBrandPattern);
   if (!m) return null;
   const tail = m[1] || '';
 
@@ -310,7 +325,9 @@ function persistConfig(patch) {
     raw = {};
   }
   Object.assign(raw, patch);
-  fs.writeFileSync(CONFIG_PATH, JSON.stringify(raw, null, 2) + '\n', 'utf8');
+  const pattern = 'brandPattern' in patch ? new RegExp(raw.brandPattern, 'i') : compiledBrandPattern;
+  writeJsonAtomic(CONFIG_PATH, JSON.stringify(raw, null, 2) + '\n');
+  compiledBrandPattern = pattern;
   Object.assign(state.config, patch); // 顺带同步内存态
   return raw;
 }
@@ -679,7 +696,23 @@ async function handle(member, source) {
 
 /* ------------------------------ 客户端启动 ------------------------------- */
 
+const keepMember = (member) => member.id === member.client.user?.id;
+const keepUser = (user) => user.id === user.client.user?.id ||
+  user.client.guilds.cache.some((guild) => guild.members.cache.has(user.id));
+
 const client = new Client({
+  makeCache: Options.cacheWithLimits({
+    ...Options.DefaultMakeCacheSettings,
+    MessageManager: 0,
+    ThreadManager: 0,
+    GuildMemberManager: { maxSize: 512, keepOverLimit: keepMember },
+    UserManager: { maxSize: 4096, keepOverLimit: keepUser },
+  }),
+  sweepers: {
+    ...Options.DefaultSweeperSettings,
+    guildMembers: { interval: 900, filter: () => (member) => !keepMember(member) },
+    users: { interval: 900, filter: () => (user) => !keepUser(user) },
+  },
   intents: [
     GatewayIntentBits.Guilds,
     GatewayIntentBits.GuildMembers, // 特权 intent：需要在开发者后台打开 SERVER MEMBERS INTENT
@@ -725,6 +758,8 @@ client.once(Events.ClientReady, async (c) => {
 });
 
 client.on(Events.GuildMemberAdd, (m) => handle(m, 'join'));
+// discord.js emits this for updates to members that have been evicted.
+client.on(Events.GuildMemberAvailable, (member) => handle(member, 'rename'));
 client.on(Events.GuildMemberUpdate, async (oldM, newM) => {
   const changed =
     oldM.nickname !== newM.nickname ||
@@ -737,7 +772,7 @@ client.on(Events.UserUpdate, async (oldU, newU) => {
   if (!state.config.guildId) return;
   try {
     const guild = await client.guilds.fetch(state.config.guildId);
-    const member = await guild.members.fetch(newU.id);
+    const member = await guild.members.fetch({ user: newU.id, force: true, cache: false });
     await handle(member, 'global-rename');
   } catch (e) { /* 不在本服务器，忽略 */ }
 });
@@ -957,5 +992,5 @@ module.exports = {
   client, // 真实 discord.js 客户端实例（供单测投递合成事件）
   handle, canActOn, isProtectedAdmin, // 处置主流程（供单测验证 dryRun 硬闸与 Admin 硬保护）
   // 状态自检（供单测直接调用，不触发登录）
-  buildReport, handleSelfCheck, operatorCheck, fmtDur, persistConfig,
+  buildReport, handleSelfCheck, operatorCheck, fmtDur, persistConfig, saveWhitelist,
 };

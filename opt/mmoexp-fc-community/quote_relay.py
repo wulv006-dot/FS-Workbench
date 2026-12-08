@@ -1,6 +1,7 @@
 """Persist and coalesce trusted EasySBC updates without storing message content."""
-import sqlite3
 from contextlib import closing
+
+from community_db import connect, enable_wal
 
 
 EASYSBC_AUTHOR = 1167033335256731658
@@ -30,7 +31,8 @@ class RelayStore:
         if (not 1 <= len(self.routes) <= 6 or any(kind not in KINDS for kind in self.routes.values())
                 or len(set(self.routes.values())) != len(self.routes)):
             raise ValueError('invalid routes')
-        with closing(sqlite3.connect(self.path, timeout=5)) as db, db:
+        with closing(connect(self.path)) as db, db:
+            enable_wal(db)
             db.execute('''CREATE TABLE IF NOT EXISTS relay_state (
                 channel TEXT PRIMARY KEY, highwater TEXT NOT NULL,
                 pending_id TEXT, pending_kind TEXT, due_at REAL,
@@ -56,7 +58,7 @@ class RelayStore:
         except (AttributeError, TypeError, ValueError, OverflowError):
             return False
 
-        with closing(sqlite3.connect(self.path, timeout=5)) as db, db:
+        with closing(connect(self.path)) as db, db:
             db.execute('BEGIN IMMEDIATE')
             row = db.execute('SELECT highwater, pending_id, pending_kind, due_at, last_sent '
                              'FROM relay_state WHERE channel=?', (str(channel),)).fetchone()
@@ -74,7 +76,7 @@ class RelayStore:
             return True
 
     def due(self, now):
-        with closing(sqlite3.connect(self.path, timeout=5)) as db:
+        with closing(connect(self.path)) as db:
             rows = db.execute('SELECT channel,pending_kind,pending_id FROM relay_state '
                               'WHERE pending_id IS NOT NULL AND due_at<=? '
                               'AND (sending_id IS NULL OR claimed_at+?<=?) ORDER BY due_at,channel',
@@ -82,9 +84,17 @@ class RelayStore:
         return [{'channel_id': int(channel), 'kind': kind, 'message_id': int(mid)}
                 for channel, kind, mid in rows if self.routes.get(int(channel)) == kind]
 
+    def next_due(self):
+        with closing(connect(self.path)) as db:
+            rows = db.execute('SELECT channel,pending_kind,due_at,sending_id,claimed_at '
+                              'FROM relay_state WHERE pending_id IS NOT NULL').fetchall()
+        return min((max(due_at, claimed_at + COOLDOWN_SECONDS) if sending_id else due_at
+                    for channel, kind, due_at, sending_id, claimed_at in rows
+                    if self.routes.get(int(channel)) == kind), default=None)
+
     def claim(self, channel, now):
         channel = _id(channel)
-        with closing(sqlite3.connect(self.path, timeout=5)) as db, db:
+        with closing(connect(self.path)) as db, db:
             db.execute('BEGIN IMMEDIATE')
             row = db.execute('SELECT pending_id,pending_kind,due_at,sending_id,claimed_at '
                              'FROM relay_state WHERE channel=?', (str(channel),)).fetchone()
@@ -99,7 +109,7 @@ class RelayStore:
 
     def complete(self, channel, message_id, now):
         channel, message_id = _id(channel), _id(message_id)
-        with closing(sqlite3.connect(self.path, timeout=5)) as db, db:
+        with closing(connect(self.path)) as db, db:
             db.execute('BEGIN IMMEDIATE')
             row = db.execute('SELECT sending_id,claimed_at,pending_id,due_at '
                              'FROM relay_state WHERE channel=?', (str(channel),)).fetchone()

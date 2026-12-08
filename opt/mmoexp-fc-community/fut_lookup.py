@@ -2,14 +2,17 @@
 import asyncio
 import hashlib
 import re
-import sqlite3
 import time
 from contextlib import closing
+from functools import lru_cache
 from datetime import datetime, timezone
 from pathlib import Path
 from urllib.parse import urlsplit
 
 import aiohttp
+
+from community_db import connect, enable_wal
+from community_http import request_session
 
 DOMAINS = ('fut.gg', 'futbin.com', 'ea.com')
 PROMO = re.compile(r'thunderstruck|雷霆卡?|\b(?:totw|rttk|toty|tots)\b', re.I)
@@ -23,13 +26,20 @@ def relevant(text):
     return not SENSITIVE.search(text) and bool(PROMO.search(text) or (FRESH.search(text) and FUT.search(text)))
 
 
+@lru_cache(maxsize=1)
+def initialize_usage(path):
+    path.parent.mkdir(exist_ok=True)
+    with closing(connect(path)) as db, db:
+        enable_wal(db)
+        db.execute('CREATE TABLE IF NOT EXISTS usage (month TEXT,kind TEXT,n INTEGER,PRIMARY KEY(month,kind))')
+
+
 def reserve(kind):
     month = datetime.now(timezone.utc).strftime('%Y-%m')
     limit = {'lookup': 200, 'chat': 4500}[kind]
     path = Path(__file__).parent / 'var' / 'luna-usage.sqlite3'
-    path.parent.mkdir(exist_ok=True)
-    with closing(sqlite3.connect(str(path))) as db, db:
-        db.execute('CREATE TABLE IF NOT EXISTS usage (month TEXT,kind TEXT,n INTEGER,PRIMARY KEY(month,kind))')
+    initialize_usage(path)
+    with closing(connect(path)) as db, db:
         db.execute('INSERT OR IGNORE INTO usage VALUES(?,?,0)', (month, kind))
         return db.execute('UPDATE usage SET n=n+1 WHERE month=? AND kind=? AND n<?',
                           (month, kind, limit)).rowcount == 1
@@ -40,7 +50,7 @@ class Lookup:
         self.cache = {}
         self.lock = asyncio.Lock()
 
-    async def answer(self, key, text):
+    async def answer(self, key, text, *, session=None):
         query = ' '.join(text.split())[:220]
         digest = hashlib.sha256(query.casefold().strip('?! .').encode()).digest()
         async with self.lock:
@@ -57,9 +67,10 @@ class Lookup:
                 instructions="Answer a Discord FUT player in English in two short sentences. Verify the EA FC 27 season and date. Use only facts supported by EA, FUTBIN or FUT.GG. Distinguish confirmed updates from rumours. If no reliable match, say so. Give one useful squad implication if supported. No commerce claims, mentions or raw URLs. Cite the source.",
                 input='As of {} UTC, question: {}'.format(datetime.now(timezone.utc).date(), query))
             try:
-                async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=24)) as http:
+                async with request_session(session) as http:
                     async with http.post('https://api.openai.com/v1/responses',json=payload,
-                            headers={'Authorization':'Bearer '+key}) as response:
+                            headers={'Authorization':'Bearer '+key},
+                            timeout=aiohttp.ClientTimeout(total=24)) as response:
                         response.raise_for_status()
                         data = await response.json()
                 for item in data.get('output', []):

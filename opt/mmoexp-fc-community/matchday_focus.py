@@ -2,12 +2,13 @@
 
 import datetime as dt
 import re
-import sqlite3
 import unicodedata
 from contextlib import closing
 from dataclasses import dataclass
 from pathlib import Path
 from zoneinfo import ZoneInfo
+
+from community_db import connect, enable_wal
 
 from matchday_engagement import UNIFY_FOOTBALL_ID
 
@@ -194,7 +195,8 @@ def parse_choice(answer, count):
 class FocusStore:
     def __init__(self, path):
         self.path = str(Path(path))
-        with closing(sqlite3.connect(self.path)) as db, db:
+        with closing(connect(self.path)) as db, db:
+            enable_wal(db)
             db.execute('''CREATE TABLE IF NOT EXISTS matchday_focus (
                 guild_id TEXT NOT NULL, london_day TEXT NOT NULL,
                 source_id TEXT NOT NULL, match_key TEXT, kickoff REAL,
@@ -213,7 +215,7 @@ class FocusStore:
                 PRIMARY KEY (guild_id, london_day))''')
 
     def record_daily_source(self, guild_id, day):
-        with closing(sqlite3.connect(self.path, timeout=5)) as db, db:
+        with closing(connect(self.path)) as db, db:
             db.execute('''INSERT OR IGNORE INTO matchday_daily_source
                 (guild_id,london_day,observed) VALUES(?,?,1)''',
                 (str(guild_id), day.isoformat()))
@@ -222,20 +224,20 @@ class FocusStore:
                 (str(guild_id), day.isoformat()))
 
     def claim_missing_source(self, guild_id, day):
-        with closing(sqlite3.connect(self.path, timeout=5)) as db, db:
+        with closing(connect(self.path)) as db, db:
             return db.execute('''INSERT OR IGNORE INTO matchday_daily_source
                 (guild_id,london_day,observed,alert_status) VALUES(?,?,0,'sending')''',
                 (str(guild_id), day.isoformat())).rowcount == 1
 
     def finish_missing_source(self, guild_id, day, message_id):
-        with closing(sqlite3.connect(self.path, timeout=5)) as db, db:
+        with closing(connect(self.path)) as db, db:
             db.execute('''UPDATE matchday_daily_source
                 SET alert_status='sent',alert_message_id=?
                 WHERE guild_id=? AND london_day=? AND alert_status='sending' ''',
                 (str(message_id), str(guild_id), day.isoformat()))
 
     def unknown_missing_source(self, guild_id, day):
-        with closing(sqlite3.connect(self.path, timeout=5)) as db, db:
+        with closing(connect(self.path)) as db, db:
             db.execute('''UPDATE matchday_daily_source SET alert_status='unknown'
                 WHERE guild_id=? AND london_day=? AND alert_status='sending' ''',
                 (str(guild_id), day.isoformat()))
@@ -243,7 +245,7 @@ class FocusStore:
     def may_select(self, guild_id, day, weekly_limit):
         start = day - dt.timedelta(days=day.weekday())
         end = start + dt.timedelta(days=7)
-        with closing(sqlite3.connect(self.path)) as db, db:
+        with closing(connect(self.path)) as db, db:
             seen = db.execute('SELECT 1 FROM matchday_focus WHERE guild_id=? AND london_day=?',
                               (str(guild_id), day.isoformat())).fetchone()
             count = db.execute('''SELECT COUNT(*) FROM matchday_focus WHERE guild_id=?
@@ -254,7 +256,7 @@ class FocusStore:
     def reserve(self, guild_id, day, source_id, fixture, question, weekly_limit):
         if not self.may_select(guild_id, day, weekly_limit):
             return False
-        with closing(sqlite3.connect(self.path, timeout=5)) as db, db:
+        with closing(connect(self.path)) as db, db:
             return db.execute('''INSERT OR IGNORE INTO matchday_focus
                 (guild_id,london_day,source_id,match_key,kickoff,question,status)
                 VALUES(?,?,?,?,?,?,'sending')''',
@@ -262,24 +264,24 @@ class FocusStore:
                  fixture.kickoff.timestamp(), question)).rowcount == 1
 
     def skip_source(self, guild_id, source_id):
-        with closing(sqlite3.connect(self.path, timeout=5)) as db, db:
+        with closing(connect(self.path)) as db, db:
             db.execute('''INSERT OR IGNORE INTO matchday_focus_reviewed
                 (guild_id,source_id) VALUES(?,?)''', (str(guild_id), str(source_id)))
 
     def reviewed(self, guild_id, source_id):
-        with closing(sqlite3.connect(self.path)) as db, db:
+        with closing(connect(self.path)) as db, db:
             return db.execute('''SELECT 1 FROM matchday_focus_reviewed
                 WHERE guild_id=? AND source_id=?''',
                 (str(guild_id), str(source_id))).fetchone() is not None
 
     def finish(self, guild_id, day, posted_id):
-        with closing(sqlite3.connect(self.path, timeout=5)) as db, db:
+        with closing(connect(self.path)) as db, db:
             db.execute('''UPDATE matchday_focus SET status='sent', posted_id=?
                 WHERE guild_id=? AND london_day=? AND status='sending' ''',
                 (str(posted_id), str(guild_id), day.isoformat()))
 
     def unknown(self, guild_id, day):
-        with closing(sqlite3.connect(self.path, timeout=5)) as db, db:
+        with closing(connect(self.path)) as db, db:
             db.execute('''UPDATE matchday_focus SET status='unknown'
                 WHERE guild_id=? AND london_day=? AND status='sending' ''',
                 (str(guild_id), day.isoformat()))
@@ -288,7 +290,7 @@ class FocusStore:
         return self.selected_source_id(guild_id, match_key, now) is not None
 
     def selected_source_id(self, guild_id, match_key, now):
-        with closing(sqlite3.connect(self.path)) as db, db:
+        with closing(connect(self.path)) as db, db:
             row = db.execute('''SELECT source_id FROM matchday_focus WHERE guild_id=?
                 AND match_key=? AND status='sent' AND kickoff BETWEEN ? AND ?''',
                 (str(guild_id), match_key, now - 12 * 3600, now + 24 * 3600)).fetchone()
@@ -296,7 +298,7 @@ class FocusStore:
 
     def due_game_chat_invites(self, guild_id, now):
         """Only selected fixtures in their final hour before kickoff qualify."""
-        with closing(sqlite3.connect(self.path)) as db, db:
+        with closing(connect(self.path)) as db, db:
             rows = db.execute('''SELECT f.guild_id,f.london_day,f.source_id,
                 f.match_key,f.kickoff,f.posted_id FROM matchday_focus f
                 LEFT JOIN matchday_game_chat_invite i ON i.guild_id=f.guild_id
@@ -310,7 +312,7 @@ class FocusStore:
                           'kickoff', 'posted_id'), row)) for row in rows]
 
     def reserve_game_chat_invite(self, row, now):
-        with closing(sqlite3.connect(self.path, timeout=5)) as db, db:
+        with closing(connect(self.path)) as db, db:
             return db.execute('''INSERT OR IGNORE INTO matchday_game_chat_invite
                 (guild_id,london_day,source_id,status)
                 SELECT guild_id,london_day,source_id,'sending' FROM matchday_focus
@@ -320,14 +322,14 @@ class FocusStore:
                  now, now + 3600)).rowcount == 1
 
     def finish_game_chat_invite(self, row, message_id):
-        with closing(sqlite3.connect(self.path, timeout=5)) as db, db:
+        with closing(connect(self.path)) as db, db:
             db.execute('''UPDATE matchday_game_chat_invite
                 SET status='sent',message_id=? WHERE guild_id=? AND london_day=?
                 AND source_id=? AND status IN ('sending','unknown') ''',
                 (str(message_id), row['guild_id'], row['london_day'], row['source_id']))
 
     def unresolved_game_chat_invites(self, guild_id, now):
-        with closing(sqlite3.connect(self.path)) as db, db:
+        with closing(connect(self.path)) as db, db:
             rows = db.execute('''SELECT f.guild_id,f.london_day,f.source_id,
                 f.match_key,f.kickoff,f.posted_id FROM matchday_focus f
                 JOIN matchday_game_chat_invite i ON i.guild_id=f.guild_id
@@ -341,7 +343,7 @@ class FocusStore:
                           'kickoff', 'posted_id'), row)) for row in rows]
 
     def unknown_game_chat_invite(self, row):
-        with closing(sqlite3.connect(self.path, timeout=5)) as db, db:
+        with closing(connect(self.path)) as db, db:
             db.execute('''UPDATE matchday_game_chat_invite SET status='unknown'
                 WHERE guild_id=? AND london_day=? AND source_id=? AND status='sending' ''',
                 (row['guild_id'], row['london_day'], row['source_id']))

@@ -13,6 +13,8 @@ import time
 from contextlib import contextmanager
 from pathlib import Path
 
+from community_db import connect, enable_wal
+
 
 SITE_EVIDENCE = re.compile(r"site:[A-Za-z0-9_-]{1,96}\Z")
 OFFER_ID = re.compile(r"[A-Za-z0-9_-]{1,64}\Z")
@@ -43,6 +45,7 @@ class RewardStore:
     def __init__(self, path):
         self.path = str(Path(path))
         with self._db() as db:
+            enable_wal(db)
             db.executescript("""
                 CREATE TABLE IF NOT EXISTS reward_points (
                     evidence_id TEXT PRIMARY KEY,
@@ -79,7 +82,7 @@ class RewardStore:
 
     @contextmanager
     def _db(self):
-        db = sqlite3.connect(self.path, timeout=10)
+        db = connect(self.path)
         db.row_factory = sqlite3.Row
         try:
             yield db

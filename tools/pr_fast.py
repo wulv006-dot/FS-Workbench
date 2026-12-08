@@ -1482,7 +1482,13 @@ def main():
                   ["test_game_parameters", "test_console_config", "test_integration",
                    "test_safety_review", "test_release_safety"])
         elif group=="g2g":units("tools",["pr_fast_tests.G2GModuleContracts"])
-        elif group=="bots":units("tools",["pr_fast_tests.BotModuleContracts"])
+        elif group=="bots":
+            units("tools",["pr_fast_tests.BotModuleContracts"])
+            if any(path.startswith("opt/wowforever-bot/") and path.endswith(".py") for path in paths):
+                units("opt/wowforever-bot",["test_giveaway", "test_news", "test_priceboard"])
+            if any(path.startswith("opt/mmoexp-guardbot/") and path.endswith((".js", ".cjs", ".mjs"))
+                   for path in paths):
+                node("opt/mmoexp-guardbot/test_performance.cjs")
         elif group=="bot-console-performance":
             units("opt/bot-console",["test_performance"])
             if "fc-community" not in groups:
@@ -1502,6 +1508,9 @@ def main():
             node("opt/bot-console/test_player_picker.cjs")
         elif group=="ops-modules":
             units("tools",["pr_fast_tests.OpsModuleContracts"])
+            if any(path in ("opt/auth-portal/fs_ip_alert.py", "opt/auth-portal/test_fs_ip_alert.py")
+                   for path in paths):
+                units("opt/auth-portal",["test_fs_ip_alert"])
             mlb_tests = ["test_writeback_guards"]
             if any(path.startswith("opt/mlb-online/") for path in paths):
                 mlb_tests.append("test_server_performance")
