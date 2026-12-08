@@ -2,6 +2,7 @@
 import http.client
 import json
 import socket
+import threading
 from pathlib import Path
 
 class UnixConnection(http.client.HTTPConnection):
@@ -10,6 +11,21 @@ class UnixConnection(http.client.HTTPConnection):
         self.sock.settimeout(self.timeout)
         self.sock.connect('/run/mmoexp-lucky-loot/control.sock')
 
+_CSS_LOCK = threading.Lock()
+_CSS = None
+
+
+def console_css(path):
+    global _CSS
+    with _CSS_LOCK:
+        st = path.stat()
+        key = (path, st.st_mtime_ns, st.st_size)
+        if _CSS is None or _CSS[0] != key:
+            source = path.read_text(encoding='utf8')
+            _CSS = (key, source.split('<style>', 1)[1].split('</style>', 1)[0].encode('utf8'))
+        return _CSS[1]
+
+
 def handle(handler,method,path,query):
     static={'/giveaway.html':'giveaway.html','/giveaway.js':'giveaway.js','/giveaway.css':'giveaway.css'}
     if path in static:
@@ -17,9 +33,7 @@ def handle(handler,method,path,query):
         return True
     if path=='/console.css':
         if handler._require_admin():
-            source=(Path(__file__).parent/'static/index.html').read_text(encoding='utf8')
-            css=source.split('<style>',1)[1].split('</style>',1)[0]
-            handler._text(200,css,'text/css; charset=utf-8')
+            handler._static_response(console_css(Path(__file__).parent/'static/index.html'), 'text/css; charset=utf-8')
         return True
     if not path.startswith('/api/loot/'):return False
     if not handler._require_admin():return True

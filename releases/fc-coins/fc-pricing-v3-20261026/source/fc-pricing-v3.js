@@ -191,24 +191,24 @@
     const latest=reconciled?`截至 ${reconciled.as_of} 按原订单去重及后到修订：${reconciled.actual.order_count}单、净实付 ${usd(reconciled.actual.net_revenue_usd)}、USD采购贡献 ${usd(reconciled.actual.procurement_contribution_usd)}、CNY同单覆盖毛利 ${yuan(reconciled.actual.covered_procurement_gross_cny)}；修订原单 ${reconciled.revised_order_count} 个。\n`:'';
     return `${result.simulation_kind} · ${result.rule_mode} · ${latest}${rows.join('\n')}\nCNY采购毛利仅用同单Admin人民币收入快照减Order历史实际成本；Admin快照按取数时汇率展示，不与USD实结互换。历史实绩、金额重算、需求情景与因果估计口径分开。`;
   }
-  async function request(path,body){
-    const response=await fetch(base+'/'+path,{credentials:'same-origin',cache:'no-store',signal:AbortSignal.timeout(20000),
+  let refreshController;
+  function readSignal(signal){
+    const timeout=AbortSignal.timeout(20000);
+    return signal?AbortSignal.any([signal,timeout]):timeout;
+  }
+  async function request(path,body,signal){
+    const response=await fetch(base+'/'+path,{credentials:'same-origin',cache:'no-store',signal:readSignal(signal),
       ...(body===undefined?{}:{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)})});
     const result=await response.json();
     if(!response.ok){const error=Error(result.error||`请求失败 ${response.status}`);error.httpStatus=response.status;throw error;}
     return result;
   }
-  async function cloud(path,body){
-    const response=await fetch('/api/fc27/cloud/'+path,{credentials:'same-origin',cache:'no-store',signal:AbortSignal.timeout(20000),
+  async function cloud(path,body,signal){
+    const response=await fetch('/api/fc27/cloud/'+path,{credentials:'same-origin',cache:'no-store',signal:readSignal(signal),
       ...(body===undefined?{}:{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)})});
     const result=await response.json();
     if(!response.ok){const error=Error(result.error||`请求失败 ${response.status}`);error.httpStatus=response.status;throw error;}
     return result;
-  }
-  async function writePermission(){
-    const response=await fetch('/api/fc27/cloud/automation',{credentials:'same-origin',cache:'no-store',signal:AbortSignal.timeout(20000)});
-    if(!response.ok)throw Error('操作权限读取失败');
-    return (await response.json()).can_manage_v3===true;
   }
   function writeControls(){
     for(const id of ['v3-target-form','v3-plan-form','v3-manual-form','v3-reconcile-form'])
@@ -907,7 +907,7 @@
     }
     return '';
   }
-  async function renderMarketEvidence(){
+  async function renderMarketEvidence(monitor=lastMonitor, marketResult, signal){
     const reading=++marketRead;
     const output=$('v3-market-cards'),summary=$('v3-market-status');output.setAttribute('aria-busy','true');
     summary.dataset.state='pending';
@@ -916,10 +916,12 @@
     for(const platform of ['ps','xbox','pc'])$('v3-price-basis-'+platform).textContent=curveActive?'新定价核算待核':'采购成本 / 双红线待核';
     const originalId=curveActive?collectedMarketId:null;
     try{
+      if(marketResult?.error)throw marketResult.error;
       const [planMarket,collected]=await Promise.all([
-        request('market'),originalId?request('market/'+originalId).catch(()=>null):null
+        marketResult ? marketResult.value : request('market'),
+        originalId?request('market/'+originalId,undefined,signal).catch(()=>null):null
       ]);
-      if(reading!==marketRead)return false;
+      if(reading!==marketRead||signal?.aborted)return false;
       const fromCollection=collected?.snapshot_id===originalId&&collected?.basis==='readonly_collection'
         &&collected.write_protocol===curveProtocol&&collected.execution_authorized===false&&collected.write_performed===false
         &&(!planMarket.snapshot_id||Date.parse(collected.captured_at)>=Date.parse(planMarket.captured_at));
@@ -1016,7 +1018,7 @@
       for(const platform of ['PS','XBOX','PC']){
         const details=$('v3-price-basis-'+platform.toLowerCase()),basis=market.price_basis?.rows?.[platform];details.replaceChildren();
         if(!basis){details.textContent='采购成本 / 双红线待核';continue;}
-        const publicPrice=lastMonitor?.storefront?.rows?.[platform]?.package_usd,cost=Number(basis.package_cost_usd),retained=Number(basis.historical_retained_ratio);
+        const publicPrice=monitor?.storefront?.rows?.[platform]?.package_usd,cost=Number(basis.package_cost_usd),retained=Number(basis.historical_retained_ratio);
         const currentMargin=publicPrice>0&&Number.isFinite(cost)?((Number(publicPrice)-cost)/Number(publicPrice)*100).toFixed(1)+'%':'待核';
         const averageMargin=publicPrice>0&&retained>0&&Number.isFinite(cost)?((Number(publicPrice)*retained-cost)/(Number(publicPrice)*retained)*100).toFixed(1)+'%':'待核';
         const averageDiscount=retained>0&&retained<=1?(Math.floor((1-retained)*1000+1e-9)/10).toFixed(1)+'%':'待核';
@@ -1056,7 +1058,7 @@
       }
       summary.dataset.state='success';
       summary.textContent=`快照 ${market.snapshot_id} · 采集时间均为北京时间。卡片展示保存的来源证据，不表示当前可直接执行。`;
-    }catch(error){if(reading===marketRead){output.replaceChildren();summary.dataset.state='failed';summary.textContent=`竞品价格暂无法读取：${errorText(error)}；下次更新重试。`;}}
+    }catch(error){if(reading===marketRead&&!signal?.aborted){output.replaceChildren();summary.dataset.state='failed';summary.textContent=`竞品价格暂无法读取：${errorText(error)}；下次更新重试。`;}}
     finally{if(reading===marketRead)output.removeAttribute('aria-busy');}
   }
   function render(state){
@@ -1111,14 +1113,26 @@
     $('v3-error').hidden=!$('v3-error').textContent;
   }
   async function refresh(){
-    if(loading||executionPageLeft)return;loading=true;clearTimeout(executionTimer);$('v3-panel').setAttribute('aria-busy','true');$('v3-refresh').disabled=true;$('v3-refresh').textContent='正在读取…';
+    if(executionPageLeft)return;
+    refreshController?.abort();
+    const controller=refreshController=new AbortController();
+    const {signal}=controller;
+    loading=true;clearTimeout(executionTimer);$('v3-panel').setAttribute('aria-busy','true');$('v3-refresh').disabled=true;$('v3-refresh').textContent='正在读取…';
     try{
       if(executionRead)await executionRead.catch(()=>{});
-      const [state,permission,automation,monitor,player]=await Promise.all([
-      request('state'),writePermission().then(value=>({known:true,value})).catch(()=>({known:false,value:false})),
-      cloud('automation').catch(()=>null),cloud('monitor').catch(()=>null),cloud('player-sync').catch(()=>null)]);
-      permissionKnown=permission.known;canWrite=permission.value;lastAutomation=automation;lastMonitor=monitor;render(state);renderOverview(state,automation,monitor);await renderMarketEvidence();
+      if(signal.aborted)return;
+      const [state,automation,monitor,player,market]=await Promise.all([
+        request('state',undefined,signal),cloud('automation',undefined,signal).catch(()=>null),
+        cloud('monitor',undefined,signal).catch(()=>null),cloud('player-sync',undefined,signal).catch(()=>null),
+        request('market',undefined,signal).then(value=>({value}),error=>({error}))
+      ]);
+      if(signal.aborted)return;
+      permissionKnown=automation!==null;canWrite=automation?.can_manage_v3===true;
+      lastAutomation=automation;lastMonitor=monitor;render(state);renderOverview(state,automation,monitor);
+      await renderMarketEvidence(monitor,market,signal);
+      if(signal.aborted)return;
       if(curvePending)await checkCurveCollection();
+      if(signal.aborted)return;
       const activation=pendingCurveActivation();
       if(activation&&!acting)readCurveActivation(state,activation);
       if(player){playerRevision=player.revision;if(!playerDirty)$('player-enabled').checked=Boolean(player.enabled);}
@@ -1128,8 +1142,8 @@
       $('version').textContent=`${curve?'V6':'V3'} 状态读取 ${when(new Date())} · 快照 ${snapshotId||'尚无'} · 下轮时间以统一调度实际回执为准`;
       if(collectPending)await readCollectionStatus();
     }
-    catch(error){$('v3-error').textContent=`未完成：${errorText(error)}。旧值保留其原时点。`;$('v3-error').hidden=false;}
-    finally{loading=false;scheduleExecutionProgress();$('v3-refresh').disabled=false;$('v3-refresh').textContent='更新统一状态';$('v3-panel').removeAttribute('aria-busy');}
+    catch(error){if(signal.aborted)return;$('v3-error').textContent=`未完成：${errorText(error)}。旧值保留其原时点。`;$('v3-error').hidden=false;}
+    finally{if(refreshController===controller){refreshController=null;loading=false;scheduleExecutionProgress();$('v3-refresh').disabled=false;$('v3-refresh').textContent='更新统一状态';$('v3-panel').removeAttribute('aria-busy');}}
   }
   async function action(fn){
     if(acting)return;acting=true;executeControls();$('collect').disabled=true;$('v3-panel').setAttribute('aria-busy','true');$('v3-result').textContent='请求处理中，请等待原请求回执。';
@@ -1285,7 +1299,7 @@
   });});
   writeControls();$('v3-history-read').disabled=true;$('v3-plan-select').disabled=true;
   document.addEventListener('visibilitychange',scheduleExecutionProgress);
-  window.addEventListener('pagehide',()=>{executionPageLeft=true;clearTimeout(executionTimer);clearTimeout(collectTimer);});
+  window.addEventListener('pagehide',()=>{executionPageLeft=true;refreshController?.abort();clearTimeout(executionTimer);clearTimeout(collectTimer);});
   window.addEventListener('pageshow',()=>{executionPageLeft=false;scheduleExecutionProgress();});
   setInterval(()=>{if(!document.hidden)refresh();},300000);refresh();
 })();

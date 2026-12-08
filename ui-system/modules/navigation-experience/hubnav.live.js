@@ -78,7 +78,16 @@ function writeJSON(key,v){try{sessionStorage.setItem(key,JSON.stringify(v));}cat
 let currentUser=null,registry=null,stopped=false;
 function cachedIdentity(){const c=readJSON(ID_CACHE);return (c&&c.user&&c.user.name)?c.user:null;}
 function cachedRegistryData(){const c=readJSON(REG_CACHE);return (c&&c.reg&&Array.isArray(c.reg.sections))?c.reg:null;}
-async function fetchIdentity(){const r=await fetch('/__auth/verify',{credentials:'same-origin',cache:'no-store',redirect:'manual',signal:AbortSignal.timeout(10000)});if(r.status!==200||r.redirected){const e=Error('identity_unavailable');e.status=r.status;throw e;}const user={name:r.headers.get('X-Auth-User'),role:r.headers.get('X-Auth-Role'),groups:(r.headers.get('X-Auth-Groups')||'').split(',').map(x=>x.trim()).filter(Boolean)};writeJSON(ID_CACHE,{ts:Date.now(),user});return user;}
+function fetchIdentity(){
+ if(window.fsPortalIdentityPending)return window.fsPortalIdentityPending;
+ const pending=(async()=>{
+  const r=await fetch('/__auth/verify',{credentials:'same-origin',cache:'no-store',redirect:'manual',signal:AbortSignal.timeout(10000)});
+  if(r.type==='opaqueredirect'||r.redirected||r.status>=300&&r.status<400)throw Object.assign(Error('identity_unavailable'),{status:401});
+  if(r.status!==200)throw Object.assign(Error('identity_unavailable'),{status:r.status});
+  return {name:r.headers.get('X-Auth-User'),role:r.headers.get('X-Auth-Role'),groups:(r.headers.get('X-Auth-Groups')||'').split(',').map(x=>x.trim()).filter(Boolean)};
+ })().finally(()=>{if(window.fsPortalIdentityPending===pending)delete window.fsPortalIdentityPending;});
+ return window.fsPortalIdentityPending=pending;
+}
 async function fetchRegistryData(){const r=await fetch('/dashboard/fs-home/navigation.json',{credentials:'same-origin',cache:'no-store',redirect:'error',signal:AbortSignal.timeout(10000)});if(!r.ok||!r.headers.get('content-type')?.includes('application/json'))throw Error('registry_unavailable');const reg=await r.json();if(reg.schemaVersion!==1||!Array.isArray(reg.sections)||!Array.isArray(reg.tools))throw Error('registry_invalid');writeJSON(REG_CACHE,{ts:Date.now(),reg});return reg;}
 function makeTools(reg){return reg.tools.filter(t=>safe(t.path)).map(t=>({...t,available:true}));}
 
@@ -157,27 +166,37 @@ function denied(){
 })();
 
 /* 后台静默校准：身份 + 清单，不打断、不遮挡 */
-async function refresh(){
+async function refresh(identityRead=fetchIdentity()){
  if(stopped)return;
- const prev=currentUser;
- currentUser=null;clearHomeCards();render(null,makeTools(registry));
  try{
-  const user=await fetchIdentity();
+  const user=await identityRead;
   if(stopped)return;
   // 各业务页面的访问由原服务端权限判断。
-  if(!user.name){denied();return;}
-  nav.style.removeProperty('display');nav.removeAttribute('aria-hidden');nav.inert=innerWidth<900;toggle.hidden=false;closeGate();
+  if(!user.name)throw Object.assign(Error('identity_unavailable'),{status:401});
+  writeJSON(ID_CACHE,{ts:Date.now(),user});
+  window.dispatchEvent(new CustomEvent('fs-portal-identity',{detail:{user}}));
+  if(toggle.hidden){nav.style.removeProperty('display');nav.removeAttribute('aria-hidden');nav.inert=innerWidth<900;toggle.hidden=false;closeGate();}
   const rc=readJSON(REG_CACHE);
-  const reg=(rc&&rc.reg&&Date.now()-rc.ts<REG_TTL)?null:await fetchRegistryData().catch(()=>null);
-  const changedUser=!prev||user.name!==prev.name||user.role!==prev.role||JSON.stringify(user.groups)!==JSON.stringify(prev.groups);
-  const changedReg=!!reg&&JSON.stringify(reg)!==JSON.stringify(registry);
+  const reg=(rc&&rc.reg&&Date.now()-rc.ts<REG_TTL)?rc.reg:await fetchRegistryData().catch(()=>null);
   if(stopped)return;
-  currentUser=user;if(reg)registry=reg;render(user,makeTools(registry));
- }catch(error){if(error.status===401||error.status===403)denied();/* 网络波动：保留无身份导航 */}
+  const changedUser=!currentUser||user.name!==currentUser.name||user.role!==currentUser.role||JSON.stringify(user.groups)!==JSON.stringify(currentUser.groups);
+  const changedReg=!!reg&&JSON.stringify(reg)!==JSON.stringify(registry);
+  currentUser=user;if(reg)registry=reg;
+  if(changedUser||changedReg)render(user,makeTools(registry));
+ }catch(error){
+  if(!stopped&&(error.status===401||error.status===403)){
+   denied();window.dispatchEvent(new CustomEvent('fs-portal-identity',{detail:{status:error.status}}));
+  }
+ }
 }
-refresh();
-function watch(){return setInterval(async()=>{if(document.hidden||!currentUser)return;try{const user=await fetchIdentity();if(!user.name){denied();return;}if(user.name!==currentUser.name||user.role!==currentUser.role||JSON.stringify(user.groups)!==JSON.stringify(currentUser.groups)){currentUser=user;render(user,makeTools(registry));}}catch(error){if(error.status===401||error.status===403)denied();}},60000);}
-let timer=watch();
-addEventListener('pagehide',()=>{stopped=true;clearInterval(timer);homeCardsObserver?.disconnect();});
-addEventListener('pageshow',e=>{if(e.persisted){stopped=false;clearInterval(timer);timer=watch();refresh();}});
+const initial=fetchIdentity();
+window.fsPortalIdentity={read:fetchIdentity,initial};
+refresh(initial);
+function watch(){
+ clearInterval(window.fsPortalHeartbeatTimer);
+ window.fsPortalHeartbeatTimer=setInterval(()=>{if(!document.hidden&&!stopped)refresh();},60000);
+}
+watch();
+addEventListener('pagehide',()=>{stopped=true;clearInterval(window.fsPortalHeartbeatTimer);homeCardsObserver?.disconnect();});
+addEventListener('pageshow',e=>{if(e.persisted){stopped=false;watch();refresh();}});
 })();

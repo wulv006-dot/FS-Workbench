@@ -40,7 +40,11 @@ Discord 机器人控制台 · 后端服务
 from __future__ import annotations
 
 import json
+import gzip
 import hashlib
+import http.client
+import stat
+import importlib.machinery
 import importlib.util
 import os
 import re
@@ -53,11 +57,12 @@ import threading
 import time
 import traceback
 import unicodedata
-import urllib.error
 import urllib.parse
-import urllib.request
 from datetime import datetime, timezone
+from collections import OrderedDict
+from concurrent.futures import Future, ThreadPoolExecutor
 from contextlib import closing
+from queue import Empty, Full, LifoQueue
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
@@ -93,36 +98,49 @@ FC_NEWS_DB = Path('/opt/mmoexp-fc-community/var/news.sqlite3')
 FC_NEWS_CODE = Path('/opt/mmoexp-fc-community/news_feed.py')
 
 
-def fc_news_module():
-    spec = importlib.util.spec_from_file_location('fc_news_feed', FC_NEWS_CODE)
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
-    return module
+class FreshSourceLoader(importlib.machinery.SourceFileLoader):
+    def get_code(self, fullname):
+        # The stat key includes nanoseconds; timestamp-based pyc files do not.
+        return self.source_to_code(self.get_data(self.path), self.path)
 
 
+_FC_MODULES = {}
+_FC_MODULE_LOCK = threading.RLock()
 FC_PLAYER_READS = threading.BoundedSemaphore(2)
 
 
+def _fc_module(name, path, dependency=None):
+    with _FC_MODULE_LOCK:
+        st = path.stat()
+        signature = (path, st.st_ino, st.st_mtime_ns, st.st_size, dependency)
+        cached_module = _FC_MODULES.get(name)
+        if cached_module and cached_module[0] == signature:
+            return cached_module[1]
+        spec = importlib.util.spec_from_file_location(name, path, loader=FreshSourceLoader(name, str(path)))
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        _FC_MODULES[name] = (signature, module)
+        return module
+
+
+def fc_news_module():
+    return _fc_module('fc_news_feed', FC_NEWS_CODE)
+
+
 def fc_player_bridge():
-    spec = importlib.util.spec_from_file_location('fc_quote_bridge', FC_CONFIG.parent / 'quote_bridge.py')
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
+    module = _fc_module('fc_quote_bridge', FC_CONFIG.parent / 'quote_bridge.py')
     return module.SocketProvider('/run/mmoexp-fc-quotes/quotes.sock')
 
 
 def fc_player_module():
-    spec = importlib.util.spec_from_file_location('fc_player_config', FC_CONFIG.parent / 'player_config.py')
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
-    return module
+    return _fc_module('fc_player_config', FC_CONFIG.parent / 'player_config.py')
 
 
 def fc_player_dispatch_plan(config, selection, target):
-    if 'player_config' not in sys.modules:
-        sys.modules.setdefault('player_config', fc_player_module())
-    spec = importlib.util.spec_from_file_location('fc_player_publish', FC_CONFIG.parent / 'player_publish.py')
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
+    with _FC_MODULE_LOCK:
+        dependency = fc_player_module()
+        sys.modules['player_config'] = dependency
+        module = _fc_module('fc_player_publish', FC_CONFIG.parent / 'player_publish.py', dependency)
     return module.build_dispatch_plan(config, selection, target)
 
 # ---------------------------------------------------------------- 机器人注册表
@@ -304,7 +322,7 @@ def match_token(parts, rule):
     return None
 
 
-def classify(raw_name, cfg: dict):
+def classify(raw_name, cfg: dict, rules=None):
     """命中判定。返回 dict 或 None。与 index.js 的 classify 行为逐条一致。"""
     sq = squash(canon(raw_name))
     if len(sq) < 4:
@@ -317,7 +335,7 @@ def classify(raw_name, cfg: dict):
 
     parts = [p for p in re.split(r"[^a-z0-9]+", canon(raw_name)) if p]
 
-    for rule in _compile_brands(cfg):
+    for rule in (_compile_brands(cfg) if rules is None else rules):
         # 名字整体比品牌词还短 —— 不判（同 index.js 的边界）
         if len(sq) < len(rule["core"]):
             continue
@@ -399,13 +417,18 @@ def deep_merge(base: dict, patch: dict) -> dict:
 
 
 def atomic_write_json(path: Path, obj) -> None:
-    tmp = path.with_suffix(path.suffix + ".tmp")
     text = json.dumps(obj, ensure_ascii=False, indent=2) + "\n"
-    with open(tmp, "w", encoding="utf-8", newline="\n") as fh:
-        fh.write(text)
-        fh.flush()
-        os.fsync(fh.fileno())
-    os.replace(tmp, path)
+    mode = stat.S_IMODE(path.stat().st_mode) if path.exists() else 0o644
+    fd, tmp = tempfile.mkstemp(prefix=path.name + ".", suffix=".tmp", dir=path.parent)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8", newline="\n") as fh:
+            os.chmod(tmp, mode)
+            fh.write(text)
+            fh.flush()
+            os.fsync(fh.fileno())
+        os.replace(tmp, path)
+    finally:
+        Path(tmp).unlink(missing_ok=True)
 
 
 def audit(actor: str, action: str, target: str, detail: str = "") -> None:
@@ -492,12 +515,22 @@ def service_status(key: str) -> dict:
         except ValueError:
             out["pid"] = 0
     if out["pid"] > 0:
-        rc, so, _ = _run(["ps", "-o", "etimes=", "-p", str(out["pid"])], timeout=5)
-        if rc == 0 and so.strip().isdigit():
-            out["uptime_sec"] = int(so.strip())
-        rc, so, _ = _run(["ps", "-o", "rss=", "-p", str(out["pid"])], timeout=5)
-        if rc == 0 and so.strip().isdigit():
-            out["mem_kb"] = int(so.strip())
+        pid = str(out["pid"])
+        try:
+            if not sys.platform.startswith("linux"):
+                raise OSError("procfs unavailable")
+            proc = Path("/proc") / pid
+            rss = int((proc / "statm").read_text().split()[1])
+            # comm can contain spaces and parentheses. Field 22 follows the final ')'.
+            started = int((proc / "stat").read_text().rsplit(")", 1)[1].split()[19])
+            uptime = float(Path("/proc/uptime").read_text().split()[0])
+            out["uptime_sec"] = max(0, int(uptime - started / os.sysconf("SC_CLK_TCK")))
+            out["mem_kb"] = rss * os.sysconf("SC_PAGE_SIZE") // 1024
+        except (OSError, ValueError, IndexError):
+            rc, so, _ = _run(["ps", "-o", "etimes=,rss=", "-p", pid], timeout=5)
+            values = so.split()
+            if rc == 0 and len(values) == 2 and all(v.isdigit() for v in values):
+                out["uptime_sec"], out["mem_kb"] = map(int, values)
     return out
 
 
@@ -552,6 +585,9 @@ def _https_available() -> bool:
 
 
 _HTTPS_OK = None
+_DISCORD_POOL = LifoQueue(maxsize=8)
+_DISCORD_WORKERS = ThreadPoolExecutor(max_workers=8)
+
 
 
 def discord_api(token: str, path: str, timeout=15):
@@ -569,13 +605,34 @@ def discord_api(token: str, path: str, timeout=15):
     }
 
     if _https_available():
-        req = urllib.request.Request(url, headers=headers)
         try:
-            with urllib.request.urlopen(req, timeout=timeout) as resp:
-                return True, json.loads(resp.read().decode("utf-8", "replace"))
-        except urllib.error.HTTPError as e:
-            body = e.read().decode("utf-8", "replace")[:400]
-            return False, "HTTP %s %s" % (e.code, body)
+            try:
+                conn = _DISCORD_POOL.get_nowait()
+            except Empty:
+                conn = http.client.HTTPSConnection("discord.com", timeout=timeout)
+            try:
+                for attempt in range(2):
+                    try:
+                        conn.request("GET", "/api/v10" + path, headers=headers)
+                        with conn.getresponse() as response:
+                            code = response.status
+                            body = response.read().decode("utf-8", "replace")
+                        break
+                    except (http.client.RemoteDisconnected, BrokenPipeError, ConnectionResetError):
+                        conn.close()
+                        if attempt:
+                            raise
+                if conn.sock is not None:
+                    try:
+                        _DISCORD_POOL.put_nowait(conn)
+                    except Full:
+                        conn.close()
+                if not 200 <= code < 300:
+                    return False, "HTTP %s %s" % (code, body[:400])
+                return True, json.loads(body)
+            except Exception:
+                conn.close()
+                raise
         except Exception as e:  # noqa: BLE001
             return False, "%s: %s" % (type(e).__name__, e)
 
@@ -611,20 +668,38 @@ def discord_api(token: str, path: str, timeout=15):
 
 # --------------------------------------------------------------- 应用信息缓存
 
-_CACHE = {}
+_CACHE = OrderedDict()
+_CACHE_FLIGHTS = {}
 _CACHE_LOCK = threading.Lock()
 
 
 def cached(key: str, ttl: int, fn):
-    now = time.time()
     with _CACHE_LOCK:
         hit = _CACHE.get(key)
-        if hit and now - hit[0] < ttl:
+        if hit and time.monotonic() - hit[0] < ttl:
+            _CACHE.move_to_end(key)
             return hit[1]
-    val = fn()
-    with _CACHE_LOCK:
-        _CACHE[key] = (now, val)
-    return val
+        flight = _CACHE_FLIGHTS.get(key)
+        leader = flight is None
+        if leader:
+            flight = _CACHE_FLIGHTS[key] = Future()
+    if not leader:
+        return flight.result()
+    try:
+        val = fn()
+        with _CACHE_LOCK:
+            _CACHE[key] = (time.monotonic(), val)
+            _CACHE.move_to_end(key)
+            if len(_CACHE) > 128:
+                _CACHE.popitem(last=False)
+        flight.set_result(val)
+        return val
+    except BaseException as exc:
+        flight.set_exception(exc)
+        raise
+    finally:
+        with _CACHE_LOCK:
+            del _CACHE_FLIGHTS[key]
 
 
 def service_runtime(key: str, lines: int = 400) -> dict:
@@ -756,7 +831,14 @@ def guild_meta(key: str, guild_id: str) -> dict:
         out = {"ok": True, "guild": None, "roles": [], "channels": [],
                "bot_member": None, "errors": []}
 
-        ok, g = discord_api(bot_token(key), "/guilds/%s?with_counts=true" % guild_id)
+        token = bot_token(key)
+        base = "/guilds/%s" % guild_id
+        guild, roles_result, channel_result = [
+            _DISCORD_WORKERS.submit(discord_api, token, base + suffix)
+            for suffix in ("?with_counts=true", "/roles", "/channels")
+        ]
+        identity = _DISCORD_WORKERS.submit(bot_identity, key)
+        ok, g = guild.result()
         if ok and isinstance(g, dict):
             out["guild"] = {
                 "id": g.get("id"),
@@ -770,7 +852,7 @@ def guild_meta(key: str, guild_id: str) -> dict:
             out["ok"] = False
             out["errors"].append("guild: %s" % g)
 
-        ok, roles = discord_api(bot_token(key), "/guilds/%s/roles" % guild_id)
+        ok, roles = roles_result.result()
         if ok and isinstance(roles, list):
             out["roles"] = sorted(
                 [{
@@ -785,7 +867,7 @@ def guild_meta(key: str, guild_id: str) -> dict:
         else:
             out["errors"].append("roles: %s" % roles)
 
-        ok, chans = discord_api(bot_token(key), "/guilds/%s/channels" % guild_id)
+        ok, chans = channel_result.result()
         if ok and isinstance(chans, list):
             out["channels"] = sorted(
                 [{
@@ -801,10 +883,10 @@ def guild_meta(key: str, guild_id: str) -> dict:
             out["errors"].append("channels: %s" % chans)
 
         # 机器人自身在该服务器的最高角色位置 —— 决定它「能处置谁」
-        ident = bot_identity(key)
+        ident = identity.result()
         bot_id = ident.get("id") if ident.get("ok") else None
         if bot_id:
-            ok, mem = discord_api(bot_token(key), "/guilds/%s/members/%s" % (guild_id, bot_id))
+            ok, mem = discord_api(token, "/guilds/%s/members/%s" % (guild_id, bot_id))
             if ok and isinstance(mem, dict):
                 role_ids = set(mem.get("roles") or [])
                 pos_by_id = {r["id"]: r for r in out["roles"]}
@@ -925,18 +1007,21 @@ def bans_history(key: str, audit_pages: int = 2) -> dict:
 
         errors = []
         events, users = [], {}
-        for at in (22, 23, 20):
-            ents, us, err = _audit_fetch(key, at, audit_pages)
+        logs = {at: _DISCORD_WORKERS.submit(_audit_fetch, key, at, audit_pages) for at in (22, 23, 20)}
+        bans = _DISCORD_WORKERS.submit(_guild_bans, key)
+        identity = _DISCORD_WORKERS.submit(bot_identity, key)
+        for at, result in logs.items():
+            ents, us, err = result.result()
             if err:
                 errors.append("审计日志 action_type=%d：%s" % (at, err))
             users.update(us)
             events.extend(ents)
 
-        by_id, ban_total, err = _guild_bans(key)
+        by_id, ban_total, err = bans.result()
         if err:
             errors.append("封禁列表：%s" % err)
 
-        ident = bot_identity(key)
+        ident = identity.result()
         bot_id = str(ident.get("id") or "") if ident.get("ok") else ""
 
         items = []
@@ -1011,7 +1096,13 @@ def bot_guild_id(key: str) -> str:
 # ---------------------------------------------------------------- HTTP 处理
 
 
+class ConsoleServer(ThreadingHTTPServer):
+    request_queue_size = 128
+    daemon_threads = True
+
+
 class Handler(BaseHTTPRequestHandler):
+    timeout = 45
     server_version = "BotConsole/" + VERSION
     protocol_version = "HTTP/1.1"
 
@@ -1019,14 +1110,17 @@ class Handler(BaseHTTPRequestHandler):
 
     def _send(self, code: int, body: bytes, ctype: str, extra=None):
         self.send_response(code)
-        self.send_header("Content-Type", ctype)
-        self.send_header("Content-Length", str(len(body)))
+        if code != 304:
+            self.send_header("Content-Type", ctype)
+            self.send_header("Content-Length", str(len(body)))
+        if self.close_connection:
+            self.send_header("Connection", "close")
         self.send_header("X-Content-Type-Options", "nosniff")
         self.send_header("Referrer-Policy", "same-origin")
         for k, v in (extra or []):
             self.send_header(k, v)
         self.end_headers()
-        if self.command != "HEAD":
+        if self.command != "HEAD" and code != 304:
             self.wfile.write(body)
 
     def _json(self, code: int, obj, extra=None):
@@ -1077,6 +1171,8 @@ class Handler(BaseHTTPRequestHandler):
         self.do_GET()
 
     def do_GET(self):
+        if self.headers.get("Transfer-Encoding") or self.headers.get("Content-Length") not in (None, "0"):
+            self.close_connection = True
         try:
             self._route("GET")
         except Exception:  # noqa: BLE001
@@ -1087,6 +1183,7 @@ class Handler(BaseHTTPRequestHandler):
                 pass
 
     def do_POST(self):
+        self.close_connection = True
         try:
             self._route("POST")
         except Exception:  # noqa: BLE001
@@ -1250,14 +1347,31 @@ class Handler(BaseHTTPRequestHandler):
             ".png": "image/png",
             ".json": "application/json; charset=utf-8",
         }.get(f.suffix.lower(), "application/octet-stream")
-        extra = [("Cache-Control", "no-store, no-cache, must-revalidate")]
+        extra = []
         if f.suffix.lower() == ".html":
             extra.append(("Content-Security-Policy",
                           "default-src 'self'; script-src 'self' 'unsafe-inline'; "
                           "style-src 'self' 'unsafe-inline'; img-src 'self' data:; "
                           "connect-src 'self'; object-src 'none'; frame-src 'none'; "
                           "base-uri 'self'; form-action 'none'"))
-        return self._send(200, f.read_bytes(), ctype, extra)
+        return self._static_response(f.read_bytes(), ctype, extra)
+
+    def _static_response(self, body, ctype, extra=()):
+        etag = 'W/"' + hashlib.sha256(body).hexdigest() + '"'
+        cache = "no-store" if ctype.startswith("text/html") else "private, no-cache"
+        headers = list(extra) + [("Cache-Control", cache), ("ETag", etag), ("Vary", "Accept-Encoding")]
+        validators = {tag.strip().removeprefix("W/") for tag in self.headers.get("If-None-Match", "").split(",")}
+        if self.command in ("GET", "HEAD") and ("*" in validators or etag[2:] in validators):
+            return self._send(304, b"", ctype, headers)
+        encodings = {}
+        for entry in self.headers.get("Accept-Encoding", "").lower().split(","):
+            name, _, quality = entry.partition(";")
+            encodings[name.strip()] = quality.strip().replace(" ", "")
+        gzip_quality = encodings.get("gzip", encodings.get("*"))
+        if gzip_quality is not None and (not gzip_quality or re.fullmatch(r"q=(?:1(?:\.0*)?|0\.\d*[1-9]\d*)", gzip_quality)):
+            body = gzip.compress(body, compresslevel=5, mtime=0)
+            headers.append(("Content-Encoding", "gzip"))
+        return self._send(200, body, ctype, headers)
 
     # ---------------- 业务接口 ----------------
 
@@ -1405,7 +1519,10 @@ class Handler(BaseHTTPRequestHandler):
                 raise ValueError('Unexpected query')
         except (ValueError, TypeError):
             return self._json(400, {'ok': False, 'error': '请输入球员名称（至少两个字符）或模型 ID'})
-        if not FC_PLAYER_READS.acquire(blocking=False):
+        # A browser batch can have four matches in flight; hold two briefly for
+        # the existing two provider slots instead of rejecting the batch on arrival.
+        acquired = FC_PLAYER_READS.acquire(timeout=5) if kind == 'match' else FC_PLAYER_READS.acquire(blocking=False)
+        if not acquired:
             return self._json(503, {'ok': False, 'error': '球员目录正在读取，请稍后重试'})
         try:
             provider = fc_player_bridge()
@@ -2016,9 +2133,10 @@ class Handler(BaseHTTPRequestHandler):
             "brandList": ob if isinstance(ob, list) else (real.get("brandList") or []),
         }
 
+        rules = _compile_brands(cfg)
         results = []
         for n in names:
-            hit = classify(n, cfg)
+            hit = classify(n, cfg, rules)
             results.append({
                 "name": n,
                 "squashed": squash(canon(n)),
@@ -2048,8 +2166,7 @@ def main():
         "  解释器=%s  HTTPS=%s\n"
         % (sys.executable, "stdlib(urllib)" if _https_available() else "curl 回退")
     )
-    srv = ThreadingHTTPServer((CFG["bind"], CFG["port"]), Handler)
-    srv.daemon_threads = True
+    srv = ConsoleServer((CFG["bind"], CFG["port"]), Handler)
     try:
         srv.serve_forever()
     except KeyboardInterrupt:

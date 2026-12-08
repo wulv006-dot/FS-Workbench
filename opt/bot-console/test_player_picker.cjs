@@ -14,23 +14,35 @@ test('actual picker handlers search, deduplicate, reorder, select named tags and
  let cfg={enabled:true,guild_id:'1565922092518613064',channel_id:'1568260661010497627',featured_model_ids:[],allowed_tag_ids:[],verified_prices:{'101':[21587]}};
  const cards=[{model_id:101,title:'Haaland/91/ST/Gold',model_available:true,verified_platforms:['PlayStation 5']},{model_id:102,title:'Haaland/92/ST/Special',model_available:true,verified_platforms:[]},{model_id:103,title:'Haaland/90/ST/Old',model_available:false,verified_platforms:[]}];
  let saved, deferMatch=false, finishMatch, plans=0, deferPlan=false, finishPlan;
+ let searchSignal, delaySearch=false;
  const api=async (route,options)=>{
-  if(options){saved=options.body;cfg={...cfg,...saved.player_panel};return {restarted:true};}
+  if(options?.method==='POST'){saved=options.body;cfg={...cfg,...saved.player_panel};return {restarted:true};}
   if(route.startsWith('player/dispatch-plan?')){plans++;if(deferPlan)return new Promise(resolve=>{finishPlan=resolve;});return {plan:{text:'Saved execution instructions',items:cfg.featured_model_ids.map(id=>cards.find(c=>c.model_id===id))}};}
   if(route==='player/config')return {revision:'a'.repeat(64),can_write:true,player_panel:cfg};
   if(route==='player/selection')return {items:cfg.featured_model_ids.map(id=>cards.find(c=>c.model_id===id))};
   if(route.startsWith('player/inspect?'))return {model_id:Number(route.split('=')[1]),platforms:[{platform:'PlayStation 5',goods_id:201,available:true,sale_price:'4.41',quote_enabled:false}],checked_at:1700000000};
   if(route.startsWith('player/match?')){if(deferMatch)return new Promise(resolve=>{finishMatch=resolve;});const model_id=Number(route.split('=')[1]);return {status:'matched',mapping:{model_id,easysbc_id:String(model_id+1000),easysbc_role_id:'44',easysbc_url:'https://www.easysbc.io/players/test/gold/'+(model_id+1000)+'?player-role-id=44'}};}
   if(route==='player/tags')return {items:[{id:'12',name:'Popular'}]};
-  if(route.startsWith('player/search?'))return {items:cards,page:1,has_more:false};
+  if(route.startsWith('player/search?')){
+   if(delaySearch){
+    searchSignal=options.signal;
+    return new Promise((resolve,reject)=>searchSignal.addEventListener('abort',()=>reject(searchSignal.reason),{once:true}));
+   }
+   return {items:cards,page:1,has_more:false};
+  }
   throw Error(route);
  };
- const context=vm.createContext({$,api,document:{createElement:()=>new Element(),createTextNode:text=>({textContent:text})},setTimeout,clearTimeout,console});
+ const context=vm.createContext({$,api,AbortController,document:{createElement:()=>new Element(),createTextNode:text=>({textContent:text})},setTimeout,clearTimeout,console});
  const html=fs.readFileSync(path.join(__dirname,'static/fc27.html'),'utf8');
  const script=html.slice(html.indexOf("let playerRevision=''"),html.lastIndexOf('Promise.allSettled('));
  vm.runInContext(script,context);
  await new Promise(setImmediate);await new Promise(setImmediate);
- $('#player-query').value='Haaland';await vm.runInContext('searchPlayers(1)',context);
+ $('#player-query').value='Haaland';delaySearch=true;
+ const oldSearch=vm.runInContext('searchPlayers(1)',context);
+ delaySearch=false;
+ await vm.runInContext('searchPlayers(1)',context);
+ await oldSearch;
+ assert.equal(searchSignal.aborted,true);
  let rows=$('#player-results').children;
  assert.equal(rows.length,3);assert.equal(rows[2].children.at(-1).disabled,true);
  rows[0].children.at(-1).onclick();
@@ -71,5 +83,20 @@ test('actual picker handlers search, deduplicate, reorder, select named tags and
  $('#player-dispatch-target').value='official';$('#player-dispatch-target').onchange();
  finishPlan({plan:{text:'Wrong target',items:[]}});await stalePlan;
  assert.equal($('#player-dispatch-text').value,'');assert.equal($('#player-dispatch-copy').disabled,true);
+
+ const running=[];
+ context.matchFixture=id=>new Promise(resolve=>running.push({id,resolve}));
+ const batch=vm.runInContext(`
+  matchPlayer=matchFixture;
+  playerSelected=Array.from({length:8},(_,i)=>({model_id:i}));
+  Promise.all([...playerSelected.map(c=>queuePlayerMatch(c.model_id)),queuePlayerMatch(0)])
+ `,context);
+ await new Promise(setImmediate);
+ assert.deepEqual(running.map(x=>x.id),[0,1,2,3]);
+ running.slice(0,4).forEach(x=>x.resolve());
+ await new Promise(setImmediate);
+ assert.deepEqual(running.map(x=>x.id),[0,1,2,3,4,5,6,7]);
+ running.slice(4).forEach(x=>x.resolve());
+ await batch;
 
 });
