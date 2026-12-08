@@ -69,6 +69,14 @@ class ConsolePerformance(unittest.TestCase):
         self.assertEqual(len(console._CACHE), 128)
         self.assertNotIn('other-key', console._CACHE)
 
+    def test_failed_audit_response_does_not_fill_the_cache(self):
+        key = 'ban-audit-retry'
+        error = {'ok': False, 'error': 'upstream unavailable'}
+        success = {'ok': True, 'items': []}
+        self.assertIs(console.cached(key, 90, lambda: error, cache_failures=False), error)
+        self.assertIs(console.cached(key, 90, lambda: success, cache_failures=False), success)
+        self.assertIs(console.cached(key, 90, self.fail, cache_failures=False), success)
+
     def test_console_css_reads_only_when_source_changes(self):
         with tempfile.TemporaryDirectory() as root:
             path = Path(root) / 'index.html'

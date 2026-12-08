@@ -589,6 +589,9 @@ class Handler(BaseHTTPRequestHandler):
                 return self._do_logout(q("next"))
             if path == "/verify":
                 return self._do_verify(q("group"))
+            if path == "/management-config" or path.startswith("/management-config/"):
+                from management_config_http import handle
+                return handle(sys.modules[__name__], self, path, qs)
             if path == "/iam" or path.startswith("/iam/"):
                 return self._do_iam(path, qs)
             if path == "/health":
@@ -678,10 +681,9 @@ class Handler(BaseHTTPRequestHandler):
             # 并下发 FS_ACCESS_CANDIDATE cookie，Bridge.verify 才能识别。
             _bridge = getattr(sys.modules[__name__], '_registration_bridge', None)
             if _bridge is not None:
-                _resp = _bridge.try_reg_login(self, username, password, nxt)
-                if _resp is not None:
+                if _bridge.try_reg_login(self, username, password, nxt):
                     log("登录成功(注册账号) user=%s ip=%s" % (username, self.ip), "info")
-                    return _resp
+                    return
             n = note_fail(self.ip, username)
             log("登录失败 user=%s ip=%s 累计失败=%d ua=%s" % (username, self.ip, n, self._uaprefix()), "warn")
             bad = "locked" if n >= CFG["max_fails"] else "bad"

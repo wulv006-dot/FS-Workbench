@@ -78,6 +78,27 @@ class Bridge:
         except Exception:
             return self.send(handler, 503, 'verification unavailable')
 
+    def try_reg_login(self, handler, username, password, next_q):
+        """门户登录页遇到「已批准注册账号」时，改用注册会话登录并下发 candidate cookie。
+
+        门户 token（CFG["cookie"]）只承载 htpasswd/native 身份；注册账号的会话落在
+        sessions 表，只有 FS_ACCESS_CANDIDATE cookie 才能被 Bridge.verify 识别。
+        返回 True 表示已经发出登录响应，交回原流程时返回 None。
+        """
+        try:
+            if not isinstance(username, str) or not username:
+                return None
+            with self.adapter.store.connection() as db:
+                row = db.execute("SELECT id,state FROM users WHERE name_key=?",
+                                 (username.casefold(),)).fetchone()
+            if not row or row['state'] != 'readonly':
+                return None
+            token, _csrf = self.adapter.store.login(username, password)
+        except Exception:
+            return None
+        handler._redirect(next_q, [('Set-Cookie', self.app.cookie(token))])
+        return True
+
     @contextmanager
     def batch_listener(self, native_handler, path=BATCH_SOCKET):
         # This existing connector bind mount is root-owned and private on 187.

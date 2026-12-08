@@ -259,9 +259,26 @@ class FCConsoleTests(unittest.TestCase):
         response = conn.getresponse()
         html = response.read().decode('utf-8')
         self.assertEqual(response.status, 200)
-        self.assertIn('FC27 控制台', html)
+        self.assertIn('<h1>MMOEXP FC Assistant</h1>', html)
         self.assertIn('精选 Player', html)
+        self.assertIn('id="chat-form"', html)
         conn.close()
+
+    def test_chat_config_keeps_the_existing_admin_and_revision_checks(self):
+        self.path.write_text(json.dumps({'chat_bot': {'enabled': False}, 'other': 'keep'}), encoding='utf-8')
+        endpoint = '/api/fc/chat/config'
+        with patch.object(console, 'CHAT_CONFIG', self.path), patch.object(console, '_run') as run:
+            status, current = self.request('GET', endpoint, role='viewer')
+            self.assertEqual(status, 200)
+            self.assertFalse(current['can_write'])
+            change = {'chat_bot': {'enabled': True}, 'revision': current['revision'], 'restart': False}
+            self.assertEqual(self.request('POST', endpoint, change, role='viewer')[0], 403)
+            self.assertEqual(self.request('POST', endpoint, change, csrf=False)[0], 403)
+            self.assertEqual(self.request('POST', endpoint, dict(change, revision='0' * 64))[0], 409)
+            self.assertEqual(self.request('POST', endpoint, change)[0], 200)
+            self.assertEqual(json.loads(self.path.read_text(encoding='utf-8')),
+                             {'chat_bot': {'enabled': True}, 'other': 'keep'})
+            run.assert_not_called()
 
     def test_static_channel_change_requires_existing_panel_reconciliation(self):
         console.FC_STATIC_MARKER.write_text(json.dumps({'guild_id': 1041923524601851914,
@@ -470,3 +487,75 @@ class FCConsoleTests(unittest.TestCase):
         self.assertNotIn('历史基线', html)
         self.assertNotIn('北京时间', html)
         self.assertNotIn("timeZone:'Asia/Shanghai'", html)
+
+    def test_chat_save_validates_runtime_contract_and_returns_updated_revision(self):
+        chat_cfg_path = Path(self.tmp.name) / 'chat-config.json'
+        source = ROOT.parent / 'mmoexp-fc-community' / 'chat_panel.py'
+        (chat_cfg_path.parent / 'chat_panel.py').write_bytes(source.read_bytes())
+        initial = {
+            'chat_bot': {
+                'enabled': True,
+                'routes': {
+                    '1565922092518613064': {
+                        'channels': {'1568610700463710278': 'general'},
+                        'keywords': ['fc27'],
+                    }
+                },
+                'per_user_seconds': 60,
+                'per_channel_per_minute': 6,
+                'daily_budget': 400,
+                'topic_channels': ['1568610700463710278'],
+                'topic_hour': 20,
+                'sticker_chance': 0.2,
+                'surprise': {
+                    'enabled': False,
+                    'trigger': '!drop',
+                    'codes': ['FC27SAVE'],
+                    'texts': ['Lucky drop!'],
+                    'daily_limit': 3,
+                    'cooldown_seconds': 600,
+                },
+            }
+        }
+        chat_cfg_path.write_text(json.dumps(initial), encoding='utf-8')
+        with patch.object(console, 'CHAT_CONFIG', chat_cfg_path):
+            status, before = self.request('GET', '/api/fc/chat/config')
+            self.assertEqual(status, 200)
+            rev1 = before['revision']
+
+            # Invalid payloads rejected by both console & chat_panel runtime contract (400, file untouched)
+            before_bytes = chat_cfg_path.read_bytes()
+            for bad_patch in (
+                {'surprise': {'enabled': True, 'codes': ['AB']}},
+                {'surprise': {'enabled': True, 'trigger': '!' + 'x' * 16}},
+                {'surprise': {'enabled': True, 'trigger': '!bad trigger'}},
+                {'topic_channels': ['123456789012345']},
+                {'topic_channels': ['012345678901234567']},
+            ):
+                st, _ = self.request('POST', '/api/fc/chat/config',
+                                     {'chat_bot': bad_patch, 'revision': rev1, 'restart': False})
+                self.assertEqual(st, 400, f'Expected 400 for {bad_patch}')
+            self.assertEqual(chat_cfg_path.read_bytes(), before_bytes)
+
+            # Valid save returns updated revision matching persisted SHA-256
+            st1, res1 = self.request('POST', '/api/fc/chat/config', {
+                'chat_bot': {'daily_budget': 500, 'surprise': {'enabled': True, 'codes': ['FC27WIN'], 'trigger': '!loot'}},
+                'revision': rev1,
+                'restart': False,
+            })
+            self.assertEqual(st1, 200)
+            rev2 = res1.get('revision')
+            self.assertTrue(rev2 and rev2 != rev1)
+            self.assertEqual(rev2, console.hashlib.sha256(chat_cfg_path.read_bytes()).hexdigest())
+
+            # Stale revision returns 409; consecutive save with returned revision succeeds (200)
+            st_stale, _ = self.request('POST', '/api/fc/chat/config', {
+                'chat_bot': {'daily_budget': 600}, 'revision': rev1, 'restart': False,
+            })
+            self.assertEqual(st_stale, 409)
+            st2, res2 = self.request('POST', '/api/fc/chat/config', {
+                'chat_bot': {'daily_budget': 600}, 'revision': rev2, 'restart': False,
+            })
+            self.assertEqual(st2, 200)
+            self.assertNotEqual(res2.get('revision'), rev2)
+            self.assertEqual(json.loads(chat_cfg_path.read_text(encoding='utf-8'))['chat_bot']['daily_budget'], 600)

@@ -205,26 +205,63 @@ details[open] summary{margin-bottom:12px}
   .wrap{padding:14px}.card{padding:15px}
   .statusbar .stat{min-width:70px}
 }
+/* Use the console's field and button styles inside the reward editor. */
+[data-r="form"] { display: grid; gap: 18px; }
+[data-r="form"] > h2, [data-r="form"] > p { margin: 0; }
+[data-r="form"] > p:empty { display: none; }
+[data-r="form"] .grid { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 16px 22px; }
+[data-r="form"] .field { min-width: 0; }
+[data-r="form"] textarea { font-family: inherit; }
+[data-r="form"] input[type="datetime-local"] {
+  box-sizing: border-box; min-height: 38px; width: 100%; min-width: 0;
+  background: var(--bg); color: var(--tx); border: 1px solid var(--line2);
+  border-radius: 8px; padding: 8px 12px; font: inherit; color-scheme: dark;
+}
+[data-r="form"] :focus-visible { outline: 2px solid var(--blue); outline-offset: 2px; }
+[data-r="form"] [hidden] { display: none; }
+.reward-time-row { display: grid; grid-template-columns: minmax(0,1fr) auto; gap: 8px; }
+.reward-art { display: grid; gap: 14px; padding: 16px; background: var(--bg); border: 1px solid var(--line); border-radius: 10px; }
+.reward-art img { display: block; max-width: min(100%, 620px); max-height: 220px; object-fit: contain; object-position: left; border-radius: 6px; }
+.reward-art input { width: 100%; min-width: 0; color: var(--tx2); }
+.reward-art input::file-selector-button { padding: 6px 12px; margin: 4px 9px 4px 0; color: var(--tx); background: var(--bg3); border: 1px solid var(--line2); border-radius: 6px; cursor: pointer; }
+.reward-art [role="status"] { font-size: 13px; color: var(--tx2); overflow-wrap: anywhere; }
+.reward-time-row .btn { padding-inline: 14px; }
+.reward-time-row input:not(:disabled), .reward-time-dialog input[type="date"] { cursor: pointer; }
+.reward-time-row input::-webkit-calendar-picker-indicator { display: none; }
+.reward-time-dialog {
+  width: min(370px, calc(100% - 24px)); max-height: calc(100% - 24px); margin: auto;
+  padding: 20px; border: 1px solid var(--line2); border-radius: 14px;
+  background: var(--bg2); color: var(--tx); color-scheme: dark;
+  box-shadow: 0 18px 60px rgba(0,0,0,.36);
+}
+.reward-time-dialog::backdrop { background: rgba(8,10,17,.65); }
+.reward-time-dialog form { display: grid; gap: 16px; }
+.reward-time-dialog h2 { font-size: 18px; line-height: 1.4; }
+.reward-time-dialog header span { color: var(--tx2); font-size: 12px; }
+.reward-clock { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
+.reward-time-dialog input[type="date"], .reward-time-dialog select {
+  width: 100%; min-width: 0; min-height: 40px; padding: 7px 10px;
+  background: var(--bg); color: var(--tx); border: 1px solid var(--line2); border-radius: 8px; font: inherit;
+}
+.reward-time-dialog footer { display: flex; justify-content: flex-end; flex-wrap: wrap; gap: 8px; }
+.reward-time-dialog [data-r="time-clear"] { margin-right: auto; }
+.reward-time-dialog [hidden] { display: none; }
+.reward-time-dialog :focus-visible { outline: 2px solid var(--blue); outline-offset: 2px; }
+@media (max-width: 640px) { [data-r="form"] .grid { grid-template-columns: minmax(0, 1fr); } }
+
+
 </style>
+<link rel="stylesheet" href="assets/console-shell.css?v=20261113-hub">
 </head>
-<body>
+<body class="console-light">
 
-<div class="top">
-  <h1><span class="dot-live"></span>Discord 机器人控制台</h1>
-  <span class="who" id="whoami"></span>
-  <span class="spacer"></span>
-  <span id="roleBadge"></span>
-  <a href="giveaway.html" style="font-weight:600">🎁 幸运抽奖</a>
-  <button id="btnRefresh">刷新</button>
-</div>
-
-<div class="wrap">
-  <div class="tabs" id="tabs"></div>
-  <div id="panels"></div>
-</div>
-
+<div class="console-layout">
+<main class="console-main"><div class="console-topbar"><span id="whoami" class="who"></span><span id="roleBadge"></span><button id="btnRefresh">刷新状态</button></div>
+<section id="hubView" class="hub-view"><div class="hub-heading"><div><span class="eyebrow">DISCORD WORKSPACE</span><h1>机器人目录</h1><p>选择机器人，进入它的配置和运营工具。</p></div><span class="badge">统一管理 · 独立配置</span></div><div id="hubStats" class="hub-stats"></div><div class="hub-toolbar"><label>搜索机器人<input id="botSearch" type="search" placeholder="名称、功能或应用 ID"></label><label>运行状态<select id="botStatus"><option value="all">全部状态</option><option value="online">运行中</option><option value="offline">已停止</option></select></label></div><div id="botDirectory" class="bot-directory"></div></section>
+<section id="workspaceView" class="bot-workspace" hidden><div class="workspace-heading"><div class="workspace-title"><span class="console-brand-mark" id="workspaceIcon">M</span><div><p class="eyebrow">机器人配置</p><h1 id="workspaceTitle"></h1><p id="workspaceDescription"></p></div></div><a href="#bots">← 返回目录</a></div><nav id="tabs" class="workspace-tabs" aria-label="机器人功能"></nav><div id="panels"></div></section></main></div>
 <div id="toast"></div>
 
+<script src="assets/console-hub.js?v=20261205-d4-code10"></script>
 <script>
 'use strict';
 /* =====================================================================
@@ -297,23 +334,7 @@ async function api(path, opts={}){
 /* =====================================================================
    渲染：页签 + 面板骨架
    ===================================================================== */
-function renderTabs(){
-  const bots = Object.values(STATE.bots);
-  $('#tabs').innerHTML = bots.map((b,i)=>{
-    const cls = b.status.active ? 'run' : 'stop';
-    return `<div class="tab${i===0?' on':''}" data-bot="${b.key}">
-      <span class="adot ${cls}"></span>${esc(b.label)}</div>`;
-  }).join('')
-    + `<div class="tab${bots.length===0?' on':''}" data-bot="__test">名称测试器</div>`
-    + `<div class="tab" data-bot="__bans">处置记录</div>`;
-
-  $$('#tabs .tab').forEach(t => t.onclick = ()=>{
-    $$('#tabs .tab').forEach(x=>x.classList.toggle('on', x===t));
-    $$('.panel').forEach(p=>p.classList.toggle('on', p.dataset.bot===t.dataset.bot));
-    // 处置记录体量大（拉审计日志 + 全量封禁列表），点到才加载
-    if (t.dataset.bot === '__bans') loadBans(false);
-  });
-}
+function renderTabs(){ renderDirectory(); routeWorkspace(); }
 
 function statusBarHTML(st, bot){
   const b = STATE.bots[bot];
@@ -365,7 +386,7 @@ function alertHTML(bot, meta){
   } else if (!b.status.active && rt.disallowed_intents){
     out.push(`<div class="note bad"><span class="ic">✕</span><div>
       <b>启动失败：SERVER MEMBERS INTENT 未开启</b>（日志原文 <code>Used disallowed intents</code>）。
-      收不到「有人加入」事件，防冒充守卫无法工作。
+      收不到「有人加入」事件，防冒充检测无法识别新成员。
       去 <a href="https://discord.com/developers/applications/${esc((b.app||{}).id||'')}/bot" target="_blank" rel="noopener">Bot 设置页 → Privileged Gateway Intents</a> 打开 SERVER MEMBERS INTENT 并 Save，然后回来点「启动」。</div></div>`);
   } else if (!b.status.active && rt.last_error){
     out.push(`<div class="note bad"><span class="ic">✕</span><div>
@@ -677,7 +698,7 @@ function panelGuard(bot, b, cfg, meta, wl){
     </div>
   </div>
 
-  ${saveCard(bot, '守卫机器人')}
+  ${saveCard(bot, b.label)}
   ${credCard(bot, b)}
   <div id="logs-${bot}"></div>`;
 }
@@ -832,7 +853,7 @@ function panelShugo(bot, b, cfg, meta){
     </div>
   </div>
 
-  ${saveCard(bot, '迎新机器人')}
+  ${saveCard(bot, b.label)}
   ${credCard(bot, b)}
   <div id="logs-${bot}"></div>`;
 }
@@ -841,6 +862,9 @@ function panelShugo(bot, b, cfg, meta){
 function credCard(bot, b){
   const admin = STATE.actions_allowed;
   const ok = b.hasToken;
+  if (bot === 'guard'){
+    return `<div class="card"><h2>凭据</h2><div class="hint">${ok ? '已配置' : '凭据读取失败'} · 由服务器统一维护</div></div>`;
+  }
   return `<div class="card">
     <h2>凭据</h2>
     <div class="hint">当前 Token：${ok
@@ -904,7 +928,7 @@ function panelTest(cfg){
       <div class="field full">
         <label>品牌关键词表 <span class="opt">可临时覆盖 · 每行一个，格式同上</span></label>
         <textarea id="t-brandList" class="mono" style="min-height:100px">${esc(brandsToText(g.brandList))}</textarea>
-        <div class="help">改这里只影响本次测试，不会写回配置。要真正生效请到「守卫机器人 → 识别规则」里改并保存。</div>
+        <div class="help">这里只影响本次测试。修改实际规则，请到「${esc(STATE.bots.guard.label)} → 防冒充规则」保存配置。</div>
       </div>
       <div class="field full">
         <label>待测名字 <span class="opt">每行一个</span></label>
@@ -943,7 +967,7 @@ function panelBans(){
       与 <b>当前封禁列表</b>（是否仍在黑名单里）。
       切到这个页签会自动拉一次，也可以点「刷新」重取。</div>
 
-    <div id="bans-stat" class="statusbar">
+    <div id="bans-stat" class="statusbar" role="status">
       <span class="kv"><span class="spin"></span> 点页签即加载…</span>
     </div>
 
@@ -956,7 +980,7 @@ function panelBans(){
       </select>
       <select id="bans-by">
         <option value="">全部来源</option>
-        <option value="guard">守卫机器人</option>
+        <option value="guard">${esc(STATE.bots.guard.label)}</option>
         <option value="human">人工操作</option>
       </select>
       <select id="bans-state">
@@ -977,7 +1001,7 @@ function panelBans(){
 
 async function loadBans(force){
   if (BANS_LOADING) return;
-  if (BANS && !force){ renderBans(); return; }
+  if (BANS && BANS.ok && !force){ renderBans(); return; }
   BANS_LOADING = true;
   const w = $('#bans-wrap');
   if (w) w.innerHTML = '<div class="skeleton"><span class="spin"></span> 正在拉取审计日志与封禁列表…</div>';
@@ -1030,7 +1054,13 @@ function renderBans(){
       st.innerHTML = `<span class="kv" style="color:var(--red)">读取失败：${esc(BANS.error||'未知错误')}</span>`;
     }
   }
-  if (!BANS.ok) return;
+  if (!BANS.ok){
+    const count = $('#bans-count');
+    const wrap = $('#bans-wrap');
+    if (count) count.textContent = '';
+    if (wrap) wrap.textContent = '请点击「刷新」重新查询。';
+    return;
+  }
 
   const rows = bansFiltered();
   const c = $('#bans-count');
@@ -1052,7 +1082,7 @@ function renderBans(){
     const nm = esc(x.target_name || '（名字未知）') +
       (x.target_global ? ` <span class="kv">／ ${esc(x.target_global)}</span>` : '');
     const byPill = x.by_guard
-      ? '<span class="pill bot">守卫机器人</span>'
+      ? '<span class="pill bot">'+esc(STATE.bots.guard.label)+'</span>'
       : (x.mod_name
           ? `<span class="pill human">人工</span> <span class="kv">${esc(x.mod_name)}</span>`
           : '<span class="pill human">人工 / 未知</span>');
@@ -1087,7 +1117,7 @@ const FAKE = ['MMOEXP','MMOEXP Support','MMOEXP_Official','MMOEXP01','MM0EXP','M
 const NORMAL = ['mmoexpert','mmoexpo','mmoex','moexp','John','Support','Mike','Nicholas',
   'MMO Player','WoW Gold Seller','Cheap Diablo 4 Gold','MMOEXPfan2026_play',
   'nickmoexp','ExpMo','mmo experience','MMO Expert',
-  'biggmike','iggmar','lootbox','lootbag','footbar','lootbarn','u4g','u4gmfanclub']; 
+  'biggmike','iggmar','lootbox','lootbag','footbar','lootbarn','u4g','u4gmfanclub'];
 
 /* =====================================================================
    收集表单 -> 提交
@@ -1234,6 +1264,18 @@ async function loadMeta(bot, panel){
   }
 }
 
+function panelNba2k(bot,b,cfg){
+ const rt=b.runtime_state||{};
+ const rows=(cfg.channels||[]).map(c=>`<li><a target="_blank" rel="noopener" href="https://discord.com/channels/${esc(cfg.guildId)}/${esc(c.id)}">${esc(c.label)}</a></li>`).join('');
+ return `${statusBarHTML(b.status,bot)}<section class="card"><h2>NBA 2K27 机器人</h2><p role="status">${b.hasToken?(rt.connected?'Discord 已连接':'已配置 Token，尚未确认连接'):'已安装，等待运行凭据'}</p><p class="hint">NBA赛事、主站资讯、VC报价、成品号与代练入口、欢迎领券、客服查单及隐私命令。</p><p>应用 ID：1569970641686495293。${b.hasToken?'':'请由原维护人交接运行配置，确认旧进程停止后再启动。'} 已接续原领取与资讯记录，AI及后台沿用原配置。</p></section><section class="card"><h2>服务频道</h2><ul>${rows}</ul></section><div id="logs-nba2k"></div>`;
+}
+
+function panelGridiron(bot,b,cfg){
+ const rt=b.runtime_state||{};
+ const rows=(cfg.qaChannels||[]).map(c=>`<li><a target="_blank" rel="noopener" href="https://discord.com/channels/${esc(cfg.guildId)}/${esc(c.channelId)}">${esc(c.name||c.channelId)}</a> · ${esc(({welcome:'新客欢迎',chat:'社区问答',news:'资讯推送',coins:'金币报价',players:'球员阵容'})[c.role]||c.role)}</li>`).join('');
+ return `${statusBarHTML(b.status,bot)}<section class="card"><h2>日常机器人</h2><p>${rt.connected?'Discord 已连接':'等待连接或心跳已过期'} · ${cfg.enabled?'日常功能已开启':'日常功能已暂停'}</p><p class="hint">Madden / CFB 的问答、资讯、比分卡、球员阵容、金币报价、新客欢迎及私密订单状态查询。</p><p>旧客户数据未导入；新记录加密保存。自动购买意图识别与活动执行保持关闭。</p></section><section class="card"><h2>服务频道</h2><ul>${rows}</ul></section><div id="logs-gridiron"></div>`;
+}
+
 function render(){
   META = {};
   $('#whoami').textContent = '已登录：' + STATE.user;
@@ -1241,6 +1283,7 @@ function render(){
     ? '<span class="badge admin">管理员 · 可配置</span>'
     : '<span class="badge ro">只读</span>';
 
+  for(const b of Object.values(STATE.bots)) b.label=b.identity?.global_name||b.identity?.username||b.label;
   const guardCfg = CFGS.guard || {};
 
   $('#panels').innerHTML =
@@ -1248,12 +1291,13 @@ function render(){
       const cfg = CFGS[b.key] || {};
       const inner = b.key === 'guard'
         ? panelGuard(b.key, b, cfg, META[b.key], WL[b.key])
-        : panelShugo(b.key, b, cfg, META[b.key]);
+        : b.key === 'nba2k' ? panelNba2k(b.key,b,cfg) : b.key === 'gridiron' ? panelGridiron(b.key,b,cfg) : panelShugo(b.key, b, cfg, META[b.key]);
       return `<div class="panel${b.key===Object.keys(STATE.bots)[0]?' on':''}" data-bot="${b.key}">${inner}</div>`;
     }).join('') +
     `<div class="panel" data-bot="__test">${panelTest(guardCfg)}</div>` +
     `<div class="panel" data-bot="__bans">${panelBans()}</div>`;
 
+  organizeWorkspaces();
   renderTabs();
   wire();
   syncDryRunText();
@@ -1473,9 +1517,11 @@ async function runTest(){
 /* =====================================================================
    启动
    ===================================================================== */
-async function hardReload(announce){
+async function loadWorkspace(){
   try{
     STATE = await api('/api/overview');
+    try { MEMBER_FEATURES=await api('/api/guard/features'); } catch(e) { MEMBER_FEATURES={ok:false}; }
+    DIRTY.clear();
     const cfgJobs = Object.keys(STATE.bots).map(async k=>{
       try{
         const d = await api(`/api/${k}/config`);
@@ -1486,15 +1532,45 @@ async function hardReload(announce){
     });
     await Promise.all(cfgJobs);
     render();
-    if (announce) toast('已刷新', '配置与状态均已重新载入', 'ok');
   }catch(e){
+    STATE = null;
     document.body.insertAdjacentHTML('afterbegin',
       `<div class="note bad" style="margin:16px"><span class="ic">✕</span><div>
         加载失败：${esc(e.message)}</div></div>`);
   }
 }
 
+let WORKSPACE_LOADING=null;
+async function ensureWorkspace(){
+  if(!location.hash.startsWith('#bot/')){ routeWorkspace(); return; }
+  if(STATE){routeWorkspace();return;}
+  if(!WORKSPACE_LOADING){
+    $('#hubView').hidden=true;$('#workspaceView').hidden=false;
+    $('#workspaceTitle').textContent='正在读取机器人配置…';
+    WORKSPACE_LOADING=loadWorkspace().finally(()=>{WORKSPACE_LOADING=null;});
+  }
+  await WORKSPACE_LOADING;
+}
+async function hardReload(announce){
+  if(WORKSPACE_LOADING)return WORKSPACE_LOADING;
+  if(announce && DIRTY.size && !confirm('刷新会放弃尚未保存的配置，确定刷新吗？'))return;
+  $('#btnRefresh').disabled=true;
+  try{
+    const directory=await api('/api/catalog');
+    CATALOG=directory.bots;
+    $('#whoami').textContent='已登录：'+directory.user;
+    $('#roleBadge').innerHTML=directory.actions_allowed?'<span class="badge admin">管理员 · 可配置</span>':'<span class="badge ro">只读</span>';
+    STATE=null;DIRTY.clear();
+    renderDirectory();
+    await ensureWorkspace();
+    if(announce)toast('已刷新','机器人列表已更新','ok');
+  }catch(e){$('#botDirectory').textContent='目录读取失败：'+e.message;}
+  finally{$('#btnRefresh').disabled=false;}
+}
+
+$('#btnRefresh').onclick=()=>hardReload(true);
 hardReload(false);
 </script>
+<script src="extensions/daily/directory.js" defer></script>
 </body>
 </html>
