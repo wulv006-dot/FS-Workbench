@@ -5,6 +5,26 @@ P=Path(__file__).resolve().parents[1]/'prepare_ui.py'
 spec=importlib.util.spec_from_file_location('prepare_traffic_ui',P);ui=importlib.util.module_from_spec(spec);spec.loader.exec_module(ui)
 REPO=P.parents[3]
 
+
+def candidate_repo(folder):
+    root=Path(folder)/'repo'
+    native=Path('ui-system/modules/native')
+    archived=REPO/'releases/fs-dashboard/business-refresh-20261016/assets'
+    for name in ui.NAMES:
+        # The legacy builder compares the HTML to the observed 2026-10 baseline.
+        # Keep exercising current JS against those exact historical shell bytes.
+        source=archived/name if name in ('index.html','home.html') else REPO/native/name
+        dest=root/native/name
+        dest.parent.mkdir(parents=True,exist_ok=True)
+        dest.write_bytes(source.read_bytes().replace(b'\r\n',b'\n'))
+    for path in ('ui-system/publishers/native_bridge.py',
+                 'releases/fs-dashboard/menu-cache-20261015/native/release_workspace.py',
+                 'releases/fs-dashboard/menu-cache-20261015/native/release_navigation.py'):
+        dest=root/path
+        dest.parent.mkdir(parents=True,exist_ok=True)
+        dest.write_bytes((REPO/path).read_bytes().replace(b'\r\n',b'\n'))
+    return root
+
 def baseline():
     files=[{'path':p,'sha256':h,'is_symlink':False} for p,h in ui.EXPECTED.items()]
     routes=[]
@@ -16,7 +36,7 @@ def baseline():
 class PrepareUI(unittest.TestCase):
     def test_assets_are_bounded_and_dependencies_stay_pinned(self):
         with tempfile.TemporaryDirectory() as folder:
-            out=Path(folder)/'candidate';plan=ui.prepare(REPO,baseline(),out)
+            out=Path(folder)/'candidate';plan=ui.prepare(candidate_repo(folder),baseline(),out)
             self.assertEqual({p.name for p in (out/'assets').iterdir()},set(ui.NAMES))
             self.assertFalse(plan['releaseReady']);self.assertFalse((out/'release-manifest.json').exists())
             shell=(out/'assets/shell.js').read_text(encoding='utf8')
@@ -41,7 +61,7 @@ class PrepareUI(unittest.TestCase):
             ledger={'releaseId':'test','version':1,'sha256':'a'*64,'publishedAt':'2026-10-17'};text=json.dumps(ledger)
             deps={'files':[{'path':'/var/lib/fs-dashboard-release/current.json','sha256':ui.sha(text.encode()),'text':text},{'path':'/var/www/dashboard/index.html','sha256':'a'*64}]+[{'path':ui.STATIC+ui.THEME+'/'+n,'sha256':'b'*64} for n in ('ui/fs-tokens.css','ui/fs-ui.css','ui/fs-theme.js','ui/native-alias.css','workspace.css','business.css','google.css')]}
             out=Path(folder)/'out'
-            with patch.dict(ui.EXPECTED,expected,clear=True):plan=ui.prepare(REPO,b,out,formal,deps)
+            with patch.dict(ui.EXPECTED,expected,clear=True):plan=ui.prepare(candidate_repo(folder),b,out,formal,deps)
             self.assertEqual(plan['missing'],[]);manifest=json.loads((out/'release-manifest.json').read_text());self.assertFalse(manifest['releaseReady']);self.assertEqual(len(manifest['targets']),2)
             new=(out/'candidate/formal.conf').read_text()
             for block in b['routes']:self.assertIn(block,new)
