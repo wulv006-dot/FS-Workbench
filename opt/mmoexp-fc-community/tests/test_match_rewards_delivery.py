@@ -8,7 +8,8 @@ from pathlib import Path
 from unittest.mock import patch
 
 from match_rewards import RewardError, RewardStore, coupon_snapshot_fingerprint
-from match_rewards_delivery import CouponBridge, RewardDelivery, email_fingerprint, grant_result
+from match_rewards_delivery import CouponBridge, RewardDelivery, WeeklyEmailDelivery, email_fingerprint, grant_result
+from verified_prize_claim import VerifiedPrizeClaims
 
 
 COUPON = dict(id=2001, fetch_scene=4, status=1, mode_type=1,
@@ -17,6 +18,35 @@ COUPON = dict(id=2001, fetch_scene=4, status=1, mode_type=1,
 
 
 class CouponHTTPTests(unittest.TestCase):
+    def test_weekly_claim_and_reconciliation_keep_the_original_batch(self):
+        row = {**COUPON, 'type': 1, 'mode_type': 2, 'time_effect': 2, 'days': 7,
+               'limit_qty': 30, 'is_open': 0, 'attain': 0, 'reduce': '92', 'max_reduce': 0}
+        email = 'winner@example.test'
+        with tempfile.TemporaryDirectory() as folder:
+            store = VerifiedPrizeClaims(Path(folder) / 'weekly.sqlite3')
+            prize = store.issue('2026-W50', 'proof-001', 'discord:1234', row, 2000, now=1000)
+            claim = store.redeem_email_for_player('2026-W50', 'discord:1234', email, now=1000)
+            claim_id = prize['claim_id']
+            batch = claim['batch_no']
+            self.assertEqual(batch, 'FC27W_' + claim_id.upper())
+            bridge = CouponBridge()
+            delivery = WeeklyEmailDelivery(store, bridge)
+            with patch.object(bridge, '_request', side_effect=[
+                {'row': row}, {'mode': 'async', 'job_id': 'job-25'},
+                {'batch_no': batch, 'job_id': 'job-25', 'success': 1,
+                 'rows': [{'email': email, 'member_coupon_id': '81'}]},
+            ]) as request:
+                self.assertEqual(delivery.deliver(claim_id, email.upper())['status'], 'pending')
+                self.assertEqual(delivery.deliver(claim_id, email)['status'], 'pending')
+                with self.assertRaisesRegex(RewardError, 'email changed'):
+                    delivery.reconcile(claim_id, 'different@example.test')
+                self.assertEqual(delivery.reconcile(claim_id, email)['status'], 'confirmed')
+            self.assertEqual([call.args[0] for call in request.call_args_list], [
+                '/admin/market.Coupon/edit?id=2001', '/admin/market.CouponGrant/import',
+                '/admin/market.CouponGrant/jobStatus?job_id=job-25'])
+            payload = request.call_args_list[1].args[1]
+            self.assertEqual((payload['grant_batch_no'], payload['emails']), (batch, email))
+
     def test_exact_loopback_calls_without_retry_or_redirect(self):
         batch = 'FC27R_' + 'A' * 32
         calls = []

@@ -1,5 +1,6 @@
 """Offline Players request, browser state and Admin transport contracts."""
 import io
+import hashlib
 import json
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -65,6 +66,29 @@ class PlayersPerformance(unittest.TestCase):
             execute.assert_called_once()
             self.call('/api/candidates', headers)
             self.assertEqual(build.call_count, 4)
+
+    def test_idle_exit_respects_live_previews_and_queued_executions(self):
+        app = self.app
+        app.last_activity = time.monotonic() - 120
+        self.assertTrue(app.can_idle_exit(60))
+        plan = app.repository.save_plan('operator', {'scope_ids': [1]})
+        self.assertFalse(app.can_idle_exit(60))
+        execution, _ = app.repository.confirm(plan['plan_id'], 'operator', plan['plan_digest'],
+                                              write_enabled=True)
+        self.assertFalse(app.can_idle_exit(60))
+        app.repository.set_execution(execution, 'completed', 'fixture')
+        self.assertTrue(app.can_idle_exit(60))
+
+    def test_release_manifest_tracks_runtime_direct_import_and_image_ui(self):
+        root = Path(__file__).resolve().parents[1]
+        manifest = json.loads((root / 'source_manifest.json').read_bytes())
+        self.assertEqual(manifest['version'], (root / 'VERSION').read_text().strip())
+        self.assertIn('player_web/direct_model_import.py', manifest['files'])
+        self.assertIn('player_web/direct_model_payload.py', manifest['files'])
+        self.assertIn('player_web/static/images.js', manifest['files'])
+        for name, digest in manifest['files'].items():
+            with self.subTest(name=name):
+                self.assertEqual(hashlib.sha256((root / name).read_bytes()).hexdigest(), digest)
 
     def test_state_caps_expiry_and_server_timeout(self):
         app = self.app

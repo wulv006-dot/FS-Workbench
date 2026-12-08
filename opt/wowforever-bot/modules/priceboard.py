@@ -1,10 +1,14 @@
 # -*- coding: utf-8 -*-
-"""金币查价看板 —— 数据源：后台 `/game/admin_game_price/index.html?gid=1364`
+"""金币查价看板 —— 数据源：PlayerA 商品页 P1793930011505（2026-11-09 切换）
 
-口径（2026-11-07 实测，不猜）
+口径（2026-11-09 实测，不猜）
 ------------------------------
-`b2c` 列**就是玩家价**，单位 **USD / 1000 金**，直接展示不做反算，避免口径漂移。
-旁证：采购成本 15.02634 元 ≈ 1000 金；`b2c = 成本 ÷ 6.65 ÷ 0.8`，40 行比值恒定 0.188。
+PlayerA 接口 `getProductAvailability` 的 `data.price` **就是站点售价**，
+单位 **USD / 1 金**，直接展示不做换算。
+实测 Region（US/EU/Asia/KR）× Faction（Alliance/Horde）**全部同价**，
+所以快照只落 1 行 `region=ALL`，卡片显示统一价，不编造分区差异。
+
+历史口径（已废弃，仅留追溯）：2026-11-09 之前读 183 改价系统台账的 `b2c` 列。
 
 设计纪律（照抄 AION2 看板的经验）
 --------------------------------
@@ -88,9 +92,14 @@ def fetch_rows(gid="1364"):
 
 # ---------------------------------------------------------------- 渲染
 def money(v):
+    """PlayerA 的 SKU 价都是 6 位小数（如 2.531088），保留 3 位才不失真。"""
     if v is None:
         return "—"
-    return ("$%.2f" % v) if v >= 1 else ("$%.3f" % v)
+    return "$%.3f" % v
+
+
+def money3(v):
+    return money(v)
 
 
 class PriceBoardModule(Module):
@@ -105,6 +114,8 @@ class PriceBoardModule(Module):
         self.fetched_at = 0
         self.ledger_ts = ""
         self.ledger = ""
+        self.source = ""
+        self.playera = {}
         self._mtim = 0
         self._loop = None
         self._panels = OrderedDict()
@@ -134,7 +145,7 @@ class PriceBoardModule(Module):
 
     # ------------------------------------------------------------ 数据
     def _load_cache(self):
-        """快照由 sync_wow_gold.py 从 183 台账写入，这里只读。"""
+        """快照由 fetch_playera_gold.py 从 PlayerA 接口写入，这里只读。"""
         if os.path.exists(PRICE_FILE):
             try:
                 with open(PRICE_FILE, encoding="utf-8") as price_file:
@@ -143,6 +154,8 @@ class PriceBoardModule(Module):
                 self.fetched_at = int(d.get("fetched_at") or 0)
                 self.ledger_ts = d.get("ledger_ts") or ""
                 self.ledger = d.get("ledger") or ""
+                self.source = d.get("source") or ""
+                self.playera = d.get("playera") or {}
                 try:
                     self._mtim = os.path.getmtime(PRICE_FILE)
                 except OSError:
@@ -198,14 +211,17 @@ class PriceBoardModule(Module):
             if not rs:
                 continue
             best = min(rs, key=lambda r: r["b2c"])
-            lines.append("**%s** · %d servers" % (REGION_LABEL.get(region, region), len(rs)))
+            lines.append("**%s** · %d listings" % (REGION_LABEL.get(region, region), len(rs)))
             lines.append("## %s %s" % (money(best["b2c"]), self.price_suffix()))
+        coupon = (self.playera or {}).get("coupon")
+        if coupon:
+            lines.append("-# 🎟️ %s" % coupon)
         if self.stale():
             lines.insert(0, "⚠️ No new price run for a while — numbers may be stale.")
         nxt = self.fetched_at + minutes * 60
         lines.append("-# Updated <t:%d:R> · next <t:%d:R>" % (self.fetched_at, nxt))
         embed.description = "\n".join(lines)
-        embed.set_footer(text="Source: reprice system · refreshed every 10 min")
+        embed.set_footer(text="Source: playera.com · tap 🔄 Refresh for the live price")
         return embed, self.regions()
 
     # ------------------------------------------------------------ 商店跳转
@@ -247,6 +263,11 @@ class PriceBoardModule(Module):
                 continue
             desc.append("**%s**" % FACTION_LABEL.get(fac, fac))
             desc.append("## %s %s" % (money(rs[0]["b2c"]), self.price_suffix()))
+        # PlayerA 统一价：没有阵营/分区区分（faction 记为 "?"）
+        rs_any = [r for r in rows if r["b2c"] and r["faction"] not in ("A", "H")]
+        if rs_any:
+            desc.append("**All regions · both factions**")
+            desc.append("## %s %s" % (money3(rs_any[0]["b2c"]), self.price_suffix()))
         desc.append("-# Updated <t:%d:R>" % self.fetched_at)
         embed.description = "\n".join(desc)
 
@@ -262,10 +283,13 @@ class PriceBoardModule(Module):
         v = BoardView(self)
         for item in v.children:
             if isinstance(item, discord.ui.Select):
-                item.options = [discord.SelectOption(
-                    label=REGION_LABEL.get(r, r), value=r,
-                    description="%d servers" % len([x for x in self.rows if x["region"] == r]))
-                    for r in (regions or ["US"])]
+                opts = []
+                for r in (regions or ["US"]):
+                    n = len([x for x in self.rows if x["region"] == r])
+                    opts.append(discord.SelectOption(
+                        label=REGION_LABEL.get(r, r), value=r,
+                        description="%d listings" % n))
+                item.options = opts
         return v
 
     def panel_view(self, region, tkey):
@@ -319,6 +343,52 @@ class PriceBoardModule(Module):
         channel = self.bot.get_channel(int(ch_id)) if ch_id else None
         if channel is not None:
             await self.publish(channel)
+
+    async def refresh_now(self):
+        """看板上的 🔄 按钮：立刻拉一次 PlayerA（纯 HTTP，约 1 秒），刷新卡片。
+
+        返回 (最低单价 or None, 错误信息 or None)。
+        """
+        try:
+            import fetch_playera_gold as pf
+        except ImportError as e:
+            log.warning("刷新失败：找不到抓取模块 %s", e)
+            return None, "fetcher module unavailable"
+
+        loop = asyncio.get_running_loop()
+        try:
+            ok, res = await loop.run_in_executor(None, pf.build_payload)
+        except Exception as e:                                    # noqa: BLE001
+            log.exception("手动刷新异常")
+            return None, repr(e)[:200]
+        if not ok:
+            log.warning("手动刷新失败：%s", res)
+            return None, str(res)[:200]
+
+        try:
+            pf.write_atomic(PRICE_FILE, res)
+        except OSError as e:
+            log.warning("手动刷新写盘失败（不影响本次显示）：%s", e)
+
+        self.rows = res.get("rows") or []
+        self.fetched_at = int(res.get("fetched_at") or 0)
+        self.ledger_ts = res.get("ledger_ts") or ""
+        self.ledger = res.get("ledger") or ""
+        self.source = res.get("source") or ""
+        self.playera = res.get("playera") or {}
+        try:
+            self._mtim = os.path.getmtime(PRICE_FILE)
+        except OSError:
+            pass
+
+        ch_id = self.resolve_feature_channel("channel")
+        channel = self.bot.get_channel(int(ch_id)) if ch_id else None
+        if channel is not None:
+            await self.publish(channel)
+
+        cheapest = min((r["b2c"] for r in self.rows if r.get("b2c")), default=None)
+        log.info("手动刷新完成：%d 行，最低 %s", len(self.rows), cheapest)
+        return cheapest, None
 
     async def publish(self, channel):
         embed, regions = self.board_payload()
@@ -404,12 +474,39 @@ def make_shop_button(module, suffix):
     return ShopLinkButton(module.shop_label(), module.shop_url())
 
 
+class RefreshButton(discord.ui.Button):
+    """手动刷新：点了立刻去 playera 拉一次最新价，原位更新卡片。
+
+    抓取是纯 HTTP（一次 detail 请求拿全部 32 条 SKU），所以按钮能秒回，
+    不需要像老方案那样用浏览器点四层下拉。
+    """
+
+    def __init__(self, module):
+        super(RefreshButton, self).__init__(
+            label="Refresh", emoji="🔄",
+            style=discord.ButtonStyle.secondary,
+            custom_id="wf:price:refresh")
+        self.module = module
+
+    async def callback(self, itx):
+        await itx.response.defer(ephemeral=True, thinking=True)
+        price, err = await self.module.refresh_now()
+        if err:
+            await itx.followup.send(
+                "Refresh failed — %s" % err, ephemeral=True)
+            return
+        await itx.followup.send(
+            "Refreshed from playera.com · cheapest now **%s %s**."
+            % (money(price), self.module.price_suffix()), ephemeral=True)
+
+
 class BoardView(discord.ui.View):
     def __init__(self, module):
         super().__init__(timeout=None)
         self.add_item(BoardRegionSelect(module))
         if module.shop_url():
             self.add_item(make_shop_button(module, "b"))
+        self.add_item(RefreshButton(module))
 
 
 class PanelRegionSelect(discord.ui.Select):

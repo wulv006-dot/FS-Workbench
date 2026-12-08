@@ -17,6 +17,12 @@ from .client_factory import player_client
 from .repository import Repository, StateError
 from .price_lock import shared_price_lock
 from .settings import Settings
+from .direct_model_import import prepare_direct_items, execute_direct_plan
+
+
+# User-confirmed defaults; PlayersType is resolved per player from full source context.
+DIRECT_BUSINESS_DEFAULTS = {"coefficient": "1.1", "discount": "90", "model_price": 9999,
+                            "missing_price_policy": "fallback_9999"}
 
 
 def _unique_ids(values: Sequence[Any], label: str) -> tuple[str, ...]:
@@ -44,14 +50,17 @@ def _adapter(settings: Settings, admin_client: Any, stop_event: Any = None) -> A
 
 
 def verify_manual_new_card_scope(settings: Settings, plan: Mapping[str, Any]) -> None:
-    """The narrow manual switch never grants existing-model maintenance writes."""
+    """Combine only the separately enabled new-card and existing add-tag scopes."""
     if settings.manual_new_cards_enabled and not settings.write_enabled:
         upload = {str(item) for item in plan.get("upload_futbin_ids") or ()}
+        tags = {str(item) for item in plan.get("tag_futbin_ids") or ()}
+        recommend = {str(item) for item in plan.get("recommend_futbin_ids") or ()}
         scope = {str(item) for item in plan.get("scope_ids") or ()}
-        if not upload or scope != upload or any(
-            {str(item) for item in plan.get(key) or ()} - upload
-            for key in ("tag_futbin_ids", "recommend_futbin_ids")
-        ):
+        existing = {str(item) for item in plan.get("existing_model_map") or {}}
+        extra_tags = tags - upload
+        if (not scope or scope != upload | tags | recommend or recommend - upload
+                or existing != scope - upload
+                or (extra_tags and not settings.existing_action_write_enabled("add_tags"))):
             raise StateError("NEW_CARD_SCOPE_REQUIRED")
 
 
@@ -79,6 +88,8 @@ def prepare_plan(
     *,
     source_client: Any = None,
     rating_threshold: int = 85,
+    business_defaults: Mapping[str, Any] | None = None,
+    icons: Mapping[str, Any] | None = None,
 ) -> dict[str, Any]:
     """只读准备；选择集合、导入文件和已有模型映射都冻结进计划。"""
     if not getattr(admin_client, "authenticated", False):
@@ -115,9 +126,16 @@ def prepare_plan(
         valid = {int(row.get("id")) for row in catalog if row.get("id") is not None}
         if set(tag_ids) - valid:
             raise StateError("标签 ID 不属于当前 FC27 Players 标签目录")
+    with repository.connection() as db:
+        active_conflicts = [dict(row) for row in db.execute(
+            "SELECT futbin_id,execution_id FROM active_scope WHERE futbin_id IN (" +
+            ",".join("?" for _ in scope) + ") ORDER BY futbin_id", scope)]
     artifact_path = ""
     artifact_hash = ""
-    if upload:
+    direct_items = []
+    context_path = ""
+    context_sha = ""
+    if upload and not active_conflicts:
         source = source_client or player_client(settings)
         run_dir = settings.data_root / "runs" / uuid.uuid4().hex
         run_dir.mkdir(parents=True, exist_ok=False)
@@ -132,9 +150,19 @@ def prepare_plan(
         if set(core_plan.upload_futbin_ids) != set(upload):
             raise StateError("后台导入计划与勾选新卡不一致")
         artifact_path, artifact_hash = str(selected), _sha(selected)
+        defaults = business_defaults if business_defaults is not None else DIRECT_BUSINESS_DEFAULTS
+        if defaults is None:
+            raise StateError("DIRECT_BUSINESS_DEFAULTS_REQUIRED")
+        direct_items = prepare_direct_items(selected, [candidate_by_id[item] for item in upload],
+                                            admin_client.get_model_add_form(),
+                                            business_defaults=defaults, icons=icons,
+                                            context_artifact_path=transformed.output_path)
+        context_path, context_sha = str(transformed.output_path), _sha(Path(transformed.output_path))
     low = [item for item in scope if is_low_rating_player(candidate_by_id[item], rating_threshold)]
     missing_rating = [item for item in scope if candidate_by_id[item].get("rating") in {None, ""}]
     blockers: list[str] = []
+    if active_conflicts:
+        blockers.append("UNRESOLVED_IMPORT")
     if missing_rating:
         blockers.append("MISSING_RATING")
     if repository.legacy_blocks(scope):
@@ -152,9 +180,12 @@ def prepare_plan(
         "tag_futbin_ids": list(tags), "recommend_futbin_ids": list(recommend),
         "selected_tag_ids": list(tag_ids), "existing_model_map": existing_map,
         "artifact_path": artifact_path, "artifact_sha256": artifact_hash,
+        "import_mode": "direct_json_v1" if upload else "existing_actions_only",
+        "direct_items": direct_items,
+        "context_artifact_path": context_path, "context_sha256": context_sha,
         "low_rating_ids": low, "missing_rating_ids": missing_rating,
         "rating_threshold": rating_threshold,
-        "blockers": blockers,
+        "blockers": blockers, "active_conflicts": active_conflicts,
         "actions": ["import"] * bool(upload) + ["tags"] * bool(tags) +
                    ["recommend"] * bool(recommend) + ["sync"] * bool(upload),
     }
@@ -194,6 +225,12 @@ def execute_confirmed_plan(
     """只供已确认的单写执行器调用；任何不确定结果均留锁待人工核查。"""
     if not settings.new_card_write_enabled:
         raise StateError("WRITE_DISABLED")
+    if plan.get("upload_futbin_ids"):
+        if plan.get("import_mode") != "direct_json_v1":
+            raise StateError("DIRECT_PLAN_REQUIRED")
+        verify_source_policy(settings, plan)
+        verify_manual_new_card_scope(settings, plan)
+        return execute_direct_plan(settings, repository, admin_client, execution_id, plan, stop_event)
     try:
         if repository.legacy_blocks(tuple(str(item) for item in plan["scope_ids"])):
             raise StateError("LEGACY_UNRESOLVED")

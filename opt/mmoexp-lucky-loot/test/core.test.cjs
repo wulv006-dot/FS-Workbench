@@ -1,7 +1,7 @@
 const test=require('node:test'),assert=require('node:assert/strict'),fs=require('node:fs'),os=require('node:os'),path=require('node:path'),crypto=require('node:crypto');
 const C=require('../core.cjs'),{Store}=require('../store.cjs');
 const now=1800000000000,uid='111111111111111111',role='222222222222222222';
-function campaign(mode='button_chat'){return {...C.normalize({title:'Test',content:'Join us',channel_id:'333333333333333333',mode,start_at:now-1000,end_at:now+500000,draw_at:now+500000,prizes:[{type:'coupon',label:'Five dollars',quantity:2,coupon_id:1365}]},now),id:'example',status:'open',seed:'test-seed',entries:{},winners:[]};}
+function campaign(mode='button_chat'){return {...C.normalize({title:'Test',content:'Join us',channel_id:'333333333333333333',mode,start_at:now-1000,end_at:now+500000,draw_at:now+500001,prizes:[{type:'coupon',label:'Five dollars',quantity:2,coupon_id:1365}]},now),id:'example',status:'open',seed:'test-seed',entries:{},winners:[]};}
 function member(extra={}){return {id:uid,bot:false,pending:false,admin:false,roles:[],created_at:now-100*86400000,joined_at:now-30*86400000,...extra};}
 function event(n,t,extra={}){return {id:String(n),at:t,channel_id:'333333333333333333',...extra};}
 test('identity role OR user, exclusions and test-admin restriction',()=>{const c=campaign();c.eligible_roles=[role];assert.equal(C.eligible(c,member(),now),false);assert.equal(C.eligible(c,member({roles:[role]}),now),true);c.eligible_users=[uid];assert.equal(C.eligible(c,member(),now),true);c.excluded_roles=[role];assert.equal(C.eligible(c,member({roles:[role]}),now),false);c.test_only=true;assert.equal(C.eligible(c,member(),now),false);assert.equal(C.eligible(c,member({admin:true}),now),true);});

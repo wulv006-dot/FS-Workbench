@@ -168,7 +168,7 @@ class GiveawayTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("wowexp", first.edit_original_response.call_args.kwargs["embed"].fields[0].value)
         second.response.send_message.assert_awaited_once()
         panel = self.m.panel_payload()[0]
-        self.assertIn("1 free spin", panel.description)
+        self.assertIn("one free spin per person", panel.description)
         self.assertIn("Every spin wins", panel.description)
         for prize in self.m.prizes:
             self.assertNotIn("· %g%%" % prize["chance"], panel.description)

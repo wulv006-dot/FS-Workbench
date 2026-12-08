@@ -26,6 +26,7 @@ import discord
 from discord import app_commands
 
 import chat_brain
+from interaction_stats import InteractionStats
 import carnival_chat
 import fut_lookup
 import squad_context
@@ -156,6 +157,7 @@ class ChatClient(discord.Client):
                          activity=discord.Activity(type=discord.ActivityType.watching,
                                                    name='the FC 27 community'))
         self.tree = app_commands.CommandTree(self)
+        self.interaction_stats = InteractionStats('chat', config.get('staff_user_ids', ()))
         self.config = config
         self.chat_config = config['chat_bot']
         self.chat_http = None
@@ -231,6 +233,7 @@ class ChatClient(discord.Client):
             print('Matchday worker scheduled', flush=True)
 
     async def on_ready(self):
+        self.interaction_stats.start()
         print('FC chat ready guilds={}'.format([guild.id for guild in self.guilds]), flush=True)
         try:
             await self.setup_matchday_intro()
@@ -459,6 +462,9 @@ class ChatClient(discord.Client):
                                     callback=callback)
 
     # -- chat --------------------------------------------------------------
+    async def on_interaction(self, interaction):
+        self.interaction_stats.interaction(interaction)
+
     async def on_message(self, message):
         if message.author.bot:
             if self.matchday_store is not None:
@@ -896,6 +902,7 @@ class ChatClient(discord.Client):
             if not self.limiter.allow(message.author.id, channel_id):
                 return False
             self.limiter.record(message.author.id, channel_id)
+            self.interaction_stats.chat(message)
             await message.reply(ORDER_HELP, view=order_view, mention_author=True,
                 allowed_mentions=discord.AllowedMentions(users=[message.author]))
             return True
@@ -905,6 +912,7 @@ class ChatClient(discord.Client):
         if not self.limiter.allow(message.author.id, channel_id):
             return False
         self.limiter.record(message.author.id, channel_id)
+        self.interaction_stats.chat(message)
 
         history = list(self.history.get(channel_id, ()))
         async with message.channel.typing():

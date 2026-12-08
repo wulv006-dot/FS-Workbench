@@ -24,11 +24,12 @@ from .existing_action_service import execute_existing_action, prepare_existing_a
 from .model_service import export_selected_futbin_ids, intersect_database_properties, query_models, refresh_models
 from .new_card_service import (execute_confirmed_plan, prepare_plan,
                                verify_manual_new_card_scope, verify_source_policy)
-from .repository import Repository, StateError
+from .repository import Repository, StateError, now
 from .settings import Settings
 from .shared_session import shared_client
+from .direct_model_import import _bound_plan
 from .model_image_service import (create_batch, stage_png, prepare_image_plan,
-                                  verify_image_plan, execute_image_plan, MAX_PNG_BYTES)
+                                  verify_image_plan, execute_image_plan, image_resume_items, MAX_PNG_BYTES)
 
 
 STATE_MAX_ENTRIES = 1024
@@ -45,6 +46,28 @@ class ThreadingServer(ThreadingMixIn, WSGIServer):
 
     def service_actions(self) -> None:
         self.get_app()._sweep_state()
+
+    def __init__(self, *args, **kwargs):
+        self.active_requests = 0
+        self.activity_lock = threading.Lock()
+        super().__init__(*args, **kwargs)
+
+    def process_request(self, request, client_address):
+        with self.activity_lock:
+            self.active_requests += 1
+        try:
+            super().process_request(request, client_address)
+        except BaseException:
+            with self.activity_lock:
+                self.active_requests -= 1
+            raise
+
+    def process_request_thread(self, request, client_address):
+        try:
+            super().process_request_thread(request, client_address)
+        finally:
+            with self.activity_lock:
+                self.active_requests -= 1
 
 
 class QuietHandler(WSGIRequestHandler):
@@ -79,6 +102,15 @@ class App:
         self._writer_lock = threading.Lock()
         self._pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix="fc27-players-writer")
         self._stops: dict[str, threading.Event] = {}
+        self.last_activity = time.monotonic()
+
+    def can_idle_exit(self, idle_seconds: int) -> bool:
+        if time.monotonic() - self.last_activity < idle_seconds:
+            return False
+        with self.repository.connection() as db:
+            active = db.execute("SELECT 1 FROM executions WHERE status IN ('queued','running','waiting_price_lock') LIMIT 1").fetchone()
+            preview = db.execute("SELECT 1 FROM plans WHERE status='ready' AND expires_at>? LIMIT 1", (now(),)).fetchone()
+        return not active and not preview
 
     @staticmethod
     def _json(start: Callable[..., Any], status: str, payload: Any,
@@ -244,6 +276,7 @@ class App:
         role = str(env.get("HTTP_X_FC27_ROLE") or "").strip()
         if not owner or role not in {"admin", "readonly"}:
             return self._json(start, "403 Forbidden", {"error": "GATE_REQUIRED"})
+        self.last_activity = time.monotonic()
         sid = self._browser_sid(env)
         session_key = owner + ":" + sid if sid else ""
         if path != "/api/bootstrap" and path not in {"/", "/index.html", "/models.html", "/app.css", "/app.js", "/images.js"}:
@@ -278,6 +311,7 @@ class App:
                     "new_card_write_enabled": self.settings.new_card_write_enabled,
                     "model_image_write_enabled": self.settings.model_image_write_enabled,
                     "existing_recommend_write_enabled": self.settings.existing_action_write_enabled("recommend_enable"),
+                    "existing_add_tags_write_enabled": self.settings.existing_action_write_enabled("add_tags"),
                 }, cookie_headers)
             if method == "GET" and path == "/api/status":
                 return self._json(start, "200 OK", {
@@ -290,6 +324,7 @@ class App:
                     "new_card_write_enabled": self.settings.new_card_write_enabled,
                     "model_image_write_enabled": self.settings.model_image_write_enabled,
                     "existing_recommend_write_enabled": self.settings.existing_action_write_enabled("recommend_enable"),
+                    "existing_add_tags_write_enabled": self.settings.existing_action_write_enabled("add_tags"),
                     "source_transport": self.settings.source_transport,
                     "source_freshness": "unknown",
                     "backend_authenticated": self._session(session_key) is not None,
@@ -358,8 +393,23 @@ class App:
                     self.repository.get_plan(path.rsplit("/", 1)[-1], owner)
                 ))
             if method == "GET" and path.startswith("/api/jobs/"):
-                return self._json(start, "200 OK",
-                                  self.repository.get_execution(path.rsplit("/", 1)[-1], owner))
+                job = self.repository.get_execution(path.rsplit("/", 1)[-1], owner)
+                resumable = image_resume = False
+                try:
+                    plan = self.repository.get_plan(job["plan_id"], owner)
+                    if plan.get("kind") == "model_images":
+                        if (job["status"] == "needs_reconcile" and self.settings.model_image_write_enabled
+                                and not (self.settings.data_root / "STOP_WRITES").exists()):
+                            image_resume_items(job, plan)
+                            resumable = image_resume = True
+                    else:
+                        _bound_plan(self.repository, job["id"], self._direct_resume_plan(job))
+                        resumable = job["status"] in {"waiting_price_lock", "needs_reconcile", "partial_readback"}
+                except (StateError, OSError, ValueError, KeyError):
+                    pass
+                events = [{**event, "detail": {key: value for key, value in event["detail"].items()
+                                               if key != "direct_plan"}} for event in job["events"]]
+                return self._json(start, "200 OK", {**job, "events": events, "can_resume": resumable, "image_resume": image_resume})
             if method == "GET" and path == "/api/jobs":
                 return self._json(start, "200 OK", {"items": self.repository.list_executions(owner)})
             if method != "POST":
@@ -543,6 +593,58 @@ class App:
                     self._pool.submit(self._run_job, client, execution_id, plan, stop)
                 return self._json(start, "202 Accepted", {"execution_id": execution_id,
                                                            "status": "queued" if created else "existing"})
+            if path.startswith("/api/jobs/") and path.endswith("/resume"):
+                if (not (self.settings.new_card_write_enabled or self.settings.model_image_write_enabled)
+                        or (self.settings.data_root / "STOP_WRITES").exists()):
+                    raise StateError("WRITE_DISABLED")
+                client = self._session(session_key)
+                if client is None:
+                    raise StateError("AUTH_REQUIRED")
+                body = self._body(env)
+                if set(body) != {"confirmed"} or body.get("confirmed") is not True:
+                    raise StateError("EXPLICIT_CONFIRMATION_REQUIRED")
+                execution_id = path.split("/")[3]
+                job = self.repository.get_execution(execution_id, owner)
+                with self._state_lock:
+                    if execution_id in self._stops:
+                        return self._json(start, "202 Accepted", {"execution_id": execution_id, "status": "existing"})
+                plan = self.repository.get_plan(job["plan_id"], owner)
+                image_resume = plan.get("kind") == "model_images"
+                if image_resume:
+                    if not self.settings.model_image_write_enabled:
+                        raise StateError("WRITE_DISABLED")
+                    if job["status"] != "needs_reconcile":
+                        raise StateError("IMAGE_JOB_NOT_RESUMABLE")
+                    image_resume_items(job, plan)
+                else:
+                    if not self.settings.new_card_write_enabled:
+                        raise StateError("WRITE_DISABLED")
+                    if job["status"] not in {"waiting_price_lock", "needs_reconcile", "partial_readback"}:
+                        raise StateError("DIRECT_JOB_NOT_RESUMABLE")
+                    plan = self._direct_resume_plan(job)
+                    verify_source_policy(self.settings, plan)
+                    verify_manual_new_card_scope(self.settings, plan)
+                    _bound_plan(self.repository, execution_id, plan)
+                resume_step = "image_resume" if image_resume else "direct_resume"
+                with self._state_lock:
+                    if execution_id in self._stops:
+                        return self._json(start, "202 Accepted", {"execution_id": execution_id, "status": "existing"})
+                    if image_resume and self.repository.get_execution(execution_id, owner) != job:
+                        return self._json(start, "202 Accepted", {"execution_id": execution_id, "status": "existing"})
+                    stop = threading.Event()
+                    self._stops[execution_id] = stop
+                    queued = False
+                    try:
+                        self.repository.set_execution(execution_id, "queued", resume_step + "_queued", {"same_execution": True})
+                        queued = True
+                        self._pool.submit(self._run_job, client, execution_id, plan, stop, image_resume)
+                    except Exception as exc:
+                        self._stops.pop(execution_id, None)
+                        if queued:
+                            self.repository.set_execution(execution_id, "needs_reconcile", resume_step + "_not_started",
+                                                          {"dispatch_started": False, "error_type": type(exc).__name__})
+                        raise
+                return self._json(start, "202 Accepted", {"execution_id": execution_id, "status": "queued"})
             if path.startswith("/api/jobs/") and path.endswith("/stop"):
                 execution_id = path.split("/")[3]
                 self.repository.get_execution(execution_id, owner)
@@ -566,19 +668,36 @@ class App:
                      "UNRESOLVED_IMPORT", "LEGACY_UNRESOLVED", "EXPLICIT_CONFIRMATION_REQUIRED",
                      "MODEL_SNAPSHOT_REQUIRED", "INVALID_DAYS_NEW", "SOURCE_PAGE_INCOMPLETE",
                      "SOURCE_PAGE_DRIFT", "EMPTY_TAG_SET", "SOURCE_TRANSPORT_UNVERIFIED",
-                     "SOURCE_CONFIG_CHANGED", "NEW_CARD_SCOPE_REQUIRED"}
+                     "SOURCE_CONFIG_CHANGED", "NEW_CARD_SCOPE_REQUIRED", "DIRECT_PLAN_REQUIRED",
+                     "DIRECT_JOB_NOT_RESUMABLE", "DIRECT_BUSINESS_DEFAULTS_REQUIRED",
+                     "DIRECT_MIGRATION_PROOF_REQUIRED", "DIRECT_ORIGIN_CHANGED", "DIRECT_PLAN_CHANGED"}
             known |= {"IMAGE_BATCH_INVALID", "IMAGE_BATCH_EXPIRED", "IMAGE_BATCH_TOO_LARGE",
                       "IMAGE_DUPLICATE_FILENAME", "IMAGE_FILE_CHANGED", "IMAGE_MODEL_CHANGED",
-                      "IMAGE_MODEL_IDENTITY_CHANGED", "IMAGE_FIELD_UNKNOWN", "IMAGE_NO_MATCHES", "INVALID_PNG"}
+                      "IMAGE_MODEL_IDENTITY_CHANGED", "IMAGE_FIELD_UNKNOWN", "IMAGE_NO_MATCHES",
+                      "IMAGE_JOB_NOT_RESUMABLE", "INVALID_PNG"}
             return self._json(start, "409 Conflict", {"error": code if code in known else type(exc).__name__})
         except Exception as exc:
             return self._json(start, "502 Bad Gateway", {"error": "OPERATION_FAILED",
                                                           "error_type": type(exc).__name__})
 
-    def _run_job(self, client: Any, execution_id: str, plan: dict[str, Any], stop: threading.Event) -> None:
+    def _direct_resume_plan(self, job: dict[str, Any]) -> dict[str, Any]:
+        plan = self.repository.get_plan(job["plan_id"], job["owner"])
+        if plan.get("kind") != "new_cards":
+            raise StateError("DIRECT_PLAN_REQUIRED")
+        if plan.get("import_mode") == "direct_json_v1":
+            return plan
+        for event in reversed(job["events"]):
+            if event["step"] == "direct_plan_migration" and event["detail"].get("root_controlled") is True:
+                derived = event["detail"].get("direct_plan")
+                if isinstance(derived, dict) and derived.get("import_mode") == "direct_json_v1":
+                    return derived
+        raise StateError("DIRECT_PLAN_REQUIRED")
+
+    def _run_job(self, client: Any, execution_id: str, plan: dict[str, Any], stop: threading.Event,
+                 image_resume: bool = False) -> None:
         with self._writer_lock:
             try:
-                if stop.is_set():
+                if stop.is_set() and not image_resume and plan.get("import_mode") != "direct_json_v1":
                     self.repository.set_execution(execution_id, "stopped", "not_started", release_scope=True)
                     return
                 lease_deadline = time.time() + 1800
@@ -592,7 +711,7 @@ class App:
                                            execution_id, plan, should_stop)
                 elif plan.get("kind") == "model_images":
                     execute_image_plan(self.settings, self.repository, client,
-                                       execution_id, plan, should_stop)
+                                       execution_id, plan, should_stop, resume=image_resume)
                 else:
                     raise StateError("PLAN_BLOCKED")
             except Exception:
@@ -615,12 +734,21 @@ def serve() -> None:
     settings = Settings.from_env()
     host = os.environ.get("LISTEN_HOST", "127.0.0.1")
     port = int(os.environ.get("LISTEN_PORT", "8901"))
+    idle_seconds = int(os.environ.get("IDLE_STOP_SECONDS", "0"))
+    if idle_seconds and idle_seconds < 60:
+        raise ValueError("IDLE_STOP_SECONDS must be zero or at least 60")
     with collection_lock(settings.data_root / "locks" / "api-instance.lock") as acquired:
         if not acquired:
             raise StateError("第二个 Players API 实例被拒绝")
         app = App(settings)
         with make_server(host, port, app, server_class=ThreadingServer, handler_class=QuietHandler) as server:
-            server.serve_forever()
+            server.timeout = 5
+            while True:
+                server.handle_request()
+                with server.activity_lock:
+                    if idle_seconds and not server.active_requests and app.can_idle_exit(idle_seconds):
+                        break
+        app._pool.shutdown(wait=True)
 
 
 if __name__ == "__main__":

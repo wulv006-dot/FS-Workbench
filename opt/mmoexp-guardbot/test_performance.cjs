@@ -4,18 +4,24 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const vm = require('node:vm');
+const { randomBytes } = require('node:crypto');
 const { test } = require('node:test');
 const { Events } = require('discord.js');
+const { createStorage, MAGIC } = require('./secure-storage');
 
 const source = fs.readFileSync(path.join(__dirname, 'index.js'), 'utf8');
 
 function fixture(t) {
   const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'guardbot-offline-'));
   const config = path.join(directory, 'config.json');
-  fs.writeFileSync(config, '{"brandPattern":"^fixture([a-z0-9]*)$","sample":true}');
+  const keyFile = path.join(directory, 'key');
+  fs.writeFileSync(keyFile, randomBytes(32), { mode: 0o600 });
+  const storage = createStorage({ root: directory, keyFile, enforce: true });
+  storage.writeFileSync(config, '{"brandPattern":"^fixture([a-z0-9]*)$","sample":true}');
+  const localRequire = (name) => name === './secure-storage' ? storage : require(name);
   const module = { exports: {} };
   let regexBuilds = 0;
-  vm.runInNewContext(source, { module, require, __dirname: directory, console, process: {
+  vm.runInNewContext(source, { module, require: localRequire, __dirname: directory, console, process: {
     env: {}, on() {}, exit() { throw new Error('Unexpected process exit'); },
   }, RegExp: function (...args) { regexBuilds++; return new RegExp(...args); } });
   const guard = module.exports;
@@ -24,7 +30,7 @@ function fixture(t) {
     await guard.client.destroy();
     fs.rmSync(directory, { recursive: true, force: true });
   });
-  return { guard, directory, config, regexBuilds: () => regexBuilds };
+  return { guard, directory, config, storage, regexBuilds: () => regexBuilds };
 }
 
 test('configured brand pattern compiles once and decisions still use it', (t) => {
@@ -36,31 +42,47 @@ test('configured brand pattern compiles once and decisions still use it', (t) =>
   }
   assert.equal(regexBuilds(), before);
   guard.persistConfig({ brandPattern: '^another([a-z0-9]*)$' });
-  assert.equal(regexBuilds(), before + 1);
   assert.equal(guard.classify('fixture support'), null);
   assert.ok(guard.classify('another support'));
+  assert.ok(regexBuilds() > before);
+  const recompiled = regexBuilds();
+  assert.ok(guard.classify('another support'));
+  assert.equal(regexBuilds(), recompiled);
+});
+
+test('the live multi-brand matcher retains official and competitor identities', (t) => {
+  const { guard, regexBuilds } = fixture(t);
+  guard.persistConfig({ brandList: [
+    { label: 'MMOEXP', core: 'mmoexp', official: true },
+    { label: 'IGGM', core: 'iggm' },
+  ] });
+  assert.equal(guard.classify('mmoexp-support').official, true);
+  assert.equal(guard.classify('player-iggm').brand, 'IGGM');
+  assert.equal(guard.classify('biggmike'), null);
+  const compiled = regexBuilds();
+  assert.equal(guard.classify('iggm-support').brand, 'IGGM');
+  assert.equal(regexBuilds(), compiled);
 });
 
 test('both JSON writes use same-directory rename and preserve old config on failure', (t) => {
-  const { guard, directory, config } = fixture(t);
+  const { guard, directory, config, storage } = fixture(t);
   const paths = [];
   const rename = fs.renameSync;
   t.mock.method(fs, 'renameSync', (src, dst) => {
     assert.equal(path.dirname(src), directory);
-    assert.ok(src.endsWith('.tmp'));
-    JSON.parse(fs.readFileSync(src, 'utf8'));
+    assert.ok(fs.readFileSync(src, 'utf8').startsWith(MAGIC));
     paths.push(path.basename(dst));
     rename(src, dst);
   });
   guard.persistConfig({ dryRun: true });
   guard.saveWhitelist();
   assert.deepEqual(paths, ['config.json', 'whitelist.json']);
-  assert.equal(JSON.parse(fs.readFileSync(config)).sample, true);
+  assert.equal(JSON.parse(storage.readFileSync(config, 'utf8')).sample, true);
   fs.renameSync.mock.mockImplementation(() => { throw new Error('rename failed'); });
   assert.throws(() => guard.persistConfig({ dryRun: false }), /rename failed/);
   assert.equal(guard.state.config.dryRun, true);
-  assert.equal(JSON.parse(fs.readFileSync(config)).dryRun, true);
-  assert.deepEqual(fs.readdirSync(directory).sort(), ['config.json', 'whitelist.json']);
+  assert.equal(JSON.parse(storage.readFileSync(config, 'utf8')).dryRun, true);
+  assert.deepEqual(fs.readdirSync(directory).sort(), ['config.json', 'key', 'whitelist.json']);
 });
 
 test('cache limits and sweepers keep self and users linked to cached members', (t) => {
