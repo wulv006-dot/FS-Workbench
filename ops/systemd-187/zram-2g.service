@@ -7,3 +7,6 @@ Type=oneshot
 RemainAfterExit=yes
 ExecStart=/bin/bash /usr/local/sbin/fs-zram-setup.sh start
 ExecStop=/bin/bash /usr/local/sbin/fs-zram-setup.sh stop
+
+[Install]
+WantedBy=multi-user.target

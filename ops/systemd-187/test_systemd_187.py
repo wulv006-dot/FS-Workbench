@@ -83,7 +83,9 @@ class Systemd187Contracts(unittest.TestCase):
         self.assertEqual(actual, expected)
 
     def test_zram_uses_kernel_310_sysfs_and_gates_swap_on_p0_readback(self):
-        service = self.service(INVENTORY / 'zram-2g.service')
+        unit = self.config(INVENTORY / 'zram-2g.service')
+        self.assertEqual(unit['Install']['WantedBy'], 'multi-user.target')
+        service = unit['Service']
         self.assertEqual(service['Type'], 'oneshot')
         self.assertEqual(service['RemainAfterExit'], 'yes')
         self.assertEqual(service['ExecStart'], '/bin/bash /usr/local/sbin/fs-zram-setup.sh start')
