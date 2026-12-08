@@ -148,6 +148,17 @@ def observed_at(entry):
     return None
 
 
+def summary_fresh(cached,summary_query,now):
+    raw=cached.get('generatedAt') if isinstance(cached,dict) else None
+    if not isinstance(raw,str):return False
+    try:generated=datetime.fromisoformat(raw.replace('Z','+00:00'))
+    except ValueError:return False
+    if generated.tzinfo is None:return False
+    age=(now.astimezone(timezone.utc)-generated.astimezone(timezone.utc)).total_seconds()
+    ttl=summary_query.get('cacheSeconds',600)
+    return 0<=age<ttl
+
+
 def candidates(today,definitions,daily):
     end=(today-timedelta(days=1)).isoformat()
     if daily:
@@ -215,22 +226,27 @@ def run_once(daily=False,budget=480):
         base=dict(prior,query=args,cadence=cadence,family=family,requestedAt=requested)
         if not marketing:
             from live_summary import query
+            summary_q=None
             try:
                 if native:selector=native_key(dict(args,grain='day'),definition[args['profile']])
-                else:selector=summary_key(query({k:[v] for k,v in args.items()},definition,authorization_scope=authorization_scope))
+                else:
+                    summary_q=query({k:[v] for k,v in args.items()},definition,now=now,authorization_scope=authorization_scope)
+                    selector=summary_key(summary_q)
             except (ValueError,KeyError,TypeError):
                 state[key]=dict(base,status='failed',reason='invalid_archive_arguments',retryable=False,failures=prior.get('failures',0)+1,retryAfter=0,at=now.isoformat(),lastObservedAt=datetime.now(timezone.utc).isoformat())
                 atomic(state_path,state);deferred[port]='failed';continue
             try:
                 cached=store.get(family,selector)
-                cached_complete=cached is not None and (complete_native(cached) if native else complete_summary(cached))
+                cached_complete=cached is not None and (complete_native(cached) if native else (complete_summary(cached) and summary_fresh(cached,summary_q,now)))
             except (ValueError,KeyError,TypeError):
                 if prior.get('status')=='failed' and prior.get('retryable') is False:continue
                 state[key]=dict(base,status='failed',reason='invalid_archived_source',retryable=False,failures=prior.get('failures',0)+1,retryAfter=0,at=now.isoformat(),lastObservedAt=datetime.now(timezone.utc).isoformat())
                 atomic(state_path,state);deferred[port]='failed';continue
             if cached_complete:
-                if prior.get('status')!='complete':
-                    state[key]=dict(base,status='complete',reason='existing_complete_archive',retryable=False,failures=0,retryAfter=0,at=now.isoformat(),lastObservedAt=datetime.now(timezone.utc).isoformat())
+                if prior.get('status')!='complete' or (daily and correction_day!=now.date().isoformat()):
+                    updated=dict(base,status='complete',reason='existing_complete_archive',retryable=False,failures=0,retryAfter=0,at=now.isoformat(),lastObservedAt=datetime.now(timezone.utc).isoformat())
+                    if daily:updated['correctionDay']=now.date().isoformat()
+                    state[key]=updated
                     atomic(state_path,state)
                 reused+=1;continue
         if port in limited_ports:continue

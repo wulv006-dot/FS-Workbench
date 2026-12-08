@@ -48,13 +48,36 @@ class Jobs(unittest.TestCase):
         self.work=[self.business]
         params={k:[v] for k,v in self.business.items()}
         wulv_scope='actor:'+jobs.hashlib.sha256(b'wulv').hexdigest()
-        selector=summary_key(query(params,self.definitions,authorization_scope=wulv_scope))
-        archives={('summary',encoded(selector)):dict(fixture_complete=True)}
+        selector=summary_key(query(params,self.definitions,now=Clock.at,authorization_scope=wulv_scope))
+        fresh_at=Clock.now(jobs.timezone.utc).isoformat()
+        archives={('summary',encoded(selector)):dict(fixture_complete=True,generatedAt=fresh_at)}
         self.store.get.side_effect=lambda family,key:archives.get((family,encoded(key)))
         with patch.object(jobs,'read_route',return_value=(200,dict(fixture_complete=True))) as read:
             result=jobs.run_once(False,5)
         read.assert_not_called()
         self.assertEqual((result['completed'],result['reused']),(0,1))
+
+    def test_expired_actor_scoped_summary_archive_is_not_reused(self):
+        from live_summary import query
+        self.work=[self.business]
+        params={k:[v] for k,v in self.business.items()}
+        wulv_scope='actor:'+jobs.hashlib.sha256(b'wulv').hexdigest()
+        selector=summary_key(query(params,self.definitions,now=Clock.at,authorization_scope=wulv_scope))
+        now_utc=Clock.now(jobs.timezone.utc)
+        for label,cached,should_reuse in (
+            ('expired-8d',dict(fixture_complete=True,generatedAt=(now_utc-timedelta(days=8)).isoformat()),False),
+            ('missing-generatedAt',dict(fixture_complete=True),False),
+            ('fresh-6d',dict(fixture_complete=True,generatedAt=(now_utc-timedelta(days=6)).isoformat()),True),
+        ):
+            for daily in (False,True):
+                with self.subTest(label=label,daily=daily):
+                    (self.root/'scheduler-state.json').unlink(missing_ok=True)
+                    archives={('summary',encoded(selector)):cached}
+                    self.store.get.side_effect=lambda family,key,a=archives:a.get((family,encoded(key)))
+                    with patch.object(jobs,'read_route',return_value=(200,dict(fixture_complete=True,generatedAt=now_utc.isoformat()))) as read:
+                        result=jobs.run_once(daily,5)
+                    self.assertEqual(read.call_count,0 if should_reuse else 1)
+                    self.assertEqual((result['reused'],result['completed']),(1,0) if should_reuse else (0,1))
 
     def test_summary_archive_selector_matches_authenticated_range_route(self):
         from live_summary import query
@@ -75,7 +98,7 @@ class Jobs(unittest.TestCase):
         params={k:[v] for k,v in self.business.items()}
         _,route_query=env['get_range'](params,summary_actor=actor)
 
-        self.store.get.return_value=dict(fixture_complete=True)
+        self.store.get.return_value=dict(fixture_complete=True,generatedAt=Clock.now(jobs.timezone.utc).isoformat())
         with patch.object(jobs,'read_route') as read:
             jobs.run_once(False,5)
         read.assert_not_called()
@@ -154,7 +177,8 @@ class Jobs(unittest.TestCase):
         state['legacy']=dict(status='complete')
         (self.root/'scheduler-state.json').write_bytes(encoded(state))
         scope='actor:'+jobs.hashlib.sha256(b'wulv').hexdigest()
-        self.store.get.side_effect=lambda family,key:dict(fixture_complete=True) if key.get('authorization_scope')==scope else None
+        fresh_at=Clock.now(jobs.timezone.utc).isoformat()
+        self.store.get.side_effect=lambda family,key:dict(fixture_complete=True,generatedAt=fresh_at) if key.get('authorization_scope')==scope else None
         with patch.object(jobs,'atomic') as write,patch.object(jobs,'read_route',return_value=(200,dict(fixture_complete=True))) as read:
             result=jobs.run_once(False,480)
         self.assertEqual(result['reused'],3000)
@@ -486,7 +510,7 @@ class Jobs(unittest.TestCase):
         self.assertEqual(result['terminalCount'],0)
     def test_complete_existing_archive_marks_original_pending_complete_without_source(self):
         self.work=[self.business];self.seed(self.business,status='pending',failures=3,retryAfter=jobs.time.time()+500)
-        self.store.get.return_value=dict(fixture_complete=True)
+        self.store.get.return_value=dict(fixture_complete=True,generatedAt=Clock.now(jobs.timezone.utc).isoformat())
         with patch.object(jobs,'read_route') as read:result=jobs.run_once(True,5)
         read.assert_not_called();value=self.state()[self.key(self.business)]
         self.assertEqual(value['status'],'complete');self.assertEqual(value['reason'],'existing_complete_archive');self.assertEqual(value['failures'],0)
@@ -497,7 +521,7 @@ class Jobs(unittest.TestCase):
         self.assertEqual(read.call_count,1);self.assertEqual(self.state()[self.key(self.business)]['status'],'pending')
     def test_complete_archive_can_resolve_terminal_failure_without_retrying_source(self):
         self.work=[self.business];self.seed(self.business,status='failed',retryable=False,failures=1)
-        self.store.get.return_value=dict(fixture_complete=True)
+        self.store.get.return_value=dict(fixture_complete=True,generatedAt=Clock.now(jobs.timezone.utc).isoformat())
         with patch.object(jobs,'read_route') as read:jobs.run_once(True,5)
         read.assert_not_called();self.assertEqual(self.state()[self.key(self.business)]['status'],'complete')
     def test_one_daily_marketing_refresh_then_timeout_continues_without_new_refresh(self):
