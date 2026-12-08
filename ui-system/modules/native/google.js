@@ -1,5 +1,4 @@
 export function mount(scope){
-let marketingRead;
 const {window,document,fetch,URL,setTimeout,setInterval,clearTimeout,clearInterval,requestAnimationFrame,cancelAnimationFrame,MutationObserver,ResizeObserver,addEventListener,matchMedia}=scope;
 const globalThis=window;
 /* Duplicate business displays use the maintained date-query page. Google views remain independent. */
@@ -273,7 +272,7 @@ function rangeControls(toolbar,container,model,periods,selector){
  controls.addEventListener('submit',async event=>{
   event.preventDefault();if(!start.value||!end.value||start.value>end.value){scope.rangeStatus={kind:'error',message:'起始日期不能晚于结束日期。'};paintRangeStatus(container);return;}
   if(scope.rangePending&&scope.rangeStatus?.lo===start.value&&scope.rangeStatus?.hi===end.value)return;
-  const lo=start.value,hi=end.value,generation=++scope.rangeGeneration;marketingRead?.controller.abort();clearTimeout(scope.rangeNoticeTimer);scope.rangePending=true;scope.rangeStatus={kind:'loading',lo,hi};paintRangeStatus(container);
+  const lo=start.value,hi=end.value,generation=++scope.rangeGeneration;scope.marketingRead?.controller.abort();clearTimeout(scope.rangeNoticeTimer);scope.rangePending=true;scope.rangeStatus={kind:'loading',lo,hi};paintRangeStatus(container);
   const slowTimer=setTimeout(()=>{if(generation===scope.rangeGeneration&&scope.rangePending){scope.rangeStatus.slow=true;paintRangeStatus(container);}},20000);
   try{
    const url='/dashboard/marketing/range.json?'+new URLSearchParams({start:lo,end:hi});let result;
@@ -383,7 +382,7 @@ function render(container,model){
 
 function load(container){
  if(scope.rangePending||scope.signal.aborted)return;
- if(marketingRead&&!marketingRead.controller.signal.aborted)return marketingRead.pending;
+ if(scope.marketingRead&&!scope.marketingRead.controller.signal.aborted)return scope.marketingRead.pending;
  const generation=scope.rangeGeneration||0,controller=new AbortController();
  const pending=(async()=>{
   try{
@@ -399,8 +398,8 @@ function load(container){
    container.querySelector('.refresh-error')?.remove();
    container.prepend(el('p','本次更新未成功；若有已显示数据则保留，重新登录后再刷新。','refresh-error failure'));
   }
- })().finally(()=>{if(marketingRead?.controller===controller)marketingRead=null;});
- marketingRead={controller,pending};
+ })().finally(()=>{if(scope.marketingRead?.controller===controller)scope.marketingRead=null;});
+ scope.marketingRead={controller,pending};
  return pending;
 }
 window.MMOEXPMarketing={render,load};const target=document.getElementById('marketing');if(target){load(target);setInterval(()=>{if(!document.hidden)load(target);},300000);}

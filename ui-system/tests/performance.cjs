@@ -92,7 +92,6 @@ async function marketing() {
     render() { renders++; }
   });
   const run = code => vm.runInContext(code, context);
-  run('let marketingRead;');
   run(source.slice(source.indexOf('function load(container)'), source.indexOf('window.MMOEXPMarketing={render,load}')));
   const first = run('load(container)');
   assert.equal(run('load(container)'), first);
