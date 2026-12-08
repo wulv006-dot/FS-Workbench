@@ -2,11 +2,11 @@
  * NBA 2K27 自动改价 - 本地后端服务
  *
  * 职责：
- *  1. 后端自动登录 order.p2pah.cn（读取采购价时触发，含验证码自动识别，前端无感）
+ *  1. 通过 fs-order-session 读取 Order 共享会话
  *  2. 读取发货记录，解析 NBA 2K27 (gid=1306) 的 1 Game Coins (cid=1) 最新采购单价
  *  3. 返回 JSON 给前端控制台
  *
- * 依赖：Python 环境的 ddddocr（用于验证码识别）
+ * Admin 改价由 p2pah_api.py 执行。
  */
 const http = require('http');
 const https = require('https');
@@ -14,7 +14,9 @@ const { execFile } = require('child_process');
 const fs = require('fs');
 const path = require('path');
 const { URL } = require('url');
-const publicPrice = require('/opt/fs-sports-outbound/sports_outbound.cjs');
+const os = require('os');
+const crypto = require('crypto');
+const apiSecurity = require('./api_security');
 
 // 解析 OPERATORS 环境变量（{"token":"名字"}），用于多人身份与审计
 function loadOperators() {
@@ -29,163 +31,123 @@ function loadOperators() {
   }
 }
 
-// 从请求头解析 token，返回归属名；无 token 或非法返回 null
-function resolveOperator(req) {
-  const h = String(req.headers['authorization'] || '');
-  let tok = '';
-  if (h.toLowerCase().startsWith('bearer ')) tok = h.slice(7).trim();
-  if (!tok) tok = String(req.headers['x-access-token'] || '').trim();
-  if (!tok) return null;
-  if (Object.prototype.hasOwnProperty.call(OPERATORS, tok)) return OPERATORS[tok];
-  if (ACCESS_TOKEN && tok === ACCESS_TOKEN) return OPERATOR_NAME;
-  return null;
-}
-
 const PORT = Number(process.env.PORT || 8765);
 // 2026-09-30 部署到 FS 平台：BIND_HOST=127.0.0.1 时只允许本机 nginx 反代访问，
 // 对外一律走 https://47.85.224.112/nba2k27/（统一登录保护），8765 不暴露公网。
-const BIND_HOST = process.env.BIND_HOST || '0.0.0.0';
+const BIND_HOST = process.env.BIND_HOST || '127.0.0.1';
 
-// ===== 配置（凭据一律从环境变量读取，禁止写入代码 / 提交 / 打包）=====
 const BASE = 'https://order.p2pah.cn';
-const USERNAME = process.env.P2PAH_ORDER_USERNAME || '';
-const PASSWORD = process.env.P2PAH_ORDER_PASSWORD || '';
+const ORDER_SESSION_SOCKET = '/run/fs-order-session/session.sock';
+const UPSTREAM_TIMEOUT_MS = 20000;
 const GID = 1306;   // 1306 NBA 2K27
 const CID = 1;      // 1 Game Coins
 const RATE = Number(process.env.RATE || 6.65);  // 汇率 ¥/$
 
 const PYTHON = process.env.PYTHON || (process.platform === 'win32' ? 'python.exe' : 'python3');
-const OCR_SCRIPT = path.join(__dirname, 'ocr_captcha.py');
 
 // ===== 访问鉴权 =====
-const ACCESS_TOKEN = process.env.ACCESS_TOKEN || '';          // 单一口令（可选；为空则 AUTH 不启用，仅回环可用）
+const ACCESS_TOKEN = process.env.ACCESS_TOKEN || '';          // Missing identity configuration denies all business access.
 const OPERATOR_NAME = process.env.OPERATOR_NAME || 'shared';  // 用 ACCESS_TOKEN 操作时记在审计日志里的归属名
 const OPERATORS = loadOperators();                            // 可选 {"token":"名字"} 多人身份映射
 const ALLOWED_ORIGIN = process.env.ALLOWED_ORIGIN || '';      // 可选，CORS 白名单（逗号分隔）
-const AUTH_ENABLED = !!(ACCESS_TOKEN || Object.keys(OPERATORS).length);
+const AUTH_CONFIG = {mode: process.env.NBA_AUTH_MODE || 'token', token: ACCESS_TOKEN, operatorName: OPERATOR_NAME, operators: OPERATORS};
+const ALLOWED_ORIGINS = ALLOWED_ORIGIN.split(',').map(s => s.trim()).filter(Boolean);
 
 // 工作目录
-const WORK_DIR = __dirname;
-const COOKIE_FILE = path.join(WORK_DIR, '.cookies.txt');
+const WORK_DIR = path.resolve(process.env.NBA_DATA_DIR || path.join(os.homedir(), '.local', 'state', 'fs-nba-reprice'));
+if (WORK_DIR === path.resolve(__dirname, '..') || WORK_DIR.startsWith(path.resolve(__dirname, '..') + path.sep)) throw new Error('NBA_DATA_DIR_MUST_BE_OUTSIDE_SOURCE');
+function prepareRuntime() { fs.mkdirSync(WORK_DIR, {recursive:true, mode:0o700}); }
 
-// ===== 登录态 =====
-let session = {
-  loggedIn: false,
-  cookie: '',          // 当前 cookie 字符串
-  loginAt: 0,          // 登录时间戳
-};
-
-// ===== 工具：HTTP 请求（带 cookie 管理） =====
-function request(method, urlPath, { headers = {}, body = null, redirects = 0 } = {}) {
+// 上游超时既限制空闲 socket，也覆盖连接和持续缓慢传输。
+function requestBuffer(url, options, body) {
+  const transport = url.protocol === 'https:' ? https : http;
   return new Promise((resolve, reject) => {
-    const url = new URL(urlPath);
-    const isHttps = url.protocol === 'https:';
-    const mod = isHttps ? https : http;
-    const hdrs = {
+    const req = transport.request(url, { ...options, timeout: UPSTREAM_TIMEOUT_MS }, (res) => {
+      const chunks = [];
+      res.on('error', reject);
+      res.on('data', chunk => chunks.push(chunk));
+      res.on('end', () => resolve({
+        status: res.statusCode,
+        headers: res.headers,
+        text: Buffer.concat(chunks).toString('utf8'),
+      }));
+    });
+    const onTimeout = () => req.destroy(new Error('UPSTREAM_TIMEOUT'));
+    const deadline = setTimeout(onTimeout, UPSTREAM_TIMEOUT_MS);
+    req.on('timeout', onTimeout);
+    req.once('close', () => clearTimeout(deadline));
+    req.on('error', reject);
+    req.end(body);
+  });
+}
+
+async function requestOrder(url, cookies, redirects = 0) {
+  if (url.origin !== BASE) throw new Error('ORDER_REDIRECT_OUTSIDE_ORIGIN');
+  const result = await requestBuffer(url, {
+    method: 'GET',
+    headers: {
       'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/154.0 Safari/537.36',
       'Accept': 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8',
       'Referer': BASE + '/login.html',
       'Origin': BASE,
-      ...headers,
-    };
-    if (session.cookie) hdrs['Cookie'] = session.cookie;
-    if (body && !hdrs['Content-Type']) {
-      hdrs['Content-Type'] = 'application/x-www-form-urlencoded';
-    }
-
-    const req = mod.request(url, { method, headers: hdrs }, (res) => {
-      // 收集 set-cookie
-      const setCookies = res.headers['set-cookie'];
-      if (setCookies) {
-        for (const sc of setCookies) {
-          const kv = sc.split(';')[0];
-          const [k, v] = kv.split('=');
-          updateCookie(k, v);
-        }
-      }
-      const chunks = [];
-      res.on('data', (c) => chunks.push(c));
-      res.on('end', () => {
-        const buf = Buffer.concat(chunks);
-        const result = {
-          status: res.statusCode,
-          headers: res.headers,
-          body: buf,
-          text: buf.toString('utf8'),
-        };
-        // 处理重定向
-        if ([301, 302, 303, 307].includes(res.statusCode) && res.headers.location && redirects < 5) {
-          const loc = res.headers.location;
-          const nextUrl = loc.startsWith('http') ? loc : BASE + loc;
-          return resolve(request(method, nextUrl, { headers, body, redirects: redirects + 1 }));
-        }
-        resolve(result);
-      });
-    });
-    req.on('error', reject);
-    if (body) req.write(body);
-    req.end();
+      'Cookie': Array.from(cookies, ([name, value]) => `${name}=${value}`).join('; '),
+    },
   });
-}
-
-function updateCookie(key, value) {
-  if (!session.cookie) {
-    session.cookie = `${key}=${value}`;
-    return;
+  for (const header of result.headers['set-cookie'] || []) {
+    const pair = header.split(';', 1)[0];
+    const separator = pair.indexOf('=');
+    if (separator > 0) cookies.set(pair.slice(0, separator), pair.slice(separator + 1));
   }
-  const parts = session.cookie.split('; ').filter((p) => !p.startsWith(key + '='));
-  parts.push(`${key}=${value}`);
-  session.cookie = parts.join('; ');
+  if ([301, 302, 303, 307].includes(result.status) && result.headers.location && redirects < 5) {
+    return requestOrder(new URL(result.headers.location, url), cookies, redirects + 1);
+  }
+  return result.text;
 }
 
-function persistCookie() {}
-function loadCookie() {}
-
-// ===== 验证码识别 =====
-function ocrCaptcha(imageBuffer) {
-  return new Promise((resolve, reject) => {
-    const tmpFile = path.join(WORK_DIR, '.captcha_tmp.png');
-    fs.writeFileSync(tmpFile, imageBuffer);
-    execFile(PYTHON, [OCR_SCRIPT, tmpFile], { timeout: 30000 }, (err, stdout, stderr) => {
-      if (err) return reject(new Error('OCR failed: ' + (stderr || err.message)));
-      resolve(stdout.trim());
-    });
-  });
-}
-
-// ===== 登录（后端自动登录，读取采购价时由 ensureLogin 触发，前端无感）=====
-async function login() {
+function readOrderSession() {
   const net = require('net');
-  const rows = await new Promise((resolve, reject) => {
-    const stream = net.createConnection('/run/fs-order-session/session.sock');
+  return new Promise((resolve, reject) => {
+    const stream = net.createConnection(ORDER_SESSION_SOCKET);
+    const fail = (code) => {
+      stream.destroy();
+      reject(new Error(code));
+    };
+    const onTimeout = () => fail('ORDER_SESSION_TIMEOUT');
+    const unavailable = () => fail('global_order_unavailable');
+    const deadline = setTimeout(onTimeout, UPSTREAM_TIMEOUT_MS);
+    stream.setTimeout(UPSTREAM_TIMEOUT_MS, onTimeout);
+    stream.once('close', () => clearTimeout(deadline));
+    stream.on('error', unavailable);
+    stream.once('connect', () => stream.write('cookies\n'));
+    stream.once('end', unavailable);
+    stream.setEncoding('utf8');
     let data = '';
-    const fail = () => { stream.destroy(); reject(new Error('global_order_unavailable')); };
-    stream.setTimeout(40000, fail);
-    stream.on('error', fail);
-    stream.on('connect', () => stream.write('cookies\n'));
     stream.on('data', chunk => {
-      data += chunk.toString('utf8');
-      if (data.length > 65536) return fail();
+      data += chunk;
+      if (Buffer.byteLength(data) > 65536) return unavailable();
       if (!data.endsWith('\n')) return;
       try {
         const result = JSON.parse(data);
         if (!result.ready || !Array.isArray(result.cookies) || !result.cookies.length ||
             result.cookies.some(c => c.domain.replace(/^\./, '') !== 'order.p2pah.cn' ||
-              !/^[^=;\s]+$/.test(c.name) || typeof c.value !== 'string' || /[;\r\n]/.test(c.value))) return fail();
+              !/^[^=;\s]+$/.test(c.name) || typeof c.value !== 'string' || /[;\r\n]/.test(c.value))) return unavailable();
         stream.destroy();
-        resolve(result.cookies);
-      } catch { fail(); }
+        resolve(new Map(result.cookies.map(c => [c.name, c.value])));
+      } catch {
+        unavailable();
+      }
     });
-    stream.on('end', () => { if (!data.endsWith('\n')) fail(); });
   });
-  session.cookie = rows.map(c => `${c.name}=${c.value}`).join('; ');
-  session.loggedIn = true;
-  session.loginAt = Date.now();
-  return true;
 }
 
-async function ensureLogin() {
-  return login();
+const refreshes = new Map();
+function refreshOnce(read) {
+  let pending = refreshes.get(read);
+  if (!pending) {
+    pending = read().finally(() => refreshes.delete(read));
+    refreshes.set(read, pending);
+  }
+  return pending;
 }
 
 // ===== 读取发货记录并解析最新采购单价 =====
@@ -243,7 +205,7 @@ function parseDeliveryPrice(html) {
 }
 
 // 抓一页发货列表（可指定平台 aid 与时间窗）
-async function fetchDeliveryRows(aid, hoursBack) {
+async function fetchDeliveryRows(cookies, aid, hoursBack) {
   const now = new Date();
   const start = new Date(now.getTime() - hoursBack * 60 * 60 * 1000);
   const fmt = (d) => {
@@ -252,15 +214,14 @@ async function fetchDeliveryRows(aid, hoursBack) {
   };
   const url = `${BASE}/order/admin_delivery/index.html?genre=0&gid=${GID}&aid=${aid || 0}&cid=${CID}`
     + `&status=-1&op_id=0&is_stock=&show_ccy=-1&start=${fmt(start)}&end=${fmt(now)}&keyword=&sn=&wid=`;
-  const res = await request('GET', url);
-  return parseDeliveryPrice(res.text);
+  return parseDeliveryPrice(await requestOrder(new URL(url), cookies));
 }
 
 async function readLatestPrice() {
-  await ensureLogin();
+  const cookies = await readOrderSession();
 
   // 1) 近 48 小时全平台
-  const rows = await fetchDeliveryRows(0, 48);
+  const rows = await fetchDeliveryRows(cookies, 0, 48);
   const normal = rows.filter((r) => !(r.qty === 1 && r.price >= 10)); // 排除数量1且单价异常高的整单
   const byArea = {};
   for (const r of normal) {
@@ -277,7 +238,7 @@ async function readLatestPrice() {
   for (const area of WANT) {
     if (byArea[area]) continue;
     try {
-      const extra = (await fetchDeliveryRows(AID_OF[area], 24 * 7))
+      const extra = (await fetchDeliveryRows(cookies, AID_OF[area], 24 * 7))
         .filter((r) => r.area === area && !(r.qty === 1 && r.price >= 10));
       if (!extra.length) continue;
       const latest = extra.reduce((a, b) => (b.time > a.time ? b : a));
@@ -316,48 +277,47 @@ const MMOEXP = {
   ],
 };
 
+const SPORTS_OUTBOUND = '/opt/fs-sports-outbound/sports_outbound.cjs';
+
+async function fetchPublicPrice(url, headers, body) {
+  if (!fs.existsSync(SPORTS_OUTBOUND)) return null;
+  return require(SPORTS_OUTBOUND)(url, headers, body, UPSTREAM_TIMEOUT_MS / 1000);
+}
+
 async function fetchMmoexpPrice(aid) {
   const body = `Game_id=${MMOEXP.gid}&top_cid=${MMOEXP.topCid}&aid=${aid}&cid=${MMOEXP.cid}&site_id=${MMOEXP.siteId}`;
-  const text = await publicPrice(MMOEXP.url, { Referer: MMOEXP.referer, "Content-Type": "application/x-www-form-urlencoded" }, body, 20);
+  const text = await fetchPublicPrice(MMOEXP.url, {
+    Referer: MMOEXP.referer,
+    'Content-Type': 'application/x-www-form-urlencoded',
+  }, body);
   if (text !== null) return parseMmoexpPrice(text);
-  return fetchMmoexpDirect(aid);
+
+  const result = await requestBuffer(new URL(MMOEXP.url), {
+    method: 'POST',
+    headers: {
+      'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/154.0 Safari/537.36',
+      'Referer': MMOEXP.referer,
+      'X-Requested-With': 'XMLHttpRequest',
+      'Content-Type': 'application/x-www-form-urlencoded; charset=UTF-8',
+      'Content-Length': Buffer.byteLength(body),
+    },
+  }, body);
+  try {
+    return parseMmoexpPrice(result.text);
+  } catch (e) {
+    throw new Error('解析失败: ' + e.message);
+  }
 }
 
 function parseMmoexpPrice(text) {
   const j = JSON.parse(text);
   const item = j && j.goods && j.goods.index && j.goods.index.list && j.goods.index.list[0];
   if (!item) throw new Error('返回结构异常');
-  return { title: item.game_area_format, price: parseFloat(item.unit_price), tiers: Object.keys(item.goods_list || {}).length };
-}
-
-function fetchMmoexpDirect(aid) {
-  return new Promise((resolve, reject) => {
-    const body = `Game_id=${MMOEXP.gid}&top_cid=${MMOEXP.topCid}&aid=${aid}&cid=${MMOEXP.cid}&site_id=${MMOEXP.siteId}`;
-    const req = https.request(MMOEXP.url, {
-      method: 'POST',
-      headers: {
-        'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/154.0 Safari/537.36',
-        'Referer': MMOEXP.referer,
-        'X-Requested-With': 'XMLHttpRequest',
-        'Content-Type': 'application/x-www-form-urlencoded; charset=UTF-8',
-        'Content-Length': Buffer.byteLength(body),
-      },
-    }, (res) => {
-      const chunks = [];
-      res.on('data', (c) => chunks.push(c));
-      res.on('end', () => {
-        try {
-          resolve(parseMmoexpPrice(Buffer.concat(chunks).toString('utf8')));
-        } catch (e) {
-          reject(new Error('解析失败: ' + e.message));
-        }
-      });
-    });
-    req.on('error', reject);
-    req.setTimeout(20000, () => req.destroy(new Error('请求超时')));
-    req.write(body);
-    req.end();
-  });
+  return {
+    title: item.game_area_format,
+    price: parseFloat(item.unit_price),
+    tiers: Object.keys(item.goods_list || {}).length,
+  };
 }
 
 async function readMmoexpPrices() {
@@ -384,18 +344,18 @@ const U7_SPU = '2095709820309200897';
 const U7_CLIENT = '94f670c954182e9c30535fa9cad35983';
 const U7_BASE = 'https://www.u7buy.com/prod-api';
 
-async function curlGet(url, headers = {}, timeout = 30, cookieJar = null) {
-  const text = await publicPrice(url, headers, null, timeout);
+async function curlGet(url, headers = {}, cookieJar = null) {
+  const text = await fetchPublicPrice(url, headers, null);
   if (text !== null) return text;
   return new Promise((resolve, reject) => {
-    const args = ['-s', '--max-time', String(timeout), '-A', CMP_UA, '-L'];
+    const args = ['-s', '--max-time', String(UPSTREAM_TIMEOUT_MS / 1000), '-A', CMP_UA, '-L'];
     // cookieJar：IGGM 对没有会话 Cookie 的 goods_ajax 会返回反爬加载页（HTTP 403），
     // 必须先访问一次商品页把会话写进 jar，再带 -b/-c 复用（2026-09-30 线上实测）
-    if (cookieJar) args.push('-b', cookieJar, '-c', cookieJar);
+    if (cookieJar) { prepareRuntime(); args.push('-b', cookieJar, '-c', cookieJar); }
     for (const [k, v] of Object.entries(headers)) args.push('-H', `${k}: ${v}`);
     args.push(url);
-    execFile(CURL, args, { maxBuffer: 32 * 1024 * 1024, timeout: (timeout + 10) * 1000 }, (err, stdout, stderr) => {
-      if (err) return reject(new Error('curl 失败: ' + (stderr || err.message)));
+    execFile(CURL, args, { maxBuffer: 32 * 1024 * 1024, timeout: UPSTREAM_TIMEOUT_MS }, (err, stdout, stderr) => {
+      if (err) return reject(new Error('UPSTREAM_FETCH_FAILED'));
       resolve(stdout);
     });
   });
@@ -417,16 +377,16 @@ async function fetchU4gm() {
 // 2026-09-30 线上修复：无会话 Cookie 时该接口返回反爬加载页（HTTP 403），
 // 需先 GET 商品页建立会话，再带 sort/goods_name/tag/page 参数请求（缺参数同样会被拦）。
 const IGGM_REFERER = 'https://www.iggm.com/nba-2k/2k27-vc';
-const IGGM_COOKIE_JAR = path.join(__dirname, '.iggm.cookies.txt');
+const IGGM_COOKIE_JAR = path.join(WORK_DIR, '.iggm.cookies.txt');
 async function fetchIggm() {
   const price = {};
   try {
-    await curlGet(IGGM_REFERER, {}, 25, IGGM_COOKIE_JAR);
+    await curlGet(IGGM_REFERER, {}, IGGM_COOKIE_JAR);
   } catch (e) { /* 预热失败仍继续，后续会回退到 HTML 匹配 */ }
   for (const [plat, sid] of Object.entries(IGGM_SERVERS)) {
     const txt = await curlGet(
       `https://www.iggm.com/goods/goods_ajax?template_type=golds&server_id=${sid}&cate_id=0&sort=0&goods_name=&tag=&page=1`,
-      { 'X-Requested-With': 'XMLHttpRequest', Referer: IGGM_REFERER }, 30, IGGM_COOKIE_JAR);
+      { 'X-Requested-With': 'XMLHttpRequest', Referer: IGGM_REFERER }, IGGM_COOKIE_JAR);
     let v = null;
     try {
       const g = JSON.parse(txt).data.one_goods;
@@ -507,10 +467,10 @@ async function readCompetitors() {
 //   Xbox Series X|S id=165466561  aid=21591
 //   PC Platform     id=165466595  aid=21597
 // 流程：读回现值 → 提交 → 再复核；全过程记 apply_log.jsonl
-const WRITE_READY = String(process.env.WRITE_READY || 'true').toLowerCase() !== 'false';
-const APPLY_LOG = path.join(__dirname, 'apply_log.jsonl');
+const WRITE_READY = process.env.WRITE_READY === 'true';
+const APPLY_LOG = path.join(WORK_DIR, 'apply_log.jsonl');
 const P2PAH_SCRIPT = path.join(__dirname, 'p2pah_api.py');
-const ADMIN_PRICE_JSON = path.join(__dirname, '.admin_prices.tmp.json');
+// Each confirmed request owns an immutable plan file and a durable writer receipt.
 
 const AREA_TO_PRODUCT = {
   PS:   { platform: 'PlayStation 5',   id: 165466527, aid: 21595 },
@@ -519,26 +479,39 @@ const AREA_TO_PRODUCT = {
 };
 
 // 调 Python 写入（复用已验证的 curl + batoken 通道）
-function adminWrite(priceMap) {
+function adminWrite(priceMap, operator, suppliedId) {
   return new Promise((resolve, reject) => {
-    fs.writeFileSync(ADMIN_PRICE_JSON, JSON.stringify({ prices: priceMap }), 'utf8');
-    execFile(PYTHON, [P2PAH_SCRIPT, 'write', ADMIN_PRICE_JSON],
-      { timeout: 180000, maxBuffer: 16 * 1024 * 1024 },
-      (err, stdout, stderr) => {
-        const line = String(stdout).trim().split('\n').filter(Boolean).pop();
-        let js = null;
-        try { js = JSON.parse(line); } catch (e) { /* 下面统一报错 */ }
-        if (!js) {
-          return reject(new Error('写入返回不可解析：' + ((stderr || '').trim() || String(stdout).slice(0, 300) || (err && err.message))));
-        }
-        resolve(js);
-      });
+    if (!WRITE_READY) return reject(new Error('WRITE_DISABLED'));
+    const requestId = suppliedId || crypto.randomUUID().replace(/-/g, '');
+    if (!/^[0-9a-f]{32}$/.test(requestId)) return reject(new Error('INVALID_REQUEST_ID'));
+    const ordered = Object.fromEntries(Object.keys(priceMap).sort().map(key => [key, priceMap[key]]));
+    const planJson = JSON.stringify({confirm:'NBA_PRICE_APPLY',operator,prices:ordered});
+    const planSha256 = crypto.createHash('sha256').update(planJson, 'utf8').digest('hex');
+    // A repeated client request ID still uses a distinct transport file; Python deduplicates the receipt.
+    const planPath = path.join(WORK_DIR, '.plan-' + crypto.randomUUID().replace(/-/g, '') + '.json');
+    prepareRuntime();
+    fs.writeFileSync(planPath, JSON.stringify({requestId,planSha256,planJson}), {encoding:'utf8',mode:0o600,flag:'wx'});
+    const done = (err, stdout) => {
+      try { fs.unlinkSync(planPath); } catch (_) { /* no recursive deletion */ }
+      const fail = code => { const error = new Error(code); error.requestId=requestId; error.planSha256=planSha256; reject(error); };
+      if (err) return fail('WRITE_OUTCOME_UNKNOWN');
+      let receipt;
+      try { receipt=JSON.parse(String(stdout).trim().split('\n').filter(Boolean).pop()); }
+      catch (_) { return fail('WRITE_OUTCOME_UNKNOWN'); }
+      if (receipt.requestId!==requestId || receipt.planSha256!==planSha256 || receipt.operator!==operator)
+        return fail('WRITE_RECEIPT_BINDING_MISMATCH');
+      resolve(receipt);
+    };
+    try { execFile(PYTHON, [P2PAH_SCRIPT, 'write', planPath],
+      {timeout:180000,maxBuffer:16*1024*1024},done); }
+    catch (_) { done(new Error('SUBPROCESS_FAILED')); }
   });
 }
 
 function appendApplyLog(entry) {
   try {
-    fs.appendFileSync(APPLY_LOG, JSON.stringify(entry) + '\n', 'utf8');
+    prepareRuntime();
+    fs.appendFileSync(APPLY_LOG, JSON.stringify(entry) + '\n', {encoding:'utf8', mode:0o600});
   } catch (e) {
     console.error('[审计日志写入失败]', e.message);
   }
@@ -556,6 +529,9 @@ function readBody(req) {
 }
 
 async function applyPrices(payload, operator) {
+  if (!WRITE_READY) throw new Error('WRITE_DISABLED');
+  if (!apiSecurity.ADMINS.includes(operator)) throw new Error('ADMIN_REQUIRED');
+  apiSecurity.validateApply(payload);
   const platforms = Array.isArray(payload.platforms) ? payload.platforms : [];
   if (!platforms.length) throw new Error('缺少 platforms 数据');
   const bad = platforms.filter((p) => !(Number(p.price) > 0));
@@ -570,11 +546,17 @@ async function applyPrices(payload, operator) {
 
   let write = { ok: false, error: 'WRITE_READY=false，未执行' };
   if (WRITE_READY) {
-    write = await adminWrite(priceMap);
+    try { write = await adminWrite(priceMap, operator, payload.requestId); }
+    catch (error) {
+      write={ok:false,error:'WRITE_OUTCOME_UNKNOWN',state:'unknown',
+        requestId:error.requestId,planSha256:error.planSha256,operator};
+    }
   }
 
   const entry = {
     at: new Date().toISOString(),
+    requestId: write.requestId,
+    planSha256: write.planSha256,
     rate: payload.rate,
     marginMin: payload.marginMin,
     marginMax: payload.marginMax,
@@ -582,6 +564,7 @@ async function applyPrices(payload, operator) {
     operator: operator || 'unknown',
     platforms: platforms.map((p) => ({ area: p.area, cost: p.cost, price: p.price, margin: p.margin })),
     written: WRITE_READY && write.ok === true,
+    writeOutcome: write.state === 'unknown' ? 'unknown' : write.ok ? 'confirmed' : 'failed_or_partial',
     result: write,
   };
   appendApplyLog(entry);
@@ -594,10 +577,13 @@ async function applyPrices(payload, operator) {
 
 // ===== HTTP 服务 =====
 const server = http.createServer(async (req, res) => {
-  // CORS（白名单未配置时保持 *，但业务接口另有令牌鉴权兜底）
-  res.setHeader('Access-Control-Allow-Origin', ALLOWED_ORIGIN || '*');
+  // Emit CORS only for an explicitly configured origin.
+  if (req.headers.origin && ALLOWED_ORIGINS.includes(req.headers.origin)) {
+    res.setHeader('Access-Control-Allow-Origin', req.headers.origin);
+    res.setHeader('Vary', 'Origin');
+  }
   res.setHeader('Access-Control-Allow-Methods', 'GET,POST,OPTIONS');
-  res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization, X-Access-Token');
+  res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization, x-access-token');
 
   if (req.method === 'OPTIONS') {
     res.writeHead(204);
@@ -614,21 +600,17 @@ const server = http.createServer(async (req, res) => {
     if (url.pathname === '/api/health') {
       return sendJson(200, { ok: true });
     }
-    // 鉴权：启用口令时，其余业务接口必须携带有效 token（operator 同时用于审计留痕）
-    let operator = null;
-    if (AUTH_ENABLED) {
-      operator = resolveOperator(req);
-      if (!operator) {
-        return sendJson(401, { ok: false, error: '未授权：请提供有效令牌（X-Access-Token 或 Authorization: Bearer）' });
-      }
-    }
+    const identity = apiSecurity.resolveIdentity(req, AUTH_CONFIG);
+    if (!identity) return sendJson(401, {ok:false, error:'AUTH_REQUIRED'});
+    const operator = identity.user;
+    if (url.pathname !== '/api/apply' && req.method !== 'GET') return sendJson(405, {ok:false, error:'GET_REQUIRED'});
     if (url.pathname === '/api/read') {
-      const data = await readLatestPrice();
+      const data = await refreshOnce(readLatestPrice);
       return sendJson(200, { ok: true, ...data });
     }
     // 我方 mmoexp 前台三端实时售价（无需登录）
     if (url.pathname === '/api/current') {
-      const platforms = await readMmoexpPrices();
+      const platforms = await refreshOnce(readMmoexpPrices);
       return sendJson(200, {
         ok: true,
         source: 'mmoexp.com',
@@ -638,12 +620,15 @@ const server = http.createServer(async (req, res) => {
     }
     // 三家竞品实时价格（u4gm / iggm / u7buy，无需登录）
     if (url.pathname === '/api/competitors') {
-      const data = await readCompetitors();
+      const data = await refreshOnce(readCompetitors);
       return sendJson(200, { ok: true, ...data });
     }
     // 改价写入（真实写入 admin-api.p2pah.cn 三端 VC 售价；全过程审计留痕）
     if (url.pathname === '/api/apply') {
+      const refused = apiSecurity.checkApply(req, identity, WRITE_READY, ALLOWED_ORIGINS);
+      if (refused) return sendJson(refused.status, {ok:false, error:refused.code});
       const payload = await readBody(req);
+      try { apiSecurity.validateApply(payload); } catch (_) { return sendJson(400, {ok:false, error:'INVALID_APPLY_REQUEST'}); }
       const r = await applyPrices(payload, operator);
       if (!r.ok) {
         return sendJson(502, {
@@ -656,15 +641,14 @@ const server = http.createServer(async (req, res) => {
     }
     sendJson(404, { ok: false, error: 'not found' });
   } catch (e) {
-    console.error('[错误]', e.message);
-    sendJson(500, { ok: false, error: e.message });
+    console.error('[错误] NBA_REQUEST_FAILED');
+    sendJson(500, { ok: false, error: 'NBA_REQUEST_FAILED' });
   }
 });
 
-server.listen(PORT, BIND_HOST, () => {
-  loadCookie();
+if (require.main === module) server.listen(PORT, BIND_HOST, () => {
   console.log(`改价后端服务已启动: http://${BIND_HOST}:${PORT}`);
-  console.log(`  - GET /api/read         读取最新采购单价（后端自动登录）`);
+  console.log(`  - GET /api/read         读取最新采购单价（共享 Order 会话）`);
   console.log(`  - GET /api/current      我方 mmoexp 前台三端售价`);
   console.log(`  - GET /api/competitors  三家竞品实时价格（u4gm/iggm/u7buy）`);
   console.log(`  - GET /api/health       健康检查`);
