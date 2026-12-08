@@ -24,7 +24,7 @@
       "source": "order_global_session_20261021/fs-order-session.service",
       "target": "/etc/systemd/system/fs-order-session.service",
       "beforeSha256": "fa1e62e9bf51244846385559dbed20c9a9781542ce71bbd538b84dbe0bd70841",
-      "sha256": "fa1e62e9bf51244846385559dbed20c9a9781542ce71bbd538b84dbe0bd70841"
+      "sha256": "4b794679db04602d6ec51713d543b9b228b3f989c7924235ecf1d49ad0b7a31e"
     }
   ],
   "postDeploy": {
