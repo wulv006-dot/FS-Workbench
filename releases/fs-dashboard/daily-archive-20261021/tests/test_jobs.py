@@ -1,9 +1,19 @@
 import ast
+from collections import OrderedDict
 from concurrent.futures import Future
+from contextlib import closing, contextmanager
 from datetime import date, datetime, timedelta, timezone
-from http.server import BaseHTTPRequestHandler
+from http.client import HTTPConnection
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from threading import Lock, RLock, Thread
 from types import SimpleNamespace
+from urllib.parse import parse_qs, urlsplit
+import hashlib
+import json
+import logging
+import os
+import re
 import sys
 import tempfile
 import unittest
@@ -21,19 +31,24 @@ def functions(path,names,namespace):
     return namespace
 
 
+def range_symbols(*names, **namespace):
+    path = SOURCE / 'range_api.py'
+    tree = ast.parse(path.read_text(encoding='utf-8'))
+    tree.body = [node for node in tree.body if
+                 getattr(node, 'name', None) in names or
+                 isinstance(node, ast.Assign) and any(isinstance(target, ast.Name) and target.id in names
+                                                      for target in node.targets)]
+    exec(compile(tree, str(path), 'exec'), namespace)
+    return namespace
+
+
 class Jobs(unittest.TestCase):
     def test_range_reply_logs_disconnected_client_once(self):
-        import logging
-
-        path = SOURCE / 'range_api.py'
-        tree = ast.parse(path.read_text(encoding='utf-8'))
-        handler = next(node for node in tree.body if isinstance(node, ast.ClassDef) and node.name == 'Handler')
-        tree.body = [handler]
-        namespace = dict(BaseHTTPRequestHandler=BaseHTTPRequestHandler, logging=logging)
-        exec(compile(tree, str(path), 'exec'), namespace)
+        namespace = range_symbols('Handler', BaseHTTPRequestHandler=BaseHTTPRequestHandler, logging=logging)
         for method, error in (('end_headers', BrokenPipeError), ('write', ConnectionResetError)):
             with self.subTest(method=method):
                 connection = SimpleNamespace(send_response=Mock(), send_header=Mock(),
+                                             close_connection=False, command='GET',
                                              end_headers=Mock(), wfile=SimpleNamespace(write=Mock()))
                 target = connection.wfile if method == 'write' else connection
                 getattr(target, method).side_effect = error()
@@ -42,6 +57,141 @@ class Jobs(unittest.TestCase):
                 self.assertTrue(connection.close_connection)
                 self.assertEqual(1, len(log.output))
                 self.assertIn(error.__name__, log.output[0])
+
+    def test_profit_worker_lrus_are_bounded_and_keep_leased_and_pending_workers(self):
+        env = range_symbols('ProfitWorkers', 'RS_PROFITS', 'SHIPPING_PROFITS',
+                            OrderedDict=OrderedDict, Lock=Lock, contextmanager=contextmanager)
+
+        def build():
+            return SimpleNamespace(lock=RLock(), jobs={})
+
+        for name in ('RS_PROFITS', 'SHIPPING_PROFITS'):
+            workers = env[name]
+            with self.subTest(name=name), workers.lease(0, build) as leased:
+                with workers.lease(1, build) as pending:
+                    pending.jobs['query'] = {'finished': None}
+                for key in range(2, 200):
+                    with workers.lease(key, build) as worker:
+                        self.assertIsNotNone(worker)
+                        self.assertLessEqual(len(workers.entries), 64)
+                self.assertEqual(list(workers.entries), [0, 1, *range(138, 200)])
+                with workers.lease(0, build) as again:
+                    self.assertIs(again, leased)
+                self.assertIs(workers.entries[1], pending)
+                self.assertEqual(next(reversed(workers.entries)), 0)
+
+    def test_range_pruning_runs_periodically_without_the_request_lock(self):
+        with tempfile.TemporaryDirectory() as temp:
+            request_lock = RLock()
+            clock = Mock(side_effect=[50, 349, 350])
+
+            def check_lock():
+                def other_request():
+                    with request_lock:
+                        pass
+                thread = Thread(target=other_request, daemon=True)
+                thread.start()
+                thread.join(1)
+                self.assertFalse(thread.is_alive())
+
+            prune = Mock(side_effect=check_lock)
+            env = range_symbols('publish_cache', 'NEXT_CACHE_PRUNE', CACHE=Path(temp), LOCK=request_lock,
+                                CACHE_FILES_LOCK=Lock(), JOBS={}, time=SimpleNamespace(monotonic=clock),
+                                os=os, hashlib=hashlib, encoded=archive.encoded,
+                                logging=logging, prune_cache=prune)
+            with patch.object(archive, 'complete_native', return_value=False):
+                for job_id in ('a', 'b', 'c'):
+                    env['publish_cache'](job_id, {'status': 'available'})
+                    self.assertTrue((Path(temp) / (job_id + '.json')).is_file())
+            self.assertEqual(prune.call_count, 2)
+
+    def test_range_http11_framing_timeout_and_request_lifecycle(self):
+        env = range_symbols('Handler', 'RangeHTTPServer', BaseHTTPRequestHandler=BaseHTTPRequestHandler,
+                            ThreadingHTTPServer=ThreadingHTTPServer, encoded=archive.encoded, logging=logging,
+                            urlsplit=urlsplit, CONVERSATION_PREFIX='/conversation',
+                            CUSTOMER_TRACKING=None, USERS=None, USERS_ERROR=None)
+        timeouts = []
+
+        class Handler(env['Handler']):
+            def setup(self):
+                super().setup()
+                timeouts.append(self.connection.gettimeout())
+
+        with env['RangeHTTPServer'](('127.0.0.1', 0), Handler) as server:
+            self.assertEqual(server.request_queue_size, 128)
+            self.assertTrue(server.daemon_threads)
+            thread = Thread(target=server.serve_forever, kwargs={'poll_interval': 0.01}, daemon=True)
+            thread.start()
+            try:
+                with closing(HTTPConnection(*server.server_address, timeout=2)) as client:
+                    for _ in range(2):
+                        client.request('GET', '/health')
+                        response = client.getresponse()
+                        self.assertEqual((response.version, response.status), (11, 200))
+                        self.assertEqual(len(response.read()), int(response.getheader('Content-Length')))
+                        self.assertFalse(response.will_close)
+                    self.assertEqual(timeouts, [45])
+                    client.request('GET', '/health', body=b'unused')
+                    response = client.getresponse()
+                    self.assertTrue(response.will_close)
+                    self.assertTrue(response.read())
+                    client.request('POST', '/health', body=b'unused')
+                    response = client.getresponse()
+                    self.assertEqual(response.status, 405)
+                    self.assertTrue(response.will_close)
+                    self.assertEqual(len(response.read()), int(response.getheader('Content-Length')))
+                    client.request('HEAD', '/health')
+                    response = client.getresponse()
+                    self.assertEqual(response.status, 501)
+                    self.assertEqual(response.read(), b'')
+            finally:
+                server.shutdown()
+                thread.join()
+
+    def test_active_live_orders_preserve_auth_status_and_revocation_before_source(self):
+        import io
+
+        verify = Mock()
+        operation = Mock()
+        cookie = 'MMOEXP_AUTH=fixture'
+
+        def get_live_orders(query, actor, run_source):
+            self.assertEqual(actor, 'verified-actor')
+            try:
+                return run_source(operation, 10)
+            except PermissionError:
+                return 403, {'error':'scope_denied'}
+
+        env = range_symbols('Handler', BaseHTTPRequestHandler=BaseHTTPRequestHandler, urlsplit=urlsplit,
+                            parse_qs=parse_qs, date=date, json=json, re=re, CONVERSATION_PREFIX='/conversation',
+                            LIVE_ADMIN=SimpleNamespace(run=lambda operation, timeout: operation()),
+                            verify_live_session=verify, get_live_orders=get_live_orders, private_live_body=lambda raw: {})
+        for method in ('GET', 'POST'):
+            with self.subTest(method=method):
+                reply = Mock()
+                query = '?site_id=266&game_id=1327&start=2026-10-29&end_exclusive=2026-10-30' if method == 'GET' else ''
+                handler = SimpleNamespace(path='/users/live-orders'+query, reply=reply,
+                    headers={'Cookie':cookie, 'X-Auth-User':'forged', 'Content-Type':'application/json',
+                             'Sec-Fetch-Site':'same-origin', 'Content-Length':'2'},
+                    rfile=io.BytesIO(b'{}'), connection=SimpleNamespace(settimeout=Mock()))
+                dispatch = getattr(env['Handler'], 'do_'+method)
+                for status, error in ((401, 'session_denied'), (403, 'session_denied'), (429, 'session_denied'),
+                                      (503, 'session_unavailable')):
+                    verify.return_value = (status, None)
+                    dispatch(handler)
+                    reply.assert_called_with(status, {'error':error})
+                verify.reset_mock()
+                verify.side_effect = [(200, 'verified-actor'), (403, None)]
+                dispatch(handler)
+                self.assertEqual([call.args for call in verify.call_args_list], [(cookie,), (cookie,)])
+                operation.assert_not_called()
+                reply.assert_called_with(403, {'error':'scope_denied'})
+                verify.side_effect = None
+        auth_path = SOURCE.parents[1] / 'tiered-data-access-20261101' / 'source' / 'admin_live_session.py'
+        tree = ast.parse(auth_path.read_text(encoding='utf-8'))
+        slot = next(node.value for node in tree.body if isinstance(node, ast.Assign)
+                    and any(isinstance(target, ast.Name) and target.id == '_SLOT' for target in node.targets))
+        self.assertEqual(ast.unparse(slot), 'threading.BoundedSemaphore(1)')
 
     def test_busy_marketing_does_not_prevent_independent_business_archive(self):
         with tempfile.TemporaryDirectory() as temp:

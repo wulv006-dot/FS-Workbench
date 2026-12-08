@@ -242,7 +242,7 @@ def sync(root=ROOT):
         pass
     else:
         os.close(descriptor)
-    with closing(sqlite3.connect(path, timeout=0.25)) as db, db:
+    with closing(sqlite3.connect(path, timeout=5.0)) as db, db:
         db.execute('BEGIN IMMEDIATE')
         for statement in SCHEMA:
             db.execute(statement)

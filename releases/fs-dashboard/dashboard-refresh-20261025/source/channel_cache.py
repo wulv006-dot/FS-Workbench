@@ -6,14 +6,49 @@ import sqlite3
 import sys
 import tempfile
 import time
+from bisect import bisect_left, bisect_right
+from collections import defaultdict, OrderedDict
+from copy import deepcopy
 from datetime import date, datetime, timedelta
 from functools import lru_cache
 from pathlib import Path
+from threading import Lock
 
 from channel_effects import TZ, EMPTY_COST, delivery_index
 
 ROOT = Path('/var/lib/fs-channel-effects')
 CONTRACT = 'channel-day-v1'
+JSON_CACHE_ENTRIES = 128
+JSON_CACHE_BYTES = 32 * 1024 * 1024
+_json_cache = OrderedDict()
+_json_cache_bytes = 0
+_json_lock = Lock()
+
+
+def file_signature(path):
+    stat = path.stat()
+    return str(path), stat.st_mtime_ns, stat.st_size, stat.st_ino
+
+
+def cached_json(signature):
+    global _json_cache_bytes
+    name, _, size, _ = signature
+    with _json_lock:
+        if signature in _json_cache:
+            _json_cache.move_to_end(signature)
+            return _json_cache[signature]
+    path = Path(name)
+    value = json.loads(path.read_text('utf-8'))
+    if size <= JSON_CACHE_BYTES and file_signature(path) == signature:
+        with _json_lock:
+            if signature not in _json_cache:
+                _json_cache_bytes += size
+            _json_cache[signature] = value
+            _json_cache.move_to_end(signature)
+            while len(_json_cache) > JSON_CACHE_ENTRIES or _json_cache_bytes > JSON_CACHE_BYTES:
+                old, _ = _json_cache.popitem(last=False)
+                _json_cache_bytes -= old[2]
+    return value
 
 
 def atomic(path, data):
@@ -58,25 +93,36 @@ def store_days(data, root=ROOT):
             atomic(path, dict(data, contract=CONTRACT, period=dict(start=day, end=day), sources=sources, orders=rows))
 
 
+def read_day(day, root):
+    path = root / 'days' / (day + '.json')
+    if not path.is_file(): return None
+    value = cached_json(file_signature(path))
+    if value.get('contract') != CONTRACT or value['period'] != dict(start=day, end=day):
+        raise ValueError('invalid_day_cache')
+    if any(value['sources'][name]['status'] != 'complete' for name in ('orders', 'coupons')):
+        raise ValueError('incomplete_day_cache')
+    if any(r['day'] != day for r in value['orders']): raise ValueError('day_cache_range_mismatch')
+    cost_path = root / 'delivery-days' / (day + '.json')
+    if cost_path.is_file():
+        cost = cached_json(file_signature(cost_path))
+        if cost.get('contract') != 'channel-order-deliveries-v1' or cost.get('complete') is not True or cost.get('period') != value['period']:
+            raise ValueError('invalid_delivery_day_cache')
+        source = dict(value['sources'].get('cost', {}), status='complete', generatedAt=cost['generatedAt'],
+            source='Order完整分页日归档', coverage=dict(contract=cost['contract'], period=cost['period'], deliveryRows=len(cost['rows'])))
+        value = dict(value, sources=dict(value['sources'], cost=source))
+    return value
+
+
 def compose(period, root=ROOT):
     captures = []
     for day in days(period):
-        path = root / 'days' / (day + '.json')
-        if not path.is_file(): return None
-        value = json.loads(path.read_text('utf-8'))
-        if value.get('contract') != CONTRACT or value['period'] != dict(start=day, end=day):
-            raise ValueError('invalid_day_cache')
-        if any(value['sources'][name]['status'] != 'complete' for name in ('orders', 'coupons')):
-            raise ValueError('incomplete_day_cache')
-        if any(r['day'] != day for r in value['orders']): raise ValueError('day_cache_range_mismatch')
-        cost_path = root / 'delivery-days' / (day + '.json')
-        if cost_path.is_file():
-            cost = json.loads(cost_path.read_text('utf-8'))
-            if cost.get('contract') != 'channel-order-deliveries-v1' or cost.get('complete') is not True or cost.get('period') != value['period']:
-                raise ValueError('invalid_delivery_day_cache')
-            value['sources']['cost'] = dict(value['sources'].get('cost', {}), status='complete', generatedAt=cost['generatedAt'],
-                source='Order完整分页日归档', coverage=dict(contract=cost['contract'], period=cost['period'], deliveryRows=len(cost['rows'])))
+        value = read_day(day, root)
+        if value is None: return None
         captures.append(value)
+    return compose_days(period, captures)
+
+
+def compose_days(period, captures):
     if not captures: return None
     if any(v['mapping'] != captures[0]['mapping'] for v in captures): return None
     rows = [r for value in captures for r in value['orders']]
@@ -95,38 +141,57 @@ def compose(period, root=ROOT):
                             deliveryDayComplete=all(v.get('deliveryDayComplete') for v in captures),
                             customerDayComplete=all(v['sources'].get('customer',{}).get('status')=='complete' for v in captures),
                             limitation='按原采集时点保存；完整历史日直接复用，缺口继续补齐，需要重新核验时可手动刷新。')
-    return dict(captures[-1], period=period, generatedAt=oldest, orders=rows, sources=sources)
+    return deepcopy(dict(captures[-1], period=period, generatedAt=oldest, orders=rows, sources=sources))
 
 
 def delivery_records(signature):
     rows, captures, removed, retired = {}, [], set(), set()
-    for name, mtime, size, inode in signature:
-        value = json.loads(Path(name).read_text('utf-8'))
+    for file in signature:
+        value = cached_json(file)
         if value.get('contract') != 'channel-order-deliveries-v1' or value.get('complete') is not True:
             raise ValueError('invalid_delivery_day_cache')
-        if value.get('scope') == 'exact_orders' and any(r['sn'] not in value['orderNos'] for r in value['rows']):
+        order_nos = set(value['orderNos']) if value.get('scope') == 'exact_orders' else None
+        if order_nos is not None and any(r['sn'] not in order_nos for r in value['rows']):
             raise ValueError('supplement_order_scope_mismatch')
         if len({str(r['delivery_id']) for r in value['rows']}) != len(value['rows']):
             raise ValueError('duplicate_delivery_cache_record')
-        captures.append(value)
-    captures.sort(key=lambda v: datetime.fromisoformat(v['generatedAt']).timestamp())
-    for value in captures:
+        captures.append((value, order_nos))
+    captures.sort(key=lambda item: datetime.fromisoformat(item[0]['generatedAt']).timestamp())
+    trade_days = sorted({row['trade_at'][:10] for value, _ in captures for row in value['rows']})
+    by_day, by_order = defaultdict(set), defaultdict(set)
+
+    def unindex(identity, row):
+        by_day[row['trade_at'][:10]].remove(identity)
+        by_order[row['sn']].remove(identity)
+
+    for value, order_nos in captures:
         period = value.get('period')
-        if value.get('scope') == 'exact_orders' or period:
-            begin, stop = delivery_bounds(period) if period else (None, None)
-            for identity, previous in list(rows.items()):
-                covered = previous['sn'] in value['orderNos'] if value.get('scope') == 'exact_orders' else begin <= previous['trade_at'] <= stop
-                if covered:
-                    removed.add(previous['sn'])
-                    retired.add(identity)
-                    del rows[identity]
+        begin, stop = delivery_bounds(period) if period else (None, None)
+        if order_nos is not None:
+            covered = [identity for sn in order_nos for identity in by_order.get(sn, ())]
+        elif period:
+            first = bisect_left(trade_days, begin[:10])
+            last = bisect_right(trade_days, stop[:10])
+            covered = [identity for day in trade_days[first:last] for identity in by_day.get(day, ())
+                       if begin <= rows[identity]['trade_at'] <= stop]
+        else:
+            covered = ()
+        for identity in covered:
+            previous = rows.pop(identity)
+            unindex(identity, previous)
+            removed.add(previous['sn'])
+            retired.add(identity)
         for row in value['rows']:
             identity = str(row['delivery_id'])
             # Retained rows outside a refreshed window have no new source evidence.
             if period and not begin <= row['trade_at'] <= stop and (identity in retired or identity in rows):
                 continue
+            if identity in rows:
+                unindex(identity, rows[identity])
             rows[identity] = row
-    return tuple(rows.values()), captures[-1]['generatedAt'] if captures else None, removed
+            by_day[row['trade_at'][:10]].add(identity)
+            by_order[row['sn']].add(identity)
+    return tuple(dict(row) for row in rows.values()), captures[-1][0]['generatedAt'] if captures else None, removed
 
 
 @lru_cache(maxsize=2)
@@ -152,7 +217,7 @@ def apply_delivery_cache(data, root=ROOT):
     if (root / 'order-deliveries.json').is_file(): paths.append(root / 'order-deliveries.json')
     if (root / 'order-supplements.json').is_file(): paths.append(root / 'order-supplements.json')
     if not paths: return data
-    signature = tuple((str(p), p.stat().st_mtime_ns, p.stat().st_size, p.stat().st_ino) for p in paths)
+    signature = tuple(file_signature(p) for p in paths)
     index, stamp, removed = cost_index(signature)
     for row in data['orders']:
         if row['orderNo'] in index: row.update(index[row['orderNo']])
@@ -166,17 +231,16 @@ def apply_delivery_cache(data, root=ROOT):
 def collect_period(period, root=ROOT, force=False):
     """Reuse fixed historical facts and collect missing contiguous days only."""
     from channel_source import collect
-    from copy import deepcopy
     requested = list(days(period))
-    known = {day: compose(dict(start=day, end=day), root) for day in requested}
+    known = {day: read_day(day, root) for day in requested}
     from channel_effects import final_order_statuses
     known = {day: value if value is not None and all('adminSaleCny' in r for r in value['orders']) and final_order_statuses(value) else None
              for day, value in known.items()}
     missing = [day for day in requested if known[day] is None]
     if force or len(missing) == len(requested): return collect(period)
     if not missing:
-        value=compose(period,root)
-        return value if value['sources']['cache']['customerDayComplete'] and final_order_statuses(value) else collect(period)
+        value = compose_days(period, list(known.values()))
+        return value if value and value['sources']['cache']['customerDayComplete'] else collect(period)
     chunks = []
     for day in missing:
         if chunks and (date.fromisoformat(day)-date.fromisoformat(chunks[-1]['end'])).days == 1:
@@ -188,11 +252,12 @@ def collect_period(period, root=ROOT, force=False):
         store_days(value, root)
         parts.append(value)
     if any(value['mapping'] != parts[-1]['mapping'] for value in parts): return collect(period)
-    result = deepcopy(parts[-1])
+    result = dict(parts[-1])
     result['period'] = period
     result['orders'] = [row for value in parts for row in value['orders']]
     if len({r['orderNo'] for r in result['orders']}) != len(result['orders']): raise ValueError('duplicate_composed_order')
     result['generatedAt'] = min(value['generatedAt'] for value in parts)
+    result = deepcopy(result)
     result['sources']['orders']['rows'] = len(result['orders'])
     result['sources']['coupons']['rows'] = sum(len(row['coupons']) for row in result['orders'])
     result['sources']['cache'] = dict(source='完整日归档与缺日完整读取', days=len(requested)-len(missing),

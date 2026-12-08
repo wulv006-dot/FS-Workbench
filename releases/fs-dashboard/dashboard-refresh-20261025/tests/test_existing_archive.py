@@ -38,6 +38,53 @@ class Store(unittest.TestCase):
         path.write_bytes(b'corrupt')
         self.assertIsNone(self.store.get('summary', self.query))
 
+    def test_payload_cache_reuses_verified_payload_and_detects_file_changes(self):
+        value = {'records': [{'amount': 17.25}]}
+        self.store.put('summary', self.query, value)
+        path = next(self.root.rglob('*.gz'))
+        with patch.object(archive.gzip, 'open', wraps=archive.gzip.open) as gunzip, \
+             patch.object(archive.hashlib, 'sha256', wraps=archive.hashlib.sha256) as sha256:
+            first = self.store.get('summary', self.query)
+            self.assertEqual((gunzip.call_count, sha256.call_count), (1, 1))
+            first['records'][0]['amount'] = 999
+            another = archive.Archive(self.root, lambda: self.today)
+            self.assertEqual(another.get('summary', self.query)['records'], value['records'])
+            self.assertEqual((gunzip.call_count, sha256.call_count), (1, 1))
+
+            info = path.stat()
+            os.utime(path, ns=(info.st_atime_ns, info.st_mtime_ns + 2_000_000_000))
+            self.assertEqual(another.get('summary', self.query)['records'], value['records'])
+            self.assertEqual((gunzip.call_count, sha256.call_count), (2, 2))
+
+            info = path.stat()
+            replacement = path.with_suffix('.tmp')
+            replacement.write_bytes(archive.gzip.compress(b'unverified payload', mtime=0))
+            os.utime(replacement, ns=(info.st_atime_ns, info.st_mtime_ns))
+            replacement.replace(path)
+            self.assertIsNone(another.get('summary', self.query))
+            self.assertEqual((gunzip.call_count, sha256.call_count), (3, 3))
+
+    def test_catalog_schema_initialized_once_and_recreated_if_database_removed(self):
+        statements = []
+        connect = archive.sqlite3.connect
+
+        def traced(*args, **kwargs):
+            connection = connect(*args, **kwargs)
+            connection.set_trace_callback(statements.append)
+            return connection
+
+        with patch.object(archive.sqlite3, 'connect', side_effect=traced), \
+             patch.object(archive.os, 'chmod', wraps=archive.os.chmod) as chmod:
+            for amount in range(2):
+                archive.Archive(self.root, lambda: self.today).put('summary', self.query, {'amount': amount})
+            self.assertEqual(sum('CREATE TABLE IF NOT EXISTS versions' in stmt for stmt in statements), 1)
+            chmod.assert_called_once()
+            (self.root / 'catalog.sqlite3').unlink()
+            self.store.put('summary', self.query, {'amount': 2})
+            self.assertEqual(sum('CREATE TABLE IF NOT EXISTS versions' in stmt for stmt in statements), 2)
+            self.assertEqual(chmod.call_count, 2)
+        self.assertEqual(self.store.get('summary', self.query)['amount'], 2)
+
     def test_today_hourly_and_outside_retention_do_not_enter_archives(self):
         for change in (dict(start='2026-10-21', end='2026-10-21'),dict(grain='hour'),dict(start='2025-10-20')):
             q = dict(self.query, **change)

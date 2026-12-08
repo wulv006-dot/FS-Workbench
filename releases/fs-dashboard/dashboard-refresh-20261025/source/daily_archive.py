@@ -1,5 +1,6 @@
 """Private, dated source replies; callers retain their existing authorization."""
 from calendar import monthrange
+from collections import OrderedDict
 from contextlib import closing
 from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
@@ -12,11 +13,55 @@ import sqlite3
 import tempfile
 from copy import deepcopy
 from decimal import Decimal
+from functools import lru_cache
+from threading import Lock
 
 ROOT = Path('/var/lib/fs-data-archive')
 TZ = timezone(timedelta(hours=8))
 FAMILIES = {'summary', 'native', 'marketing', 'paid-detail', 'native-statistics'}
 LIMIT = 64 * 1024 * 1024
+PAYLOAD_CACHE_ENTRIES = 512
+PAYLOAD_CACHE_BYTES = 32 * 1024 * 1024
+_payload_cache = OrderedDict()
+_payload_cache_bytes = 0
+_payload_lock = Lock()
+_catalog_lock = Lock()
+_initialized_catalogs = {}
+
+
+@lru_cache(maxsize=512)
+def query_digest(raw):
+    return hashlib.sha256(raw).hexdigest()
+
+
+def payload_identity(info):
+    return info.st_dev, info.st_ino, info.st_mtime_ns, info.st_ctime_ns, info.st_size
+
+
+def load_payload(path, key, version):
+    global _payload_cache_bytes
+    identity = payload_identity(path.stat())
+    if identity[-1] > LIMIT: return None
+    cache_key = (path, key, version, identity)
+    with _payload_lock:
+        entry = _payload_cache.get(cache_key)
+        if entry is not None:
+            _payload_cache.move_to_end(cache_key)
+            return entry[0]
+    with gzip.open(path, 'rb') as stream:
+        raw = stream.read(LIMIT + 1)
+    if len(raw) > LIMIT or hashlib.sha256(raw).hexdigest() != version: return None
+    result = json.loads(raw)
+    if len(raw) <= PAYLOAD_CACHE_BYTES and payload_identity(path.stat()) == identity:
+        with _payload_lock:
+            previous = _payload_cache.pop(cache_key, None)
+            if previous is not None: _payload_cache_bytes -= previous[1]
+            _payload_cache[cache_key] = (result, len(raw))
+            _payload_cache_bytes += len(raw)
+            while len(_payload_cache) > PAYLOAD_CACHE_ENTRIES or _payload_cache_bytes > PAYLOAD_CACHE_BYTES:
+                _, (_, size) = _payload_cache.popitem(last=False)
+                _payload_cache_bytes -= size
+    return result
 
 
 def encoded(value):
@@ -68,7 +113,7 @@ class Archive:
         if not re.fullmatch(r'[A-Za-z0-9_-]{1,40}', query.get('profile', '')): raise ValueError('archive_profile')
         raw = encoded({'family': family, 'query': query, 'contract': 1})
         if len(raw) > 65536: raise ValueError('archive_query_size')
-        return hashlib.sha256(raw).hexdigest()
+        return query_digest(raw)
 
     def retention_basis(self):
         self.safe()
@@ -78,18 +123,31 @@ class Archive:
         self.safe(create)
         path = self.root / 'catalog.sqlite3'
         if path.is_symlink(): raise ValueError('archive_catalog_symlink')
-        if not create and not path.exists(): return None
-        db = sqlite3.connect(str(path) if create else path.resolve().as_uri() + '?mode=ro', uri=not create, timeout=3)
+        if not create:
+            if not path.exists(): return None
+            db = sqlite3.connect(path.resolve().as_uri() + '?mode=ro', uri=True, timeout=3)
+        else:
+            path = path.resolve()
+            with _catalog_lock:
+                if not path.exists(): _initialized_catalogs.pop(path, None)
+                db = sqlite3.connect(str(path), timeout=3)
+                try:
+                    info = path.stat()
+                    identity = (info.st_dev, info.st_ino)
+                    if _initialized_catalogs.get(path) != identity:
+                        os.chmod(path, 0o600)
+                        db.executescript('''CREATE TABLE IF NOT EXISTS versions(
+                            version TEXT PRIMARY KEY, key TEXT NOT NULL, family TEXT NOT NULL, profile TEXT NOT NULL,
+                            start TEXT NOT NULL, end TEXT NOT NULL, saved TEXT NOT NULL, path TEXT NOT NULL UNIQUE, bytes INTEGER NOT NULL, source_at TEXT NOT NULL);
+                            CREATE INDEX IF NOT EXISTS dated ON versions(family,profile,start,end);
+                            CREATE TABLE IF NOT EXISTS latest(key TEXT PRIMARY KEY, version TEXT NOT NULL);
+                            CREATE TABLE IF NOT EXISTS references_index(family TEXT,profile TEXT,start TEXT,end TEXT,path TEXT PRIMARY KEY,
+                                sha256 TEXT,bytes INTEGER,complete INTEGER);''')
+                        _initialized_catalogs[path] = identity
+                except BaseException:
+                    db.close()
+                    raise
         db.row_factory = sqlite3.Row
-        if create:
-            os.chmod(path, 0o600)
-            db.executescript('''CREATE TABLE IF NOT EXISTS versions(
-                version TEXT PRIMARY KEY, key TEXT NOT NULL, family TEXT NOT NULL, profile TEXT NOT NULL,
-                start TEXT NOT NULL, end TEXT NOT NULL, saved TEXT NOT NULL, path TEXT NOT NULL UNIQUE, bytes INTEGER NOT NULL, source_at TEXT NOT NULL);
-                CREATE INDEX IF NOT EXISTS dated ON versions(family,profile,start,end);
-                CREATE TABLE IF NOT EXISTS latest(key TEXT PRIMARY KEY, version TEXT NOT NULL);
-                CREATE TABLE IF NOT EXISTS references_index(family TEXT,profile TEXT,start TEXT,end TEXT,path TEXT PRIMARY KEY,
-                    sha256 TEXT,bytes INTEGER,complete INTEGER);''')
         return db
 
     def put(self, family, query, value, source_at=None):
@@ -138,13 +196,11 @@ class Archive:
         if not path.resolve().is_relative_to(self.root.resolve()) or any(p.is_symlink() for p in (path, *path.parents)):
             raise ValueError('archive_object_boundary')
         try:
-            if path.stat().st_size > LIMIT: return None
-            with gzip.open(path, 'rb') as stream: raw = stream.read(LIMIT + 1)
-            if len(raw) > LIMIT or hashlib.sha256(raw).hexdigest() != row['version']: return None
-            result = json.loads(raw)
+            result = load_payload(path, key, row['version'])
         except (OSError, ValueError, EOFError): return None
+        if result is None: return None
         if result['query'] != query or result['family'] != family: raise ValueError('archive_identity')
-        value = result['value']
+        value = deepcopy(result['value'])
         value['archive'] = {'version': row['version'], 'savedAt': row['saved'], 'start': row['start'], 'end': row['end'],
                             'sourceCapturedAt': row['source_at'], 'read': 'exact_complete_archive', 'sourceTimesUnchanged': True, 'retentionMonths': 12}
         return value
