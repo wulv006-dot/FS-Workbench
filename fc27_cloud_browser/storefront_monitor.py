@@ -1,9 +1,13 @@
 """Read MMOEXP's public FC27 Coins 100K offer; never submits an order or price change."""
 from __future__ import annotations
 
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
 from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
 from html.parser import HTMLParser
+from http.client import HTTPException, HTTPSConnection
+from http.cookiejar import CookieJar
+from io import BytesIO
 import hashlib
 import json
 import os
@@ -12,8 +16,11 @@ import re
 import subprocess
 import sys
 import tempfile
+from threading import Lock
 from urllib.parse import urlencode
 from urllib.error import URLError
+from urllib.request import HTTPCookieProcessor, HTTPRedirectHandler, HTTPSHandler, Request, build_opener
+from urllib.response import addinfourl
 
 sys.path.insert(0, "/opt/fs-sports-outbound")
 import sports_outbound
@@ -43,32 +50,93 @@ class ProductPage(HTMLParser):
             self.servers[code] = attrs
 
 
-def fetch(url, form=None, limit=2000000, cookie_jar=None):
+class HTTPSRedirect(HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        if not newurl.lower().startswith('https://'):
+            raise URLError('source_unavailable')
+        return super().redirect_request(req, fp, code, msg, headers, newurl)
+
+
+class PublicHTTPSPool(HTTPSHandler):
+    def __init__(self):
+        super().__init__()
+        self._idle = {}
+        self._lock = Lock()
+
+    def https_open(self, req):
+        if req._tunnel_host:
+            return super().https_open(req)
+        with self._lock:
+            idle = self._idle.setdefault(req.host, [])
+            connection = idle.pop() if idle else None
+        if connection is None:
+            connection = HTTPSConnection(req.host, timeout=req.timeout)
+        try:
+            if connection.sock is not None:
+                connection.sock.settimeout(req.timeout)
+            connection.request(req.get_method(), req.selector, req.data, dict(req.header_items()))
+            with connection.getresponse() as upstream:
+                limit = 2000000
+                data = upstream.read(limit + 1)
+                if len(data) > limit or not upstream.isclosed():
+                    raise ValueError('source_unavailable')
+                response = addinfourl(BytesIO(data), upstream.headers, req.full_url, upstream.status)
+                response.msg = upstream.reason
+            if connection.sock is not None:
+                with self._lock:
+                    if len(idle) < 3:
+                        idle.append(connection)
+                        connection = None
+            return response
+        finally:
+            if connection is not None:
+                connection.close()
+
+    def close(self):
+        for idle in self._idle.values():
+            for connection in idle:
+                connection.close()
+        self._idle.clear()
+
+
+class PublicSession:
+    def __init__(self):
+        self.pool = PublicHTTPSPool()
+        self.opener = build_opener(self.pool, HTTPSRedirect(), HTTPCookieProcessor(CookieJar()))
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *errors):
+        self.pool.close()
+
+    def fetch(self, url, data, limit):
+        headers = {"User-Agent": "Mozilla/5.0 (compatible; FC27-price-monitor/1.0)",
+                   "Accept": "text/html,application/json", "Cache-Control": "no-cache", "Pragma": "no-cache"}
+        if data is not None:
+            headers.update({"Referer": PAGE_URL, "Content-Type": "application/x-www-form-urlencoded"})
+        with self.opener.open(Request(url, data=data, headers=headers), timeout=18) as response:
+            body = response.read(limit + 1)
+        if not body or len(body) > limit:
+            raise ValueError('source_unavailable')
+        return body
+
+
+def fetch(url, form=None, limit=2000000, session=None):
+    data = urlencode(form).encode() if form is not None else None
     try:
-        body = sports_outbound.fetch(url, urlencode(form).encode() if form is not None else None,
+        body = sports_outbound.fetch(url, data,
                                      {"Referer": PAGE_URL, "Content-Type": "application/x-www-form-urlencoded",
                                       "Cache-Control": "no-cache"}, timeout=18, limit=limit)
-    except URLError:
+        if body is None:
+            if session is None:
+                with PublicSession() as direct:
+                    body = direct.fetch(url, data, limit)
+            else:
+                body = session.fetch(url, data, limit)
+    except (OSError, HTTPException):
         raise ValueError("source_unavailable") from None
-    if body is not None:
-        return body.decode("utf-8", "strict")
-    command = ["curl", "--fail", "--silent", "--show-error", "--location",
-               "--max-time", "18", "--max-filesize", str(limit),
-               "--proto", "=https", "--proto-redir", "=https",
-               "--user-agent", "Mozilla/5.0 (compatible; FC27-price-monitor/1.0)",
-               "--header", "Accept: text/html,application/json",
-               "--header", "Cache-Control: no-cache", "--header", "Pragma: no-cache"]
-    if cookie_jar is not None:
-        command += ["--cookie-jar", str(cookie_jar)]
-        if cookie_jar.exists():
-            command += ["--cookie", str(cookie_jar)]
-    if form is not None:
-        command += ["--referer", PAGE_URL, "--header", "Content-Type: application/x-www-form-urlencoded",
-                    "--data", urlencode(form)]
-    result = subprocess.run(command + [url], capture_output=True, timeout=22)
-    if result.returncode or not result.stdout or len(result.stdout) > limit:
-        raise ValueError("source_unavailable")
-    return result.stdout.decode("utf-8", "strict")
+    return body.decode("utf-8", "strict")
 
 
 def page_mapping(html):
@@ -214,28 +282,31 @@ def atomic_json(payload):
 def collect(run_id=None):
     now = datetime.now(timezone.utc).isoformat()
     rows = {platform: dict(previous_rows().get(platform) or {}) for platform in PLATFORMS.values()}
-    with tempfile.TemporaryDirectory(prefix="fc27-public-session-") as directory:
-        jar = Path(directory) / "cookies.txt"
+    with PublicSession() as session:
         try:
-            mapping = page_mapping(fetch(PAGE_URL, cookie_jar=jar))
+            mapping = page_mapping(fetch(PAGE_URL, session=session))
         except (ValueError, UnicodeError, subprocess.TimeoutExpired):
             mapping = None
-        refreshed = 0
-        for code, platform in PLATFORMS.items():
+
+        def price(item):
+            code, platform = item
             try:
                 if mapping is None:
                     raise ValueError("product_page_unavailable")
                 form = {"Game_id": "1327", "top_cid": "1", "aid": mapping["servers"][code],
                         "cid": mapping["cid"], "site_id": mapping["site_id"]}
-                offer = offer_from_response(json.loads(fetch(GOODS_URL, form, 100000, jar)))
+                offer = offer_from_response(json.loads(fetch(GOODS_URL, form, 100000, session)))
                 checked_at = datetime.now(timezone.utc).isoformat()
-                rows[platform] = {"platform": platform, **offer, "status": "ok",
-                                  "checked_at": checked_at, "error": None,
-                                  "display_observed_at": checked_at if offer['display_status'] == 'verified' else None}
-                refreshed += 1
+                return {"platform": platform, **offer, "status": "ok",
+                        "checked_at": checked_at, "error": None,
+                        "display_observed_at": checked_at if offer['display_status'] == 'verified' else None}
             except (ValueError, KeyError, TypeError, UnicodeError, subprocess.TimeoutExpired):
-                rows[platform] = {**rows[platform], "platform": platform,
-                                  "status": "unavailable", "error": "source_unavailable"}
+                return {**rows[platform], "platform": platform,
+                        "status": "unavailable", "error": "source_unavailable"}
+
+        with ThreadPoolExecutor(max_workers=3, thread_name_prefix='storefront-platform') as executor:
+            rows = {row['platform']: row for row in executor.map(price, PLATFORMS.items())}
+    refreshed = sum(row['status'] == 'ok' for row in rows.values())
     payload = {"source": PAGE_URL, "currency": "USD", "locale": "US/USD public page",
                "package_k": 100, "collection_run_id": run_id, "last_attempt_at": now,
                "status": "ok" if refreshed == 3 else "partial" if refreshed else "unavailable",

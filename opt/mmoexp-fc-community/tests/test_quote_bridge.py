@@ -1,5 +1,40 @@
 import unittest
-from quote_bridge import dispatch
+import socketserver
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from threading import Event, Thread
+from quote_bridge import SocketProvider, dispatch, make_server
+
+
+class ConcurrentQuoteBridge(unittest.TestCase):
+    @unittest.skipUnless(hasattr(socketserver, 'ThreadingUnixStreamServer'), 'Unix socket fixture requires AF_UNIX')
+    def test_slow_quote_socket_does_not_queue_an_independent_request(self):
+        entered, release = Event(), Event()
+
+        class Provider:
+            def catalog(self, kind):
+                if kind == 'packs':
+                    entered.set()
+                    release.wait(3)
+                return kind
+
+        with TemporaryDirectory(prefix='fc-quote-offline-') as folder:
+            path = str(Path(folder) / 'quote.sock')
+            with make_server(Provider(), path) as server, ThreadPoolExecutor(2) as pool:
+                worker = Thread(target=server.serve_forever, daemon=True)
+                worker.start()
+                client = SocketProvider(path)
+                try:
+                    slow = pool.submit(client.catalog, 'packs')
+                    self.assertTrue(entered.wait(2))
+                    self.assertEqual(pool.submit(client.catalog, 'coins').result(2), 'coins')
+                    self.assertFalse(slow.done())
+                finally:
+                    release.set()
+                    server.shutdown()
+                    worker.join(2)
+                self.assertEqual(slow.result(2), 'packs')
 
 
 class Provider:

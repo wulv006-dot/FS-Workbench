@@ -20,8 +20,13 @@ import urllib.error
 import urllib.parse
 import urllib.request
 from dataclasses import dataclass
+from collections import defaultdict, deque
+from http.client import HTTPConnection, HTTPException, HTTPSConnection
+from io import BytesIO
 from pathlib import Path
+from threading import Lock
 from typing import Any, BinaryIO, Callable, Mapping, Optional, Sequence
+from urllib.response import addinfourl
 
 
 DEFAULT_ADMIN_BASE_URL = "https://admin-api.p2pah.cn"
@@ -160,6 +165,51 @@ class _NoRedirect(urllib.request.HTTPRedirectHandler):
         return None
 
 
+class _PooledHandler(urllib.request.HTTPHandler, urllib.request.HTTPSHandler):
+    def __init__(self):
+        super().__init__()
+        self._idle = defaultdict(deque)
+        self._lock = Lock()
+
+    def http_open(self, req):
+        return self._open(HTTPConnection, req)
+
+    def https_open(self, req):
+        return self._open(HTTPSConnection, req)
+
+    def _open(self, factory, req):
+        if req.has_proxy() or req._tunnel_host:
+            return self.do_open(factory, req)
+        with self._lock:
+            idle = self._idle[req.type, req.host]
+            while idle and idle[0][0] <= time.monotonic():
+                idle.popleft()[1].close()
+            connection = idle.pop()[1] if idle else None
+        if connection is None:
+            connection = factory(req.host, timeout=req.timeout)
+        try:
+            if connection.sock is not None:
+                connection.sock.settimeout(req.timeout)
+            connection.request(req.get_method(), req.selector, req.data, dict(req.header_items()))
+            with connection.getresponse() as upstream:
+                if not 200 <= upstream.status < 300:
+                    raise urllib.error.HTTPError(req.full_url, upstream.status, upstream.reason, upstream.headers, None)
+                response = addinfourl(BytesIO(upstream.read()), upstream.headers, req.full_url, upstream.status)
+                response.msg = upstream.reason
+            if connection.sock is not None:
+                with self._lock:
+                    if len(idle) < 2:
+                        # The shared local proxy closes its idle client sockets after 45 seconds.
+                        idle.append((time.monotonic() + 30, connection))
+                        connection = None
+            return response
+        except HTTPException as exc:
+            raise urllib.error.URLError(exc) from exc
+        finally:
+            if connection is not None:
+                connection.close()
+
+
 def _normalise_base_url(value: str) -> str:
     base = str(value or DEFAULT_ADMIN_BASE_URL).strip().rstrip("/")
     parsed = urllib.parse.urlsplit(base)
@@ -290,7 +340,7 @@ class AdminClient:
         self.timeout = float(timeout)
         self.get_retries = int(get_retries)
         self.retry_wait = float(retry_wait)
-        self._opener = opener or urllib.request.build_opener(_NoRedirect()).open
+        self._opener = opener or urllib.request.build_opener(_PooledHandler(), _NoRedirect()).open
         self._token = ""
         self._refresh_token = ""
 

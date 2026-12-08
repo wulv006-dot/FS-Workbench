@@ -231,18 +231,12 @@ class CompetitorOffersV6(unittest.TestCase):
 
     def test_snapshot_v6_collects_u7_without_item_or_missing_market_hard_failure(self):
         module=snapshot_module()
-        from threading import Event
+        from threading import Barrier
 
-        cost_started, fx_started = Event(), Event()
+        started = Barrier(4, timeout=3)
 
         def run_source(command, **kwargs):
-            if command[0] == str(module.COST_COLLECTOR):
-                cost_started.set()
-                self.assertTrue(fx_started.wait(2), 'the FX read must start before the outstanding Order read finishes')
-            elif command[0] == str(module.COLLECTOR):
-                self.assertTrue(cost_started.wait(1), 'Order cost should start before the market source finishes')
-            elif command[0] == str(module.FX_COLLECTOR):
-                fx_started.set()
+            started.wait()
             return SimpleNamespace(returncode=int(command[0] in (str(module.COLLECTOR), str(module.PUBLIC_COLLECTOR))),
                                    stdout=b'')
         with tempfile.TemporaryDirectory() as folder,patch.object(module,'ROOT',Path(folder)),\
@@ -265,6 +259,7 @@ class CompetitorOffersV6(unittest.TestCase):
         self.assertEqual(stored['competitor_offers'],[])
         self.assertEqual(stored['legacy_competitor_scope'],'100k_observed_only')
         self.assertEqual(summary['status'],'ready_for_quote')
+        self.assertEqual(summary['source_warnings'], ['Lootbar:fixture_missing', 'U7Buy:fixture_missing'])
 
     def test_snapshot_retries_only_timed_out_fx_after_current_order_completes(self):
         from threading import Event
@@ -300,7 +295,8 @@ class CompetitorOffersV6(unittest.TestCase):
 
                 with patch.object(module, 'ROOT', Path(folder)), \
                         patch('fc_collection.package_routes.read_node', side_effect=AssertionError('observer in pricing path')), \
-                        patch.object(module, 'collect_market_sources', return_value=([], market_rows, list(warnings))) as market, \
+                        patch.object(module, 'collect_lootbar', return_value=([], market_rows, list(warnings))) as market, \
+                        patch.object(module, 'collect_u7buy', return_value=([], [])), \
                         patch.object(module, 'collect_order_cost', side_effect=collect_cost) as cost, \
                         patch.object(module, 'collect_fx', side_effect=collect_fx), \
                         patch.object(module, 'atomic_json') as save, \
@@ -333,7 +329,8 @@ class CompetitorOffersV6(unittest.TestCase):
         for mode, platform_costs, market_ready, fx_failure in cases:
             with self.subTest(mode=mode, count=len(platform_costs), market_ready=market_ready, fx=fx_failure), \
                     tempfile.TemporaryDirectory() as folder, patch.object(module, 'ROOT', Path(folder)), \
-                    patch.object(module, 'collect_market_sources', return_value=([], [], [])), \
+                    patch.object(module, 'collect_lootbar', return_value=([], [], [])), \
+                    patch.object(module, 'collect_u7buy', return_value=([], [])), \
                     patch('fc_pricing_v3.competitor_offers.quantity_coverage', return_value={'ready': market_ready}), \
                     patch.object(module, 'collect_order_cost', return_value=(platform_costs, None, None)), \
                     patch.object(module, 'collect_fx', return_value=(dict(status='missing'), fx_failure)) as fx, \

@@ -6,6 +6,7 @@ import re
 import secrets
 import threading
 import time
+from collections import OrderedDict
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Any, Callable
@@ -30,11 +31,25 @@ from .model_image_service import (create_batch, stage_png, prepare_image_plan,
                                   verify_image_plan, execute_image_plan, MAX_PNG_BYTES)
 
 
+STATE_MAX_ENTRIES = 1024
+STATE_SWEEP_INTERVAL = 300
+SESSION_LIFETIME = 28800
+SESSION_IDLE_TIMEOUT = 1800
+CHALLENGE_INTERVAL = 15
+MODEL_MAP_TTL = 60
+
+
 class ThreadingServer(ThreadingMixIn, WSGIServer):
     daemon_threads = True
+    request_queue_size = 128
+
+    def service_actions(self) -> None:
+        self.get_app()._sweep_state()
 
 
 class QuietHandler(WSGIRequestHandler):
+    timeout = 45
+
     def log_message(self, *args: Any) -> None:
         # 不记录 URL、Cookie、认证字段或请求体。
         return
@@ -52,11 +67,15 @@ class App:
             if not feature or feature[0] != "2":
                 raise StateError("功能对齐状态库未迁移；拒绝启动")
         self.repository.interrupted_jobs()
-        self._csrf: dict[str, str] = {}
-        self._preauth: dict[str, tuple[str, Any, bytes, str, float]] = {}
-        self._sessions: dict[str, tuple[Any, float, float]] = {}
-        self._last_challenge: dict[str, float] = {}
+        self._csrf = OrderedDict()
+        self._preauth = OrderedDict()
+        self._sessions = OrderedDict()
+        self._last_challenge = OrderedDict()
         self._state_lock = threading.RLock()
+        self._next_state_sweep = time.monotonic() + STATE_SWEEP_INTERVAL
+        self._model_maps = {}
+        self._model_map_lock = threading.Lock()
+        self._model_map_generation = 0
         self._writer_lock = threading.Lock()
         self._pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix="fc27-players-writer")
         self._stops: dict[str, threading.Event] = {}
@@ -84,17 +103,101 @@ class App:
               + (extra_headers or []))
         return [body]
 
+    def _put_state(self, mapping, key, value):
+        mapping[key] = value
+        mapping.move_to_end(key)
+        if len(mapping) > STATE_MAX_ENTRIES:
+            expired, _ = mapping.popitem(last=False)
+            if mapping is self._csrf:
+                self._forget_browser(expired)
+            elif mapping is self._sessions:
+                self._model_maps.pop(expired, None)
+
+    def _forget_browser(self, key):
+        self._csrf.pop(key, None)
+        self._preauth.pop(key, None)
+        self._sessions.pop(key, None)
+        self._last_challenge.pop(key, None)
+        self._model_maps.pop(key, None)
+
+    @staticmethod
+    def _session_expired(entry, now):
+        _, created, last = entry
+        return now - created > SESSION_LIFETIME or now - last > SESSION_IDLE_TIMEOUT
+
+    def _sweep_state(self):
+        clock = time.monotonic()
+        if clock < self._next_state_sweep:
+            return
+        with self._state_lock:
+            self._next_state_sweep = clock + STATE_SWEEP_INTERVAL
+            now = time.time()
+            for key, (_, touched) in list(self._csrf.items()):
+                if now - touched > SESSION_LIFETIME:
+                    self._forget_browser(key)
+            for key, entry in list(self._sessions.items()):
+                if self._session_expired(entry, now):
+                    self._sessions.pop(key)
+                    self._model_maps.pop(key, None)
+            for key, entry in list(self._preauth.items()):
+                if now > entry[4]:
+                    self._preauth.pop(key)
+            for key, last in list(self._last_challenge.items()):
+                if now - last >= CHALLENGE_INTERVAL:
+                    self._last_challenge.pop(key)
+
+    def _csrf_token(self, key):
+        entry = self._csrf.get(key)
+        if entry is not None:
+            token, touched = entry
+            now = time.time()
+            if now - touched <= SESSION_LIFETIME:
+                self._put_state(self._csrf, key, (token, now))
+                return token
+            self._forget_browser(key)
+        return None
+
     def _session(self, owner: str) -> Any | None:
         with self._state_lock:
             entry = self._sessions.get(owner)
             if not entry:
                 return None
-            client, created, last = entry
-            if time.time() - created > 28800 or time.time() - last > 1800:
-                client.clear_auth()
+            if self._session_expired(entry, time.time()):
                 self._sessions.pop(owner, None)
+                self._model_maps.pop(owner, None)
                 return None
-            return client
+            return entry[0]
+
+    def _set_session(self, key, client):
+        previous = self._sessions.pop(key, None)
+        if previous:
+            previous[0].clear_auth()
+        self._model_maps.pop(key, None)
+        now = time.time()
+        csrf = secrets.token_urlsafe(32)
+        self._put_state(self._sessions, key, (client, now, now))
+        self._put_state(self._csrf, key, (csrf, now))
+        return csrf
+
+    def _candidate_model_map(self, key, client):
+        with self._model_map_lock:
+            with self._state_lock:
+                cached = self._model_maps.get(key)
+                if cached and cached[1] is client and cached[0] > time.monotonic():
+                    return cached[2]
+                generation = self._model_map_generation
+            adapter = AdminAdapter(client, state_root=self.settings.data_root / "admin_state" / "shared")
+            model_map = build_existing_model_map(adapter.list_all_models())
+            with self._state_lock:
+                if generation != self._model_map_generation or self._session(key) is not client:
+                    return None
+                self._model_maps[key] = (time.monotonic() + MODEL_MAP_TTL, client, model_map)
+            return model_map
+
+    def _invalidate_model_maps(self):
+        with self._state_lock:
+            self._model_map_generation += 1
+            self._model_maps.clear()
 
     def _post_guard(self, env: dict[str, Any], session_key: str, role: str) -> None:
         if role != "admin":
@@ -105,11 +208,11 @@ class App:
         if origin != self.settings.public_origin:
             raise PermissionError("ORIGIN_MISMATCH")
         with self._state_lock:
-            if not secrets.compare_digest(env.get("HTTP_X_CSRF_TOKEN") or "", self._csrf.get(session_key) or "\x00"):
+            if not secrets.compare_digest(env.get("HTTP_X_CSRF_TOKEN") or "", self._csrf_token(session_key) or "\x00"):
                 raise PermissionError("CSRF_INVALID")
-            if session_key in self._sessions:
+            if self._session(session_key) is not None:
                 client, created, _ = self._sessions[session_key]
-                self._sessions[session_key] = (client, created, time.time())
+                self._put_state(self._sessions, session_key, (client, created, time.time()))
 
     @staticmethod
     def _body(env: dict[str, Any]) -> dict[str, Any]:
@@ -145,7 +248,7 @@ class App:
         session_key = owner + ":" + sid if sid else ""
         if path != "/api/bootstrap" and path not in {"/", "/index.html", "/models.html", "/app.css", "/app.js", "/images.js"}:
             with self._state_lock:
-                known_session = bool(session_key and session_key in self._csrf)
+                known_session = bool(session_key and self._csrf_token(session_key))
             if not known_session:
                 return self._json(start, "403 Forbidden", {"error": "BROWSER_SESSION_REQUIRED"})
         try:
@@ -159,12 +262,14 @@ class App:
             if method == "GET" and path == "/api/bootstrap":
                 with self._state_lock:
                     cookie_headers: list[tuple[str, str]] = []
-                    if not session_key or session_key not in self._csrf:
+                    csrf = self._csrf_token(session_key)
+                    if not csrf:
                         sid = secrets.token_urlsafe(32)
                         session_key = owner + ":" + sid
                         cookie_headers = [("Set-Cookie", "FC27PLAYER_SID=" + sid + "; Path=" +
                                            self.settings.root_path + "/; Secure; HttpOnly; SameSite=Strict")]
-                    csrf = self._csrf.setdefault(session_key, secrets.token_urlsafe(32))
+                        csrf = secrets.token_urlsafe(32)
+                        self._put_state(self._csrf, session_key, (csrf, time.time()))
                 return self._json(start, "200 OK", {
                     "owner": owner, "role": role, "csrf": csrf, "root_path": self.settings.root_path,
                     "shared_backend_session": self.settings.shared_backend_session,
@@ -200,9 +305,8 @@ class App:
                 model_map: dict[str, int] | None = None
                 client = self._session(session_key)
                 if client is not None:
-                    adapter = AdminAdapter(client, state_root=self.settings.data_root / "admin_state" / "shared")
                     try:
-                        model_map = build_existing_model_map(adapter.list_all_models())
+                        model_map = self._candidate_model_map(session_key, client)
                     except Exception:
                         model_map = None
                 safe_rows = []
@@ -272,6 +376,7 @@ class App:
                 client = self._session(session_key)
                 if client is None:
                     raise StateError("AUTH_REQUIRED")
+                self._invalidate_model_maps()
                 return self._json(start, "200 OK", refresh_models(
                     self.settings, self.repository, client, owner))
             if path == "/api/models/intersect":
@@ -299,26 +404,22 @@ class App:
                     raise StateError("FS_SHARED_SESSION_DISABLED")
                 client = shared_client(self.settings)
                 with self._state_lock:
-                    old = self._sessions.pop(session_key, None)
-                    if old:
-                        old[0].clear_auth()
-                    self._sessions[session_key] = (client, time.time(), time.time())
-                    self._csrf[session_key] = secrets.token_urlsafe(32)
+                    csrf = self._set_session(session_key, client)
                 self.repository.audit(owner, "backend_login", "", {"status": "success", "method": "fs_shared"})
-                return self._json(start, "200 OK", {"authenticated": True, "csrf": self._csrf[session_key]})
+                return self._json(start, "200 OK", {"authenticated": True, "csrf": csrf})
             if path in {"/api/auth/challenge", "/api/auth/login"} and self.settings.shared_backend_session:
                 raise StateError("USE_FS_SHARED_SESSION")
             if path == "/api/auth/challenge":
                 with self._state_lock:
-                    if time.time() - self._last_challenge.get(session_key, 0) < 15:
+                    if time.time() - self._last_challenge.get(session_key, 0) < CHALLENGE_INTERVAL:
                         raise StateError("CHALLENGE_RATE_LIMITED")
-                    self._last_challenge[session_key] = time.time()
+                    self._put_state(self._last_challenge, session_key, time.time())
                 client = admin_client(self.settings)
                 client.get_login_config()
                 challenge_id = secrets.token_urlsafe(16)
                 image, mime = client.fetch_captcha_response(challenge_id)
                 with self._state_lock:
-                    self._preauth[session_key] = (challenge_id, client, image, mime, time.time() + 300)
+                    self._put_state(self._preauth, session_key, (challenge_id, client, image, mime, time.time() + 300))
                 return self._json(start, "200 OK", {"challenge_id": challenge_id,
                                                      "image_url": "/api/auth/challenge/" + challenge_id + "/image"})
             if path == "/api/auth/login":
@@ -336,16 +437,13 @@ class App:
                     client.clear_auth()
                     raise
                 with self._state_lock:
-                    old = self._sessions.pop(session_key, None)
-                    if old:
-                        old[0].clear_auth()
-                    self._sessions[session_key] = (client, time.time(), time.time())
-                    self._csrf[session_key] = secrets.token_urlsafe(32)
+                    csrf = self._set_session(session_key, client)
                 self.repository.audit(owner, "backend_login", "", {"status": "success"})
-                return self._json(start, "200 OK", {"authenticated": True, "csrf": self._csrf[session_key]})
+                return self._json(start, "200 OK", {"authenticated": True, "csrf": csrf})
             if path == "/api/auth/logout":
                 with self._state_lock:
                     old = self._sessions.pop(session_key, None)
+                    self._model_maps.pop(session_key, None)
                     if old:
                         old[0].clear_auth()
                 self.repository.audit(owner, "backend_logout", "", {})
@@ -509,6 +607,7 @@ class App:
             finally:
                 with self._state_lock:
                     self._stops.pop(execution_id, None)
+                    self._invalidate_model_maps()
 
 
 def serve() -> None:
