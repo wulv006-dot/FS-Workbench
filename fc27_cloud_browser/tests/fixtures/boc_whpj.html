@@ -1,0 +1,45 @@
+<!-- Source: Bank of China (中国银行), https://www.bankofchina.com/sourcedb/whpj/
+     Captured 2026-12-08 02:30:01 UTC. Retains the original table header, USD
+     row, and inline date rewrite. Other rows, navigation, and assets omitted. -->
+<!DOCTYPE html PUBLIC "-//W3C//DTD XHTML 1.0 Transitional//EN" "http://www.w3.org/TR/xhtml1/DTD/xhtml1-transitional.dtd">
+<html xmlns="http://www.w3.org/1999/xhtml">
+<head>
+<meta http-equiv="Content-Type" content="text/html; charset=utf-8" />
+</head>
+<body>
+<table cellpadding="0" align="left" cellspacing="0" width="100%" id="priceTable">
+<thead>
+                    <tr>
+                        <th>货币名称</th>
+                        <th>现汇买入价</th>
+                        <th>现钞买入价</th>
+                        <th>现汇卖出价</th>
+                        <th>现钞卖出价</th>
+                        <th>中行折算价</th>
+                        <th>发布日期</th>
+                        <th>发布时间</th>
+                    </tr>
+               </thead>
+<tr data-currency='美元'>
+
+                        <td>美元</td>
+                        <td>666.03</td>
+                        <td>666.03</td>
+                        <td>668.83</td>
+                        <td>668.83</td>
+                        <td>670.62</td>
+                        <td class="pjrq">2026/12/08 10:24:44</td>
+                        <td>10:24:44</td>
+                    </tr>
+</table>
+<script type="text/javascript">
+var pjrq1 = document.getElementsByClassName("pjrq");
+for(var i = 0; i < pjrq1.length; i++){
+    var pjrq2 = pjrq1[i].innerHTML;
+    pjrq2 = pjrq2.substr(0,10);
+    pjrq2 = pjrq2.replace(/[.]/g,"-");
+    pjrq1[i].innerHTML = pjrq2 ;
+}
+</script>
+</body>
+</html>
