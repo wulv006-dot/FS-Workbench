@@ -91,6 +91,8 @@ AUDIT_LOG = CFG["data_dir"] / "audit.log"
 FC_CONFIG = Path('/opt/mmoexp-fc-community/content.config.json')
 FC_STATIC_MARKER = Path('/opt/mmoexp-fc-community/var/quote-static-panel.json')
 FC_SERVICE = 'mmoexp-fc-community'
+CHAT_CONFIG = Path('/opt/mmoexp-fc-community/content.chat.config.json')
+CHAT_SERVICE = 'mmoexp-fc-chat'
 FC_GUILD = 1041923524601851914
 FC_KINDS = ('sbc', 'packs', 'gallery', 'evolutions', 'boosting', 'coins')
 FC_LOCK = threading.Lock()
@@ -148,14 +150,14 @@ def fc_player_dispatch_plan(config, selection, target):
 BOTS = {
     "guard": {
         "key": "guard",
-        "label": "MMOEXP GuardBot",
-        "subtitle": "防冒充守卫 · 前缀命中即处置",
+        "label": "MMOEXP_Bot",
+        "subtitle": "社区成员服务 · 防冒充管理",
         "service": "mmoexp-guardbot",
         "dir": "/opt/mmoexp-guardbot",
         "runtime": "node",
         "config_file": "config.json",
         "whitelist_file": "whitelist.json",
-        "token_from": "config.token",
+        "token_from": "guard_env",
         "guild_from": "config.guildId",
         "accent": "#f38ba8",
     },
@@ -171,6 +173,32 @@ BOTS = {
         "token_from": "file.token.txt",
         "guild_from": "config.guild_id",
         "accent": "#89b4fa",
+    },
+    "gridiron": {
+        "key": "gridiron",
+        "label": "MMOEXP Football Hub",
+        "subtitle": "Madden / CFB 社区 · 资讯 · 阵容 · 买币",
+        "service": "gridiron-alerts",
+        "dir": "/opt/gridiron-alerts",
+        "runtime": "node",
+        "config_file": "config.json",
+        "whitelist_file": None,
+        "token_from": "secret",
+        "guild_from": "config.guildId",
+        "accent": "#f9e2af",
+    },
+    "nba2k": {
+        "key": "nba2k",
+        "label": "MMOEXP NBA 2K27",
+        "subtitle": "NBA赛事 · VC客服 · 欢迎与领券",
+        "service": "nba2k-bot",
+        "dir": "/opt/nba2k-bot",
+        "runtime": "node",
+        "config_file": "console-config.json",
+        "whitelist_file": None,
+        "token_from": "file.token.txt",
+        "guild_from": "config.guildId",
+        "accent": "#f9e2af",
     },
 }
 
@@ -416,7 +444,94 @@ def deep_merge(base: dict, patch: dict) -> dict:
     return out
 
 
+# --- GuardBot 静态加密（MMOEXPENC1 / AES-256-GCM）读写桥 -------------------
+# /opt/mmoexp-guardbot 下的 *.json 自 2026-11-11 起由 secure-storage.js 加密落盘。
+# 直接 json.load 会失败（读接口 500、guildId 读不到），明文写回又会被机器人拒读。
+# 这里统一走 node 桥，复用机器人自己的加解密实现，不在 Python 里重写密码学。
+GUARD_ENC_MAGIC = "MMOEXPENC1"
+GUARD_BRIDGE = Path("/opt/bot-console/guard_cfg_bridge.js")
+NODE_BIN = _env("BOTCONSOLE_NODE", "/usr/local/bin/node")
+
+
+def is_sealed(path: Path) -> bool:
+    """文件是否是 secure-storage 的加密封装（MMOEXPENC1 头）。"""
+    try:
+        with open(path, "rb") as fh:
+            return fh.read(len(GUARD_ENC_MAGIC)) == GUARD_ENC_MAGIC.encode()
+    except OSError:
+        return False
+
+
+def sealed_read_text(path: Path):
+    """经 node 桥解密读取；失败返回 None（调用方按默认值处理，不抛给前端）。"""
+    try:
+        proc = subprocess.run([NODE_BIN, str(GUARD_BRIDGE), "read", str(path)],
+                              capture_output=True, timeout=20)
+    except Exception:  # noqa: BLE001
+        return None
+    if proc.returncode != 0:
+        return None
+    return proc.stdout.decode("utf-8", "replace")
+
+
+def sealed_write_json(path: Path, obj) -> None:
+    """经 node 桥加密原子落盘；失败必须抛出，绝不降级成明文写。"""
+    payload = json.dumps(obj, ensure_ascii=False, indent=2).encode("utf-8")
+    proc = subprocess.run([NODE_BIN, str(GUARD_BRIDGE), "write", str(path)],
+                          input=payload, capture_output=True, timeout=20)
+    if proc.returncode != 0:
+        msg = proc.stderr.decode("utf-8", "replace").strip() or ("exit %s" % proc.returncode)
+        raise RuntimeError("加密写入失败：%s" % msg)
+
+
+# _EVENT_FALLBACK_MARK — 2026-11-12：加密事件的回落读取
+def _iso_epoch(iso: str):
+    """把 ISO 时间串转 epoch 秒；解析不了返回 None（调用方不做时间过滤）。"""
+    if not iso:
+        return None
+    cand = str(iso).strip()
+    for fmt in ("%Y-%m-%dT%H:%M:%S%z", "%Y-%m-%dT%H:%M:%SZ", "%Y-%m-%d %H:%M:%S"):
+        try:
+            return datetime.strptime(cand, fmt).timestamp()
+        except ValueError:
+            continue
+    try:
+        return datetime.fromisoformat(cand.replace("Z", "+00:00")).timestamp()
+    except ValueError:
+        return None
+
+
+def sealed_jsonl_texts(path: Path, limit: int = 400):
+    """读 secure-storage 加密的 .jsonl（明文也兼容），返回最后 limit 条 (at, level, text)。"""
+    try:
+        with open(path, "rb") as fh:
+            head = fh.read(len(GUARD_ENC_MAGIC))
+    except OSError:
+        return []
+    if head == GUARD_ENC_MAGIC.encode():
+        raw_text = sealed_read_text(path)
+        if raw_text is None:
+            return []
+    else:
+        try:
+            raw_text = path.read_text(encoding="utf-8", errors="replace")
+        except OSError:
+            return []
+    out = []
+    for line in raw_text.splitlines()[-limit:]:
+        try:
+            rec = json.loads(line)
+        except Exception:  # noqa: BLE001
+            continue
+        if isinstance(rec, dict) and isinstance(rec.get("text"), str):
+            out.append((str(rec.get("at") or ""), str(rec.get("level") or ""), rec["text"]))
+    return out
+
+
 def atomic_write_json(path: Path, obj) -> None:
+    if is_sealed(path):
+        sealed_write_json(path, obj)
+        return
     text = json.dumps(obj, ensure_ascii=False, indent=2) + "\n"
     mode = stat.S_IMODE(path.stat().st_mode) if path.exists() else 0o644
     fd, tmp = tempfile.mkstemp(prefix=path.name + ".", suffix=".tmp", dir=path.parent)
@@ -471,7 +586,15 @@ def bot_paths(key: str) -> dict:
 
 def read_json(path: Path, default=None):
     try:
-        return json.loads(path.read_text(encoding="utf-8"))
+        text = path.read_text(encoding="utf-8")
+    except Exception:  # noqa: BLE001
+        return default
+    if text.startswith(GUARD_ENC_MAGIC):
+        text = sealed_read_text(path)
+        if text is None:
+            return default
+    try:
+        return json.loads(text)
     except Exception:  # noqa: BLE001
         return default
 
@@ -480,12 +603,29 @@ def bot_token(key: str) -> str:
     """只在服务端读取 token，绝不回传前端。"""
     b = BOTS[key]
     token_from = b["token_from"]
+    if token_from == "guard_env":
+        try:
+            lines = Path("/etc/mmoexp-guardbot/token.env").read_text(encoding="utf-8").splitlines()
+            for line in lines:
+                name, sep, raw = line.partition("=")
+                if sep and name.strip() == "DISCORD_TOKEN":
+                    raw = raw.strip()
+                    value = json.loads(raw) if raw.startswith('"') else raw
+                    return value if isinstance(value, str) and re.fullmatch(r"[A-Za-z0-9_.-]+", value) else ""
+        except (OSError, ValueError):
+            pass
+        return ""
     if token_from.startswith("config."):
         cfg = read_json(bot_paths(key)["config"], {}) or {}
         return (_dig(cfg, token_from[len("config."):], "") or "").strip()
     if token_from.startswith("file."):
         f = bot_paths(key)["token_file"]
         if f and f.exists():
+            return f.read_text(encoding="utf-8").strip()
+    if token_from == "secret":
+        # Linux 部署：令牌放在 0600 的 *.secret 文件里，由 key-store.mjs 读取
+        f = Path(b["dir"]) / "data" / "qa" / "discord-bot.key.secret"
+        if f.exists():
             return f.read_text(encoding="utf-8").strip()
     return ""
 
@@ -536,6 +676,8 @@ def service_status(key: str) -> dict:
 
 def service_action(key: str, action: str) -> dict:
     svc = BOTS[key]["service"]
+    if key == "nba2k" and action in ("start", "restart") and not bot_token(key):
+        return {"ok": False, "error": "尚未配置此应用的 Token，请先由维护人完成凭据交接"}
     if action not in ("start", "stop", "restart"):
         return {"ok": False, "error": "不支持的动作：%s" % action}
     rc, so, se = _run(["systemctl", action, svc], timeout=60)
@@ -673,7 +815,7 @@ _CACHE_FLIGHTS = {}
 _CACHE_LOCK = threading.Lock()
 
 
-def cached(key: str, ttl: int, fn):
+def cached(key: str, ttl: int, fn, cache_failures=True):
     with _CACHE_LOCK:
         hit = _CACHE.get(key)
         if hit and time.monotonic() - hit[0] < ttl:
@@ -687,11 +829,12 @@ def cached(key: str, ttl: int, fn):
         return flight.result()
     try:
         val = fn()
-        with _CACHE_LOCK:
-            _CACHE[key] = (time.monotonic(), val)
-            _CACHE.move_to_end(key)
-            if len(_CACHE) > 128:
-                _CACHE.popitem(last=False)
+        if cache_failures or val.get("ok"):
+            with _CACHE_LOCK:
+                _CACHE[key] = (time.monotonic(), val)
+                _CACHE.move_to_end(key)
+                if len(_CACHE) > 128:
+                    _CACHE.popitem(last=False)
         flight.set_result(val)
         return val
     except BaseException as exc:
@@ -723,6 +866,21 @@ def service_runtime(key: str, lines: int = 400) -> dict:
       * last_error         —— 本次运行最后一条错误（无则空串）
       * run_started_at     —— 本次运行起点时间戳（取不到则为空）
     """
+    if key == "nba2k":
+        active = service_status(key).get("active") is True
+        rc, out, _ = _run(["journalctl", "-u", "nba2k-bot", "-b", "--no-pager", "-n", "100", "-o", "cat"], timeout=10)
+        return {"connected": bool(active and "online as " in out), "disallowed_intents": "disallowed intents" in out.lower(),
+                "mode_line": "NBA 2K27 独立服务", "last_error": "" if bot_token(key) else "等待运行凭据", "run_started_at": ""}
+    if key == "gridiron":
+        state = read_json(Path("/opt/gridiron-alerts/data/qa/status.json"), {}) or {}
+        try:
+            checked = datetime.fromisoformat(state.get("checkedAt", "").replace("Z", "+00:00")).timestamp()
+            fresh = 0 <= time.time() - checked <= 100
+        except (ValueError, TypeError):
+            fresh = False
+        active = service_status(key).get("active") is True
+        return {"connected": bool(active and fresh and state.get("connected")), "disallowed_intents": False,
+                "mode_line": "FS本机管理 · 日常功能" if fresh else "等待新心跳", "last_error": "" if fresh else "心跳过期或尚未启动", "run_started_at": state.get("checkedAt", "")}
     svc = BOTS[key]["service"]
     rc, out, _ = _run(
         ["journalctl", "-u", svc, "--no-pager", "-n", str(lines), "-o", "short-iso"],
@@ -773,6 +931,25 @@ def service_runtime(key: str, lines: int = 400) -> dict:
         if "[FATAL]" in line or "Traceback" in line or "Error:" in line:
             last_error = line.strip()[:240]
             break
+
+    # 回落：日志被加密后 journal 只剩 "[guardbot] log event"，
+    # 改读机器人自己的加密事件文件，避免面板恒定报「未连接 / 模式为空」。
+    events = sealed_jsonl_texts(Path(BOTS[key]["dir"]) / "runtime-events.jsonl")
+    if events:
+        start_ep = _iso_epoch(run_started_at)
+        for at, level, ev_text in reversed(events):
+            at_ep = _iso_epoch(at)
+            if start_ep is not None and at_ep is not None and at_ep < start_ep - 5:
+                continue
+            if not connected and "已登录" in ev_text:
+                connected = True
+            if not mode_line and ("模式：" in ev_text or "模式:" in ev_text):
+                idx = ev_text.find("模式")
+                mode_line = ev_text[idx:idx + 160].strip()
+            if not last_error and level == "error":
+                last_error = ev_text.strip()[:240]
+            if connected and mode_line and last_error:
+                break
 
     return {
         "disallowed_intents": "disallowed intents" in low,
@@ -1005,6 +1182,8 @@ def bans_history(key: str, audit_pages: int = 2) -> dict:
         if not gid:
             return {"ok": False, "error": "该机器人还没填 guildId"}
 
+        if not bot_token(key):
+            return {"ok": False, "error": "中台未能读取机器人的查询凭据。"}
         errors = []
         events, users = [], {}
         logs = {at: _DISCORD_WORKERS.submit(_audit_fetch, key, at, audit_pages) for at in (22, 23, 20)}
@@ -1021,8 +1200,12 @@ def bans_history(key: str, audit_pages: int = 2) -> dict:
         if err:
             errors.append("封禁列表：%s" % err)
 
+        if errors:
+            return {"ok": False, "error": "处置记录未能完整读取。" + "；".join(errors)}
         ident = identity.result()
-        bot_id = str(ident.get("id") or "") if ident.get("ok") else ""
+        if not ident.get("ok") or not ident.get("id"):
+            return {"ok": False, "error": "未能核对机器人身份，请稍后刷新。"}
+        bot_id = str(ident["id"])
 
         items = []
         for e in events:
@@ -1085,7 +1268,7 @@ def bans_history(key: str, audit_pages: int = 2) -> dict:
             "items": items + shown,
             "errors": errors,
         }
-    return cached("bans:%s" % key, 90, _fetch)
+    return cached("bans:%s" % key, 90, _fetch, cache_failures=False)
 
 
 def bot_guild_id(key: str) -> str:
@@ -1165,6 +1348,140 @@ class Handler(BaseHTTPRequestHandler):
                 return p
         return None
 
+    # ---------------- FC 聊天机器人配置 ----------------
+
+    def _fc_chat_read(self):
+        raw = CHAT_CONFIG.read_text(encoding='utf-8')
+        return json.loads(raw), hashlib.sha256(raw.encode('utf-8')).hexdigest()
+
+    @staticmethod
+    def _fc_chat_view(config):
+        bot = config.get('chat_bot') or {}
+        surprise = bot.get('surprise') or {}
+        providers = []
+        if bot.get('model'):
+            providers.append({'model': bot.get('model'),
+                              'base_url': bot.get('base_url'),
+                              'key_env': bot.get('api_key_env')})
+        for item in bot.get('fallbacks') or []:
+            if isinstance(item, dict):
+                providers.append({'model': item.get('model'),
+                                  'base_url': item.get('base_url'),
+                                  'key_env': item.get('api_key_env')})
+        routes = {}
+        for gid, route in (bot.get('routes') or {}).items():
+            if isinstance(route, dict):
+                routes[str(gid)] = [str(c) for c in (route.get('channels') or [])]
+        return {
+            'enabled': bool(bot.get('enabled')),
+            'per_user_seconds': bot.get('per_user_seconds'),
+            'per_channel_per_minute': bot.get('per_channel_per_minute'),
+            'daily_budget': bot.get('daily_budget'),
+            'sticker_chance': bot.get('sticker_chance'),
+            'topic_hour': bot.get('topic_hour'),
+            'topic_channels': [str(c) for c in (bot.get('topic_channels')
+                                                or ([bot.get('topic_channel')] if bot.get('topic_channel') else []))],
+            'surprise': {
+                'enabled': bool(surprise.get('enabled')),
+                'trigger': surprise.get('trigger') or '',
+                'codes': [str(c) for c in (surprise.get('codes') or [])],
+                'texts': [str(t) for t in (surprise.get('texts') or [])],
+                'daily_limit': surprise.get('daily_limit'),
+                'cooldown': surprise.get('cooldown_seconds', 600),
+            },
+            'staff_ids': [str(s) for s in (config.get('staff_user_ids') or [])],
+            'routes': routes,
+            'providers': providers,
+        }
+
+    @staticmethod
+    def _fc_chat_int(value, low, high, label):
+        if type(value) is not int or not (low <= value <= high):
+            raise ValueError('%s 需为 %d-%d 的整数' % (label, low, high))
+        return value
+
+    @classmethod
+    def _fc_chat_merge(cls, current, patch):
+        """Return a validated chat_bot dict: only whitelisted fields, ranges enforced."""
+        if not isinstance(patch, dict):
+            raise ValueError('配置格式无效')
+        allowed = {'enabled', 'per_user_seconds', 'per_channel_per_minute', 'daily_budget',
+                   'sticker_chance', 'topic_hour', 'topic_channels', 'surprise'}
+        unknown = set(patch) - allowed
+        if unknown:
+            raise ValueError('不支持修改的字段：%s' % ', '.join(sorted(unknown)))
+        bot = dict(current)
+        if 'enabled' in patch:
+            if type(patch['enabled']) is not bool:
+                raise ValueError('开关需为布尔值')
+            bot['enabled'] = patch['enabled']
+        if 'per_user_seconds' in patch:
+            bot['per_user_seconds'] = cls._fc_chat_int(patch['per_user_seconds'], 10, 3600, '每用户冷却（秒）')
+        if 'per_channel_per_minute' in patch:
+            bot['per_channel_per_minute'] = cls._fc_chat_int(patch['per_channel_per_minute'], 1, 30, '每频道每分钟上限')
+        if 'daily_budget' in patch:
+            bot['daily_budget'] = cls._fc_chat_int(patch['daily_budget'], 1, 10000, '每日回复上限')
+        if 'topic_hour' in patch:
+            bot['topic_hour'] = cls._fc_chat_int(patch['topic_hour'], 0, 23, '每日话题整点')
+        if 'sticker_chance' in patch:
+            chance = patch['sticker_chance']
+            if type(chance) not in (int, float) or not (0 <= chance <= 1):
+                raise ValueError('贴纸概率需为 0-1')
+            bot['sticker_chance'] = float(chance)
+        if 'topic_channels' in patch:
+            channels = patch['topic_channels']
+            if not isinstance(channels, list) or not (1 <= len(channels) <= 2):
+                raise ValueError('话题频道需为 1-2 个')
+            clean = []
+            for cid in channels:
+                cid = str(cid).strip()
+                if not re.fullmatch(r'[0-9]{15,21}', cid):
+                    raise ValueError('话题频道 ID 无效：%s' % cid)
+                clean.append(cid)
+            bot['topic_channels'] = clean
+            bot.pop('topic_channel', None)
+        if 'surprise' in patch:
+            surprise = patch['surprise']
+            if not isinstance(surprise, dict):
+                raise ValueError('掉落配置格式无效')
+            allowed_s = {'enabled', 'trigger', 'codes', 'texts', 'daily_limit', 'cooldown'}
+            extra = set(surprise) - allowed_s
+            if extra:
+                raise ValueError('掉落配置含不支持字段：%s' % ', '.join(sorted(extra)))
+            merged = dict(bot.get('surprise') or {})
+            if 'enabled' in surprise:
+                if type(surprise['enabled']) is not bool:
+                    raise ValueError('掉落开关需为布尔值')
+                merged['enabled'] = surprise['enabled']
+            if 'trigger' in surprise:
+                trigger = str(surprise['trigger']).strip()
+                if not (trigger.startswith('!') and 2 <= len(trigger) <= 32):
+                    raise ValueError('触发词需以 ! 开头，长度 2-32')
+                merged['trigger'] = trigger
+            if 'codes' in surprise:
+                codes = [str(c).strip() for c in (surprise['codes'] or []) if str(c).strip()]
+                if not (1 <= len(codes) <= 20):
+                    raise ValueError('优惠码需为 1-20 个')
+                for code in codes:
+                    if not (2 <= len(code) <= 32) or re.search(r'\s', code):
+                        raise ValueError('优惠码无效：%s' % code)
+                merged['codes'] = codes
+            if 'texts' in surprise:
+                texts = [str(t).strip() for t in (surprise['texts'] or []) if str(t).strip()]
+                if len(texts) > 10:
+                    raise ValueError('文案最多 10 条')
+                for text in texts:
+                    if len(text) > 120:
+                        raise ValueError('单条文案不超过 120 字')
+                merged['texts'] = texts
+            if 'daily_limit' in surprise:
+                merged['daily_limit'] = cls._fc_chat_int(surprise['daily_limit'], 1, 20, '每日掉落次数')
+            if 'cooldown' in surprise:
+                merged['cooldown_seconds'] = cls._fc_chat_int(surprise['cooldown'], 0, 86400, '掉落冷却（秒）')
+                merged.pop('cooldown', None)
+            bot['surprise'] = merged
+        return bot
+
     # ---------------- 路由 ----------------
 
     def do_HEAD(self):
@@ -1198,9 +1515,20 @@ class Handler(BaseHTTPRequestHandler):
         path = urllib.parse.unquote(parsed.path)
         query = urllib.parse.parse_qs(parsed.query)
 
-        from lucky_proxy import handle as lucky_handle
-        if lucky_handle(self, method, path, query):
-            return
+        for module, extra in (
+            ("reward_console", ()), ("community_console", (audit,)),
+            ("mlb_console", ()), ("football_extensions", ()),
+            ("lucky_proxy", (query,)), ("console_hub", (globals(),)),
+        ):
+            try:
+                extension = importlib.import_module(module)
+            except ModuleNotFoundError as exc:
+                if exc.name != module or module == "lucky_proxy":
+                    raise
+                # These extensions are installed separately on 187.
+                continue
+            if extension.handle(self, method, path, *extra):
+                return
 
         # --- 静态资源与健康检查（不需要登录，nginx 已挡） ---
         if path in ("/", "/index.html"):
@@ -1233,6 +1561,8 @@ class Handler(BaseHTTPRequestHandler):
                 return self._fc_player_config()
             if path == '/api/fc/player/dispatch-plan':
                 return self._fc_player_dispatch_plan(query)
+            if path == '/api/fc/chat/config':
+                return self._fc_chat_config()
             if path == '/api/fc/news/config':
                 return self._fc_news_config()
             if path == '/api/fc/news/items':
@@ -1273,9 +1603,12 @@ class Handler(BaseHTTPRequestHandler):
 
         if method == "POST":
             if not self._check_csrf():
-                if path == "/api/fc/config" or path.startswith('/api/fc/news/') or path.startswith('/api/fc/player/'):
+                if (path == "/api/fc/config" or path.startswith('/api/fc/news/')
+                        or path.startswith('/api/fc/player/') or path.startswith('/api/fc/chat/')):
                     self._fc_discard_body()
                 return
+            if path == '/api/fc/chat/config':
+                return self._fc_chat_save()
             if path == '/api/fc/player/config':
                 return self._fc_player_save()
             if path == '/api/fc/news/config':
@@ -1565,6 +1898,71 @@ class Handler(BaseHTTPRequestHandler):
         finally:
             FC_PLAYER_READS.release()
 
+    def _fc_chat_config(self):
+        if not self._require_login():
+            return
+        try:
+            config, revision = self._fc_chat_read()
+            view = self._fc_chat_view(config)
+        except (OSError, ValueError, KeyError, TypeError):
+            return self._json(500, {'ok': False, 'error': '无法读取聊天机器人配置'})
+        return self._json(200, {'ok': True, 'chat_bot': view, 'revision': revision,
+                                'can_write': self.role == 'admin'})
+
+    def _fc_chat_save(self):
+        if not self._require_admin():
+            self._fc_discard_body()
+            return
+        try:
+            body = self._read_body()
+            if not isinstance(body, dict) or set(body) != {'chat_bot', 'revision', 'restart'}:
+                raise ValueError('请求格式无效')
+            if (not isinstance(body['revision'], str) or not re.fullmatch(r'[0-9a-f]{64}', body['revision'])
+                    or type(body['restart']) is not bool):
+                raise ValueError('请求格式无效')
+        except (ValueError, TypeError, KeyError, UnicodeError):
+            self.close_connection = True
+            return self._json(400, {'ok': False, 'error': '请求格式无效，请刷新页面后重试'})
+        with FC_LOCK:
+            try:
+                config, revision = self._fc_chat_read()
+                if revision != body['revision']:
+                    return self._json(409, {'ok': False, 'error': '配置已变化，请刷新后重试'})
+                config['chat_bot'] = self._fc_chat_merge(config.get('chat_bot') or {}, body['chat_bot'])
+                backup = CFG['data_dir'] / 'backups' / ('fc-chat-config-%s.json' % time.time_ns())
+                backup.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copy2(CHAT_CONFIG, backup)
+                os.chmod(backup, 0o600)
+                fc_audit(self.user, 'save_chat_bot_attempt', 'backup=' + backup.name)
+                st = CHAT_CONFIG.stat()
+                fd, tmp = tempfile.mkstemp(prefix='.fc-chat-config-', dir=str(CHAT_CONFIG.parent))
+                try:
+                    with os.fdopen(fd, 'w', encoding='utf-8', newline='\n') as f:
+                        json.dump(config, f, ensure_ascii=False, indent=2)
+                        f.write('\n')
+                        f.flush()
+                        os.fsync(f.fileno())
+                    os.chmod(tmp, st.st_mode & 0o777)
+                    if hasattr(os, 'chown'):
+                        os.chown(tmp, st.st_uid, st.st_gid)
+                    os.replace(tmp, CHAT_CONFIG)
+                finally:
+                    if os.path.exists(tmp):
+                        os.unlink(tmp)
+                restarted = None
+                if body['restart']:
+                    rc, _, _ = _run(['systemctl', 'restart', CHAT_SERVICE], timeout=60)
+                    status_rc, state, _ = _run(['systemctl', 'show', CHAT_SERVICE, '-p', 'ActiveState'], timeout=10)
+                    restarted = rc == 0 and status_rc == 0 and 'ActiveState=active' in state.splitlines()
+                fc_audit(self.user, 'save_chat_bot_config', 'backup=%s restart=%s' % (backup.name, restarted))
+            except ValueError as exc:
+                fc_audit(self.user, 'save_chat_bot_rejected', str(exc)[:120])
+                return self._json(400, {'ok': False, 'error': str(exc)})
+            except (OSError, KeyError, TypeError):
+                return self._json(500, {'ok': False, 'error': '聊天机器人配置保存未确认，请刷新核对'})
+        return self._json(200, {'ok': True, 'backup': backup.name, 'restarted': restarted,
+                                'chat_bot': self._fc_chat_view(config)})
+
     def _fc_player_config(self):
         if not self._require_login():
             return
@@ -1842,7 +2240,7 @@ class Handler(BaseHTTPRequestHandler):
             wl = read_json(bot_paths(key)["whitelist"], {}) if bot_paths(key)["whitelist"] else {}
             bots[key] = {
                 "key": key,
-                "label": b["label"],
+                "label": ident.get("global_name") or ident.get("username") or b["label"],
                 "subtitle": b["subtitle"],
                 "service": b["service"],
                 "dir": b["dir"],
@@ -1881,7 +2279,7 @@ class Handler(BaseHTTPRequestHandler):
             data = bans_history(bot)
         except Exception as e:  # noqa: BLE001
             return self._json(500, {"ok": False, "error": "读取处置历史失败：%s" % e})
-        status = 200 if data.get("ok") else 400
+        status = 200 if data.get("ok") else 503
         return self._json(status, data)
 
     def _api_get_config(self, bot: str):
@@ -1892,6 +2290,8 @@ class Handler(BaseHTTPRequestHandler):
         if cfg is None:
             return self._json(500, {"ok": False, "error": "读不到配置文件 %s" % paths["config"]})
         safe = json.loads(json.dumps(cfg))
+        if bot == "guard":
+            safe.pop("token", None)
         # 抹掉 token —— 前端只拿得到 hasToken
         if BOTS[bot]["token_from"].startswith("config."):
             field = BOTS[bot]["token_from"].split(".", 1)[1]
@@ -1909,6 +2309,10 @@ class Handler(BaseHTTPRequestHandler):
         })
 
     def _api_save_config(self, bot: str):
+        if bot == "nba2k":
+            if not self._require_admin():
+                return
+            return self._json(400, {"ok": False, "error": "此页仅提供状态和启停；运行配置由维护人管理"})
         if not self._require_admin():
             return
         try:
@@ -1992,7 +2396,7 @@ class Handler(BaseHTTPRequestHandler):
             return self._json(400, {"ok": False, "error": "；".join(errs)})
 
         # ---- Token 处理 ----
-        #   guard：token 存在 config.json 的 token 字段 -> 作为普通字段并入
+        #   guard 的运行凭据由服务器统一维护。
         #   shugo：token 存在 token.txt -> 单独原子写，权限 600
         # 前端永不回显 token；payload.token 为空 = 不修改。
         stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
@@ -2003,6 +2407,8 @@ class Handler(BaseHTTPRequestHandler):
         incoming.pop("token", None)          # 防止前端误把 token 塞进 config
         token_written = False
         token_in = payload.get("token")
+        if bot == "guard" and token_in:
+            return self._json(400, {"ok": False, "error": "守卫凭据由服务器维护，请通过现有凭据更新流程更换。"})
         if isinstance(token_in, str) and token_in.strip():
             token_in = token_in.strip()
             tf = bot_paths(bot)["token_file"]

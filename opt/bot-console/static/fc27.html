@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<title>FC27 控制台</title>
+<title>MMOEXP FC Assistant · 机器人管理</title>
 <style>
 :root{color-scheme:dark;--bg:#11111b;--bg2:#181825;--bg3:#252536;--line:#45475a;--tx:#cdd6f4;--muted:#a6adc8;--blue:#89b4fa;--green:#a6e3a1;--red:#f38ba8}
 *{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--tx);font:14px/1.55 system-ui,-apple-system,"Microsoft YaHei",sans-serif}a{color:var(--blue)}
@@ -22,12 +22,12 @@ button{background:var(--bg3);border:1px solid var(--line);border-radius:8px;colo
 .player-picker{margin:20px 0}.player-picker h3{margin:0 0 10px}.player-picker .actions input{flex:1;min-width:120px}.player-list{min-height:100px;max-height:460px;overflow:auto;margin:12px 0}.player-item{padding:12px;border:1px solid var(--line);border-radius:9px;margin-bottom:8px;background:var(--bg)}.player-item p{margin:4px 0;overflow-wrap:anywhere}.player-item .actions{margin-top:8px}.player-item button{padding:5px 10px}.player-item small{color:var(--muted)}#player-tags label{display:flex;gap:6px;align-items:center;padding:7px 10px;border:1px solid var(--line);border-radius:8px}#player-panel fieldset{border:1px solid var(--line);border-radius:10px;padding:16px;margin:22px 0}#player-form fieldset>label{display:block;margin:12px 0}#player-form summary{cursor:pointer;margin:12px 0}
 .player-match-option{display:flex;align-items:center;gap:10px;margin:8px 0}.player-match-option img{width:80px;height:auto;object-fit:contain}
 </style>
-</head>
-<body>
-<header><a href="/dashboard/modules/bots/">← 机器人管理</a><h1>FC27 控制台</h1><span id="access">正在读取权限…</span></header>
+<link rel="stylesheet" href="assets/console-shell.css?v=20261113-hub"><script defer src="assets/console-nav.js?v=20261113-hub"></script></head>
+<body class="console-light" data-console-bot="fc">
+<header><a href="/dashboard/modules/bots/">← 机器人管理</a><h1>MMOEXP FC Assistant</h1><span id="access">正在读取权限…</span></header>
 <main>
  <p class="intro">管理 MMOEXP FC Assistant 的频道入口与运行状态。</p>
- <nav class="tabs" role="tablist" aria-label="FC27 功能" data-tabs="main"><button type="button" id="tab-quotes" role="tab" aria-controls="quotes-panel" aria-selected="true">报价与服务</button><button type="button" id="tab-news" role="tab" aria-controls="news-panel" aria-selected="false" tabindex="-1">新闻中心</button><button type="button" id="tab-player" role="tab" aria-controls="player-panel" aria-selected="false" tabindex="-1">Player</button></nav>
+ <nav class="tabs" role="tablist" aria-label="FC27 功能" data-tabs="main"><button type="button" id="tab-quotes" role="tab" aria-controls="quotes-panel" aria-selected="true">报价与服务</button><button type="button" id="tab-news" role="tab" aria-controls="news-panel" aria-selected="false" tabindex="-1">新闻中心</button><button type="button" id="tab-player" role="tab" aria-controls="player-panel" aria-selected="false" tabindex="-1">Player</button><button type="button" id="tab-chat" role="tab" aria-controls="chat-panel" aria-selected="false" tabindex="-1">聊天机器人</button></nav>
  <div id="quotes-panel" role="tabpanel" aria-labelledby="tab-quotes">
  <section class="card"><h2>服务状态</h2><p class="hint">报价机器人与其他站点机器人独立运行；日志仅向管理员展示事件与错误类型。</p><div class="status"><span id="status" class="badge">读取中…</span><button id="refresh" type="button">刷新状态</button><button id="logs" type="button" disabled>查看日志</button></div><pre id="logtext" hidden></pre></section>
  <section class="card"><h2>分类频道</h2><p class="hint">开启并填写正式群频道 ID。SBC、Packs、Gallery、Evolutions、Boosting 在匹配更新时发布；Boosting 包含 OBJ 与 Rush。Coins 为固定入口，不监听更新；五个金币档位由机器人维护。关闭分类不会删除已发布消息；已创建的 Coins 入口更换频道前需先核对旧消息。</p>
@@ -50,6 +50,42 @@ button{background:var(--bg3);border:1px solid var(--line);border-radius:8px;colo
  <fieldset><legend>EasySBC 联动准备</legend><p class="hint">保存名单和样式后，选择测试或正式频道，将执行说明交给 DSH；本页不会发送消息。</p><div class="grid"><label>内容样式<select id="player-template"><option value="card">球员卡 · 展示球员形象</option><option value="price">价格卡 · 查看市场价格</option><option value="info">详细信息 · 查看球员资料</option><option value="meta">META · 查看实战评价</option></select></label><label>想展示哪些球员<select id="player-selection"><option value="featured">右侧精选球员（未选择时用 Admin 推荐）</option><option value="tags">符合所选标签的球员</option></select></label></div><label><input type="checkbox" id="player-with-card"> 详细信息附完整球员大图</label><label>选择多个标签时<select id="player-tag-match"><option value="any">符合其中一个标签即可</option><option value="all">必须同时符合所有标签</option></select></label>
  <p class="hint">新增精选球员会自动查找 EasySBC 卡。存在多个版本时，点击正确候选；Signature 优先普通版，勿误选 Premium。</p><button type="button" id="player-match-all">补全未匹配球员</button><details><summary>匹配记录（自动维护，无需编辑）</summary><textarea id="player-mappings" rows="5" readonly aria-label="自动匹配记录"></textarea></details></fieldset>
  <div class="actions"><button id="player-save" class="primary" disabled>保存并应用</button><button type="button" id="player-refresh">重新读取配置</button></div></form><fieldset><legend>交给 DSH 执行</legend><p class="hint">先保存，再生成说明。执行时读取最新已保存名单；本页不创建发布批次。</p><div class="actions"><label>发布目标 <select id="player-dispatch-target"><option value="test">测试频道</option><option value="official">正式频道</option></select></label><button type="button" id="player-dispatch-generate">生成执行说明</button><button type="button" id="player-dispatch-copy" disabled>复制说明</button><button type="button" id="player-dispatch-download" disabled>下载说明</button></div><p id="player-dispatch-preview" class="hint" aria-live="polite"></p><textarea id="player-dispatch-text" rows="12" readonly aria-label="DSH 执行说明"></textarea></fieldset><p id="player-message" role="status"></p></section></div>
+<div id="chat-panel" role="tabpanel" aria-labelledby="tab-chat" hidden>
+<section class="card"><h2>聊天机器人（FC Chat Assistant）</h2>
+<p class="hint">这里改的是专管聊天的 FC Chat Assistant；旧的 FC Assistant 只管报价、新闻、订单和隐私命令。保存后会自动重启 <code>mmoexp-fc-chat</code> 服务，约 5 秒重新连上 Discord。</p>
+<p class="hint" id="chat-meta">正在读取…</p>
+<form id="chat-form">
+<label class="toggle"><input id="chat-enabled" type="checkbox">开启自动聊天</label>
+<p class="hint">关闭后机器人不再回复任何消息，也不发每日话题；斜杠命令仍会提示未启用。</p>
+<div class="grid" style="margin-top:16px">
+<div class="field"><label for="chat-cooldown">每人冷却（秒）</label><input id="chat-cooldown" type="number" min="10" max="3600" step="1"><p class="hint">同一个人连续说话的最小间隔，10-3600 秒。</p></div>
+<div class="field"><label for="chat-per-minute">每频道每分钟上限</label><input id="chat-per-minute" type="number" min="1" max="30" step="1"><p class="hint">防止刷屏，1-30 条。</p></div>
+<div class="field"><label for="chat-daily">每日回复上限</label><input id="chat-daily" type="number" min="1" max="10000" step="1"><p class="hint">全站每天最多调用模型多少次，1-10000。</p></div>
+<div class="field"><label for="chat-sticker">贴纸概率（0-1）</label><input id="chat-sticker" type="number" min="0" max="1" step="0.05"><p class="hint">回复带一张情绪贴纸的概率，0.35 大约是三分之一。</p></div>
+</div>
+<h3 style="margin-top:20px">每日话题卡</h3>
+<div class="grid">
+<div class="field"><label for="chat-topic-hour">每天几点发（整点）</label><input id="chat-topic-hour" type="number" min="0" max="23" step="1"><p class="hint">服务器时区 Asia/Shanghai，0-23。</p></div>
+<div class="field"><label for="chat-topic-channels">话题频道 ID（1-2 个，逗号分隔）</label><input id="chat-topic-channels" type="text"><p class="hint">例：1568260661010497627,1200330251016867880</p></div>
+</div>
+<h3 style="margin-top:20px">随机优惠码掉落</h3>
+<label class="toggle"><input id="chat-drop-enabled" type="checkbox">开启管理员触发掉落</label>
+<p class="hint">管理员在聊天频道发触发词，机器人立刻发一张金色卡片，随机抽一个优惠码；不占用模型额度。</p>
+<div class="grid" style="margin-top:16px">
+<div class="field"><label for="chat-drop-trigger">触发词</label><input id="chat-drop-trigger" type="text" maxlength="32"><p class="hint">必须以 ! 开头，例如 !drop</p></div>
+<div class="field"><label for="chat-drop-daily">每天最多发几次</label><input id="chat-drop-daily" type="number" min="1" max="20" step="1"></div>
+<div class="field"><label for="chat-drop-cooldown">冷却（秒）</label><input id="chat-drop-cooldown" type="number" min="0" max="86400" step="1"><p class="hint">两次掉落之间的最小间隔，0 表示不限。</p></div>
+<div class="field"><label for="chat-drop-staff">管理员 ID（只读）</label><input id="chat-drop-staff" type="text" readonly></div>
+</div>
+<div class="field" style="margin-top:16px"><label for="chat-drop-codes">优惠码池（每行一个）</label><textarea id="chat-drop-codes" rows="4"></textarea><p class="hint">1-20 个，每次随机抽一个。码本身不会进模型。</p></div>
+<div class="field" style="margin-top:12px"><label for="chat-drop-texts">随机文案（每行一条，可留空）</label><textarea id="chat-drop-texts" rows="3"></textarea><p class="hint">最多 10 条，每条不超过 120 字。</p></div>
+<button class="primary" id="chat-save" type="submit" disabled>保存聊天配置并重启</button>
+<p id="chat-notice" class="hint" aria-live="polite"></p>
+</form>
+</section>
+<section class="card"><h2>当前接入情况</h2><p class="hint">只读；改频道或换模型请走配置文件与代码提交。</p><div id="chat-meta-detail"></div></section>
+</div>
+
 </main>
 <script>
 'use strict';
@@ -208,6 +244,99 @@ $('#player-dispatch-copy').onclick=async()=>{const plan=currentPlayerDispatch();
 $('#player-dispatch-download').onclick=()=>{const plan=currentPlayerDispatch();if(!plan)return;const url=URL.createObjectURL(new Blob([plan.text],{type:'text/plain;charset=utf-8'}));const link=document.createElement('a');link.href=url;link.download='fc27-player-'+plan.target+'-dispatch.txt';link.click();setTimeout(()=>URL.revokeObjectURL(url),1000);};
 $('#player-refresh').onclick=()=>loadPlayer().catch(e=>playerNotice(e.message));loadPlayer().catch(e=>playerNotice(e.message));
 Promise.allSettled([loadConfig().catch(e=>message(e.message)),loadStatus(),loadNews().catch(e=>newsMessage(e.message))]);
+</script>
+
+<script>
+(function(){
+  var csrf = {'Content-Type':'application/json','X-Requested-With':'XMLHttpRequest'};
+  var rev = '';
+  var writable = false;
+  function el(id){ return document.getElementById(id); }
+  function say(text){ el('chat-notice').textContent = text; }
+  function list(text){ return text.split(/\r?\n/).map(function(x){ return x.trim(); }).filter(Boolean); }
+
+  function fill(bot){
+    el('chat-enabled').checked = !!bot.enabled;
+    el('chat-cooldown').value = bot.per_user_seconds == null ? 60 : bot.per_user_seconds;
+    el('chat-per-minute').value = bot.per_channel_per_minute == null ? 6 : bot.per_channel_per_minute;
+    el('chat-daily').value = bot.daily_budget == null ? 400 : bot.daily_budget;
+    el('chat-sticker').value = bot.sticker_chance == null ? 0.35 : bot.sticker_chance;
+    el('chat-topic-hour').value = bot.topic_hour == null ? 20 : bot.topic_hour;
+    el('chat-topic-channels').value = (bot.topic_channels || []).join(',');
+    var drop = bot.surprise || {};
+    el('chat-drop-enabled').checked = !!drop.enabled;
+    el('chat-drop-trigger').value = drop.trigger || '';
+    el('chat-drop-daily').value = drop.daily_limit == null ? 3 : drop.daily_limit;
+    el('chat-drop-cooldown').value = drop.cooldown == null ? 0 : drop.cooldown;
+    el('chat-drop-staff').value = (bot.staff_ids || []).join(',');
+    el('chat-drop-codes').value = (drop.codes || []).join('\n');
+    el('chat-drop-texts').value = (drop.texts || []).join('\n');
+    var routes = bot.routes || {};
+    var routeLines = Object.keys(routes).map(function(g){ return g + ' → ' + (routes[g] || []).join(', '); });
+    var providers = (bot.providers || []).map(function(p){ return (p.model || '?') + ' (' + (p.key_env || '?') + ')'; });
+    el('chat-meta-detail').innerHTML =
+      '<p class="hint">监听频道：' + (routeLines.length ? routeLines.join('；') : '未配置') + '</p>' +
+      '<p class="hint">模型链：' + (providers.length ? providers.join(' → ') : '未配置') + '</p>' +
+      '<p class="hint">话题频道：' + ((bot.topic_channels || []).join(', ') || '未配置') + '</p>';
+  }
+
+  async function load(){
+    el('chat-meta').textContent = '正在读取…';
+    try{
+      var res = await fetch('api/fc/chat/config', {headers:{'X-Requested-With':'XMLHttpRequest'}});
+      var data = await res.json();
+      if(!res.ok || !data.ok) throw new Error(data.error || ('读取失败 ' + res.status));
+      rev = data.revision; writable = !!data.can_write;
+      fill(data.chat_bot);
+      el('chat-meta').textContent = writable
+        ? '配置已读取。保存会重启聊天服务。'
+        : '配置已读取（只读）：当前账号不是管理员，不能保存。';
+      el('chat-save').disabled = !writable;
+    }catch(e){
+      el('chat-meta').textContent = '读取失败：' + e.message;
+      el('chat-save').disabled = true;
+    }
+  }
+
+  el('chat-form').addEventListener('submit', async function(event){
+    event.preventDefault();
+    if(!writable) return;
+    el('chat-save').disabled = true;
+    say('保存中…');
+    var payload = {chat_bot: {
+      enabled: el('chat-enabled').checked,
+      per_user_seconds: Number(el('chat-cooldown').value),
+      per_channel_per_minute: Number(el('chat-per-minute').value),
+      daily_budget: Number(el('chat-daily').value),
+      sticker_chance: Number(el('chat-sticker').value),
+      topic_hour: Number(el('chat-topic-hour').value),
+      topic_channels: el('chat-topic-channels').value.split(',').map(function(x){ return x.trim(); }).filter(Boolean),
+      surprise: {
+        enabled: el('chat-drop-enabled').checked,
+        trigger: el('chat-drop-trigger').value.trim(),
+        daily_limit: Number(el('chat-drop-daily').value),
+        cooldown: Number(el('chat-drop-cooldown').value),
+        codes: list(el('chat-drop-codes').value),
+        texts: list(el('chat-drop-texts').value)
+      }
+    }, revision: rev, restart: true};
+    try{
+      var res = await fetch('api/fc/chat/config', {method:'POST', headers: csrf, body: JSON.stringify(payload)});
+      var data = await res.json();
+      if(!res.ok || !data.ok) throw new Error(data.error || ('保存失败 ' + res.status));
+      rev = data.revision || rev;
+      if(data.chat_bot) fill(data.chat_bot);
+      say(data.restarted ? '已保存并重启，约 5 秒后重新上线。' : '已保存，但服务重启未确认，请到状态页核对。');
+    }catch(e){
+      say(e.message);
+    }finally{
+      el('chat-save').disabled = !writable;
+    }
+  });
+
+  el('tab-chat').addEventListener('click', function(){ load(); });
+  load();
+})();
 </script>
 </body>
 </html>

@@ -323,16 +323,20 @@ class BotModuleContracts(unittest.TestCase):
         env = text.index('os.environ.get("SHUGO_TOKEN"')
         self.assertLess(env, text.index('"token.txt"'))
 
-    def test_console_registry_covers_both_bots(self):
+    def test_console_registry_covers_live_bots(self):
         """控制台的机器人注册表就是 /bots/ 页面能管什么的事实源。"""
         bots = self._assign(self.CONSOLE + "server.py", "BOTS")
-        self.assertEqual(sorted(bots), ["guard", "shugo"])
+        self.assertEqual(sorted(bots), ["gridiron", "guard", "nba2k", "shugo"])
         self.assertEqual(bots["guard"]["service"], "mmoexp-guardbot")
         self.assertEqual(bots["guard"]["dir"], "/opt/mmoexp-guardbot")
         self.assertEqual(bots["guard"]["runtime"], "node")
         self.assertEqual(bots["shugo"]["service"], "shugo-bot")
         self.assertEqual(bots["shugo"]["dir"], "/opt/shugo-bot")
         self.assertEqual(bots["shugo"]["runtime"], "python")
+        self.assertEqual(bots["gridiron"]["service"], "gridiron-alerts")
+        self.assertEqual(bots["gridiron"]["dir"], "/opt/gridiron-alerts")
+        self.assertEqual(bots["nba2k"]["service"], "nba2k-bot")
+        self.assertEqual(bots["nba2k"]["dir"], "/opt/nba2k-bot")
 
     def test_console_binds_loopback_only(self):
         """控制台能启停服务、能换 Bot Token ⇒ 只能挂 127.0.0.1，公网必须经 nginx 门禁。"""

@@ -12,9 +12,26 @@ The 2026-12-08 readback showed Nginx 1.26.1 with `worker_connections 1024` and a
 | `127.0.0.1:8932`, `/dashboard/tasks/api/` in `taskboard.locations.conf` | `taskboard_8932` |
 | `127.0.0.1:8897`, `/mlb/` | `mlb_online_8897` |
 
+The live proxy locations on December 8 used the following includes. Keep location modifiers, URI suffixes, query forwarding, access checks and the existing stream buffering settings when switching their upstreams.
+
+| File under `/etc/nginx/` | Port | Locations |
+| --- | --- | --- |
+| `conf.d/iggm-web.conf` | 8895 | `/__auth/access/`, `/__auth/`, `/__auth_verify`, `/__rpg_console_verify`, `/__auth_verify_deploy`, `/__fc27_verify` |
+| `conf.d/iggm-web.conf` | 8879, 8930, 8897 | `/api/fc27/cloud/`, `/dashboard/fs-home/today.json`, `/mlb/`, respectively |
+| `fs-navigation-formal-analytics-20261006.locations.conf` | 8895 | `/__nav_formal_native_session`, `/dashboard/management/targets.json`, `/__management_monthly_review_access`, `/dashboard/management/daily-v2.json`, `/dashboard/management/config/` |
+| `fs-navigation-formal-analytics-20261006.locations.conf` | 8931 | `/dashboard/fs-home/advisor.json`, `/dashboard/boss-api/insight`, `/api/hermes/conversations` and its slash-prefixed child routes, `/dashboard/channel-effects/data.json`, `/dashboard/users/{live-orders,data,private,search}.json`, `/dashboard/users/fc-audience/` |
+| `fs-navigation-preview-20261006.locations.conf` | 8895 | `/__nav_preview_native_session`, when the preview include is enabled |
+| `fs-business-range.locations.conf` | 8931 | `/dashboard/fs-home/range.json` |
+| `bot-console.locations.conf` | 8936 | `/bots/` |
+| `taskboard.locations.conf` | 8932 | `/dashboard/tasks/api/` |
+
+The formal user orders location passes `/users/live-orders$is_args$args`. Keep that expression when changing the authority. When a location has no local `proxy_set_header` directives, explicitly carry forward any inherited custom headers before adding the Connection override because location-level proxy headers replace the inherited list.
+
 ## Trap-C1 rollout order
 
 1. After the source PR has merged and the rollout is authorized, deploy the seven Wave 1 backends first. Verify **each** backend speaks HTTP/1.1, reuses a connection and has an idle timeout of **45 seconds**. Check the running backend configuration and perform consecutive read-only requests with the same connection. The Nginx idle timeout is **15 seconds**, strictly below 45 seconds, so Nginx retires an idle connection before a backend can close it. Keep the existing upstream routing until every backend passes.
+
+   Include the tracked `opt/mlb-online/static_path.py` with `mlb_server.py`. The December 8 live MLB tree did not have that helper. Install the portal and registration bridge together, and retain the live bot-console extension modules, console assets and guard bridge during the service file update.
 2. Capture the current Nginx files and the five current sysctl values for rollback. Stage the files below a dedicated directory such as `/etc/nginx/fs-wave1/`. Include them explicitly from the corresponding context. The wildcard in `conf.d` is for files valid in the `http` context.
 
    | Context | File |
@@ -31,13 +48,15 @@ The 2026-12-08 readback showed Nginx 1.26.1 with `worker_connections 1024` and a
 
 ## Static assets
 
-The active workspace JS URL under `workspace-native-20261006-8b7908ecad30` aliased to `admin-es-20261113-d1aa21c5bd5f/business.js` (SHA-256 `8262e4d7e3621bb9a839a3d8db4b79ae5039e453c2d466d3998866141e44e0f5`). The home and legacy workspace URLs also aliased to that Admin ES release. The separately built `ui-system/modules/native/business.js` is a different source and requires no matching change for this patch. A rollout must compose the asset split with the live business revision and reuse the authenticated workspace publisher.
+The `/dashboard/workspace-assets/` URL is served from `/var/lib/fs-navigation-formal-static/` through exact routes in `fs-navigation-formal-analytics-20261006.locations.conf`. On December 8 the three active business URLs resolved to the `admin-es-20261113-d1aa21c5bd5f` package and sent `no-cache` via `expires -1`. Their bytes matched the three pre-split dashboard-refresh modules. The four consuming shells came from `fs-shared-ui-cache-33d3ef6e0b91`.
 
-Stage the split business module and its `business-assets/` directory together under a new `/dashboard/workspace-assets/<releaseId>/` URL. Generate exact GET/HEAD asset routes with the existing workspace auth subrequest and matching MIME types. The module resolves URLs relative to its browser module URL. Publish routes and files before switching the consuming shell.
+From the merged checkout, run `python ui-system/prepare_business_assets.py --capture CAPTURE --output NEW_STAGE --business-index-sha256 HASH`. Use the live SHA-256 of `/var/www/dashboard/index.html` for `HASH`. Supply the captured formal include as `formal.conf` and the four live `shell.js`, `home-shell.js`, `legacy-shell.js` and `homepage-shell.js` files. Keep capture and stage files outside the repo. The generated stage uses the existing `release_ui.py` publisher. Its manifest pins the business index, four old shell files, three old business modules and the formal include baseline. Review the stage and run the publisher's `inspect` before authorized apply.
+
+The stage installs the three split dashboard-refresh modules and their shared nine PNGs and `world.json` in a new content-hashed `/dashboard/workspace-assets/business-split-<hash>/` package. Exact GET/HEAD routes retain the existing workspace auth subrequest and return `Cache-Control: private, max-age=2592000, immutable` with the matching MIME type. The publisher installs the new static files before switching the shell aliases in the formal include. Each shell retains its live navigation, CSS, Google and session wiring. The affected entry HTML and business fragments use `no-store`. Navigation, registry and live data JSON keep their existing revalidation policies. Validate cache headers and response types with authorized GET and HEAD, unauthorized access, and on a missing asset before rollback or completion.
 
 The live game-monitor entry rewrote to `/dashboard/game-monitor/operations.html`, which aliased to `workspace-native-20261006-47142d13b7d2/game-monitor/operations.html` (SHA-256 `94364e3fed4ec20f68cf21fcd60983ec7fa77be4a1289297328e3a35f1c020d0`, 5,562 bytes). The split applies to the named FC calendar candidate. If publishing that candidate, stage its `index.html`, `monitor.js` and `game-guide.json` together alongside its existing integration scripts and image assets, with the same access policy as the page. Preserve the newer operations route and historical publication receipts.
 
-Keep HTML `no-store` and JSON on the existing private revalidation policy, including navigation, registry, live data, map and guide payloads. Retain the private cache policy for versioned JS and media. `open_file_cache` stores filesystem lookup metadata. Every protected route still runs its original authorization.
+`open_file_cache` stores filesystem lookup metadata. Every protected route still runs its original authorization.
 
 ## Payload sizes
 

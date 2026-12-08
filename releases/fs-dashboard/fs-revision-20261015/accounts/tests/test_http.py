@@ -137,6 +137,21 @@ class PortalBridgeTests(unittest.TestCase):
         disabled, _ = self.store.new_session(uid=uid)
         self.assert_batch_parity(runtime.core.COOKIE + '=' + disabled, [403]*4)
 
+    def test_registered_login_emits_one_candidate_redirect(self):
+        self.fixture.register()
+        redirects = []
+        handler = SimpleNamespace(_redirect=lambda *args: redirects.append(args))
+        self.assertIsNone(self.bridge.try_reg_login(handler, 'newreader', 'wrong-password', '/dashboard/'))
+        self.assertFalse(redirects)
+        self.assertTrue(self.bridge.try_reg_login(handler, 'newreader', OLD, '/dashboard/'))
+        self.assertEqual(len(redirects), 1)
+        location, headers = redirects[0]
+        self.assertEqual(location, '/dashboard/')
+        name, cookie = headers[0]
+        self.assertEqual(name, 'Set-Cookie')
+        parsed = self.native.parse_cookies(cookie.split(';', 1)[0])
+        self.assertEqual(self.adapter.verify(parsed, 'GET', '/dashboard/', 'dashboard')[0], 200)
+
     def assert_batch_parity(self, cookie, expected):
         cookies = self.native.parse_cookies(cookie)
         with patch.object(self.bridge.portal, 'parse_cookies', wraps=self.native.parse_cookies) as parse:

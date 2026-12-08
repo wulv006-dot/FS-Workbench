@@ -9,12 +9,12 @@
         │  子进程（可超时 kill / 依赖隔离 / 独立演进）
         ▼
     /opt/mlb-admin-write/src/p2pah_price.py
-        登录 order.p2pah.cn → 金币价格管理(GID 922) → 读 b2c → ×100 → USD/100K
+        经共享 Order 会话读取金币价格管理(GID 922) → 读 b2c → ×100 → USD/100K
 
 为什么走子进程而不是 import
 ---------------------------------------------------------
-1. **可超时 kill**：登录要过验证码、要连外网，挂住时 hub 不受影响。
-2. **依赖隔离**：取价脚本要 `ddddocr`（过码），hub 保持标准库零依赖。
+1. **可超时 kill**：共享 Order 读请求超时时，hub 不受影响。
+2. **依赖隔离**：取价脚本使用共享会话客户端，hub 保持标准库零依赖。
 3. **口径隔离**：单位换算（b2c 是 USD/1K，工作台要 USD/100K）全在脚本内，
    hub 只做搬运和缓存 —— 换算错了只改一个地方。
 
@@ -36,14 +36,12 @@ import threading
 import time
 from concurrent.futures import Future
 
-#: 内存缓存：{at, data}。避免同一页面反复刷新时反复登录后台。
+#: 内存缓存：{at, data}。避免同一页面反复刷新时重复请求。
 _CACHE = {"at": 0.0, "data": None}
 _REFRESH_LOCK = threading.Lock()
 _REFRESH = None
 
-#: ★ 失败负缓存（秒）。**这条不能少**：取价每次都要登录订单后台并过验证码，
-#: 如果失败就立刻让前端重试，页面 5 秒一轮 = 每小时 720 次登录 ——
-#: 很可能把后台账号试到锁定。失败后先冷却一段时间，期间直接回上次的失败结果。
+#: 共享会话或上游暂不可用时，短时间内复用上次的失败结果。
 FAIL_BACKOFF_SEC = 60
 _NEG = {"at": 0.0, "data": None}
 
@@ -52,7 +50,7 @@ def cfg(config):
     """取 `server_config.coins_rate` 段，缺失给安全默认值。"""
     cr = (config or {}).get("coins_rate") or {}
     return {
-        # ⚠️ 缺省 False：脚本/凭据没配好时宁可让人工填，也不要去连后台
+        # 缺省 False：未启用时仍可人工填写。
         "enabled": bool(cr.get("enabled", False)),
         "python": cr.get("python") or sys.executable,
         "script": cr.get("script") or "",
@@ -142,9 +140,6 @@ def fetch(c, *, log=print, out_dir=None):
     if not c.get("script") or not os.path.isfile(c["script"]):
         return {"ok": False, "step": "config",
                 "error": "取价脚本不存在：%s" % (c.get("script") or "(未配置)")}
-    if not c.get("cred") or not os.path.isfile(c["cred"]):
-        return {"ok": False, "step": "config",
-                "error": "订单后台凭据不存在：%s" % (c.get("cred") or "(未配置)")}
 
     out_path = os.path.join(out_dir or (c.get("cache_dir") or "."),
                             "coins_rate.raw.json")

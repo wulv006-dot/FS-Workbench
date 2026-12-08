@@ -259,9 +259,26 @@ class FCConsoleTests(unittest.TestCase):
         response = conn.getresponse()
         html = response.read().decode('utf-8')
         self.assertEqual(response.status, 200)
-        self.assertIn('FC27 控制台', html)
+        self.assertIn('<h1>MMOEXP FC Assistant</h1>', html)
         self.assertIn('精选 Player', html)
+        self.assertIn('id="chat-form"', html)
         conn.close()
+
+    def test_chat_config_keeps_the_existing_admin_and_revision_checks(self):
+        self.path.write_text(json.dumps({'chat_bot': {'enabled': False}, 'other': 'keep'}), encoding='utf-8')
+        endpoint = '/api/fc/chat/config'
+        with patch.object(console, 'CHAT_CONFIG', self.path), patch.object(console, '_run') as run:
+            status, current = self.request('GET', endpoint, role='viewer')
+            self.assertEqual(status, 200)
+            self.assertFalse(current['can_write'])
+            change = {'chat_bot': {'enabled': True}, 'revision': current['revision'], 'restart': False}
+            self.assertEqual(self.request('POST', endpoint, change, role='viewer')[0], 403)
+            self.assertEqual(self.request('POST', endpoint, change, csrf=False)[0], 403)
+            self.assertEqual(self.request('POST', endpoint, dict(change, revision='0' * 64))[0], 409)
+            self.assertEqual(self.request('POST', endpoint, change)[0], 200)
+            self.assertEqual(json.loads(self.path.read_text(encoding='utf-8')),
+                             {'chat_bot': {'enabled': True}, 'other': 'keep'})
+            run.assert_not_called()
 
     def test_static_channel_change_requires_existing_panel_reconciliation(self):
         console.FC_STATIC_MARKER.write_text(json.dumps({'guild_id': 1041923524601851914,

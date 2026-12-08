@@ -1,4 +1,6 @@
 import importlib.util
+import json
+import os
 from pathlib import Path
 import tempfile
 import unittest
@@ -14,6 +16,64 @@ HOME = '/var/www/dashboard/fs-home/index.html'
 BUSINESS_HTML = '/var/www/dashboard/index.html'
 HUB = '/var/www/hub/hubnav.js'
 NAV = '/var/www/hub/nav.js'
+
+
+class BusinessAssetsReleaseTest(unittest.TestCase):
+    def test_stage_keeps_access_and_scopes_cache_to_the_hashed_assets(self):
+        path = MODULE.parents[2] / 'prepare_business_assets.py'
+        spec = importlib.util.spec_from_file_location('prepare_business_assets', path)
+        release = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(release)
+
+        def route(url, target):
+            return (f'location = {url} {{\n    {release.AUTH}\n'
+                    f'    alias {target};\n    expires -1;\n}}\n')
+
+        with tempfile.TemporaryDirectory() as folder:
+            capture = Path(folder)
+            output = capture / 'stage'
+            dynamic = ''.join(route('/dashboard/' + name, '/before/' + name) for name in
+                              ('navigation.json', 'module-registry.json', 'data.json'))
+            conf = dynamic + ''.join(route(url, '/before/page.html') for url in release.HTML_ROUTES)
+            for name, (version, _) in release.SHELLS.items():
+                old = ("const moduleURL=new URL(state.mode+'.js',base);\n"
+                       "  if(state.mode==='business')moduleURL.searchParams.set('v','order-shipping-profit-20261030');\n"
+                       if name == 'shell.js' else
+                       "import(new URL(state.mode+'.js'+(retried?'?retry=1':''),base).href);\n")
+                (capture / name).write_bytes(old.encode('utf8'))
+                conf += route(release.WORKSPACE + version + '/shell.js', release.PREVIOUS_SHELLS + name)
+            (capture / 'formal.conf').write_bytes(conf.encode('utf8'))
+            result = release.prepare(capture, output, 'a' * 64)
+            manifest = json.loads((output / 'manifest.json').read_bytes())
+            if os.name == 'posix':
+                publisher_path = release.REPO / ('releases/fs-dashboard/traffic-hermes-20261017/'
+                                                 'source-tabs-20261019/release_ui_finish.py')
+                publisher_spec = importlib.util.spec_from_file_location('business_assets_writer', publisher_path)
+                ui_writer = importlib.util.module_from_spec(publisher_spec)
+                publisher_spec.loader.exec_module(ui_writer)
+                ui_writer.TARGETS = json.loads((output / 'targets.json').read_bytes())
+                self.assertEqual(ui_writer.publisher().validate(manifest, output), manifest['files'])
+            candidate = output / 'candidate'
+            staged = (candidate / 'zz-formal.conf').read_text(encoding='utf8')
+            versioned = result['assetURL']
+            self.assertRegex(versioned, r'/business-split-[a-f0-9]{16}/$')
+            self.assertTrue(staged.startswith(dynamic))
+            self.assertEqual(staged.count('Cache-Control "no-store" always'), len(release.HTML_ROUTES))
+            self.assertEqual(staged.count(release.CACHE), 13)
+            for name, (_, module) in release.SHELLS.items():
+                self.assertIn(versioned + module, (candidate / name).read_text(encoding='utf8'))
+            for row in manifest['files']:
+                self.assertEqual(release.sha((candidate / row['candidate']).read_bytes()), row['sha256'])
+            self.assertEqual(manifest['files'][-1]['beforeSha256'], release.sha(conf.encode('utf8')))
+            for name in ('business.js', 'home-business.js', 'legacy-business.js', 'business-assets/world.json'):
+                block = staged.split('location = ' + versioned + name + ' {', 1)[1].split('\n}', 1)[0]
+                self.assertIn(release.AUTH, block)
+                self.assertIn('error_page 401 = @auth_login;', block)
+                self.assertIn(release.CACHE, block)
+            self.assertEqual(release.version_for({'test.js': b'1'}),
+                             release.version_for({'test.js': b'1'}))
+            self.assertNotEqual(release.version_for({'test.js': b'1'}),
+                                release.version_for({'test.js': b'2'}))
 
 
 class NavigationReleaseTest(unittest.TestCase):
