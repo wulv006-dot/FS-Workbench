@@ -11,7 +11,7 @@ module = ROOT.parent / 'game-monitor-autopublish-20261022/source'
 if not module.is_dir():
     module = ROOT.parent / 'game_monitor_static_fill_20261022/compat/source'
 sys.path.insert(0, str(module))
-from contract import slots, snapshot, safe_changes, sop
+from contract import MARKERS, literal, slots, snapshot, safe_changes, sop
 
 before = (ROOT / 'before.html').read_bytes()
 assert hashlib.sha256(before).hexdigest() == 'bbc5e18dbee322364155e3e4718bd2ba85f7a9de5f08066399d5a6affa0ee7a0'
@@ -61,11 +61,32 @@ proof = dict(status='candidate_only_not_published', game='ea-sports-fc', calenda
     original_events_preserved=True, original_automation_unchanged=True,
     before_sha256=hashlib.sha256(before).hexdigest(), after_sha256=hashlib.sha256(after).hexdigest(),
     checks=['date ranges', 'source labels', 'market ratings', 'existing SOP', 'non-target data equality'])
+
+# Keep the original calendar proof reproducible. Check that the split candidate
+# carries the same data, including entries outside the game registry.
+def asset_literal(name):
+    text = after.decode('utf8')
+    start, end, _ = literal(text, MARKERS[name])
+    return text[start:end].replace('\r\n', '\n')
+
+
+guide, tools = asset_literal('guide'), asset_literal('tools')
+asset = ('{"guide":'+guide+',"tools":'+tools+'}\n').encode('utf8')
+asset_path = ROOT / 'game-guide.json'
+monitor_path = ROOT / 'monitor.js'
+monitor = monitor_path.read_text(encoding='utf8')
+inline_tables = '\n'+MARKERS['guide']+guide+';\n'+MARKERS['tools']+tools+';\n'
+start, end, _ = slots(monitor+inline_tables)['ea-sports-fc']['game']
+candidate = monitor[:start] + json.dumps(game, ensure_ascii=False, separators=(',', ':')) + monitor[end:]
+assert snapshot((candidate+inline_tables).encode('utf8')) == actual
+
 if sys.argv[1:] == ['--check']:
-    assert (ROOT / 'index.html').read_bytes() == after, 'candidate differs from rebuilt payload'
+    assert candidate == monitor, 'calendar data differs from rebuilt payload'
+    assert asset_path.read_bytes() == asset, 'guide and tools differ from the source literals'
     assert json.loads((ROOT / 'proof.json').read_text(encoding='utf8')) == proof
 else:
-    (ROOT / 'index.html').write_bytes(after)
+    monitor_path.write_bytes(candidate.encode('utf8'))
+    asset_path.write_bytes(asset)
     (ROOT / 'fc-game.json').write_text(json.dumps(game, ensure_ascii=False, indent=2), encoding='utf8')
     (ROOT / 'proof.json').write_text(json.dumps(proof, ensure_ascii=False, indent=2), encoding='utf8')
 print(json.dumps(proof, ensure_ascii=False))
