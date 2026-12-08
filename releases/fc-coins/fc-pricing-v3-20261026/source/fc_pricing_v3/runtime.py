@@ -1320,10 +1320,16 @@ def collect_curve_catalogues(evidence, platforms):
                       if plan and plan['mode'] == 'smart' and not restore else [])
     learning_windows = db.all('actual_price_windows') if plan and online and plan['mode'] == 'smart' and not market_plan else []
     margin_config = (plan.get('parameters') or {}).get('margin_band') if market_plan else None
+    perception_modes = {}
+    if margin_config and not restore:
+        from .price_perception_v6 import price_perception_modes
+        perception_modes = price_perception_modes()
     decision_history = _margin_band_history(db, plan['plan_id']) if margin_config else {}
     margin_context = (_margin_band_cycle_context(db, plan, job, now, margin_config['schedule_hours'])
                       if margin_config else {})
     for platform, entry in collected.items():
+        if platform in perception_modes:
+            entry['price_perception_mode'] = perception_modes[platform]
         average = average_discount(discount_source, platform, paid_cutoff)
         from .cost_inputs_v6 import smooth_delivery_cost
         context = _curve_insurance_context(db, platform, evidence, now)
@@ -1366,7 +1372,8 @@ def collect_curve_catalogues(evidence, platforms):
                     history=decision_history[platform],
                     cost_sample_count=sum(instant(row['trade_at']) >= now - timedelta(hours=3)
                                           for row in (cost or {}).get('sample_records', ())))
-            _freeze_cost_protection(platform, entry, proof, state, plan, evidence, now, previous)
+            _freeze_cost_protection(platform, entry, proof, state, plan, evidence, now, previous,
+                                    perception_mode=perception_modes.get(platform, 'off'))
             entry.pop('margin_band_context', None)
             if plan and plan['mode'] == 'smart' and not market_plan:
                 _freeze_anchor_shadow(platform, entry, proof, state, plan, evidence, now, previous)
@@ -1542,7 +1549,7 @@ def margin_band_selection(proof, position, current, target, decision_round, *, c
     return result
 
 
-def _freeze_cost_protection(platform, entry, inputs_for, state, plan, evidence, now, previous):
+def _freeze_cost_protection(platform, entry, inputs_for, state, plan, evidence, now, previous, *, perception_mode='off'):
     from .average_discount_v6 import minimum_band_price
     from .curve_strategy_v6 import (ANCHORS, band_anchors, large_market_reference,
                                     large_market_comparison, market_anchor_targets, market_direction, segment_changes)
@@ -1814,6 +1821,98 @@ def _freeze_cost_protection(platform, entry, inputs_for, state, plan, evidence, 
     frozen.update(status=PROVEN, final_key=final_key, labels=candidate['labels'],
                   normal_anchors=normal_prices, final_anchors=final_prices, segments=segments,
                   normal_curve=normal, final_curve=final)
+    if perception_mode != 'off' and margin_band:
+        _freeze_price_perception(entry, inputs_for, checked, perception_mode, margin_band,
+                                 schedule_hold=_margin_band_discount_refresh(now))
+
+
+def _freeze_price_perception(entry, inputs_for, proof, mode, margin_band, *, schedule_hold):
+    from coin_all_sync_job import curve_price_insurance
+    from .curve_strategy_v6 import band_anchors
+    from .price_curve import COIN_BAND_ANCHORS, compile_curve, curve_key
+    from .price_perception_v6 import price_inversions, price_perception
+    from .pricing_proof_v6 import PROVEN
+
+    frozen = entry['temporary_cost_protection']
+    old, current = frozen['final_curve'], entry['primary_curve']
+    if band_anchors(old).keys() != COIN_BAND_ANCHORS.keys():
+        # The decision reports the missing candidate. A live write needs both anchors.
+        return
+    insurance = frozen.get('price_insurance') or {}
+    locked = (set(frozen['segments']) | set(insurance.get('recovering_bands', ()))
+              | set(insurance.get('clipped', {})))
+    locked.update(band for band, row in frozen['stability'].items() if row['reason'] == 'release_hysteresis')
+    locked.update(band for band, row in margin_band['bands'].items() if row.get('cost_drop_unconfirmed'))
+    # Business price moves only on decision rounds. A non-decision round may still
+    # repair unit_price or apply financial protection; perception just records there.
+    eligible = not schedule_hold and margin_band['decision_round']['is_decision_round']
+
+    def prove(audit):
+        anchors = {COIN_BAND_ANCHORS[band]: price for band, price in audit['new_anchors'].items()
+                   if price != audit['old_anchors'][band]}
+        if not anchors:
+            return None, []
+        candidate = compile_curve(old, dict(anchor_prices_usd=anchors), entry['editor_contract'])
+        if candidate.get('compilation_status') != 'EDITOR_CANDIDATE':
+            return None, candidate['gaps']
+        if price_inversions(candidate['tiers']):
+            return None, ['inversion_after_native_compile']
+        try:
+            checked_insurance = curve_price_insurance(current, candidate, entry['price_insurance'])
+        except ValueError as error:
+            return None, [str(error)]
+        if checked_insurance['clipped']:
+            return None, ['price_perception_insurance_would_clip']
+        target = _all_curve_target(entry['all_before'], candidate)
+        primary_input, all_input = inputs_for(candidate), inputs_for(target)
+        for curve, data in ((candidate, primary_input), (target, all_input)):
+            check = _validated_curve(curve, data)
+            if check['status'] != PROVEN:
+                return None, check['gaps'] + check['hard_failures']
+        checked_insurance['below_margin'] = False
+        return (candidate, target, primary_input, all_input, checked_insurance), []
+
+    policy = dict(position=frozen['market_anchor'], locked_bands=locked)
+    audit = price_perception(old['tiers'], proof, margin_band, **policy)
+    proven, gaps = prove(audit)
+    if gaps:
+        rounded_failure = dict(anchors=audit['new_anchors'], gaps=gaps)
+        if audit.get('repair_anchors') not in (None, audit['new_anchors']):
+            audit = price_perception(old['tiers'], proof, margin_band, round_endings=False, **policy)
+            proven, gaps = prove(audit)
+        audit['rounded_candidate_rejected'] = rounded_failure
+        if gaps:
+            audit['validation_gaps'] = gaps
+    unresolved = bool(audit['old_inversions'] and (not proven or audit['new_inversions']))
+    if unresolved:
+        audit['gap'] = 'inversion_unresolved'
+    # An unresolved inversion is recorded for monitoring only. The original decision
+    # keeps its write: holding a stale price would cost more than a residual gap.
+    audit.update(mode=mode, would_apply_live=bool(proven and eligible), locked_bands=sorted(locked))
+    frozen['preference']['price_perception'] = audit
+    if mode != 'live':
+        return
+    if proven and eligible:
+        from .average_discount_v6 import band_margin
+
+        candidate, target, primary_input, all_input, checked_insurance = proven
+        key = curve_key(candidate)
+        entry['primary_inputs'][key] = primary_input
+        entry['all_targets'][key] = target
+        entry['all_inputs'][curve_key(target)] = all_input
+        frozen.update(final_key=key, final_anchors=band_anchors(candidate), final_curve=candidate,
+                      price_insurance=checked_insurance)
+        promotion = margin_band.get('promotion_guard') or {}
+        retained = (1 - Decimal(promotion['business_discount']) if promotion.get('active')
+                    and promotion.get('business_discount') is not None else None)
+        for band, price in audit['new_anchors'].items():
+            if price != audit['old_anchors'][band]:
+                row = margin_band['bands'][band]
+                row['margin_at_target'] = audit['new_margins'][band]
+                business = band_margin(proof, band, anchor_price=Decimal(price), retained=retained)
+                row['business_margin_at_target'] = str(business) if business is not None else None
+                row['capped_by_market'] = bool(row.get('action') == 'raise' and row.get('high') is not None
+                                               and Decimal(price) == Decimal(row['high']))
 
 
 def _freeze_anchor_shadow(platform, entry, inputs_for, state, plan, evidence, now, previous):
@@ -2093,7 +2192,18 @@ def _curve_repair(current, current_proof, repair):
     return dict(status='COST_REPAIR', candidate=target)
 
 
-def _prove_curve_inputs(platform, inputs, db, now, conn=None, *, evidence=None, plan=None, decision_at=None,
+def _prove_curve_inputs(platform, inputs, db, now, conn=None, **options):
+    decision = _prove_collected_curve(platform, inputs, db, now, conn, **options)
+    mode = (inputs or {}).get('price_perception_mode')
+    selected = decision.get('selection') or {}
+    if mode in ('shadow', 'live') and 'price_perception' not in selected:
+        # Record only. A missing perception candidate never blocks the original write.
+        decision['selection'] = dict(selected, price_perception=dict(
+            mode=mode, gap='price_perception_candidate_unavailable', would_apply_live=False))
+    return decision
+
+
+def _prove_collected_curve(platform, inputs, db, now, conn=None, *, evidence=None, plan=None, decision_at=None,
                         paired_bands=True, temporary_protection=True):
     from coin_all_sync_job import curve_catalog_plan, curve_route_ready, curve_writer_capabilities, editable
     from .curve_strategy_v6 import (INTERMEDIATE_TRIAL_STEPS, MARKET_ANCHOR_VERSION, choose_action,
@@ -2629,6 +2739,10 @@ def calculate_curve_cycle(db, evidence, plan, request, now):
             curve_primary_before_hashes={p: decisions[p]['primary_before_hash'] for p in ready
                                          if decisions[p]['primary_before_hash']},
             execution_authorized=True)
+        nonwriting_perception = {row['platform']: row['selection']['price_perception'] for row in rows
+                                 if row['platform'] not in ready and (row['selection'] or {}).get('price_perception')}
+        if nonwriting_perception:
+            receipt['nonwriting_price_perception'] = nonwriting_perception
         if not restore_id and not request.get('manual_requested') and receipt['curve_decision_policy'] == CURVE_PROTECTION_POLICY:
             adoption = next((value for p in ready if 'temporary_cost_protection' in frozen[p]
                              if (value := _automatic_curve_adoption(db, p, frozen[p], decisions[p], request['v3_operation_id']))), None)
