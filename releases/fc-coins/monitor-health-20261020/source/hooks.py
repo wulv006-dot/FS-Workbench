@@ -1,5 +1,5 @@
 """FS rules use the existing monitor; no business state is written here."""
-import hashlib, json, os, re, stat, tempfile
+import hashlib, json, os, re, stat, tempfile, time
 from datetime import datetime, timezone, timedelta
 from pathlib import Path
 from urllib.request import urlopen
@@ -8,6 +8,9 @@ import importlib.util
 WEB = Path('/var/www/dashboard/fs-home/transactions')
 BUSINESS = Path('/var/lib/fc27-cloud')
 PLATFORMS = ('PS', 'XBOX', 'PC')
+UUID_JSON = re.compile(r'^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\.json$')
+SNAPSHOT_CONTRACT = 'all-websites-order-primary-admin-supplement-v1'
+_validated_snapshot = None
 QUERY_SOURCE = Path('/opt/fs-query-api/query_api.py')
 
 
@@ -16,6 +19,43 @@ def utc(value):
     if result.utcoffset() is None:
         raise ValueError('timezone_required')
     return result
+
+
+def _file_version(info):
+    return (info.st_ino, info.st_mtime_ns, info.st_ctime_ns, info.st_size)
+
+
+def _validate_snapshot(stream, path, version, digest, identity, production):
+    global _validated_snapshot
+    cache_key = (path, version, digest, identity, production)
+    if cache_key == _validated_snapshot:
+        return
+    body = stream.read(32_000_001)
+    if _file_version(os.fstat(stream.fileno())) != version:
+        raise ValueError('snapshot_changed_during_probe')
+    if hashlib.sha256(body).hexdigest() != digest:
+        raise ValueError('snapshot_digest_mismatch')
+    data = json.loads(body)
+    if (data.get('schemaVersion') != 2 or data.get('snapshotId') != identity
+            or data.get('scope') != 'all-websites' or data.get('scopeContractId') != SNAPSHOT_CONTRACT
+            or data.get('currency') != 'USD' or data.get('timezone') != 'Asia/Shanghai'
+            or data.get('scopeApproved') is not True):
+        raise ValueError('snapshot_contract_invalid')
+    profiles = data.get('profiles')
+    if not profiles or set(profiles) != set(data.get('requiredProfiles', [])):
+        raise ValueError('snapshot_profiles_incomplete')
+    for profile in profiles.values():
+        primary = profile.get('primary', {})
+        if (primary.get('status') != 'available' or primary.get('system') != 'order.p2pah.cn'
+                or primary.get('period') != profile.get('period') or not primary.get('capturedAt')):
+            raise ValueError('snapshot_primary_contract_invalid')
+    if production:
+        import sys
+        sys.path.insert(0, '/opt/fs-transaction-snapshot')
+        from atomic_snapshot import validate
+        validate(data)
+    # Cache only the successful validation, not the decoded body.
+    _validated_snapshot = cache_key
 
 
 def snapshot_probe(root=WEB, at=None):
@@ -29,34 +69,24 @@ def snapshot_probe(root=WEB, at=None):
         if manifest.get('path') != 'snapshots/'+identity+'/snapshot.json':
             raise ValueError('snapshot_path_invalid')
         path = root/manifest['path']
-        if path.is_symlink() or not path.resolve().is_relative_to(root.resolve()):
+        resolved = path.resolve()
+        if path.is_symlink() or not resolved.is_relative_to(root.resolve()):
             raise ValueError('snapshot_path_invalid')
-        if path.stat().st_size > 32_000_000:
-            raise ValueError('snapshot_too_large')
-        body = path.read_bytes()
-        if hashlib.sha256(body).hexdigest() != manifest['sha256']:
-            raise ValueError('snapshot_digest_mismatch')
-        data = json.loads(body)
-        if (manifest.get('schemaVersion') != 2 or data.get('schemaVersion') != 2
-                or data.get('snapshotId') != identity or data.get('scope') != 'all-websites'
-                or data.get('scopeContractId') != manifest.get('scopeContractId')
-                or manifest.get('scopeContractId') != 'all-websites-order-primary-admin-supplement-v1'
-                or data.get('currency') != 'USD' or data.get('timezone') != 'Asia/Shanghai'
-                or data.get('scopeApproved') is not True):
-            raise ValueError('snapshot_contract_invalid')
-        profiles = data.get('profiles')
-        if not profiles or set(profiles) != set(data.get('requiredProfiles', [])):
-            raise ValueError('snapshot_profiles_incomplete')
-        for profile in profiles.values():
-            primary = profile.get('primary', {})
-            if (primary.get('status') != 'available' or primary.get('system') != 'order.p2pah.cn'
-                    or primary.get('period') != profile.get('period') or not primary.get('capturedAt')):
-                raise ValueError('snapshot_primary_contract_invalid')
+        path_stat = resolved.stat()
+        with resolved.open('rb') as stream:
+            opened = os.fstat(stream.fileno())
+            if os.name == 'posix' and not os.path.samestat(path_stat, opened):
+                raise ValueError('snapshot_changed_during_probe')
+            version = _file_version(opened)
+            if version[-1] > 32_000_000:
+                raise ValueError('snapshot_too_large')
+            if manifest.get('schemaVersion') != 2 or manifest.get('scopeContractId') != SNAPSHOT_CONTRACT:
+                raise ValueError('snapshot_contract_invalid')
+            _validate_snapshot(stream, resolved, version, manifest['sha256'], identity, root == WEB)
+            if (_file_version(os.fstat(stream.fileno())) != version
+                    or _file_version(path.stat()) != _file_version(path_stat)):
+                raise ValueError('snapshot_changed_during_probe')
         if root == WEB:
-            import sys
-            sys.path.insert(0, '/opt/fs-transaction-snapshot')
-            from atomic_snapshot import validate
-            validate(data)  # Reuse the actual primary/supplement/profit contracts.
             result['validation_source'] = 'existing_atomic_snapshot.validate'
         age = (at-utc(manifest['generatedAt'])).total_seconds()
         if age < -60:
@@ -78,18 +108,35 @@ def snapshot_probe(root=WEB, at=None):
     return result
 
 
+def _operation_rows(directory):
+    try:
+        paths = list(directory.iterdir())
+    except FileNotFoundError:
+        return
+    for path in paths:
+        if not UUID_JSON.fullmatch(path.name):
+            continue
+        for attempt in range(3):
+            try:
+                row = json.loads(path.read_text())
+                break
+            except (OSError, ValueError):
+                if attempt == 2:
+                    raise
+                time.sleep(0.05)
+        yield row
+
+
 def unknown_operations(root=BUSINESS):
     # Keep original operation IDs. Never edit executions, locks or receipts.
     rows = []
     active_operations = set()
-    for path in (root/'jobs').glob('*.json'):
-        row = json.loads(path.read_text())
+    for row in _operation_rows(root/'jobs'):
         if row.get('status') == 'running':
             # run_id is the collection, not the writer operation.
             active_operations.update(filter(None, (row.get('job_id'),
                 (row.get('request') or {}).get('execution_id'))))
-    for path in (root/'executions').glob('*.json'):
-        row = json.loads(path.read_text())
+    for row in _operation_rows(root/'executions'):
         operation = row.get('execution_id')
         uncertain = row.get('status') == 'UNCERTAIN'
         stopped = row.get('status') in {'RUNNING', 'PARTIAL'} and operation not in active_operations

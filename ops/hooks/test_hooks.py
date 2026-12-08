@@ -1,9 +1,12 @@
 """Direct fault checks; all paths and writers here are isolated."""
-import copy, hashlib, importlib, json, os, sys, tempfile, unittest
+import copy, hashlib, importlib, io, json, os, sys, tempfile, unittest
 from datetime import datetime, timezone, timedelta
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import patch
+import collector
 import hooks
+import read_only_status
 from collector import atomic, persist, signature
 from hooks_notifier import deliver_bot, load_bot
 
@@ -103,13 +106,14 @@ class Faults(unittest.TestCase):
     def test_original_id_retained_legitimate_inflight_not_unknown(self):
         with tempfile.TemporaryDirectory() as name:
             root=Path(name);op='11111111-1111-4111-8111-111111111111'
-            atomic(root/'jobs'/('job.json'),{'job_id':op,'status':'running'})
+            job_path=root/'jobs'/'22222222-2222-4222-8222-222222222222.json'
+            atomic(job_path,{'job_id':op,'status':'running'})
             target=root/'executions'/(op+'.json')
             atomic(target,{'execution_id':op,'run_id':'collection-is-not-operation','status':'PARTIAL','selected':['PS']})
             self.assertEqual(hooks.unknown_operations(root),[])
-            atomic(root/'jobs'/'job.json',{'job_id':op,'status':'ready'})
+            atomic(job_path,{'job_id':op,'status':'ready'})
             self.assertEqual(hooks.unknown_operations(root)[0]['operation_id'],op)
-            atomic(root/'jobs'/'job.json',{'job_id':'manual-job','status':'running','request':{'execution_id':op}})
+            atomic(job_path,{'job_id':job_path.stem,'status':'running','request':{'execution_id':op}})
             self.assertEqual(hooks.unknown_operations(root),[])
             atomic(target,{'execution_id':op,'run_id':'collection-is-not-operation','status':'UNCERTAIN','selected':['PS']})
             before=target.read_bytes();rows=hooks.unknown_operations(root)
@@ -120,6 +124,146 @@ class Faults(unittest.TestCase):
             persist(root,value)
             event=json.loads(next((root/'outbox').glob('*.json')).read_text())
             self.assertEqual(event['operation_ids'],[op])
+
+    def test_temporary_ledger_files_do_not_pause_platforms(self):
+        with tempfile.TemporaryDirectory() as name:
+            root=Path(name)
+            for directory in ('jobs','executions'):
+                target=root/directory/'.tmp-11111111-1111-4111-8111-111111111111.json'
+                target.parent.mkdir()
+                target.write_text('{')
+            self.assertEqual(hooks.unknown_operations(root),[])
+
+    def test_uuid_ledger_read_retries_transient_errors(self):
+        with tempfile.TemporaryDirectory() as name:
+            root=Path(name)
+            target=root/'executions'/'11111111-1111-4111-8111-111111111111.json'
+            row={'execution_id':target.stem,'status':'UNCERTAIN','selected':['PS']}
+            atomic(target,row)
+            with patch.object(Path,'read_text',side_effect=[OSError('transient'),'{',json.dumps(row)]) as read, \
+                    patch('time.sleep') as sleep:
+                self.assertEqual(hooks.unknown_operations(root)[0]['operation_id'],target.stem)
+            self.assertEqual((read.call_count,sleep.call_count),(3,2))
+
+    def test_persistent_uuid_ledger_error_pauses_all_platforms(self):
+        for directory in ('jobs','executions'):
+            with self.subTest(directory=directory), tempfile.TemporaryDirectory() as name:
+                root=Path(name)
+                target=root/directory/'11111111-1111-4111-8111-111111111111.json'
+                target.parent.mkdir()
+                target.write_text('{')
+                with patch('time.sleep') as sleep:
+                    with self.assertRaises(ValueError):
+                        hooks.unknown_operations(root)
+                self.assertEqual(sleep.call_count,2)
+                with patch('time.sleep'), patch('hooks.snapshot_probe',return_value={'codes':[]}), \
+                        patch('hooks.urlopen',side_effect=OSError):
+                    value=hooks.extend_report(healthy(),business_root=root)
+                self.assertIsNone(value['unknown_operations'])
+                for state in hooks.controls(value,at=NOW)['platforms'].values():
+                    self.assertEqual(state['reasons'],['original_operation_state_unavailable'])
+
+    def test_snapshot_cache_checks_current_manifest_and_file_identity(self):
+        with tempfile.TemporaryDirectory() as name:
+            root=Path(name)
+            target=snapshot(root)
+            body=target.read_bytes()
+            manifest=json.loads((root/'current.json').read_text())
+            with patch('hooks.hashlib.sha256',wraps=hashlib.sha256) as digest, \
+                    patch('hooks.json.loads',wraps=json.loads) as parse:
+                for _ in range(3):
+                    self.assertEqual(hooks.snapshot_probe(root,NOW)['status'],'live')
+                self.assertEqual(digest.call_count,1)
+                self.assertEqual(sum(isinstance(c.args[0],bytes) for c in parse.call_args_list),1)
+                atomic(root/'current.json',manifest|{'sha256':'0'*64})
+                self.assertEqual(hooks.snapshot_probe(root,NOW)['status'],'unavailable')
+                atomic(root/'current.json',manifest|{'schemaVersion':1})
+                self.assertEqual(hooks.snapshot_probe(root,NOW)['status'],'unavailable')
+                atomic(root/'current.json',manifest)
+                stamp=target.stat().st_mtime_ns
+                target.write_bytes(b' '*len(body))
+                os.utime(target,ns=(stamp-1_000_000_000,stamp-1_000_000_000))
+                self.assertEqual(hooks.snapshot_probe(root,NOW)['status'],'unavailable')
+                target.write_bytes(body)
+                os.utime(target,ns=(stamp+1_000_000_000,stamp+1_000_000_000))
+                self.assertEqual(hooks.snapshot_probe(root,NOW)['status'],'live')
+                replacement=target.with_suffix('.next')
+                replacement.write_bytes(b' '*len(body))
+                stamp=target.stat().st_mtime_ns
+                os.utime(replacement,ns=(stamp,stamp))
+                replacement.replace(target)
+                self.assertEqual(hooks.snapshot_probe(root,NOW)['status'],'unavailable')
+                target.unlink()
+                self.assertEqual(hooks.snapshot_probe(root,NOW)['status'],'unavailable')
+
+    def test_collector_reports_fresh_and_stale_lock_overlap(self):
+        flock=SimpleNamespace(flock=lambda *_:None,LOCK_EX=2,LOCK_NB=4)
+        with tempfile.TemporaryDirectory() as name:
+            root=Path(name)
+            lock=root/'.collector.lock'
+            lock.touch()
+            for age,exit_code,code in ((20,75,'collector_overlap'),(901,2,'collector_lock_stale')):
+                with self.subTest(age=age):
+                    os.utime(lock,(1000-age,1000-age))
+                    stdout=io.StringIO()
+                    with patch.dict(sys.modules,{'fcntl':flock}), \
+                            patch.object(flock,'flock',side_effect=BlockingIOError), \
+                            patch('collector.time.time',return_value=1000), \
+                            patch('collector.collect_bounded') as collect, \
+                            patch.object(sys,'argv',['collector.py','--output-dir',name]), \
+                            patch.object(sys,'stdout',stdout):
+                        self.assertEqual(collector.main(),exit_code)
+                    report=json.loads(stdout.getvalue())
+                    self.assertEqual((report['status'],report['code'],report['lock_age_seconds']),
+                                     ('collector_overlap',code,age))
+                    if age > 900:
+                        self.assertEqual(report['level'],'critical')
+                    collect.assert_not_called()
+                    self.assertEqual(set(root.iterdir()),{lock})
+
+    def test_coin_job_summaries_share_one_scan_and_keep_five_per_kind(self):
+        with tempfile.TemporaryDirectory() as name:
+            root=Path(name)
+            kinds=('auto_cycle','v3_cycle')
+            for kind in kinds:
+                for i in range(7):
+                    atomic(root/f'{kind}-{i}.json',{
+                        'job_id':i,'kind':kind,'created_at':f'2026-12-08T00:0{i}:00+00:00',
+                        'result':{'status':'confirmed'}})
+            with patch.object(read_only_status,'read',wraps=read_only_status.read) as read:
+                latest=read_only_status.recent_coin_jobs(root,kinds)
+            self.assertEqual(read.call_count,14)
+            for kind in kinds:
+                self.assertEqual([row['job_id'] for row in latest[kind]],[6,5,4,3,2])
+                self.assertTrue(all(row['result_status']=='confirmed' for row in latest[kind]))
+
+    def test_gallery_job_scan_reuses_rows_and_retains_older_uncertain_alert(self):
+        with tempfile.TemporaryDirectory() as name:
+            root=Path(name)
+            gallery=root/'gallery'
+            atomic(gallery/'settings.json',{'settings':{'enabled':False}})
+            for i in range(7):
+                atomic(gallery/'jobs'/f'{i}.json',{
+                    'created_at':f'2026-12-08T00:0{i}:00+00:00',
+                    'status':'uncertain' if i==0 else 'confirmed'})
+            monitor={'automation':{'interval_minutes':60},'health':{},'player_sync':{'enabled':True},
+                     'latest_attempt':{},'page_readback':{},'cache_refresh':{},'storefront':{},
+                     'latest_collection':{'created_at':datetime.now(timezone.utc).isoformat()},
+                     'publication':{}}
+            modules={'fc27_cloud_api':SimpleNamespace(monitor_view=lambda:monitor),
+                     'fc27_quote_engine':SimpleNamespace(reference_sites=lambda _:[])}
+            with patch.dict(sys.modules,modules), patch.object(sys,'path',list(sys.path)), \
+                    patch.object(read_only_status,'APP',root/'app'), patch.object(read_only_status,'ROOT',root), \
+                    patch.object(read_only_status,'GALLERY',gallery), patch('hooks.bot_ready',return_value=False), \
+                    patch.object(read_only_status.subprocess,'run',return_value=SimpleNamespace(returncode=0,stdout='401 0')), \
+                    patch.object(read_only_status,'read',wraps=read_only_status.read) as read:
+                snapshot=read_only_status.collect()
+                issues=read_only_status.assess(snapshot)['issues']
+            gallery_reads=[c.args[0] for c in read.call_args_list if c.args[0].parent==gallery/'jobs']
+            self.assertEqual((len(gallery_reads),len(set(gallery_reads))),(7,7))
+            self.assertEqual(snapshot['gallery']['job_count'],7)
+            self.assertEqual([r['status'] for r in snapshot['gallery']['recent_jobs']],['confirmed']*5)
+            self.assertIn({'level':'critical','code':'gallery_task_unconfirmed'},issues)
 
     def test_bad_snapshot_retains_original_complete_snapshot(self):
         with tempfile.TemporaryDirectory() as name:
@@ -309,7 +453,7 @@ class Faults(unittest.TestCase):
                      patch.object(publisher.os,'geteuid',return_value=0,create=True), \
                      patch.object(publisher.os,'chown',create=True), \
                      patch.object(publisher.os,'replace',side_effect=interrupted), \
-                     patch.object(publisher.subprocess,'run',return_value=SimpleNamespace(returncode=0,stderr='Ran 35 tests\n\nOK\n')):
+                     patch.object(publisher.subprocess,'run',return_value=SimpleNamespace(returncode=0,stderr='Ran 42 tests\n\nOK\n')):
                     with self.assertRaises((OSError,RuntimeError)):
                         publisher.upgrade(stage,True)
                 self.assertEqual({p.name:p.read_bytes() for p in app.iterdir()},original)

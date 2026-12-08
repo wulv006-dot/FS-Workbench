@@ -4,6 +4,9 @@ from datetime import datetime, timezone
 from pathlib import Path
 from report import unverified
 
+STALE_LOCK_SECONDS = 900
+EX_TEMPFAIL = 75
+
 SQLITE_LIBRARY = Path(__file__).parent/'runtime/sqlite-3.53.4/lib/libsqlite3.so.0'
 
 def now():
@@ -141,9 +144,10 @@ def persist(directory, value):
     atomic(directory / 'history' / (stamp+'.json'), value)
     atomic(directory / 'latest.json', value)
     # Bounded own history only. Never delete unacknowledged alert outbox entries.
-    files = sorted((directory / 'history').glob('*.json'))
-    for file in files[:-8640]:
-        file.unlink()
+    history = directory / 'history'
+    names = sorted(name for name in os.listdir(history) if name.endswith('.json'))
+    for name in names[:-8640]:
+        (history / name).unlink()
 
 def persist_cycle_recovery(directory, value, previous, control):
     import uuid
@@ -190,21 +194,31 @@ def main():
     try:
         import fcntl
         args.output_dir.mkdir(parents=True, exist_ok=True)
-        lock = (args.output_dir / '.collector.lock').open('a')
-        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        value = collect_bounded()
-        from hooks import controls, persist_controls
-        control_path = args.output_dir/'gates'/'control.json'
-        previous = json.loads(control_path.read_text()) if control_path.exists() else {}
-        # Outbox first: a crash before control publication retries the same event ID.
-        persist_cycle_recovery(args.output_dir, value, previous, controls(value, previous))
-        persist_controls(args.output_dir, value)
-        persist(args.output_dir, value)
-        from delivery import deliver
-        delivery = deliver(args.output_dir, args.delivery_config)
-        print(json.dumps({'status':value['status'], 'finished_at':value['finished_at'],
-                          'delivery_state':delivery['state'], 'delivered':False}))
-        return 0 if value['status'] in {'healthy','warning'} else 2
+        with (args.output_dir / '.collector.lock').open('a') as lock:
+            try:
+                fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError:
+                age = time.time() - os.fstat(lock.fileno()).st_mtime
+                stale = age > STALE_LOCK_SECONDS
+                print(json.dumps({'status':'collector_overlap',
+                                  'code':'collector_lock_stale' if stale else 'collector_overlap',
+                                  'level':'critical' if stale else 'info',
+                                  'lock_age_seconds':round(age, 3)}))
+                return 2 if stale else EX_TEMPFAIL
+            os.utime(lock.fileno(), None)
+            value = collect_bounded()
+            from hooks import controls, persist_controls
+            control_path = args.output_dir/'gates'/'control.json'
+            previous = json.loads(control_path.read_text()) if control_path.exists() else {}
+            # Outbox first: a crash before control publication retries the same event ID.
+            persist_cycle_recovery(args.output_dir, value, previous, controls(value, previous))
+            persist_controls(args.output_dir, value)
+            persist(args.output_dir, value)
+            from delivery import deliver
+            delivery = deliver(args.output_dir, args.delivery_config)
+            print(json.dumps({'status':value['status'], 'finished_at':value['finished_at'],
+                              'delivery_state':delivery['state'], 'delivered':False}))
+            return 0 if value['status'] in {'healthy','warning'} else 2
     except Exception as exc:
         print(json.dumps({'status':'unverified','error_type':type(exc).__name__,
                           'code':'monitor_storage_or_runtime_failure','delivery_state':'not_configured'}))
