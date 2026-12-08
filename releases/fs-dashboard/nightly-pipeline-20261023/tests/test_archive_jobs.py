@@ -10,6 +10,11 @@ sys.path[:0]=[str(PACKAGE/'source'),str(PACKAGE.parent/'dashboard-refresh-202610
 import archive_jobs as jobs
 from daily_archive import encoded
 
+def route_response(status, raw):
+    response=io.BytesIO(raw)
+    response.status=status
+    return response
+
 class Clock:
     at=datetime(2026,10,28,14,tzinfo=jobs.TZ)
     fromisoformat=datetime.fromisoformat
@@ -94,8 +99,108 @@ class Jobs(unittest.TestCase):
     def test_sleep_overshoot_does_not_start_another_source_after_budget(self):
         self.work=[self.business,self.other];clock=[0.0]
         with patch.object(jobs.time,'monotonic',side_effect=lambda:clock[0]),patch.object(jobs.time,'sleep',side_effect=lambda seconds:clock.__setitem__(0,clock[0]+seconds+1)),patch.object(jobs,'read_route',return_value=(202,dict(status='pending'))) as requests:
-            jobs.run_once(True,10.5)
+            result=jobs.run_once(True,10.5)
         self.assertEqual(requests.call_count,1);self.assertNotIn(self.key(self.other),self.state())
+        self.assertEqual((result['status'],result['reason']),('deferred','budget_exhausted'))
+
+    def test_budget_exhausted_while_preparing_native_catalog(self):
+        native=dict(self.business,archiveFamily='native')
+        native.pop('mode')
+        self.work=[native]
+        self.seed(native,status='pending',retryAfter=0,failures=0)
+        original=self.state()
+        clock=[0.0]
+
+        def get_archive(*args):
+            clock[0]=0.5
+            return None
+
+        self.store.get.side_effect=get_archive
+        with patch.object(jobs.time,'monotonic',side_effect=lambda:clock[0]),patch.object(jobs,'build_opener') as opener:
+            result=jobs.run_once(True,0.5)
+        opener.return_value.open.assert_not_called()
+        self.assertEqual((result['status'],result['reason']),('deferred','budget_exhausted'))
+        self.assertEqual(self.state(),original)
+
+    def test_budget_exhausted_during_receipt_write_keeps_unsent_refresh_due(self):
+        import socket
+        self.seed(self.marketing,status='complete',correctionDay='2026-10-27',retryable=False)
+        self.work=[self.marketing]
+        original=self.state()
+        clock=[0.0]
+        write_receipt=jobs.atomic
+
+        def slow_write(path,value):
+            write_receipt(path,value)
+            clock[0]=0.75
+
+        def open_route(request,timeout):
+            with socket.socket() as connection:
+                connection.settimeout(timeout)
+            return route_response(202,b'{"status":"pending"}')
+
+        for budget in (0.5,0.75):
+            with self.subTest(budget=budget):
+                clock[0]=0.0
+                with patch.object(jobs.time,'monotonic',side_effect=lambda:clock[0]),patch.object(jobs,'atomic',side_effect=slow_write),patch.object(jobs,'build_opener') as opener:
+                    opener.return_value.open.side_effect=open_route
+                    result=jobs.run_once(True,budget)
+                opener.return_value.open.assert_not_called()
+                self.assertEqual((result['status'],result['reason']),('deferred','budget_exhausted'))
+                self.assertEqual(self.state(),original)
+
+        with patch.object(jobs,'read_route',return_value=(202,dict(status='pending'))) as read:
+            jobs.run_once(True,5)
+        self.assertEqual(read.call_args.args[0]['refresh'],'true')
+
+    def test_catalog_and_native_requests_use_the_remaining_positive_budget(self):
+        native=dict(self.business,archiveFamily='native')
+        native.pop('mode')
+        self.work=[native]
+        clock=[0.0]
+        calls=[]
+
+        def open_route(request,timeout):
+            calls.append(timeout)
+            if 'mode=catalog' in request.full_url:
+                clock[0]=10.25
+                return route_response(200,b'{"catalogId":"original_catalog"}')
+            self.assertIn('snapshotId=original_catalog',request.full_url)
+            return route_response(200,b'{"fixture_complete":true}')
+
+        with patch.object(jobs.time,'monotonic',side_effect=lambda:clock[0]),patch.object(jobs,'build_opener') as opener:
+            opener.return_value.open.side_effect=open_route
+            result=jobs.run_once(True,10.5)
+        self.assertEqual(calls,[10,0.25])
+        self.assertEqual((result['status'],result['completed'],result['missingCount']),('budget_finished',1,0))
+        self.assertNotIn('reason',result)
+
+    def test_inflight_timeout_at_budget_deadline_ends_scheduled_run_with_pending_receipt(self):
+        Clock.at=datetime(2026,10,28,0,1,tzinfo=jobs.TZ)
+        self.work=[self.marketing,self.business]
+        self.store.prune.return_value={}
+        clock=[0.0]
+
+        def open_route(request,timeout):
+            self.assertEqual(timeout,10)
+            return response
+
+        def timeout_body(*args):
+            clock[0]=480.0
+            raise TimeoutError()
+
+        response=route_response(200,b'')
+        response.read=Mock(side_effect=timeout_body)
+        with patch.object(jobs.time,'monotonic',side_effect=lambda:clock[0]),patch.object(jobs,'build_opener') as opener,patch.dict(sys.modules,{'fcntl':Mock(LOCK_EX=1,LOCK_NB=2)}),patch.object(sys,'argv',['archive_jobs.py','--scheduled']),patch('sys.stdout',new_callable=io.StringIO) as stdout:
+            opener.return_value.open.side_effect=open_route
+            jobs.main()
+        opener.return_value.open.assert_called_once()
+        result=json.loads(stdout.getvalue())
+        self.assertEqual((result['daily']['status'],result['daily']['reason']),('deferred','budget_exhausted'))
+        self.assertEqual(json.loads((self.root/'job-status.json').read_text())['daily'],result['daily'])
+        self.assertEqual(self.state()[self.key(self.marketing)]['status'],'pending')
+        self.assertNotIn(self.key(self.business),self.state())
+        self.store.prune.assert_called_once_with(False)
     def test_permission_failure_stops_only_its_item_not_same_port(self):
         self.work=[self.business,self.other]
         with patch.object(jobs,'read_route',side_effect=[(403,dict(error='source_permission_denied')),(200,dict(fixture_complete=True))]) as read:
@@ -323,12 +428,18 @@ class Jobs(unittest.TestCase):
         self.assertEqual(read.call_args_list[0].args[0]['profile'],'AION2')
     def test_fair_rotation_after_budget_cut_does_not_restart_first_query(self):
         self.work=[self.marketing,self.business];clock=[0]
-        def read(*args,**kwargs):clock[0]+=kwargs['timeout'];return 202,dict(status='pending')
-        with patch.object(jobs.time,'monotonic',side_effect=lambda:clock[0]),patch.object(jobs,'read_route',side_effect=read):jobs.run_once(True,1)
-        self.assertEqual(list(self.state()),[self.key(self.marketing)])
-        clock[0]=0
-        with patch.object(jobs.time,'monotonic',side_effect=lambda:clock[0]),patch.object(jobs,'read_route',side_effect=read) as observe:jobs.run_once(True,1)
-        self.assertEqual(observe.call_args_list[0].args[0]['profile'],'FC27')
+        def open_route(request,timeout):
+            clock[0]+=timeout
+            return route_response(202,b'{"status":"pending"}')
+        with patch.object(jobs.time,'monotonic',side_effect=lambda:clock[0]),patch.object(jobs,'build_opener') as opener:
+            opener.return_value.open.side_effect=open_route
+            jobs.run_once(True,1)
+            self.assertEqual(list(self.state()),[self.key(self.marketing)])
+            clock[0]=0
+            opener.return_value.open.reset_mock()
+            jobs.run_once(True,1)
+        opener.return_value.open.assert_called_once()
+        self.assertIn('profile=FC27',opener.return_value.open.call_args.args[0].full_url)
     def test_history_runs_after_seven_without_force(self):
         self.work=[self.business]
         with patch.dict(jobs.os.environ,{},clear=True),patch.object(jobs,'read_route',return_value=(200,dict(fixture_complete=True))) as read:
@@ -367,8 +478,6 @@ class Jobs(unittest.TestCase):
             run.assert_not_called();self.assertIn('archive_job_running',output.getvalue());self.assertLess(time.monotonic()-started,.5)
 
 class Transport(unittest.TestCase):
-    def response(self,status,raw):
-        value=io.BytesIO(raw);value.status=status;return value
     def test_http_422_body_retained_and_classified_without_raising(self):
         with patch.object(jobs,'build_opener') as opener:
             opener.return_value.open.side_effect=HTTPError('http://127.0.0.1',422,'fixture',{},io.BytesIO(b'{"error":"invalid_parameters"}'))
@@ -381,7 +490,7 @@ class Transport(unittest.TestCase):
         self.assertEqual(jobs.unavailable(code,value),('unavailable','source_http_502',True))
     def test_200_malformed_reply_is_terminal(self):
         with patch.object(jobs,'build_opener') as opener:
-            opener.return_value.open.return_value=self.response(200,b'not json')
+            opener.return_value.open.return_value=route_response(200,b'not json')
             code,value=jobs.read_route({})
         self.assertEqual(jobs.unavailable(code,value),('failed','archive_response_schema_invalid',False))
     def test_timeout_is_transient(self):

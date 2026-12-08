@@ -68,13 +68,28 @@ def atomic(path,value):
     publish(path,value)
 
 
-def read_route(params,port=8931,path='/range',timeout=10):
+class RouteBudgetExhausted(Exception):
+    def __init__(self, request_started):
+        super().__init__('budget_exhausted')
+        self.request_started=request_started
+
+
+def read_route(params,port=8931,path='/range',timeout=10,*,deadline=None):
+    def request_timeout(request_started=False):
+        remaining=timeout if deadline is None else min(timeout,deadline-time.monotonic())
+        if remaining<=0:
+            raise RouteBudgetExhausted(request_started)
+        return remaining
+
     request=Request('http://127.0.0.1:'+str(port)+path+'?'+urlencode(params),headers={'X-Auth-User':'wulv'})
+    opener=build_opener(ProxyHandler({}))
     try:
-        try:response=build_opener(ProxyHandler({})).open(request,timeout=timeout)
+        try:response=opener.open(request,timeout=request_timeout())
         except HTTPError as error:response=error
         with response:
+            request_timeout(request_started=True)
             raw=response.read(16*1024*1024+1) or b''
+            request_timeout(request_started=True)
             code=response.status
         if len(raw)>16*1024*1024:return code,dict(status='unavailable',reason='archive_route_size',retryable=False)
         try:value=json.loads(raw)
@@ -83,6 +98,7 @@ def read_route(params,port=8931,path='/range',timeout=10):
             return code,dict(status='unavailable',reason='archive_response_schema_invalid',retryable=code>=500)
         return code,value
     except (URLError,TimeoutError,ConnectionError,IncompleteRead,BadStatusLine):
+        request_timeout(request_started=True)
         return 503,{'status':'unavailable','reason':'local_route_temporarily_unavailable'}
 
 
@@ -155,6 +171,7 @@ def run_once(daily=False,budget=480):
     state_path=ROOT/'scheduler-state.json'
     state=json.loads(state_path.read_text()) if state_path.is_file() else {}
     completed=0;reused=0;begin=time.monotonic();definition=profiles();deferred={};catalog_reply=None;limited_ports=set()
+    deadline=begin+budget
     next_admission=0
     cadence='daily' if daily else 'history'
     work=[(hashlib.sha256(encoded({'cadence':cadence,'query':args})).hexdigest(),args) for args in candidates(now.date(),definition,daily)]
@@ -167,7 +184,7 @@ def run_once(daily=False,budget=480):
     # The same state rotates due work; a slow first marketing item cannot starve business profiles.
     work.sort(key=oldest)
     for key,args in work:
-        if time.monotonic()-begin>=budget:break
+        if time.monotonic()>=deadline:break
         marketing=args['profile']=='marketing';native=args.get('archiveFamily')=='native'
         family='marketing' if marketing else 'native' if native else 'summary'
         port=8935 if marketing else 8931
@@ -201,14 +218,19 @@ def run_once(daily=False,budget=480):
         if retry_at(prior)>time.time():continue
         # Pace new 8931 admissions, while pending observations and archived reads stay immediate.
         if port==8931 and prior.get('status')!='pending':
-            delay=max(0,next_admission-time.monotonic())
-            if delay>=begin+budget-time.monotonic():continue
+            now_monotonic=time.monotonic()
+            remaining=deadline-now_monotonic
+            if remaining<=0:break
+            delay=max(0,next_admission-now_monotonic)
+            if delay>=remaining:continue
             if delay:time.sleep(delay)
-            if time.monotonic()-begin>=budget:break
+            if time.monotonic()>=deadline:break
         params={k:v for k,v in args.items() if k!='archiveFamily' and (not marketing or k!='profile')}
         catalog_failed=None
         if native:
-            if catalog_reply is None:catalog_reply=read_route({'mode':'catalog'},timeout=min(10,max(.01,begin+budget-time.monotonic())))
+            if catalog_reply is None:
+                try:catalog_reply=read_route({'mode':'catalog'},deadline=deadline)
+                except RouteBudgetExhausted:break
             code,catalog=catalog_reply
             if code!=200:catalog_failed=(code,catalog)
             elif not isinstance(catalog.get('catalogId'),str):catalog_failed=(200,dict(status='unavailable',retryable=False))
@@ -219,9 +241,18 @@ def run_once(daily=False,budget=480):
         if daily and marketing and prior.get('status')!='pending' and correction_day!=now.date().isoformat():
             params['refresh']='true';correction_day=now.date().isoformat();attempt_at=datetime.now(timezone.utc).isoformat()
         elif daily and marketing and prior.get('refreshPending') is True:params['refresh']='true'
-        if time.monotonic()-begin>=budget:break
+        if time.monotonic()>=deadline:break
+        had_prior=key in state
         state[key]=dict(base,status='pending',reason='source_pending',retryable=True,retryAfter=0,correctionDay=correction_day,refreshPending=False,attemptStartedAt=attempt_at,failures=prior.get('failures',0));atomic(state_path,state)
-        code,value=catalog_failed if catalog_failed is not None else read_route(params,port,timeout=min(10,begin+budget-time.monotonic()))
+        try:
+            code,value=catalog_failed if catalog_failed is not None else read_route(params,port,deadline=deadline)
+        except RouteBudgetExhausted as error:
+            if not error.request_started:
+                # The pending receipt must not suppress a refresh that never started.
+                if had_prior:state[key]=prior
+                else:del state[key]
+                atomic(state_path,state)
+            break
         if port==8931 and prior.get('status')!='pending' and code==202:next_admission=time.monotonic()+10
         if code==429:limited_ports.add(port)
         try:
@@ -241,10 +272,13 @@ def run_once(daily=False,budget=480):
         atomic(state_path,state)
         if outcome=='complete':completed+=1
         else:deferred[port]=outcome
+    finished=time.monotonic()
+    budget_exhausted=finished>=deadline
     missing=[{k:state[key].get(k) for k in ('query','family','status','reason','retryable','failures','retryAfter')} for key,args in work if key in state and state[key].get('status')!='complete']
     unobserved=sum(key not in state for key,args in work)
-    result=dict(status='deferred' if missing or unobserved else 'budget_finished',completed=completed,reused=reused,seconds=round(time.monotonic()-begin,3),missingCount=len(missing),unobservedCount=unobserved,terminalCount=sum(v.get('retryable') is False for v in missing),repeatedFailureCount=sum(v.get('failures',0)>=3 for v in missing),missing=missing[:64],stateFile=str(state_path))
+    result=dict(status='deferred' if missing or unobserved or budget_exhausted else 'budget_finished',completed=completed,reused=reused,seconds=round(finished-begin,3),missingCount=len(missing),unobservedCount=unobserved,terminalCount=sum(v.get('retryable') is False for v in missing),repeatedFailureCount=sum(v.get('failures',0)>=3 for v in missing),missing=missing[:64],stateFile=str(state_path))
     if deferred:result.update(reason=next(iter(deferred.values())),deferredSources=deferred)
+    if budget_exhausted:result['reason']='budget_exhausted'
     return result
 
 
