@@ -1,5 +1,6 @@
 
 from concurrent.futures import ThreadPoolExecutor, TimeoutError as FutureTimeout
+from configparser import ConfigParser
 from contextlib import contextmanager, nullcontext
 from http.client import HTTPConnection, HTTPSConnection, BadStatusLine, IncompleteRead
 from http.server import BaseHTTPRequestHandler, HTTPServer, ThreadingHTTPServer
@@ -259,6 +260,19 @@ class OrderHTTPTests(unittest.TestCase):
         rs = reader.dashboard_shipping({'gid': '1322'}, timeout=1, reject_pagination=False)
         self.assertEqual(rs['rows'], [])
 
+    def test_order_session_unit_preserves_oom_priority_and_restart_delay(self):
+        path = Path(__file__).with_name('fs-order-session.service')
+        unit = ConfigParser(interpolation=None)
+        unit.optionxform = str
+        with path.open(encoding='utf-8') as service_file:
+            unit.read_file(service_file)
+
+        self.assertEqual(unit['Service'].get('OOMScoreAdjust'), '-900')
+        self.assertEqual(unit['Service'].get('RestartSec'), '15')
+        for section in unit.sections():
+            self.assertNotIn('MemoryMax', unit[section])
+            self.assertNotIn('StartLimitIntervalSec', unit[section])
+
     def test_consumer_candidate_pins_bind_runtime_dependencies_and_payloads(self):
         root = Path(__file__).resolve().parents[1]
         source_map = json.loads((root / 'docs/collaboration/SOURCE-MAP.json').read_text(encoding='utf-8'))
@@ -266,6 +280,8 @@ class OrderHTTPTests(unittest.TestCase):
         consumer_map = source_map['orderHttpConsumers20261125']
         release = json.loads((root / reader['release']).read_text(encoding='utf-8'))
         consumers = json.loads((root / consumer_map['release']).read_text(encoding='utf-8'))
+        self.assertIn('order_global_session_20261021/fs-order-session.service',
+                      {row['source'] for row in release['files']})
         self.assertEqual(consumers['status'], 'candidate')
         deps = {reader['runtime'].split(':', 1)[1]: reader['sha256'],
                 reader['brokerClientRuntime'].split(':', 1)[1]: reader['brokerClientSha256']}

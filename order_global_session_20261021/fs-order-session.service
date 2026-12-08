@@ -8,6 +8,7 @@ WorkingDirectory=/opt/fs-order-session
 ExecStart=/opt/python39/bin/python3 /opt/fs-order-session/service.py
 Restart=on-failure
 RestartSec=15
+OOMScoreAdjust=-900
 UMask=0077
 NoNewPrivileges=true
 PrivateTmp=true
