@@ -45,6 +45,7 @@ MMOEXP 运营管理中心 · 统一登录门户 (auth-portal)
 """
 
 import base64
+from contextlib import ExitStack
 import hashlib
 import hmac
 import html
@@ -216,29 +217,29 @@ _ht_lock = threading.Lock()
 
 
 def load_htpasswd(path):
-    try:
-        st = os.stat(path)
-        key = (st.st_mtime, st.st_size)
-    except OSError:
-        return {}
     with _ht_lock:
+        now = time.monotonic()
         hit = _ht_cache.get(path)
-        if hit and hit[0] == key:
-            return hit[1]
-    users = {}
-    try:
-        with open(path, "r", encoding="utf-8", errors="replace") as fh:
-            for line in fh:
-                line = line.strip()
-                if not line or line.startswith("#") or ":" not in line:
-                    continue
-                u, h = line.split(":", 1)
-                users[u.strip()] = h.strip()
-    except OSError:
-        return {}
-    with _ht_lock:
-        _ht_cache[path] = (key, users)
-    return users
+        if hit and now - hit[0] < 1:
+            return hit[2]
+        key, users = None, {}
+        try:
+            st = os.stat(path)
+            key = (st.st_mtime_ns, st.st_size, st.st_ino)
+            if hit and hit[1] == key:
+                users = hit[2]
+            else:
+                with open(path, "r", encoding="utf-8", errors="replace") as fh:
+                    for line in fh:
+                        line = line.strip()
+                        if not line or line.startswith("#") or ":" not in line:
+                            continue
+                        u, h = line.split(":", 1)
+                        users[u.strip()] = h.strip()
+        except OSError:
+            key, users = None, {}
+        _ht_cache[path] = (now, key, users)
+        return users
 
 
 def authenticate(username, password):
@@ -411,10 +412,22 @@ def humanize(secs):
     return "%d 分钟" % max(m, 1)
 
 
+_tpl_cache = {}
+_tpl_lock = threading.Lock()
+
+
 def _load_tpl(path):
     try:
-        with open(path, "r", encoding="utf-8") as fh:
-            return fh.read()
+        with _tpl_lock:
+            st = os.stat(path)
+            key = (st.st_mtime_ns, st.st_size, st.st_ino)
+            hit = _tpl_cache.get(path)
+            if hit and hit[0] == key:
+                return hit[1]
+            with open(path, "r", encoding="utf-8") as fh:
+                template = fh.read()
+            _tpl_cache[path] = (key, template)
+            return template
     except OSError as exc:
         log("模板读取失败 %s: %s" % (path, exc), "error")
         return ("<!doctype html><meta charset=utf-8><title>登录</title>"
@@ -469,6 +482,15 @@ def _render_status(pl, ip, theme="light"):
 
 
 # ---------------------------------------------------------------- HTTP
+
+class PortalServer(ThreadingHTTPServer):
+    request_queue_size = 128
+
+    def get_request(self):
+        connection, address = super().get_request()
+        connection.settimeout(45)
+        return connection, address
+
 
 class Handler(BaseHTTPRequestHandler):
     server_version = "MMOEXPAuthPortal/" + VERSION
@@ -814,18 +836,19 @@ def main():
     from portal_bridge import install as _registration_install
     _registration_install(sys.modules[__name__], 'https://47.85.224.112')
 
-    srv = ThreadingHTTPServer((CFG["bind"], CFG["port"]), Handler)
-    srv.daemon_threads = True
-    log("auth-portal v%s 启动 bind=%s:%d prefix=%s 组=%s secure_cookie=%s"
-        % (VERSION, CFG["bind"], CFG["port"], CFG["prefix"],
-           ",".join("%s(%d人)" % (g, len(load_htpasswd(p))) for g, p in GROUPS.items()),
-           CFG["secure"]))
-    try:
-        srv.serve_forever()
-    except KeyboardInterrupt:
-        pass
-    finally:
-        srv.server_close()
+    with ExitStack() as listeners:
+        srv = listeners.enter_context(PortalServer((CFG["bind"], CFG["port"]), Handler))
+        batch_listener = getattr(_registration_bridge, 'batch_listener', None)
+        if batch_listener is not None:
+            listeners.enter_context(batch_listener(Handler))
+        log("auth-portal v%s 启动 bind=%s:%d prefix=%s 组=%s secure_cookie=%s"
+            % (VERSION, CFG["bind"], CFG["port"], CFG["prefix"],
+               ",".join("%s(%d人)" % (g, len(load_htpasswd(p))) for g, p in GROUPS.items()),
+               CFG["secure"]))
+        try:
+            srv.serve_forever()
+        except KeyboardInterrupt:
+            pass
 
 
 if __name__ == "__main__":

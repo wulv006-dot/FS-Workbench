@@ -8,6 +8,7 @@ from pathlib import Path
 import tempfile
 from threading import Event
 import unittest
+from unittest.mock import patch
 
 from fs_mcp_connector.auth import AuthError, AuthStore
 from fs_mcp_connector.portal import PortalError, Principal
@@ -367,6 +368,24 @@ class AuthTests(unittest.TestCase):
             for table in ('codes', 'grants', 'tokens', 'pending', 'login_requests'):
                 self.assertEqual(db.execute('SELECT count(*) FROM ' + table).fetchone()[0], 0, table)
         self.assertEqual(self.store.get_client(self.client)['client_id'], self.client)
+
+    def test_wal_and_periodic_cleanup(self):
+        with self.store._db(write=False) as db:
+            for pragma, expected in [('journal_mode', 'wal'), ('synchronous', 1), ('busy_timeout', 5000)]:
+                self.assertEqual(db.execute('PRAGMA ' + pragma).fetchone()[0], expected)
+        deadline = self.store._next_cleanup
+        with patch('fs_mcp_connector.auth.time.monotonic', return_value=deadline - 1) as timer, \
+                patch.object(self.store, '_db', wraps=self.store._db) as db:
+            def writes():
+                return sum(call.kwargs.get('write', True) for call in db.call_args_list)
+
+            for _ in range(3):
+                self.code()
+            self.assertEqual(writes(), 3)  # Only the code writes themselves.
+            timer.return_value = deadline
+            self.code()
+            self.code()
+            self.assertEqual(writes(), 6)  # Two writes and one scheduled cleanup.
 
     def test_cleanup_keeps_valid_code_and_refresh_replay_detection(self):
         code = self.code()

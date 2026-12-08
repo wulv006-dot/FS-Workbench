@@ -1,10 +1,13 @@
 import concurrent.futures
 import json
+from pathlib import Path
+import tempfile
 import threading
 import unittest
 
 import httpx
 
+from fs_mcp_connector.auth import AuthStore
 from fs_mcp_connector.catalog import CatalogPermissionError, ValidationError
 from fs_mcp_connector.portal import Principal
 from fs_mcp_connector.players import PlayersService, PlayersError, OPERATIONS
@@ -25,6 +28,7 @@ class PlayersTests(unittest.TestCase):
         self.principal = Principal('alice', 'MMOEXP_AUTH=alice')
         self.service = PlayersService(ORIGIN, self.authorize,
             transport=httpx.MockTransport(self.respond), clock=lambda: self.clock)
+        self.addCleanup(self.service.close)
 
     def authorize(self, principal, path, method):
         self.permits.append((principal.subject, path, method))
@@ -93,6 +97,31 @@ class PlayersTests(unittest.TestCase):
         self.assertEqual(self.bootstrap_count, 3)
         sid_cookies = [r.headers['cookie'] for r in self.calls if r.url.path.endswith('/api/status')]
         self.assertEqual(len(set(sid_cookies)), 3)
+
+    def test_full_session_cache_reclaims_only_expired_or_revoked_grants(self):
+        with tempfile.TemporaryDirectory() as directory:
+            store = AuthStore(Path(directory) / 'oauth.sqlite3', ORIGIN + '/connector/mcp',
+                              None, clock=lambda: 123)
+            self.service.live_cookie_keys = store.live_cookie_keys
+            self.service.SESSION_LIMIT = 3
+            for subject in ('alice', 'bob', 'carol'):
+                principal = Principal(subject, 'MMOEXP_AUTH=' + subject)
+                self.service.query(principal, 'players.status', {})
+                with store._db() as db:
+                    db.execute('INSERT INTO grants VALUES (?,?,?,?,?,?,?,0)',
+                               (subject, 'client', store.resource, subject, principal.session_cookie, 'fs.read', 124))
+                    db.execute('INSERT INTO tokens VALUES (?,?,?,?,0)', (subject, 'access', subject, 124))
+            with self.assertRaisesRegex(PlayersError, 'players_session_capacity'):
+                self.service.query(Principal('dan', 'MMOEXP_AUTH=dan'), 'players.status', {})
+            with store._db() as db:
+                db.execute("UPDATE tokens SET expires=123 WHERE grant_id='bob'")
+                store._revoke_grant(db, 'carol')
+            self.service.query(Principal('dan', 'MMOEXP_AUTH=dan'), 'players.status', {})
+            self.assertEqual({key[0] for key in self.service._sessions}, {'alice', 'dan'})
+            self.service.query(self.principal, 'players.status', {})
+            self.assertEqual(self.bootstrap_count, 4)
+            self.assertIn('FC27PLAYER_SID=' + '1'*43, self.calls[-1].headers['cookie'])
+            self.assertFalse(self.service._client.cookies)  # No shared upstream cookie jar.
 
     def test_concurrent_queries_share_one_bootstrap_and_auth(self):
         with concurrent.futures.ThreadPoolExecutor(max_workers=8) as pool:

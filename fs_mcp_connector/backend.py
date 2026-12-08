@@ -1,9 +1,12 @@
 """Forward allowlisted queries through the original authenticated HTTPS entry."""
+from collections import deque
 from datetime import date, datetime, timedelta
 import http.client
 import json
 import re
+import select
 import socket
+from threading import Lock
 from time import monotonic
 from urllib.parse import urlencode, urlsplit
 from zoneinfo import ZoneInfo
@@ -21,18 +24,59 @@ class Backend:
         self.catalog, self.base_url = catalog, base_url.rstrip('/')
         self.authorize = authorize or catalog.authorize
         self.transport = transport or self._request
+        self._idle, self._pool_lock = deque(), Lock()
         self.knowledge = knowledge
         self.players = players
         self.scm = scm
 
     def _request(self, method, target, headers, body, limits):
-        return self.request_origin(self.base_url, method, target, headers, body, limits)
+        timeout = limits['timeout_seconds']
+        with self._pool_lock:
+            while self._idle:
+                returned, connection = self._idle.pop()
+                if monotonic() - returned < 5 and not select.select([connection.sock], [], [], 0)[0]:
+                    break
+                connection.close()
+            else:
+                connection = self._connection(self.base_url, timeout)
+        try:
+            connection.timeout = timeout
+            if connection.sock is not None:
+                connection.sock.settimeout(timeout)
+            result = self._read(connection, method, target, headers, body, limits)
+        except BaseException:
+            connection.close()
+            raise
+        with self._pool_lock:
+            if connection.sock is not None and len(self._idle) < 8:
+                self._idle.append((monotonic(), connection))
+            else:
+                connection.close()
+        return result
+
+    def close(self):
+        with self._pool_lock:
+            while self._idle:
+                self._idle.pop()[1].close()
+        if self.players is not None:
+            self.players.close()
+
+    @staticmethod
+    def _connection(base_url, timeout):
+        origin = urlsplit(base_url)
+        return http.client.HTTPSConnection(origin.hostname, origin.port or 443, timeout=timeout)
 
     @staticmethod
     def request_origin(base_url, method, target, headers, body, limits):
-        origin = urlsplit(base_url)
+        connection = Backend._connection(base_url, limits['timeout_seconds'])
+        try:
+            return Backend._read(connection, method, target, headers, body, limits)
+        finally:
+            connection.close()
+
+    @staticmethod
+    def _read(connection, method, target, headers, body, limits):
         deadline = monotonic() + limits['timeout_seconds']
-        connection = http.client.HTTPSConnection(origin.hostname, origin.port or 443, timeout=limits['timeout_seconds'])
         try:
             connection.request(method, target, body=body, headers=headers)
             response = connection.getresponse()
@@ -62,8 +106,6 @@ class Backend:
             raise BackendError('upstream_timeout', 504) from None
         except (OSError, http.client.HTTPException):
             raise BackendError('upstream_unavailable') from None
-        finally:
-            connection.close()
 
     def query(self, principal, operation, arguments):
         row = self.catalog.operation(operation)

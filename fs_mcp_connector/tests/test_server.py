@@ -23,7 +23,7 @@ import uvicorn
 from fs_mcp_connector.auth import AuthStore
 from fs_mcp_connector.backend import Backend
 from fs_mcp_connector.catalog import Catalog
-from fs_mcp_connector.portal import PortalError, Principal
+from fs_mcp_connector.portal import Portal as HttpPortal, PortalError, Principal
 from fs_mcp_connector.server import create_app
 
 
@@ -227,6 +227,47 @@ class ServerTests(unittest.TestCase):
                 response = self.rpc(tokens['access_token'], 'tools/call', {
                     'name': 'fs_list_data_sources', 'arguments': arguments})
                 self.assertTrue(response.json()['result']['isError'])
+
+    def test_list_data_sources_batches_the_catalog_and_falls_back_on_old_portal(self):
+        token = self.approve()['access_token']
+        portal = HttpPortal('http://127.0.0.1:8895')
+        self.addCleanup(portal.close)
+        batch_calls, single_calls = [], []
+        status = 200
+
+        def batch(request):
+            self.assertEqual((request.method, request.url.path), ('POST', '/verify-batch'))
+            self.assertEqual(request.headers['Cookie'], 'MMOEXP_AUTH=alice')
+            checks = json.loads(request.content)
+            batch_calls.append(checks)
+            if status != 200:
+                return httpx.Response(status)
+            return httpx.Response(200, json=[{'status': 200, 'headers': {'X-Auth-User': 'alice'}} for _ in checks])
+
+        portal._batch_client = httpx.Client(transport=httpx.MockTransport(batch))
+
+        def single(principal, path, method):
+            single_calls.append((principal.subject, path, method))
+            return 200
+
+        catalog = Catalog(single, authorize_many=portal.authorize_many)
+        params = {'name': 'fs_list_data_sources', 'arguments': {}}
+        with patch.object(Data, 'list', side_effect=catalog.list):
+            batched = self.rpc(token, 'tools/call', params).json()['result']
+            self.assertFalse(batched['isError'])
+            self.assertEqual(len(batch_calls), 1)
+            self.assertEqual(len(batch_calls[0]), 93)
+            self.assertEqual(single_calls, [])
+            for status in (404, 405):
+                single_calls.clear()
+                fallback = self.rpc(token, 'tools/call', params).json()['result']
+                self.assertEqual(fallback['structuredContent'], batched['structuredContent'])
+                self.assertEqual(len(single_calls), 72)
+            single_calls.clear()
+            status = 503
+            failure = self.rpc(token, 'tools/call', params).json()['result']
+            self.assertTrue(failure['isError'])
+            self.assertEqual(single_calls, [])
 
     def test_default_code_only_registration_does_not_issue_refresh(self):
         self.assertNotIn('refresh_token', self.approve())
