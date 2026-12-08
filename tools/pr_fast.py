@@ -1461,6 +1461,8 @@ def main():
         elif group=="ops-modules":
             units("tools",["pr_fast_tests.OpsModuleContracts"])
             units("opt/mlb-online",["test_writeback_guards"])
+            if any(path.startswith("opt/nba-reprice/backend/") for path in paths):
+                node("opt/nba-reprice/backend/test_server_refresh.cjs")
         elif group=="iam":
             # 授权引擎的硬门槛：新引擎必须与改造前的旧实现逐格同判定。
             # 任何一个格子对不上，这里就红 —— 换引擎不许顺带改谁的权限。
