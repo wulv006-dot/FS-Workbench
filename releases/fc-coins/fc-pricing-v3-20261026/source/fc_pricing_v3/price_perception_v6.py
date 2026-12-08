@@ -135,7 +135,10 @@ def _rounding_choices(price, band, proof, bounds, limits, retained):
 
     first = max(1, int((lo / CENT).to_integral_value(rounding=ROUND_CEILING)))
     last = min(int(hi / CENT), int(cents * (1 + LIMIT)))
-    options = sorted((n for n in range(first, last + 1) if _legal_ending(n)),
+    # Only a just-crossed threshold rounds down; every other ending rounds up, never
+    # giving margin away for looks.
+    options = sorted((n for n in range(first, last + 1) if _legal_ending(n)
+                      and (n < cents if threshold else n > cents)),
                      key=lambda n: (abs(n - preferred), n))
     choices = []
     for value in options:
@@ -190,7 +193,16 @@ def price_perception(tiers, proof, margin_band, *, position=None, locked_bands=(
     rounding = {}
     prices = anchors.copy()
     if repaired is not None and round_endings:
-        choices = {band: (_rounding_choices(price, band, proof, bounds, limits, retained)
+        def rounding_limits(band, price):
+            # A band priced below the target band (large capped by the market) may round
+            # within one point of where it sits; the 28% large floor and market corridor
+            # still apply. The upper limit never goes past the target band.
+            margin = band_margin(proof, band, retained=retained, anchor_price=price)
+            if margin is None:
+                return limits
+            return min(limits[0], margin - CENT), max(limits[1], margin)
+
+        choices = {band: (_rounding_choices(price, band, proof, bounds, rounding_limits(band, price), retained)
                           if band not in locked_bands else ([price], 'legacy_price_protection'))
                    for band, price in repaired.items()}
         admissible = {band: [price for price in options if not price_inversions(table(band, price))]

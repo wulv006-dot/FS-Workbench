@@ -71,6 +71,13 @@ class PricePerception(unittest.TestCase):
                 self.assertEqual(full['new_anchors']['large'], ending)
                 self.assertEqual(full['new_inversions'], [])
 
+    def test_large_capped_below_target_band_still_rounds(self):
+        # rev13 shape: t 35%, large held near 30% by the market ceiling.
+        audit = price_perception(*scenario('4.13', '42.44', small_cost='2.68', large_cost='29.71', large_low='38'))
+        self.assertEqual(audit['new_anchors']['large'], '42.49')
+        self.assertEqual(audit['rounding']['large']['direction'], 'up')
+        self.assertEqual(audit['new_inversions'], [])
+
     def test_modes_default_off_and_follow_the_file_on_the_next_read(self):
         with tempfile.TemporaryDirectory() as directory:
             config = Path(directory) / 'config.json'
