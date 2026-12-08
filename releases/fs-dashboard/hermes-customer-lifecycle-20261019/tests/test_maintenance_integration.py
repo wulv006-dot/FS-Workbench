@@ -1268,20 +1268,35 @@ class Integration(unittest.TestCase):
 
     def test_coupon_notification_trips_on_exact_mamba_threshold_before_any_send(self):
         from maintenance_email import CouponMail
-        metrics = dict(available=True, recent={'accepted': 100, 'bounce': 1})
+        metrics = dict(available=True, recent={'accepted': 200, 'bounce': 3})
         sender = SimpleNamespace(state=lambda now: metrics)
         service = CouponMail(self.service, sender)
         self.assertFalse(service.config()['enabled'])
         service.run()
         enabled = service.save('admin', 0, True, 20)
         self.assertTrue(enabled['enabled'])
-        metrics['recent']['bounce'] = 2
+        metrics['recent']['bounce'] = 4
         service.run()
         self.assertFalse(service.config()['enabled'])
         self.assertEqual('circuit_bounce', service.config()['reason'])
         metrics['recent'] = dict(accepted=1000, spam_complaint=1)
         with self.assertRaisesRegex(ValueError, 'maintenance_email_circuit_open'):
             service.save('admin', service.config()['revision'], True, 20)
+
+    def test_coupon_circuit_keeps_count_floor_when_rates_take_over(self):
+        from maintenance_email import CouponMail
+
+        reason = lambda accepted, **recent: CouponMail.circuit_reason(
+            dict(available=True, recent=dict(accepted=accepted, **recent)))
+        # 12/08 incident: one bounce at exactly 50 accepted paused every automatic coupon email.
+        self.assertIsNone(reason(50, bounce=1))
+        self.assertIsNone(reason(149, bounce=2))
+        self.assertEqual('circuit_bounce', reason(50, bounce=3))
+        self.assertIsNone(reason(500, bounce=9))
+        self.assertEqual('circuit_bounce', reason(500, bounce=10))
+        self.assertEqual('circuit_complaint', reason(50, spam_complaint=1))
+        self.assertIsNone(reason(2000, spam_complaint=1))
+        self.assertEqual('circuit_complaint', reason(2000, spam_complaint=2))
 
     def test_coupon_notification_uses_counts_for_small_samples(self):
         from maintenance_email import CouponMail

@@ -635,8 +635,9 @@ class CouponMail:
         recent = measured['recent']
         accepted = recent.get('accepted', 0)
         bounces, complaints = recent.get('bounce', 0), recent.get('spam_complaint', 0)
-        complaint_limit = 1 if accepted < 50 else accepted / 1000
-        bounce_limit = 3 if accepted < 50 else accepted / 50
+        # Floors keep the small-sample counts once the 2% / 0.1% rates take over (no cliff at 50 accepted).
+        complaint_limit = max(1, accepted / 1000)
+        bounce_limit = max(3, accepted / 50)
         if complaints >= complaint_limit:
             return 'circuit_complaint'
         if bounces >= bounce_limit:
