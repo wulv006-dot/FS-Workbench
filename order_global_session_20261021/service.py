@@ -323,8 +323,10 @@ class Session:
                 transport = self.probe_transport if path == PROBE_PATH and form is None else self.opener
                 response = stack.enter_context(transport.open(req, timeout=min(REQUEST_TIMEOUT, remaining)))
             except HTTPError as error:
-                with error:
-                    return error.code, error.headers, b''
+                # HTTPError on Python 3.9 may have no stream to enter or close.
+                if vars(error).get('fp') is not None:
+                    error.close()
+                return error.code, error.headers, b''
             except URLError as error:
                 if isinstance(error.reason, RequestNotSent):
                     post_maybe_sent = False
