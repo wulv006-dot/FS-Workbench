@@ -13,12 +13,11 @@
 ------------------------------------------------
   R1 攻击路径探测        访问 .env / .git / wp-config / phpMyAdmin 等渗透特征路径
   R2 扫描器/渗透工具       UA 直接暴露为扫描/渗透工具
-  R3 高频访问             单个来源在窗口内请求数异常偏高（白名单/前端中继豁免）
+  R3 高频访问             单个来源在窗口内请求数异常偏高（白名单豁免）
   R4 登录尝试异常         单个来源在窗口内对登录接口的失败/尝试次数偏高
   R5 ★白名单外来源进入业务页面（HTTP 200）
                           = 非白名单来源**真的进了后台**，最可能是
                             「账号密码已泄漏」或「存在未受控的入口代理」。
-                            （前端中继豁免，见 FRONT_PROXIES）
 
 去重与降噪
 ----------
@@ -74,13 +73,6 @@ BRUTE_N = 8           # R4 阈值：窗口内单来源登录尝试数
 KEEP_H = 72           # state 保留小时
 TOP_PER_RULE = 6      # 每条规则最多列几个来源
 
-# 前端反向代理中继：经它进来的请求，$remote_addr 恒为代理地址、真实来源不可知。
-#   → 对这种地址，R3（高频）/ R5（进入业务页）**必然误报**（同事正常浏览看板就是
-#     高频 + 200），故豁免；但 R1（攻击路径）/ R2（扫描器 UA）/ R4（登录爆破）仍告警。
-#   ⚠️ 2026-10-16 发现的 172.18.108.183（其公网出口 47.85.170.62）尚未与用户确认归属：
-#     若确认是本公司前端 → 保留在此；若确认不是 → 删掉此条（并应立刻下线该入口）。
-FRONT_PROXIES = {"172.18.108.183"}
-
 # 日志行：$remote_addr - $remote_user [$time_local] "$request" $status $bytes "$ref" "$ua" "$xff"
 LINE_RE = re.compile(
     r'^(?P<ip>[0-9A-Fa-f.:]+) - (?P<user>\S+) \[(?P<ts>[^\]]+)\] '
@@ -98,6 +90,9 @@ ATTACK_PATH_RE = re.compile(
     r'|webui|owa/auth|boaform|HNAP1|cgi-bin|shell|eval-stdin|debug\.log|debug/default'
     r'|web\.config|config\.json|settings\.py|\.DS_Store|site\.zip|backup|dump\.sql|db\.sql'
     r'|vendor/phpunit|console\.php)', re.I)
+
+# FS原生工作台的入口脚本名包含shell，不能因此判作攻击。
+WORKSPACE_SHELL_RE = re.compile(r"^/dashboard/workspace-assets/workspace-native-[^/]+/shell\.js$")
 
 # R2：扫描器 / 渗透工具 UA
 SCAN_UA_RE = re.compile(
@@ -167,7 +162,7 @@ def push(webhook, secret, text):
 # 白名单 / 归属地
 # --------------------------------------------------------------------------- #
 def load_whitelist():
-    """从 nginx 配置里解析 geo $fs_ip_allowed 的放行网段（真源，无需手工同步）。"""
+    """从 nginx geo $fs_ip_allowed 读取放行与排除网段。"""
     nets = []
     try:
         with open(WL_CONF, "r", encoding="utf-8") as fh:
@@ -182,13 +177,22 @@ def load_whitelist():
         if not s.endswith(";"):
             continue
         parts = s.rstrip(";").split()
-        if len(parts) != 2 or parts[1] != "1":
+        if len(parts) != 2 or parts[1] not in ("0", "1"):
             continue
         try:
-            nets.append(ipaddress.ip_network(parts[0], strict=False))
+            nets.append((ipaddress.ip_network(parts[0], strict=False), parts[1] == "1"))
         except ValueError:
             pass
-    return nets
+    # 与nginx geo保持一致：更精确的排除规则优先于大网段放行。
+    return sorted(nets, key=lambda item: item[0].prefixlen, reverse=True)
+
+
+def is_whitelisted(ip, nets):
+    try:
+        address = ipaddress.ip_address(ip)
+    except ValueError:
+        return False
+    return next((allowed for network, allowed in nets if address in network), False)
 
 
 def load_geo():
@@ -294,7 +298,7 @@ def scan(window, tail, log=ACCESS_LOG):
         ua = m.group("ua")
         totals[ip] += 1
 
-        if ATTACK_PATH_RE.search(path):
+        if ATTACK_PATH_RE.search(path) and not WORKSPACE_SHELL_RE.fullmatch(path):
             r = agg[("R1", ip)]
             r["n"] += 1
             r["paths"][path] += 1
@@ -347,13 +351,6 @@ def main():
     state = load_state()
     seen = state.setdefault("seen", {})
 
-    def is_wl(ip):
-        try:
-            a = ipaddress.ip_address(ip)
-        except ValueError:
-            return False
-        return any(a in n for n in nets)
-
     agg = scan(args.window, args.tail, args.log)
     now = int(time.time())
 
@@ -365,8 +362,8 @@ def main():
     for (rule, ip), r in agg.items():
         if r["n"] <= 0:                       # 未达阈值（如 R4 只累计了明细）
             continue
-        wl = is_wl(ip)
-        if rule in ("R3", "R5") and (wl or ip in FRONT_PROXIES):
+        wl = is_whitelisted(ip, nets)
+        if rule in ("R3", "R5") and wl:
             continue
         key = "%s|%s" % (rule, ip)
         last = int(seen.get(key, 0))

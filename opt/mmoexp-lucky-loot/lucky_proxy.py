@@ -23,7 +23,7 @@ def handle(handler,method,path,query):
         return True
     if not path.startswith('/api/loot/'):return False
     if not handler._require_admin():return True
-    allowed={'GET':{'status','meta','coupon'},'POST':{'connect','save','schedule','cancel','reconcile','manual','recipient','preview','refresh-card'}}
+    allowed={'GET':{'status','meta','coupon','metrics'},'POST':{'history-delete','history-restore','connect','save','schedule','cancel','reconcile','manual','recipient','preview','refresh-card','update-time','discount-check','rename'}}
     action=path.removeprefix('/api/loot/')
     if action not in allowed.get(method,set()):
         handler._json(404,{'ok':False,'error':'未知抽奖操作'});return True

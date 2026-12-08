@@ -23,10 +23,10 @@ class MentionTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_only_explicit_human_mention_in_test_guild_replies(self):
         for m in [self.message(guild=1041923524601851914),self.message(bot=True),
-                  self.message(mentions=False), self.message(channel_id=1568260661010497628)]:
+                  self.message(mentions=False)]:
             await self.client.on_message(m)
             m.channel.send.assert_not_awaited()
-        m = self.message()
+        m = self.message(channel_id=1568260661010497628)
         await self.client.on_message(m)
         self.assertIsNotNone(m.channel.send.call_args.kwargs['view'])
         self.assertFalse(self.client.intents.message_content)

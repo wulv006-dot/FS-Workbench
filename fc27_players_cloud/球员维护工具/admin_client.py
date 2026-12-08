@@ -304,6 +304,7 @@ class AdminClient:
             "/admin/index/index",
             "/api/common/captcha",
             "/admin/goods.GoodsMould/index",
+            "/admin/goods.GoodsMould/add",
             "/admin/goods.GoodsMould/edit",
             "/admin/goods.GoodsMould/importPlayersProgress",
             "/admin/goods.GoodsTag/index",
@@ -314,6 +315,8 @@ class AdminClient:
             "/admin/index/login",
             "/api/common/refreshToken",
             "/admin/goods.GoodsMould/importPlayers",
+            "/admin/goods.GoodsMould/add",
+            "/admin/goods.GoodsMould/shelves",
             "/admin/goods.GoodsMould/singleEdit",
             "/admin/goods.GoodsMould/edit",
             "/admin/goods.Goods/edit",
@@ -577,6 +580,36 @@ class AdminClient:
                 result.append(item)
         return tuple(result)
 
+    def get_model_add_form(self, *, gid: int = SUPPORTED_GID, cid: int = SUPPORTED_CID) -> Mapping[str, Any]:
+        _check_scope(gid, cid)
+        envelope = self._request_json("GET", "/admin/goods.GoodsMould/add", params={"gid": gid, "cid": cid})
+        data = envelope.get("data")
+        if not isinstance(data, Mapping) or not isinstance(data.get("row"), Mapping):
+            raise AdminContractError("新增模型表单缺少 data.row")
+        return data
+
+    def add_model(self, payload: Mapping[str, Any]) -> Mapping[str, Any]:
+        if not isinstance(payload, Mapping) or payload.get("id") is not None:
+            raise ValueError("新增模型不得携带已有模型 ID")
+        _check_scope(payload.get("gid"), payload.get("cid"))
+        return self._request_json("POST", "/admin/goods.GoodsMould/add", json_body=dict(payload))
+
+    def shelves_models(self, model_ids: Sequence[int], *, gid: int = SUPPORTED_GID,
+                       cid: int = SUPPORTED_CID, payload: Mapping[str, Any]) -> Mapping[str, Any]:
+        _check_scope(gid, cid)
+        ids = _positive_ids(model_ids, "上架模型 ID")
+        if len(ids) != 1:
+            raise ValueError("逐人上架必须仅包含一个模型")
+        if not isinstance(payload, Mapping) or set(payload) - {
+            "num", "min_qty", "total", "discount", "price", "status", "is_rec",
+            "duration", "open_watermark", "site_ids", "aids",
+        }:
+            raise ValueError("上架参数超出已核原生合同")
+        if set(payload.get("site_ids") or []) != {266} or set(payload.get("aids") or []) != {21585, 21587, 21589}:
+            raise ValueError("仅允许 MMOEXP FC27 三平台上架范围")
+        body = {**dict(payload), "search": {"mids": ids[0]}}
+        return self._request_json("POST", "/admin/goods.GoodsMould/shelves", json_body=body)
+
     def get_import_progress(self, job_id: str) -> Mapping[str, Any]:
         job_id = str(job_id or "").strip()
         if not job_id:
@@ -695,6 +728,37 @@ class AdminClient:
             "/admin/goods.GoodsMould/recalcFc27Price",
             json_body={"gid": gid, "cid": cid, "id": ids},
         )
+
+    def set_product_slug(self, product_id: int, slug: str) -> Mapping[str, Any]:
+        return self._edit_fields("/admin/goods.Goods/edit", {"id": product_id, "slug": slug},
+                                 allowed_fields={"slug"}, label="商品")
+
+    def set_product_status(self, model_id: int, product_id: int, status: int) -> Mapping[str, Any]:
+        """Set only a product's sale status after binding it to the explicit FC model."""
+        mid = _positive_id(model_id, "模型 ID")
+        pid = _positive_id(product_id, "商品 ID")
+        if type(status) is not int or status not in (0, 1):
+            raise ValueError("商品状态必须为 0 或 1")
+        rows = [row for row in self.get_products(mid) if str(row.get("id")) == str(pid)]
+        if len(rows) != 1 or str(rows[0].get("mid")) != str(mid):
+            raise AdminContractError("商品不属于本次明确模型范围")
+        _check_scope(rows[0].get("gid"), rows[0].get("cid"))
+        return self._request_json("POST", "/admin/goods.Goods/edit", json_body={"id": pid, "status": status})
+
+    def set_product_fallback_price(self, model_id: int, product_id: int) -> Mapping[str, Any]:
+        """Apply the user's 9999 sale-price fallback only to a missing-market-price platform."""
+        mid = _positive_id(model_id, "模型 ID")
+        pid = _positive_id(product_id, "商品 ID")
+        rows = [row for row in self.get_products(mid) if str(row.get("id")) == str(pid)]
+        if len(rows) != 1 or str(rows[0].get("mid")) != str(mid):
+            raise AdminContractError("兜底商品不属于本次明确模型范围")
+        _check_scope(rows[0].get("gid"), rows[0].get("cid"))
+        field = {"21587": "ps_price", "21585": "ps_price", "21589": "pc_price"}.get(str(rows[0].get("aid")))
+        model = self.get_model(mid)
+        extend = {entry.get("key"): entry.get("value") for entry in (model.get("more") or {}).get("extend", [])}
+        if field is None or field not in extend or extend[field] not in (None, ""):
+            raise AdminContractError("有价或未知平台不得写入缺价兜底售价")
+        return self._request_json("POST", "/admin/goods.Goods/edit", json_body={"id": pid, "unit_price": "9999"})
 
     def _edit_fields(
         self,

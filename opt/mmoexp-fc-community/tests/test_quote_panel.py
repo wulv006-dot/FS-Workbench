@@ -59,7 +59,7 @@ class QuotePanelTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(await home.interaction_check(staff))
 
     async def test_hub_buttons_open_private_category_quotes_only_in_the_hub(self):
-        from quote_panel import HubHomeView, HUB_KINDS
+        from quote_panel import GALLERY_PACKAGES, HubHomeView, HUB_KINDS
 
         hub = HubHomeView(self.provider, TEST_GUILD, 222)
         self.assertTrue(hub.is_persistent())
@@ -73,6 +73,10 @@ class QuotePanelTests(unittest.IsolatedAsyncioTestCase):
                                            if item.custom_id == 'fc:hub:' + kind), i)
                 i.response.defer.assert_awaited_once_with(ephemeral=True, thinking=True)
                 panel = i.edit_original_response.await_args.kwargs['view']
+                if kind == 'gallery':
+                    self.assertEqual([(button.label, button.url) for button in panel.children],
+                                     list(GALLERY_PACKAGES))
+                    continue
                 self.assertEqual((panel.kind, panel.owner), (kind, 123))
                 self.assertEqual(panel.allowed_routes, {TEST_GUILD: {222: kind}})
                 outsider = self.interaction(user=456)

@@ -62,7 +62,7 @@ class ChatPriceCommandTests(unittest.IsolatedAsyncioTestCase):
             self.assertTrue(interaction.response.send_message.await_args.kwargs['ephemeral'])
             self.assertNotIn('view', interaction.response.send_message.await_args.kwargs)
 
-    async def test_production_registration_only_upserts_price(self):
+    async def test_production_registration_upserts_only_managed_commands(self):
         self.client.tree.sync = AsyncMock()
         self.client.http.upsert_guild_command = AsyncMock()
         self.client.add_view = MagicMock()
@@ -70,10 +70,12 @@ class ChatPriceCommandTests(unittest.IsolatedAsyncioTestCase):
         await self.client.setup_hook()
         self.client.tree.sync.assert_awaited_once()
         self.assertEqual(self.client.tree.sync.await_args.kwargs['guild'].id, TEST_GUILD)
-        self.client.http.upsert_guild_command.assert_awaited_once()
-        args = self.client.http.upsert_guild_command.await_args.args
-        self.assertEqual(args[:2], (1568239618111832094, OFFICIAL_GUILD))
-        self.assertEqual(args[2]['name'], 'price')
+        calls = self.client.http.upsert_guild_command.await_args_list
+        self.assertEqual({call.args[2]['name'] for call in calls},
+                         {'price', 'privacy', 'privacy-delete'})
+        self.assertEqual(len(calls), 3)
+        for call in calls:
+            self.assertEqual(call.args[:2], (1568239618111832094, OFFICIAL_GUILD))
 
 
 if __name__ == '__main__':

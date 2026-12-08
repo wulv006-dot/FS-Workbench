@@ -11,7 +11,7 @@ const channel={id:ch,type:0,isTextBased:()=>true,permissionsFor:()=>({has:()=>tr
 A.client.guilds.fetch=async()=>({members:{fetch:async()=>m,fetchMe:async()=>m},channels:{fetch:async()=>channel},roles:{cache:new Map()}});
 const snapshot={id:1365,title:'test',fetch_scene:4,status:1,site_id:0,game_id:1367,days:30};coupon.detail=async()=>structuredClone(snapshot);
 global.fetch=async(url,opts)=>{assert(url.startsWith('https://discord.com/api/v10/channels/'));if(opts.method==='POST'){posts++;return {ok:true,status:200,json:async()=>({id:String(100+posts)})};}return {ok:true,status:200,json:async()=>[]};};
-function raw(){return {title:'Integration',content:'Test activity',channel_id:ch,chat_channel_id:ch,test_only:true,min_account_days:0,mode:'button',start_at:now-1000,end_at:now+20000,draw_at:now+20000,prizes:[{type:'coupon',label:'$5 coupon',quantity:1,coupon_id:1365}]};}
+function raw(){return {title:'Integration',content:'Test activity',channel_id:ch,chat_channel_id:ch,test_only:true,min_account_days:0,mode:'button',start_at:now-1000,end_at:now+20000,draw_at:now+20001,prizes:[{type:'coupon',label:'$5 coupon',quantity:1,coupon_id:1365}]};}
 const entrant=()=>({id:uid,bot:false,pending:false,admin:true,roles:[],created_at:now-86400000,joined_at:now-86400000});
 test('scheduled → open → drawn persists and never repeats announcements',async()=>{const {campaign}=await A.api('POST','/save',raw());await A.api('POST','/schedule',{id:campaign.id});assert.equal(A.store.data.campaigns[campaign.id].status,'open');assert.equal(posts,1);A.store.update(s=>C.join(s.campaigns[campaign.id],{id:uid,bot:false,pending:false,admin:true,roles:[],created_at:now-86400000,joined_at:now-86400000},now));now+=21000;await A.tick();assert.equal(A.store.data.campaigns[campaign.id].status,'drawn');assert.equal(posts,2);await A.tick();assert.equal(posts,2);});
 test('claim has durable admission and duplicate clicks issue only once',async()=>{const cid=Object.keys(A.store.data.campaigns)[0];coupon.grant=async()=>{assert.equal(A.store.read().campaigns[cid].winners[0].state,'dispatching');grants++;await new Promise(r=>setTimeout(r,20));return {state:'confirmed',member_coupon_id:'123',reason:'Issued'};};const results=await Promise.allSettled([A.claim(cid,uid,'test@example.com'),A.claim(cid,uid,'test@example.com')]);assert.equal(grants,1);assert.equal(results.filter(x=>x.status==='fulfilled').length,1);await A.claim(cid,uid,'test@example.com');assert.equal(grants,1);assert.equal(A.store.read().campaigns[cid].winners[0].state,'confirmed');assert(!JSON.stringify(await A.api('GET','/status')).includes('test@example.com'));});
@@ -28,9 +28,11 @@ test('message reconciliation uses hidden button identity and never another activ
 
 test('rapid chat progress coalesces in one async fsync and duplicate messages stay clean',async()=>{
  const {campaign}=await A.api('POST','/save',{
-  ...raw(),mode:'chat',messages_required:5,cooldown_seconds:10,end_at:now+60000,draw_at:now+60000
+  ...raw(),mode:'chat',messages_required:5,cooldown_seconds:10,end_at:now+60000,draw_at:now+60001
  });
  await A.api('POST','/schedule',{id:campaign.id});
+ A.store.update(s=>{s.campaigns[campaign.id].weekly_discount={enabled:true,mode:'fixed8',
+  snapshots:[null,null,null,{code:'offline-weekly'}],expires_at:now+90000};});
  const initial=A.store.revision;
  for(let i=0;i<5;i++){
   now+=10000;
@@ -41,6 +43,7 @@ test('rapid chat progress coalesces in one async fsync and duplicate messages st
  }
  assert.equal(A.store.revision,initial+5);
  assert.equal(A.store.data.campaigns[campaign.id].entries[uid].count,5);
+ assert.equal(A.store.data.campaigns[campaign.id].entries[uid].weekly_discount.percent,8);
  assert.equal(A.store.read().campaigns[campaign.id].entries[uid],undefined);
  let syncs=0,opens=0;
  const open=fs.promises.open;
@@ -136,4 +139,28 @@ test('status responds with an empty 304 and changes ETag after a mutation',async
   assert.equal(changed.code,200);
   assert.notEqual(changed.headers.etag,first.headers.etag);
  }finally{await new Promise(resolve=>A.server.close(resolve));}
+});
+
+test('weekly draw excludes recent winners while verifying only the shuffled prefix',async()=>{
+ const weeklyChannel=require('../metrics.cjs').CHANNEL;
+ const active={...C.normalize({...raw(),title:'#003 Weekly giveaway',channel_id:weeklyChannel,
+  test_only:false},now),id:'weekly-three',status:'closed',seed:'offline-seed',entries:{},winners:[],
+  start_message:{state:'sent',id:'123'}};
+ const recent={...active,id:'weekly-two',weekly_draw_episode:2,status:'drawn',
+  result_message:{state:'sent'},result_notice:{state:'sent'},winners:[{user_id:uid,state:'confirmed'}]};
+ for(let n=0;n<300;n++)active.entries[String(BigInt(uid)+BigInt(n))]={joined:true};
+ const candidates=new Set(Object.keys(active.entries).filter(id=>id!==uid));
+ const expected=C.drawOrder(active,candidates);
+ A.store.update(s=>{for(const c of Object.values(s.campaigns))if(['open','closed'].includes(c.status))c.status='cancelled';
+  s.campaigns[recent.id]=recent;s.campaigns[active.id]=active;});
+ const original=A.client.guilds.fetch,lookups=[],guild=await original();
+ guild.members.fetch=async({user})=>{lookups.push(user);return {...m,id:user};};
+ A.client.guilds.fetch=async()=>guild;
+ now=active.draw_at+1;
+ try{await A.tick();}finally{A.client.guilds.fetch=original;}
+ const drawn=A.store.read().campaigns[active.id];
+ assert.deepEqual(lookups,[uid,expected.entrants[0]]);
+ assert.equal(drawn.winners[0].user_id,expected.entrants[0]);
+ assert.equal(drawn.candidate_count,299);
+ assert.equal(drawn.cooldown_excluded_count,1);
 });

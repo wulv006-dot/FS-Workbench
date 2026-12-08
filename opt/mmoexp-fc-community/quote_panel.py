@@ -26,6 +26,10 @@ CATEGORIES = {
     'players': ('Players', '⚽', 0x2688E8, 'Find your next player. Compare versions and live prices.'),
 }
 HUB_KINDS = ('evolutions', 'boosting', 'gallery', 'packs')
+GALLERY_PACKAGES = (
+    ('Your Coins', 'https://www.mmoexp.com/Fc-27/Boosting/Gallery-your-coins.html'),
+    ('Coins Provided', 'https://www.mmoexp.com/Fc-27/Boosting/Gallery-coins-provided.html'),
+)
 PLATFORMS = ('PC', 'Xbox Series X|S', 'PlayStation 5')
 PLATFORM_EMOJI = {'PC': '🖥️', 'Xbox Series X|S': '🟢', 'PlayStation 5': '🎮'}
 PROVIDER_LIMIT = threading.BoundedSemaphore(3)
@@ -229,6 +233,14 @@ class OpenButton(discord.ui.Button):
 
 
 async def load_catalog(interaction, provider, kind, owner, allowed_routes, presentation=None):
+    if kind == 'gallery':
+        view = discord.ui.View(timeout=180)
+        for label, url in GALLERY_PACKAGES:
+            view.add_item(discord.ui.Button(label=label, url=url))
+        await interaction.edit_original_response(
+            content='Choose a Gallery package to select your platform, current progress, and target tier.',
+            embed=None, view=view, allowed_mentions=MENTIONS)
+        return
     if kind == 'players':
         from player_panel import load_players
         source = GuardedView(provider, owner, kind, allowed_routes, presentation)

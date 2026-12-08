@@ -12,14 +12,25 @@ from pathlib import Path
 import discord
 from discord import app_commands
 from community import CommunityStore, CommunityError
+from interaction_stats import InteractionStats
+import privacy_panel
 
 TEST_GUILD = 1565922092518613064
 OFFICIAL_GUILD = 1041923524601851914
 CHAT_QUOTE_CHANNELS = {TEST_GUILD: 1568260661010497627, OFFICIAL_GUILD: 1200330251016867880}
+WEEKLY_REWARD_CHANNELS = {TEST_GUILD: 1568260661010497627,
+                          OFFICIAL_GUILD: 1571043454136484082}
 QUOTE_KINDS = ('sbc', 'packs', 'gallery', 'evolutions', 'boosting', 'coins')
 
 
 def validate_config(config):
+    rewards = config.get('weekly_rewards')
+    if rewards is not None:
+        if (not isinstance(rewards, dict) or set(rewards) != {'guild_id', 'channel_id'}
+                or rewards['guild_id'] not in (TEST_GUILD, OFFICIAL_GUILD)
+                or type(rewards['channel_id']) is not int
+                or rewards['channel_id'] != WEEKLY_REWARD_CHANNELS[rewards['guild_id']]):
+            raise ValueError('Invalid weekly rewards channel.')
     if config.get('order_panel') is not None:
         from order_panel import validate_order_config
         validate_order_config(config['order_panel'])
@@ -101,6 +112,14 @@ def validate_config(config):
                 or not isinstance(database, str) or not database.strip()
                 or Path(database).resolve() == Path(config.get('database', 'var/community.sqlite3')).resolve()):
             raise ValueError('Information panels require a separate guild, six channels and a separate database.')
+    chat = config.get('chat_bot')
+    if chat is not None:
+        from chat_brain import validate_chat_config as validate_chat_brain
+        from chat_panel import validate_chat_config as validate_chat_panel
+        validate_chat_panel(chat)
+        validate_chat_brain(chat)
+        if any(str(guild) not in (str(TEST_GUILD), str(OFFICIAL_GUILD)) for guild in chat['routes']):
+            raise ValueError('Chat routes must stay on the test or official guild.')
     relay = config.get('quote_relay')
     if relay is not None:
         if (not isinstance(relay, dict) or relay.get('guild_id') not in (TEST_GUILD, OFFICIAL_GUILD)
@@ -160,25 +179,31 @@ class ContentClient(discord.Client):
         intents.guilds = True
         intents.guild_messages = True
         intents.guild_reactions = bool(config.get('order_panel'))
-        intents.message_content = bool((config.get('quote_relay') or {}).get('content_filter', False))
+        intents.message_content = bool((config.get('quote_relay') or {}).get('content_filter', False)
+                                       or (config.get('chat_bot') or {}).get('allow_message_content', False))
         super().__init__(intents=intents, allowed_mentions=discord.AllowedMentions.none())
         self.tree = app_commands.CommandTree(self)
+        self.interaction_stats = InteractionStats('assistant', config.get('staff_user_ids', ()))
         self.store = store
-        self.order_panel = None
         self.rate = OrderedDict()
         self.mention_rate = OrderedDict()
         self.config = config
         self.information_store = information_store
+        self.info_store = information_store
         self.information_lock = asyncio.Lock()
         self.quote_lock = asyncio.Lock()
         self.club_lock = asyncio.Lock()
+        self.privacy_lock = asyncio.Lock()
+        self.confirmations = privacy_panel.DeleteConfirmations()
         self.quote_provider = None
         self.quote_relay = None
+        self.weekly_reward_view = None
         self.relay_task = None
         self.relay_changed = None
         self.news_store = None
         self.news_tasks = []
         self.news_recovered = False
+        self.order_panel = None
         if config.get('news_publish'):
             from news_feed import NewsStore
             self.news_store = NewsStore(Path(store.path).parent / 'news.sqlite3')
@@ -190,6 +215,27 @@ class ContentClient(discord.Client):
             relay = config['quote_relay']
             self.quote_relay = RelayStore(Path(store.path).parent / 'quote-relay.sqlite3',
                 routes={int(c): k for c, k in relay['channels'].items()}, guild_id=relay['guild_id'], require_content=bool(relay.get('content_filter', False)))
+        self.chat = None
+        self.chat_router = None
+        self.chat_limiter = None
+        self.chat_topic_task = None
+        self.chat_topics = {}
+        self.chat_history = OrderedDict()
+        self.chat_history_owners = {}
+        self.surprise = None
+        self.chat_content_intent = bool((config.get('chat_bot') or {}).get('allow_message_content', False))
+        if config.get('chat_bot') and config['chat_bot'].get('enabled'):
+            from chat_brain import ChatBrain
+            from chat_panel import ChatLimiter, ChatRouter
+            chat = config['chat_bot']
+            self.chat = ChatBrain(chat)
+            self.chat_router = ChatRouter(chat)
+            self.chat_limiter = ChatLimiter(chat.get('per_user_seconds', 60),
+                                            chat.get('per_channel_per_minute', 6),
+                                            chat.get('daily_budget', 400))
+            if (chat.get('surprise') or {}).get('enabled'):
+                from chat_panel import SurpriseDrop
+                self.surprise = SurpriseDrop(chat, config.get('staff_user_ids') or [])
 
     def quote_routes(self, kind):
         routes = {}
@@ -217,7 +263,23 @@ class ContentClient(discord.Client):
         return routes
 
     async def setup_hook(self):
+        if self.config.get('weekly_rewards'):
+            from match_rewards_delivery import CouponBridge, WeeklyEmailDelivery
+            from verified_prize_claim import VerifiedPrizeClaims
+            from weekly_reward_consent import WeeklyRewardConsent
+            from weekly_reward_panel import WeeklyClaimView
+            rewards = self.config['weekly_rewards']
+            db_path = Path(self.store.path).parent / 'weekly-rewards.sqlite3'
+            claims = VerifiedPrizeClaims(db_path)
+            consent_key = os.environ.get('FC27_WEEKLY_CONSENT_KEY')
+            consent = WeeklyRewardConsent(db_path, consent_key) if consent_key else None
+            self.weekly_reward_view = WeeklyClaimView(
+                rewards['guild_id'], rewards['channel_id'], claims,
+                WeeklyEmailDelivery(claims, CouponBridge()), consent=consent,
+                pilot=rewards['guild_id'] == TEST_GUILD)
+            self.add_view(self.weekly_reward_view)
         if self.config.get('order_panel') is not None:
+            # discord.py views must be created inside the running event loop.
             from order_panel import build_panel
             self.order_panel = build_panel(self.config['order_panel'], Path(self.store.path).parent,
                                            self.config.get('quote_presentation'))
@@ -268,15 +330,13 @@ class ContentClient(discord.Client):
             from fut_panel import InformationPanelView
             panels = self.config['information_panels']
             self.add_view(InformationPanelView(self.information_store, panels['guild_id'], panels['channels']))
-        # Guild commands only. Preserve the production guild's existing privacy commands.
         await self.tree.sync(guild=discord.Object(TEST_GUILD))
-        price_command = self.tree.get_command('price', guild=discord.Object(OFFICIAL_GUILD))
-        if price_command:
+        for command in self.tree.get_commands(guild=discord.Object(OFFICIAL_GUILD)):
             try:
                 await self.http.upsert_guild_command(self.application_id, OFFICIAL_GUILD,
-                                                     price_command.to_dict(self.tree))
+                                                     command.to_dict(self.tree))
             except discord.HTTPException as exc:
-                print('Price command registration failed: HTTP ' + str(exc.status), flush=True)
+                print(f'{command.name} command registration failed: HTTP {exc.status}', flush=True)
         if self.quote_relay:
             self.relay_changed = asyncio.Event()
             self.relay_task = asyncio.create_task(self.run_quote_relay())
@@ -287,9 +347,199 @@ class ContentClient(discord.Client):
             if not self.news_tasks:
                 self.news_tasks = [asyncio.create_task(self.run_news_collection()),
                                    asyncio.create_task(self.run_news_publication())]
+        if self.chat:
+            from chat_panel import topic_targets
+            if topic_targets(self.config['chat_bot']) and not self.chat_topic_task:
+                self.chat_topic_task = asyncio.create_task(self.run_chat_topics())
+
+    async def handle_chat(self, message):
+        if not self.chat or message.guild is None or message.author.bot:
+            return False
+        channel_id = str(message.channel.id)
+        guild_id = str(message.guild.id)
+        if (self.surprise and self.surprise.is_staff(message.author.id)
+                and self.surprise.is_trigger(message.content)
+                and self.chat_router.in_scope(guild_id, channel_id)):
+            if self.surprise.allow():
+                code, text = self.surprise.draw()
+                self.surprise.record()
+                await self.post_surprise(message.channel, code, text)
+            return True
+        bot_id = self.user.id if self.user else 0
+        mention_ids = {user.id for user in message.mentions}
+        replied_to_bot = False
+        reference = message.reference
+        if reference is not None and reference.resolved is not None:
+            replied_to_bot = getattr(getattr(reference.resolved, 'author', None), 'id', None) == bot_id
+        parent_id = getattr(message.channel, 'parent_id', None)
+        in_topic = message.channel.id in self.chat_topics or (parent_id is not None and parent_id in self.chat_topics)
+        kind = self.chat_router.route(guild_id, channel_id, str(message.author.id), False,
+                                      message.content, mentioned_bot=bot_id in mention_ids,
+                                      replied_to_bot=replied_to_bot, in_topic=in_topic,
+                                      content_intent=self.chat_content_intent)
+        if kind is None or not self.chat.ready:
+            return False
+        if not self.chat_limiter.allow(str(message.author.id), channel_id):
+            return True
+        self.interaction_stats.chat(message)
+        key = parent_id or message.channel.id
+        history = self.chat_history.get(key, [])
+        try:
+            async with message.channel.typing():
+                reply = await self.chat.reply(message.author.display_name, message.content, history)
+        except Exception as exc:
+            print('Chat reply failed: ' + type(exc).__name__, flush=True)
+            return True
+        self.chat_limiter.record(str(message.author.id), channel_id)
+        self.chat_history[key] = (history + [('user', message.content[:500]), ('assistant', reply)])[-10:]
+        if self.chat_history_owners is not None:
+            self.chat_history_owners.setdefault(key, set()).add(str(message.author.id))
+        try:
+            await message.reply(reply, mention_author=False,
+                                allowed_mentions=discord.AllowedMentions(users=[message.author]))
+        except Exception as exc:
+            print('Chat send failed: ' + type(exc).__name__, flush=True)
+        return True
+
+    async def chat_command(self, interaction, text):
+        """Slash-command chat. Works without the message-content intent."""
+        if not self.chat or not self.chat.ready:
+            await interaction.response.send_message('The assistant is unavailable right now, try again later.', ephemeral=True)
+            return
+        user_id = str(interaction.user.id)
+        channel_id = str(interaction.channel_id)
+        if not self.chat_limiter.allow(user_id, channel_id):
+            await interaction.response.send_message('Easy there, take a breather and try again in a moment.', ephemeral=True)
+            return
+        await interaction.response.defer(thinking=True)
+        history = self.chat_history.get(channel_id, [])
+        name = getattr(interaction.user, 'display_name', None) or str(interaction.user)
+        try:
+            reply = await self.chat.reply(name, (text or '').strip()[:500], history)
+        except Exception as exc:
+            print('Chat command failed: ' + type(exc).__name__, flush=True)
+            await interaction.followup.send('That one did not go through, please try again.', ephemeral=True)
+            return
+        self.chat_limiter.record(user_id, channel_id)
+        self.chat_history[channel_id] = (history + [('user', (text or '')[:500]), ('assistant', reply)])[-10:]
+        self.chat_history_owners.setdefault(channel_id, set()).add(user_id)
+        await interaction.followup.send(f'<@{interaction.user.id}> {reply}',
+                                        allowed_mentions=discord.AllowedMentions(users=[interaction.user]))
+
+    async def drop_command(self, interaction):
+        """Staff-only surprise drop, replacing the keyword trigger that needs message content."""
+        if self.surprise is None:
+            await interaction.response.send_message('Surprise drops are not enabled.', ephemeral=True)
+            return
+        if not self.surprise.is_staff(interaction.user.id):
+            await interaction.response.send_message('Staff only.', ephemeral=True)
+            return
+        if not self.surprise.allow():
+            await interaction.response.send_message('Daily limit reached or still cooling down.', ephemeral=True)
+            return
+        code, text = self.surprise.draw()
+        self.surprise.record()
+        await self.post_surprise(interaction.channel, code, text)
+        await interaction.response.send_message('Posted.', ephemeral=True)
+
+    async def post_surprise(self, channel, code, text):
+        embed = discord.Embed(title='🎁 FC27 surprise drop',
+                              description=text or 'Community-only treat, first come first served.',
+                              colour=discord.Colour.gold())
+        embed.add_field(name='Code', value='`' + code + '`', inline=False)
+        embed.set_footer(text='Limited quantity, final price at checkout')
+        try:
+            await channel.send(embed=embed, allowed_mentions=discord.AllowedMentions.none())
+        except Exception as exc:
+            print('Surprise drop failed: ' + type(exc).__name__, flush=True)
+
+    async def privacy_notice(self, interaction):
+        """`/privacy`: always ephemeral, never posts into the channel."""
+        embed = discord.Embed(title='数据说明 · FC27 Assistant',
+                              description='本机器人的数据处理说明（仅你可见）。',
+                              colour=discord.Colour.blurple())
+        for name, value in privacy_panel.notice_fields(interaction.application_id):
+            embed.add_field(name=name, value=value[:1024], inline=False)
+        await interaction.response.send_message(embed=embed, ephemeral=True)
+
+    async def privacy_delete(self, interaction, code=None):
+        """`/privacy-delete`: two steps, account-bound, single use, 10 minutes."""
+        if interaction.guild_id not in (TEST_GUILD, OFFICIAL_GUILD):
+            await interaction.response.send_message('该功能只在 MMOEXP 社区服务器可用。', ephemeral=True)
+            return
+        app_id, guild_id, user_id = interaction.application_id, interaction.guild_id, interaction.user.id
+        if not code:
+            token = self.confirmations.issue(app_id, guild_id, user_id)
+            await interaction.response.send_message(
+                '将删除**本机器人**保存的、与你的账号绑定的记录（不涉及其他机器人）。\n'
+                '确认码：`' + token + '`\n'
+                '10 分钟内在本频道再执行 `/privacy-delete code:' + token + '` 才会执行。\n'
+                '其他人看到这个码也无法删除你的数据，因为它只会匹配发起请求的账号。',
+                ephemeral=True)
+            return
+        if not self.confirmations.consume(app_id, guild_id, user_id, code):
+            await interaction.response.send_message(
+                '确认码无效或已过期。请重新执行 `/privacy-delete` 获取新的确认码。', ephemeral=True)
+            return
+        await interaction.response.defer(ephemeral=True, thinking=True)
+        report = await self.purge_user_data(user_id)
+        lines = privacy_panel.summary_lines(report)
+        if report.get('memory'):
+            lines.append('· 内存中的最近对话上下文已清空（{} 个频道缓冲）'.format(report['memory']))
+        if report['errors']:
+            lines.append('状态：**未完成**，请通过官网联系入口告知我们。')
+        else:
+            lines.append('状态：已完成。')
+        await interaction.followup.send('\n'.join(lines), ephemeral=True)
+
+    async def purge_user_data(self, user_id):
+        """Delete persisted rows plus the in-memory chat state for one account."""
+        import privacy_panel
+        async with self.privacy_lock:
+            paths = privacy_panel.discover_databases(Path(self.store.path).parent)
+            report = await asyncio.get_running_loop().run_in_executor(
+                None, privacy_panel.delete_user_rows, paths, str(user_id))
+            if self.chat_limiter is not None:
+                self.chat_limiter.purge_user(str(user_id))
+            self.rate.pop(user_id, None)
+            self.mention_rate.pop(user_id, None)
+            cleared = 0
+            if self.chat_history is not None and self.chat_history_owners is not None:
+                for key in [k for k, owners in self.chat_history_owners.items() if str(user_id) in owners]:
+                    if self.chat_history.pop(key, None) is not None:
+                        cleared += 1
+                    self.chat_history_owners.pop(key, None)
+            report['memory'] = cleared
+            return report
+
+    async def run_chat_topics(self):
+        from chat_panel import topic_targets
+        from chat_schedule import pick_topic, seconds_until_next
+        await self.wait_until_ready()
+        while not self.is_closed():
+            chat = self.config['chat_bot']
+            targets = topic_targets(chat)
+            if not targets:
+                return
+            await asyncio.sleep(seconds_until_next(chat.get('topic_hour', 20)))
+            if self.is_closed():
+                return
+            for channel_id in targets:
+                channel = self.get_channel(int(channel_id))
+                if channel is None:
+                    continue
+                try:
+                    body = (pick_topic(chat.get('topics')) +
+                            '\n\nJump in by mentioning me or using /chat.')
+                    message = await channel.send(body,
+                                                 allowed_mentions=discord.AllowedMentions.none())
+                    thread = await message.create_thread(name='FC27 daily topic')
+                    self.chat_topics[thread.id] = message.id
+                except Exception as exc:
+                    print('Chat topic failed: ' + type(exc).__name__, flush=True)
 
     async def close(self):
-        tasks = list(self.news_tasks) + ([self.relay_task] if self.relay_task else [])
+        tasks = list(self.news_tasks) + ([self.relay_task] if self.relay_task else []) + ([self.chat_topic_task] if self.chat_topic_task else [])
         for task in tasks:
             task.cancel()
         if tasks:
@@ -404,6 +654,7 @@ class ContentClient(discord.Client):
     async def on_ready(self):
         if self.relay_changed is not None:
             self.relay_changed.set()
+        self.interaction_stats.start()
         status = {'connected': True, 'pid': os.getpid(), 'bot_id': self.user.id,
                   'guild_id': TEST_GUILD, 'test_guild_present': self.get_guild(TEST_GUILD) is not None,
                   'ready_at': int(time.time())}
@@ -694,12 +945,25 @@ class ContentClient(discord.Client):
                     print('Information panel setup failed: ' + type(exc).__name__, flush=True)
                     return
 
+    async def on_interaction(self, interaction):
+        self.interaction_stats.interaction(interaction)
+        if (self.order_panel is not None and isinstance(interaction.data, dict)
+                and interaction.data.get('custom_id') in ('fc:order:lookup:v1', 'fc:order:reward:v1')):
+            print('order interaction phase=gateway permitted=' +
+                  str(self.order_panel.permitted(interaction)), flush=True)
+
+    async def on_raw_reaction_add(self, payload):
+        if self.order_panel is not None:
+            from order_panel import handle_reaction
+            await handle_reaction(self, payload)
+
     async def on_message(self, message):
+        if await self.handle_chat(message):
+            return
         if self.quote_relay:
             if self.quote_relay.accept(message, time.time()) and self.relay_changed is not None:
                 self.relay_changed.set()
-        if (not message.guild or message.guild.id != TEST_GUILD
-                or message.channel.id != CHAT_QUOTE_CHANNELS[TEST_GUILD] or message.author.bot
+        if (not message.guild or message.guild.id != TEST_GUILD or message.author.bot
                 or message.webhook_id or not self.user
                 or not any(user.id == self.user.id for user in message.mentions)):
             return
@@ -715,11 +979,6 @@ class ContentClient(discord.Client):
         await message.channel.send("Hey! What are we exploring in FUT today? Pick a card below.",
                                    embed=home_embed(), view=FutHomeView(self.store),
                                    allowed_mentions=discord.AllowedMentions.none())
-
-    async def on_raw_reaction_add(self, payload):
-        if self.order_panel is not None:
-            from order_panel import handle_reaction
-            await handle_reaction(self, payload)
 
     async def run_action(self, interaction, action, *args, formatter=str):
         if interaction.guild_id != TEST_GUILD or interaction.channel_id is None or interaction.user.bot:
@@ -829,7 +1088,69 @@ def build_client(config, store, information_store=None):
                   ('\n'.join(f"Channel {r['channel']}: active {r['active']}, cancelled {r['cancelled']}" for r in rows)
                    or 'No registrations.'))
 
+    def privacy_commands():
+        """Fresh Command objects per guild: one Command cannot be added twice."""
+
+        @app_commands.command(name='privacy', description='查看本机器人的数据处理说明（仅你可见）')
+        async def privacy(i: discord.Interaction):
+            await client.privacy_notice(i)
+
+        @app_commands.command(name='privacy-delete', description='删除本机器人保存的你的资料（仅你可见）')
+        @app_commands.describe(code='确认码：先执行一次获取，10 分钟内有效，仅绑定你的账号')
+        async def privacy_delete(i: discord.Interaction, code: str = None):
+            await client.privacy_delete(i, code)
+
+        return (privacy, privacy_delete)
+
+    # Privacy self-service is user-facing, so it goes to both communities.
+    for guild_id in (TEST_GUILD, OFFICIAL_GUILD):
+        for command in privacy_commands():
+            client.tree.add_command(command, guild=discord.Object(guild_id))
+
+    def chat_commands():
+        """Slash entry points for the AI chat: works without the message-content intent."""
+
+        @app_commands.command(name='chat', description='Say hi to the FC27 assistant (short replies, no links)')
+        @app_commands.describe(text='What is on your mind?')
+        async def chat(i: discord.Interaction, text: str):
+            await client.chat_command(i, text)
+
+        @app_commands.command(name='drop', description='Staff only: post a limited surprise discount code')
+        async def drop(i: discord.Interaction):
+            await client.drop_command(i)
+
+        return (chat, drop)
+
+    # Chat and surprise drops are community-facing too, but only one bot may own them.
+    if (config.get('chat_bot') or {}).get('enabled'):
+        for guild_id in (TEST_GUILD, OFFICIAL_GUILD):
+            for command in chat_commands():
+                client.tree.add_command(command, guild=discord.Object(guild_id))
+
     client.tree.add_command(group, guild=discord.Object(TEST_GUILD))
+    if config.get('weekly_rewards'):
+        @app_commands.command(name='weekly-reward-card',
+                              description='Staff: post the FC27 weekly reward entry card')
+        @app_commands.default_permissions(manage_messages=True)
+        async def weekly_reward_card(i: discord.Interaction):
+            rewards = config['weekly_rewards']
+            if (i.user.bot or str(i.user.id) not in config['staff_user_ids']
+                    or i.guild_id != rewards['guild_id']
+                    or i.channel_id != rewards['channel_id']):
+                await i.response.send_message('Use this in the configured FC27 rewards channel as staff.',
+                                              ephemeral=True)
+                return
+            if client.weekly_reward_view.consent is None:
+                await i.response.send_message('Weekly reward opt-in is not ready.', ephemeral=True)
+                return
+            from weekly_reward_panel import reward_embed
+            await i.response.send_message(
+                embed=reward_embed(pilot=rewards['guild_id'] == TEST_GUILD),
+                view=client.weekly_reward_view,
+                                          allowed_mentions=discord.AllowedMentions.none())
+
+        client.tree.add_command(weekly_reward_card,
+                                guild=discord.Object(config['weekly_rewards']['guild_id']))
     if client.quote_provider:
         def price_command():
             @app_commands.command(name='price', description='Staff: post an FC27 price card in Chat')

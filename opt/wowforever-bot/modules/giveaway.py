@@ -31,6 +31,7 @@ SPIN_CID = "wf:giveaway:spin"
 DELIVER_CID = "wf:giveaway:deliver"
 GOLD = 0xC69B3F
 CODE_ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"
+WORD_NUM = {1: "one", 2: "two", 3: "three", 4: "four", 5: "five", 6: "six"}
 
 
 def weighted_pick(prizes):
@@ -105,19 +106,26 @@ class GiveawayModule(Module):
         return "%s **%d / %d left**" % (dot, left, total)
 
     def panel_payload(self):
-        cap = self.spins_allowed()
-        spins = ("1 free spin" if cap == 1 else "%d free spins" % cap) if cap else "Free spins"
+        # 2026-11-09：取消「每天一次」，改为整场每人 N 次（活动不定期开启）。
+        # 面板不再承诺每日重置，只提示关注频道等下一场活动。
         hero = discord.Embed(title="🎰 Lucky Loot", colour=GOLD)
         hero.description = (
-            "**%s · Every spin wins**\n"
-            "Pull the lever. Let Blingtron handle the luck.\n\n"
-            "### 🎒 Bags\n" % spins)
-        for kind, heading in (("bag", ""), ("coupon", "### 🎟️ Coupons\n")):
+            "**This channel hosts events from time to time — stay tuned.**\n"
+            "Pull the lever. Let Blingtron handle the luck.\n"
+            "-# %s\n"
+            "### 🎒 Bags\n" % self.spins_summary())
+        for kind, heading in (("bag", ""),
+                              ("discount", "### 🏷️ Everyone else wins\n"),
+                              ("coupon", "### 🎟️ Coupons\n")):
             lines = []
             for p in self.prizes:
-                if p.get("type", "coupon") != kind:
+                if (p.get("type") or "coupon").lower() != kind:
                     continue
                 label = p.get("label") or p["key"]
+                if kind == "discount":
+                    # 折扣不发码、不限量，直接引导到 PlayerA 领取
+                    lines.append("**%s**\n♾️ **unlimited · claim on PlayerA**" % label)
+                    continue
                 left = self.stock_left(p["key"])
                 stock = self.stock_line(p, left) if left is not None else "Unlimited"
                 lines.append("**%s**\n%s" % (label, stock))
@@ -125,7 +133,7 @@ class GiveawayModule(Module):
                 hero.description += heading + "\n\n".join(lines) + "\n\n"
         hero.description = hero.description.rstrip()
         hero.set_author(name="WOW FOREVER · BLINGTRON-9000")
-        hero.set_footer(text="Bags delivered in game · Coupons used at checkout")
+        hero.set_footer(text="This event is sponsored by PlayerA.com")
         return [hero]
 
     def staff_mention(self):
@@ -232,10 +240,20 @@ class GiveawayModule(Module):
 
     # ------------------------------------------------------- 次数 / 冷却
     def spins_allowed(self):
-        """每人可抽次数；0 = 不限。"""
+        """每人可抽次数（整场累计）；0 = 不限。bypass_users 里的号不受限。"""
         return int(self.feature.get("spins_per_user") or 0)
 
+    def spins_summary(self):
+        """面板小字「每人几次」。跟着 spins_per_user 走，改数字不用再动代码。"""
+        cap = self.spins_allowed()
+        if cap <= 0:
+            return "Every spin wins · no limit on spins."
+        word = WORD_NUM.get(cap, str(cap))
+        return "Every spin wins · %s free %s per person." % (
+            word, "spin" if cap == 1 else "spins")
+
     def spins_used(self, user_id):
+        """累计抽了几次。2026-11-09 起取消每日重置，整场只认 giveaway_spins 这一本账。"""
         return int((self.store.get("giveaway_spins") or {}).get(str(user_id)) or 0)
 
     def spins_left(self, user_id):
@@ -283,7 +301,10 @@ class GiveawayModule(Module):
         prize = self.prize_by_key(key)
         if prize is None or "stock" not in prize:
             return True                     # 不限量
-        st = dict(self.store.get("giveaway_stock") or {})
+        base = (changes.get("giveaway_stock")
+                if changes is not None and "giveaway_stock" in changes
+                else self.store.get("giveaway_stock"))
+        st = dict(base or {})
         cur = int(st.get(key, prize.get("stock") or 0))
         st[key] = max(0, cur - 1)
         if changes is None:
@@ -301,10 +322,16 @@ class GiveawayModule(Module):
             return prize
         if self.take_stock(prize["key"], changes):
             return prize
-        fb_key = self.feature.get("fallback_prize") or "coupon5"
-        fb = self.prize_by_key(fb_key)
-        log.warning("奖品 %s 已发完，降级为 %s", prize.get("key"), fb_key)
-        return fb
+        # 2026-11-09：去掉折扣券后兜底奖品也可能发完，必须连兜底一起扣库存；
+        # 两个都没库存就本次不出奖（调用方会提示 "Prize pool is empty"，且不扣次数）。
+        fb_key = self.feature.get("fallback_prize") or ""
+        fb = self.prize_by_key(fb_key) if fb_key else None
+        if fb is not None and ("stock" not in fb or self.take_stock(fb["key"], changes)):
+            log.warning("奖品 %s 已发完，降级为 %s", prize.get("key"), fb_key)
+            return fb
+        log.warning("奖品 %s 已发完且兜底 %s 无库存，本次不出奖",
+                    prize.get("key"), fb_key or "(未配置)")
+        return None
 
     def record_win(self, user_id, prize, code=None, changes=None):
         updates = {}
@@ -397,7 +424,8 @@ class GiveawayModule(Module):
             return
         left = self.spins_left(itx.user.id)
         if left == 0:
-            await _reply(itx, "You've used all your free spins, champion. Thanks for playing!")
+            await _reply(itx, "You've used all your free spins for this event, champion. "
+                              "We run events here from time to time — stay tuned for the next one!")
             return
         cd = self.cooldown_left(itx.user.id)
         if cd > 0:
@@ -430,6 +458,13 @@ class GiveawayModule(Module):
                 embed, view = self.bag_win_embed(prize), DeliveryView(self)
                 log.info("抽奖(背包) user=%s(%s) prize=%s pending=%s",
                          itx.user, itx.user.id, prize.get("key"), pid)
+            elif kind == "discount":
+                self.record_win(itx.user.id, prize, changes=changes)
+                self.store.update(**changes)
+                embed, view = (self.discount_win_embed(prize),
+                               DiscountView(self, prize))
+                log.info("抽奖(折扣) user=%s(%s) prize=%s",
+                         itx.user, itx.user.id, prize.get("key"))
             else:
                 # 奖池里配了固定码（wowexp / wowexp10）就用它，否则兜底生成唯一码
                 code = prize.get("code") or gen_code(prize["key"])
@@ -447,8 +482,11 @@ class GiveawayModule(Module):
             except discord.HTTPException:
                 log.debug("停轮动画失败，直接显示已保存的奖品")
             remaining = self.spins_left(itx.user.id)
-            embed.set_footer(text="%s · %s" % (
-                "BLINGTRON-9000", "%d spins left" % remaining if remaining >= 0 else "Unlimited spins"))
+            if remaining < 0:
+                tail = "Unlimited spins"
+            else:
+                tail = "%d spins left" % remaining
+            embed.set_footer(text="%s · %s" % ("BLINGTRON-9000", tail))
             await itx.edit_original_response(embed=embed, view=view)
         except discord.HTTPException:
             log.exception("抽奖交互异常")
@@ -481,8 +519,62 @@ class GiveawayModule(Module):
         embed.add_field(name="Your code", value="```\n%s\n```" % code, inline=False)
         return embed
 
+    def discount_win_embed(self, prize):
+        """3% 折扣：不发码，中奖卡直接引导去 PlayerA 领取。"""
+        embed = discord.Embed(
+            title="🏷️ 3% off — on the house",
+            colour=int(str(prize.get("color") or "#97C459").lstrip("#"), 16))
+        symbol = prize.get("emoji") or "🏷️"
+        embed.description = (
+            "### %s　│　%s　│　%s\n**%s**\n\n"
+            "No bag this time — but you're not leaving empty-handed.\n"
+            "You've got **3%% off** your next gold order on PlayerA, "
+            "with **no service fee**.\n\n"
+            "Tap the button below to claim it on PlayerA."
+            % (symbol, symbol, symbol, prize.get("label") or prize["key"]))
+        return embed
+
     # ------------------------------------------------------------ 落库 / 通知
+    async def _say(self, itx, text):
+        """给用户回执。**必须在 response 里先 ack 过**（见 submit_delivery 首段）。
+
+        modal 提交这条交互如果一次初始响应都没发，interaction webhook 根本不存在，
+        `itx.followup.*` 会 404 (10015) Unknown Webhook —— 2026-11-08 线上报错的真因。
+        所以这里优先改「thinking」那条，退路才用 followup。
+        """
+        try:
+            await itx.edit_original_response(content=text)
+            return
+        except discord.HTTPException:
+            log.warning("回执 edit_original_response 失败，改走 followup")
+        try:
+            await itx.followup.send(text, ephemeral=True)
+        except discord.HTTPException:
+            log.exception("回执发送失败（登记已落库，不影响发货）")
+
     async def submit_delivery(self, itx, prize, server, realm, char, pending_id=None):
+        # ① 先 ack。三条理由：Discord 只给 3 秒；没 ack 过就没有 followup webhook
+        #    （10015）；后面推客服频道是网络调用，可能拖过 3 秒。
+        acked = False
+        try:
+            if not itx.response.is_done():
+                await itx.response.defer(ephemeral=True, thinking=True)
+                acked = True
+        except discord.HTTPException:
+            log.exception("登记交互 ack 失败，继续落库")
+
+        # ② 幂等：报错后用户反复点提交会重复推客服、重复占同一条待登记。
+        if pending_id:
+            done = [c for c in (self.store.get("giveaway_claims") or [])
+                    if c.get("pending_id") == pending_id]
+            if done:
+                log.info("背包登记重复提交已忽略 user=%s(%s) pending=%s",
+                         itx.user, itx.user.id, pending_id)
+                if acked:
+                    await self._say(itx, "Already logged — we have your details. "
+                                         "No need to send it again.")
+                return
+
         claim = {"user": str(itx.user.id), "name": str(itx.user),
                  "prize": prize["key"], "label": prize.get("label"),
                  "server": server, "realm": realm, "char": char,
@@ -494,11 +586,12 @@ class GiveawayModule(Module):
         log.info("背包登记 user=%s(%s) %s / %s / %s pending=%s",
                  itx.user, itx.user.id, server, realm, char, pending_id)
         await self._notify_claim(claim, prize)
-        await itx.followup.send(
-            "Logged it — **%s** · %s · **%s**. %s will mail it in game; "
-            "if nothing shows up after a day, ping him here."
-            % (server, realm, char, self.staff_mention()),
-            ephemeral=True)
+        if acked:
+            await self._say(
+                itx,
+                "Logged it — **%s** · %s · **%s**. %s will mail it in game; "
+                "if nothing shows up after a day, ping him here."
+                % (server, realm, char, self.staff_mention()))
 
     async def _notify_claim(self, claim, prize):
         ch_id = self.resolve_feature_channel("claim_channel")
@@ -509,7 +602,7 @@ class GiveawayModule(Module):
         embed = discord.Embed(
             title="Bag delivery request",
             description="%s won **%s**" % ("<@%s>" % claim["user"],
-                                           prize.get("label") or prize["prize"]),
+                                           prize.get("label") or prize.get("key")),
             colour=int(str(prize.get("color") or "#7F77DD").lstrip("#"), 16))
         embed.add_field(name="Server", value=claim["server"], inline=True)
         embed.add_field(name="Sub-realm", value=claim["realm"], inline=True)
@@ -606,6 +699,18 @@ class DeliveryView(discord.ui.View):
     def __init__(self, module):
         super().__init__(timeout=None)
         self.add_item(DeliveryButton(module))
+
+
+class DiscountView(discord.ui.View):
+    """3% 折扣：不生成券码，只给一个跳转 PlayerA 的领取按钮。"""
+
+    def __init__(self, module, prize=None):
+        super().__init__(timeout=None)
+        url = (prize or {}).get("claim_url") or module.shop("url")
+        if url:
+            super().add_item(discord.ui.Button(
+                label="Claim 3% off on PlayerA", url=url,
+                style=discord.ButtonStyle.link, emoji="🏷️"))
 
 
 class CouponView(discord.ui.View):
