@@ -12,8 +12,10 @@ from pathlib import Path
 from datetime import datetime,timedelta,date,timezone
 from http.server import BaseHTTPRequestHandler,ThreadingHTTPServer
 from urllib.parse import urlsplit,parse_qs
+from collections import OrderedDict
 from concurrent.futures import ThreadPoolExecutor
-from threading import RLock
+from contextlib import contextmanager
+from threading import Lock,RLock
 import sys,json,hashlib,os,fcntl,logging,subprocess,re,time
 sys.path.insert(0,'/opt/fs-transaction-snapshot')
 # Bind the range archive before Hermes adds its compatibility module directory.
@@ -24,6 +26,8 @@ from fc_category_contract import analysis,TYPES
 from fc_product_contract import CONTRACT as PRODUCT_CONTRACT
 WEB=Path('/var/www/dashboard/fs-home/transactions');CACHE=Path('/var/lib/fs-business-ranges')
 POOL=ThreadPoolExecutor(max_workers=1);LOCK=RLock();JOBS={};STARTS=[]
+CACHE_FILES_LOCK=Lock()
+NEXT_CACHE_PRUNE=0
 from management_profiles import PROFILES as MANAGEMENT_PROFILES
 PROFILES = [*PROFILES, *MANAGEMENT_PROFILES]
 PROFILE_MAP={r[0]:r for r in PROFILES}
@@ -158,20 +162,33 @@ def _capture(q,jobid):
   with LOCK:JOBS[jobid]={'status':'unavailable','error':code,'retryAfter':30,'failedAt':time.monotonic()}
 
 def publish_cache(jobid,data):
+ global NEXT_CACHE_PRUNE
  from daily_archive import save,native_key,complete_native
  if complete_native(data):
   save('native',native_key(data['query'],PROFILE_MAP[data['query']['profile']]),data)
  body=encoded(data);data['resultSha256']=hashlib.sha256(body).hexdigest()
- with LOCK:
+ with CACHE_FILES_LOCK:
   target=CACHE/(jobid+'.json');tmp=target.with_suffix('.tmp');tmp.write_bytes(encoded(data));os.chmod(tmp,0o600);os.replace(tmp,target)
-  files=sorted(CACHE.glob('*.json'),key=lambda p:p.stat().st_mtime)
-  for old in files[:-2048]:
-   if re.fullmatch(r'[a-f0-9]{64}\.json',old.name) and not old.is_symlink():old.unlink()
-  JOBS[jobid]={'status':'available'}
-  if len(JOBS)>256:
-   for key in list(JOBS):
-    if len(JOBS)<=128:break
-    if JOBS[key]['status']!='pending':JOBS.pop(key,None)
+  with LOCK:
+   JOBS[jobid]={'status':'available'}
+   if len(JOBS)>256:
+    for key in list(JOBS):
+     if len(JOBS)<=128:break
+     if JOBS[key]['status']!='pending':JOBS.pop(key,None)
+  now=time.monotonic()
+  if now>=NEXT_CACHE_PRUNE:
+   NEXT_CACHE_PRUNE=now+300
+   try:prune_cache()
+   except OSError:logging.getLogger(__name__).warning('Native range cache pruning failed',exc_info=True)
+
+def prune_cache():
+ files=[]
+ for path in CACHE.glob('*.json'):
+  if not re.fullmatch(r'[a-f0-9]{64}\.json',path.name) or path.is_symlink():continue
+  try:files.append((path.stat().st_mtime_ns,path))
+  except FileNotFoundError:continue
+ for _,old in sorted(files)[:-2048]:
+  old.unlink(missing_ok=True)
 
 from live_summary import query as summary_query
 from summary_bridge import build as build_summary
@@ -180,9 +197,43 @@ SUMMARY.admission=maintenance_admission
 LOCAL_REPEAT_CACHE={}
 LOCAL_REPEAT_LOCK=RLock()
 from profit_queries import ProfitQueries
-RS_PROFITS={}
-SHIPPING_PROFITS={}
-PROFIT=ProfitQueries(PROFILE_MAP,call,SUMMARY.pools['Order'],WEB,CACHE/'profit-days')
+
+class ProfitWorkers:
+ maxsize=64
+
+ def __init__(self):
+  self.entries=OrderedDict()
+  self.in_use={}
+  self.lock=Lock()
+
+ def evict(self):
+  for key,worker in self.entries.items():
+   if key in self.in_use or not worker.lock.acquire(blocking=False):continue
+   try:
+    if any(job.get('finished') is None for job in worker.jobs.values()):continue
+    del self.entries[key]
+    return True
+   finally:worker.lock.release()
+  return False
+
+ @contextmanager
+ def lease(self,key,build):
+  with self.lock:
+   worker=self.entries.get(key)
+   if worker is None and (len(self.entries)<self.maxsize or self.evict()):
+    worker=self.entries[key]=build()
+   if worker is not None:
+    self.entries.move_to_end(key)
+    self.in_use[key]=self.in_use.get(key,0)+1
+  try:yield worker
+  finally:
+   if worker is not None:
+    with self.lock:
+     if self.in_use[key]==1:del self.in_use[key]
+     else:self.in_use[key]-=1
+
+RS_PROFITS=ProfitWorkers()
+SHIPPING_PROFITS=ProfitWorkers()
 from fc_detail import FCDetails
 FC_POOL=ThreadPoolExecutor(max_workers=1)
 FC_DETAIL=FCDetails(FC_POOL,CACHE/'fc-detail')
@@ -231,33 +282,34 @@ def get_range_live(params,force=False):
   q=summary_query({**params,'mode':['summary']},PROFILE_MAP)
   if q.get('country_code') or q.get('unsupported_filters'):raise ValueError('unsupported_profit_filters')
   if q['grain']!='day':raise ValueError('complete_daily_history_required')
-  profit=PROFIT
   if q['profile']=='RS':
    from rs_shipping import filters
    key=(q['rs_site'],q['rs_server'],q['rs_category'])
-   with LOCK:
-    if key not in RS_PROFITS:
-     worker=ProfitQueries(PROFILE_MAP,call,SUMMARY.pools['Order'],WEB,CACHE/'profit-days')
-     worker.rs_filters={k:q[k] for k in ('rs_site','rs_server','rs_category')}
-     f=filters(q)
-     worker.expected['RS']=dict(sites=f['source[]'] or 'all-websites',gid='506',tid=f['cid'],status=f['status'],aid=f['aid'],delivery=True)
-     RS_PROFITS[key]=worker
-    profit=RS_PROFITS[key]
+   def build():
+    worker=ProfitQueries(PROFILE_MAP,call,SUMMARY.pools['Order'],WEB,CACHE/'profit-days')
+    worker.rs_filters={k:q[k] for k in ('rs_site','rs_server','rs_category')}
+    f=filters(q)
+    worker.expected['RS']=dict(sites=f['source[]'] or 'all-websites',gid='506',tid=f['cid'],status=f['status'],aid=f['aid'],delivery=True)
+    return worker
+   workers=RS_PROFITS
   else:
    from business_shipping import filters
    key=(q['profile'],q['profit_site'],q['profit_category'])
-   with LOCK:
-    if key not in SHIPPING_PROFITS:
-     worker=ProfitQueries(PROFILE_MAP,call,SUMMARY.pools['Order'],WEB,CACHE/'profit-days')
-     worker.rs_filters={k:q[k] for k in ('profile','profit_site','profit_category')}
-     f=filters(q)
-     worker.expected[q['profile']]=dict(sites=f['source[]'] or 'all-websites',gid=f['gid'],tid=f['cid'],status=f['status'],aid=f['aid'],delivery='shipping')
-     SHIPPING_PROFITS[key]=worker
-    profit=SHIPPING_PROFITS[key]
-  return profit.get(q,snapshot()['catalogId'],datetime.now(SHANGHAI).date())
+   def build():
+    worker=ProfitQueries(PROFILE_MAP,call,SUMMARY.pools['Order'],WEB,CACHE/'profit-days')
+    worker.rs_filters={k:q[k] for k in ('profile','profit_site','profit_category')}
+    f=filters(q)
+    worker.expected[q['profile']]=dict(sites=f['source[]'] or 'all-websites',gid=f['gid'],tid=f['cid'],status=f['status'],aid=f['aid'],delivery='shipping')
+    return worker
+   workers=SHIPPING_PROFITS
+  with workers.lease(key,build) as profit:
+   if profit is None:return 429,{'status':'busy','retryAfter':10}
+   return profit.get(q,snapshot()['catalogId'],datetime.now(SHANGHAI).date())
  d=snapshot();q=query(params,d);jobid=hashlib.sha256(encoded(q)).hexdigest();file=CACHE/(jobid+'.json')
- if file.is_file():
+ try:
   cached=json.loads(file.read_text())
+ except FileNotFoundError:pass
+ else:
   age=(datetime.now(timezone.utc)-datetime.fromisoformat(cached['generatedAt'])).total_seconds()
   if not force and 0<=age<cached.get('refreshSeconds',7200):return 200,cached
  with LOCK:
@@ -433,7 +485,21 @@ def campaign_unavailable(handler,method,uri):
  except (ValueError,TypeError,KeyError):handler.reply(422,{'error':'campaign_invalid_request'});return
  handler.reply(200,{'status':'unavailable','operation_id':operation_id,'error':'WEEKLY_HERMES_PROVIDER_UNAVAILABLE','reason':CAMPAIGN_RECOMMENDATIONS_ERROR,'provider_outcome':'not_dispatched'})
 
+class RangeHTTPServer(ThreadingHTTPServer):
+ request_queue_size=128
+ daemon_threads=True
+
 class Handler(BaseHTTPRequestHandler):
+ protocol_version='HTTP/1.1'
+ timeout=45
+
+ def parse_request(self):
+  if not super().parse_request():return False
+  if (self.command not in ('GET','HEAD') or self.headers.get('Transfer-Encoding') is not None
+      or any(length!='0' for length in self.headers.get_all('Content-Length',[]))):
+   self.close_connection=True
+  return True
+
  def do_GET(self):
   uri=urlsplit(self.path)
   if uri.path=='/internal/hermes/campaign-weekly':
@@ -463,6 +529,7 @@ class Handler(BaseHTTPRequestHandler):
     auth_status,actor=verify_live_session(cookie)
     if auth_status!=200 or not actor:self.reply(auth_status if auth_status in (401,403,429,503) else 503,{'error':'session_unavailable' if auth_status==503 else 'session_denied'});return
     def run_scoped(operation,timeout):
+     # The session can change while the Admin operation waits for its executor.
      def checked():
       next_status,next_actor=verify_live_session(cookie)
       if next_status==429:raise LivePageError('source_busy')
@@ -563,6 +630,7 @@ class Handler(BaseHTTPRequestHandler):
     body=json.loads(raw.decode('utf8'))
     is_email_page=isinstance(body,dict) and body.get('kind')=='order_email_export_page'
     def run_scoped(operation,timeout):
+     # Recheck the session at execution, including for email export reads.
      def checked():
       next_status,next_actor=verify_live_session(cookie)
       if is_email_page and next_status in (429,503):
@@ -649,9 +717,10 @@ class Handler(BaseHTTPRequestHandler):
   try:
    self.send_response(status)
    for k,v in [('Content-Type',content_type),('Cache-Control','no-store'),('Content-Length',str(len(body))),('X-Content-Type-Options','nosniff')]:self.send_header(k,v)
+   if self.close_connection and self.request_version=='HTTP/1.1':self.send_header('Connection','close')
    if filename:self.send_header('Content-Disposition',f'attachment; filename="{filename}"')
    self.end_headers()
-   self.wfile.write(body)
+   if self.command!='HEAD':self.wfile.write(body)
   except (BrokenPipeError,ConnectionResetError) as error:
    self.close_connection=True
    logging.getLogger(__name__).warning('HTTP client disconnected while sending response (%s)',type(error).__name__)
@@ -662,4 +731,4 @@ if __name__=='__main__':
  FC_DAILY.start()
  ADVISOR.start()
  if HERMES is not None:HERMES.start()
- ThreadingHTTPServer(('127.0.0.1',8931),Handler).serve_forever()
+ RangeHTTPServer(('127.0.0.1',8931),Handler).serve_forever()

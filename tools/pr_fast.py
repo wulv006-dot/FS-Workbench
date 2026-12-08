@@ -497,6 +497,9 @@ def selfcheck():
         raise RuntimeError("order_global_affected_tests_missing")
     if select(["fs_transaction_snapshot_20260930/primary_reader.py"]) != ["order-global-session"]:
         raise RuntimeError("order_transaction_affected_tests_missing")
+    for name in ("today_api.py", "test_today_api.py"):
+        if select(["fs_transaction_snapshot_20260930/" + name]) != ["transaction-today-api"]:
+            raise RuntimeError("transaction_today_api_checks_missing:" + name)
     if select(["candidates/business-snapshot/order-endpoint-padding-20261007/source/profit_daily_reader.py"]) != ["order-daily-profit"]:
         raise RuntimeError("order_daily_profit_affected_tests_missing")
     if select(["shared_backend_session/shared_admin.py"]) != ["admin-single-owner"]:
@@ -916,6 +919,8 @@ def select(paths):
             continue
         if name.startswith("admin_session_continuity_20261021/"):
             groups.add("admin-session-continuity");continue
+        if name in ("fs_transaction_snapshot_20260930/today_api.py", "fs_transaction_snapshot_20260930/test_today_api.py"):
+            groups.add("transaction-today-api");continue
         if name.startswith("order_global_session_20261021/") or name in (
             "fs_transaction_snapshot_20260930/primary_reader.py",
             "fs_transaction_snapshot_20260930/fc_category_reader.py",
@@ -1371,6 +1376,8 @@ def main():
             units("releases/fs-dashboard/fc-coins-evidence-20261021/tests",["test_coins_evidence"])
         elif group=="daily-archive":
             units("releases/fs-dashboard/daily-archive-20261021/tests",["test_archive","test_jobs","test_release","test_report_readiness","test_marketing_ttl"])
+        elif group=="transaction-today-api":
+            units("fs_transaction_snapshot_20260930", ["test_today_api"])
         elif group=="business-dashboard-refresh":
             node("releases/fs-dashboard/dashboard-refresh-20261025/tests/test_summary_first.cjs")
             node("releases/fs-dashboard/dashboard-refresh-20261025/tests/test_home_summary.cjs")

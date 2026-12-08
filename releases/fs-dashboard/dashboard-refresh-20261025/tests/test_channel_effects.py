@@ -15,6 +15,115 @@ from channel_source import pages, windows, apply_customer_types, customer_types,
 from channel_cost_source import delivery_timestamp
 
 
+def legacy_delivery_records(captures):
+    from channel_cache import delivery_bounds
+    rows, removed, retired = {}, set(), set()
+    captures = sorted(captures, key=lambda value: datetime.fromisoformat(value['generatedAt']).timestamp())
+    for value in captures:
+        period = value.get('period')
+        if value.get('scope') == 'exact_orders' or period:
+            begin, stop = delivery_bounds(period) if period else (None, None)
+            for identity, previous in list(rows.items()):
+                covered = (previous['sn'] in value['orderNos'] if value.get('scope') == 'exact_orders'
+                           else begin <= previous['trade_at'] <= stop)
+                if covered:
+                    removed.add(previous['sn'])
+                    retired.add(identity)
+                    del rows[identity]
+        for row in value['rows']:
+            identity = str(row['delivery_id'])
+            if period and not begin <= row['trade_at'] <= stop and (identity in retired or identity in rows):
+                continue
+            rows[identity] = row
+    return tuple(rows.values()), captures[-1]['generatedAt'] if captures else None, removed
+
+
+class ChannelCache(unittest.TestCase):
+    def test_daily_payloads_parse_once_and_period_assembly_reuses_each_day(self):
+        import channel_cache as cache
+
+        with tempfile.TemporaryDirectory() as temp, patch('channel_source.collect') as collect:
+            root = Path(temp)
+            period = {'start': '2026-10-20', 'end': '2026-10-21'}
+            for day in cache.days(period):
+                span = {'start': day, 'end': day}
+                stamp = day + 'T16:00:00+08:00'
+                cache.atomic(root / 'days' / (day + '.json'), dict(contract=cache.CONTRACT, period=span, generatedAt=stamp,
+                    mapping={'entries': []}, deliveryDayComplete=True,
+                    sources={key: {'status': 'complete'} for key in ('orders', 'coupons', 'customer')},
+                    orders=[dict(orderNo=day, day=day, coupons=[], status='已完成', adminSaleCny=7.25)]))
+                cache.atomic(root / 'delivery-days' / (day + '.json'), dict(contract='channel-order-deliveries-v1',
+                    complete=True, period=span, generatedAt=stamp, rows=[]))
+
+            with patch.object(cache.json, 'loads', wraps=cache.json.loads) as loads, \
+                 patch.object(cache, 'read_day', wraps=cache.read_day) as read_day:
+                first = cache.collect_period(period, root)
+                self.assertEqual((loads.call_count, read_day.call_count), (4, 2))
+                first['orders'][0]['adminSaleCny'] = 999
+                first['sources']['customer']['status'] = 'corrupt'
+                hit = cache.compose(period, root)
+                self.assertEqual(loads.call_count, 4)
+                self.assertEqual(hit['orders'][0]['adminSaleCny'], 7.25)
+                self.assertEqual(hit['sources']['customer']['status'], 'complete')
+
+                day = period['start']
+                path = root / 'days' / (day + '.json')
+                updated = deepcopy(cache.cached_json(cache.file_signature(path)))
+                updated['orders'][0]['adminSaleCny'] = 8.75
+                cache.atomic(path, updated)
+                path = root / 'delivery-days' / (day + '.json')
+                cost = dict(cache.cached_json(cache.file_signature(path)), generatedAt=day + 'T17:00:00+08:00')
+                cache.atomic(path, cost)
+                changed = cache.compose({'start': day, 'end': day}, root)
+                self.assertEqual(loads.call_count, 6)
+                self.assertEqual((changed['orders'][0]['adminSaleCny'], changed['sources']['cost']['generatedAt']),
+                                 (8.75, cost['generatedAt']))
+            collect.assert_not_called()
+
+    def test_indexed_delivery_records_preserve_legacy_rows_order_and_financial_totals(self):
+        from channel_cache import atomic, delivery_records, file_signature
+        from channel_effects import delivery_index
+
+        def delivery(identity, day, hour=12, order=None, cost='30.33'):
+            return dict(delivery_id=identity, sn=order or str(identity), trade_at=f'{day} {hour:02}:30:00',
+                        source='www.mmoexp.com', genre=1, sale_total='70.34', cost_total=cost)
+
+        def capture(at, rows, **scope):
+            return dict(contract='channel-order-deliveries-v1', complete=True, generatedAt=at.isoformat(), rows=rows, **scope)
+
+        start = datetime(2026, 5, 1, tzinfo=TZ)
+        captures = []
+        for i in range(120):
+            at = start + timedelta(days=i)
+            day = at.date().isoformat()
+            rows = [delivery(i * 80 + j, day, hour=j % 24, order=f'{day}-order{j // 2}') for j in range(80)]
+            captures.append(capture(at, rows, period={'start': day, 'end': day}))
+
+        first, second = (start.date().isoformat(), (start + timedelta(days=1)).date().isoformat())
+        last = start + timedelta(days=120)
+        captures.extend([
+            capture(last, [delivery(0, first, cost='22.91'), delivery('supplement', second, order=str(0))],
+                    scope='exact_orders', orderNos=[str(0), first+'-order0']),
+            capture(last, [delivery('retained', first, 2), delivery(0, first, 12, cost='19.01'),
+                           delivery(99999, second, 12)], period={'start': first, 'end': second,
+                               'since': first+' 08:00', 'until': second+' 10:00'}),
+            capture(last + timedelta(seconds=1), [delivery(80, first, 2), delivery(1, first, 2)],
+                    period={'start': second, 'end': second}),
+            capture(last + timedelta(seconds=2), [delivery(0, second, 12, order='moved')]),
+            capture(last + timedelta(seconds=3), [], scope='exact_orders', orderNos=['moved']),
+        ])
+        captures.reverse()  # Include out-of-order files and stable same-timestamp replacements.
+        with tempfile.TemporaryDirectory() as temp:
+            paths = [Path(temp) / f'{index}.json' for index in range(len(captures))]
+            for path, value in zip(paths, captures):
+                atomic(path, value)
+            actual, timestamp, removed = delivery_records(tuple(map(file_signature, paths)))
+        expected, expected_stamp, expected_removed = legacy_delivery_records(captures)
+        self.assertEqual(json.dumps(actual, separators=(',', ':')), json.dumps(expected, separators=(',', ':')))
+        self.assertEqual((timestamp, removed), (expected_stamp, expected_removed))
+        self.assertEqual(delivery_index(actual), delivery_index(expected))
+
+
 def order(sn='A', **changes):
     return dict(dict(id=sn, site_id=266, order_no=sn, gid=1, game_format='Game A', amount_usd_format='$ 10.00', amount_rmb_format='¥ 70',
                 paytime='2026-10-20 12:00:00', status_format='已完成', pay_status=1, discount_code='Alpha',
