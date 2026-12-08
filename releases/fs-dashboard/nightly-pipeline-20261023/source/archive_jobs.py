@@ -17,6 +17,8 @@ sys.path.append('/opt/fs-hermes-fc')
 
 from daily_archive import Archive, ROOT, TZ, cutoff, encoded, complete_native, complete_summary, native_key, summary_key
 
+ARCHIVE_ACTOR = 'wulv'
+
 
 def profiles():
     tree=ast.parse(Path('/opt/fs-transaction-snapshot/collector.py').read_text())
@@ -81,7 +83,7 @@ def read_route(params,port=8931,path='/range',timeout=10,*,deadline=None):
             raise RouteBudgetExhausted(request_started)
         return remaining
 
-    request=Request('http://127.0.0.1:'+str(port)+path+'?'+urlencode(params),headers={'X-Auth-User':'wulv'})
+    request=Request('http://127.0.0.1:'+str(port)+path+'?'+urlencode(params),headers={'X-Auth-User':ARCHIVE_ACTOR})
     opener=build_opener(ProxyHandler({}))
     try:
         try:response=opener.open(request,timeout=request_timeout())
@@ -136,6 +138,16 @@ def retry_at(prior):
     return due
 
 
+def observed_at(entry):
+    for field in ('lastObservedAt','at'):
+        value=entry.get(field)
+        if not isinstance(value,str):continue
+        try:observed=datetime.fromisoformat(value.replace('Z','+00:00'))
+        except ValueError:continue
+        return observed if observed.tzinfo is not None else observed.replace(tzinfo=TZ)
+    return None
+
+
 def candidates(today,definitions,daily):
     end=(today-timedelta(days=1)).isoformat()
     if daily:
@@ -174,6 +186,7 @@ def run_once(daily=False,budget=480):
     deadline=begin+budget
     next_admission=0
     cadence='daily' if daily else 'history'
+    authorization_scope='actor:'+hashlib.sha256(ARCHIVE_ACTOR.encode()).hexdigest()
     work=[(hashlib.sha256(encoded({'cadence':cadence,'query':args})).hexdigest(),args) for args in candidates(now.date(),definition,daily)]
     def oldest(item):
         prior=state.get(item[0],{})
@@ -189,15 +202,22 @@ def run_once(daily=False,budget=480):
         family='marketing' if marketing else 'native' if native else 'summary'
         port=8935 if marketing else 8931
         prior=state.get(key,{})
+        if not daily and marketing and prior.get('status')=='complete':
+            observed=observed_at(prior)
+            if observed is not None and timedelta(0)<=now-observed<timedelta(days=1):
+                reused+=1;continue
         if port in limited_ports and prior.get('status')!='pending':continue
-        correction_day=prior.get('correctionDay') or prior.get('at','')[:10]
+        prior_at=prior.get('at')
+        correction_day=prior.get('correctionDay') or (prior_at[:10] if isinstance(prior_at,str) else '')
         if daily and prior.get('status')=='complete' and correction_day==now.date().isoformat():continue
         if prior.get('status')=='failed' and prior.get('retryable') is False and prior.get('reason')=='invalid_archive_arguments':continue
         requested=prior.get('requestedAt') or datetime.now(timezone.utc).isoformat()
         base=dict(prior,query=args,cadence=cadence,family=family,requestedAt=requested)
         if not marketing:
             from live_summary import query
-            try:selector=native_key(dict(args,grain='day'),definition[args['profile']]) if native else summary_key(query({k:[v] for k,v in args.items()},definition))
+            try:
+                if native:selector=native_key(dict(args,grain='day'),definition[args['profile']])
+                else:selector=summary_key(query({k:[v] for k,v in args.items()},definition,authorization_scope=authorization_scope))
             except (ValueError,KeyError,TypeError):
                 state[key]=dict(base,status='failed',reason='invalid_archive_arguments',retryable=False,failures=prior.get('failures',0)+1,retryAfter=0,at=now.isoformat(),lastObservedAt=datetime.now(timezone.utc).isoformat())
                 atomic(state_path,state);deferred[port]='failed';continue
@@ -269,9 +289,23 @@ def run_once(daily=False,budget=480):
         failures=0 if outcome=='complete' else prior.get('failures',0)+(outcome not in ('pending','busy'))
         retry=0 if not retryable else 2 if outcome=='pending' else 300 if outcome=='busy' else min(14400,300*2**min(failures-1,6))
         state[key].update(status=outcome,reason=reason,retryable=retryable,httpStatus=code,failures=failures,at=datetime.now(TZ).isoformat(),lastObservedAt=datetime.now(timezone.utc).isoformat(),retryAfter=time.time()+retry if retry else 0)
+        if daily and not marketing and outcome=='complete':state[key]['correctionDay']=now.date().isoformat()
         atomic(state_path,state)
         if outcome=='complete':completed+=1
         else:deferred[port]=outcome
+    active_keys={key for key,_ in work}
+    expired=[]
+    for key,entry in state.items():
+        if not isinstance(entry,dict):continue
+        if 'cadence' not in entry:
+            expired.append(key)
+        elif entry['cadence']==cadence and key not in active_keys:
+            observed=observed_at(entry)
+            retention=timedelta(days=14 if entry.get('status')=='complete' else 30)
+            if observed is not None and now-observed>retention:expired.append(key)
+    if expired:
+        for key in expired:del state[key]
+        atomic(state_path,state)
     finished=time.monotonic()
     budget_exhausted=finished>=deadline
     missing=[{k:state[key].get(k) for k in ('query','family','status','reason','retryable','failures','retryAfter')} for key,args in work if key in state and state[key].get('status')!='complete']
