@@ -138,6 +138,10 @@ def fc_player_module():
     return _fc_module('fc_player_config', FC_CONFIG.parent / 'player_config.py')
 
 
+def fc_chat_panel_module():
+    return _fc_module('fc_chat_panel', CHAT_CONFIG.parent / 'chat_panel.py')
+
+
 def fc_player_dispatch_plan(config, selection, target):
     with _FC_MODULE_LOCK:
         dependency = fc_player_module()
@@ -1435,7 +1439,7 @@ class Handler(BaseHTTPRequestHandler):
             clean = []
             for cid in channels:
                 cid = str(cid).strip()
-                if not re.fullmatch(r'[0-9]{15,21}', cid):
+                if not re.fullmatch(r'[1-9][0-9]{16,19}', cid):
                     raise ValueError('话题频道 ID 无效：%s' % cid)
                 clean.append(cid)
             bot['topic_channels'] = clean
@@ -1455,19 +1459,23 @@ class Handler(BaseHTTPRequestHandler):
                 merged['enabled'] = surprise['enabled']
             if 'trigger' in surprise:
                 trigger = str(surprise['trigger']).strip()
-                if not (trigger.startswith('!') and 2 <= len(trigger) <= 32):
-                    raise ValueError('触发词需以 ! 开头，长度 2-32')
+                if not (trigger.startswith('!') and 2 <= len(trigger) <= 16) or re.search(r'\s', trigger):
+                    raise ValueError('触发词需以 ! 开头，长度 2-16 且不含空白')
                 merged['trigger'] = trigger
             if 'codes' in surprise:
-                codes = [str(c).strip() for c in (surprise['codes'] or []) if str(c).strip()]
+                if not isinstance(surprise['codes'], list):
+                    raise ValueError('优惠码需为列表')
+                codes = [str(c).strip() for c in surprise['codes'] if str(c).strip()]
                 if not (1 <= len(codes) <= 20):
                     raise ValueError('优惠码需为 1-20 个')
                 for code in codes:
-                    if not (2 <= len(code) <= 32) or re.search(r'\s', code):
-                        raise ValueError('优惠码无效：%s' % code)
+                    if not (3 <= len(code) <= 32) or re.search(r'\s', code):
+                        raise ValueError('优惠码需为 3-32 位且不含空白：%s' % code)
                 merged['codes'] = codes
             if 'texts' in surprise:
-                texts = [str(t).strip() for t in (surprise['texts'] or []) if str(t).strip()]
+                if not isinstance(surprise['texts'], list):
+                    raise ValueError('文案需为列表')
+                texts = [str(t).strip() for t in surprise['texts'] if str(t).strip()]
                 if len(texts) > 10:
                     raise ValueError('文案最多 10 条')
                 for text in texts:
@@ -1479,6 +1487,15 @@ class Handler(BaseHTTPRequestHandler):
             if 'cooldown' in surprise:
                 merged['cooldown_seconds'] = cls._fc_chat_int(surprise['cooldown'], 0, 86400, '掉落冷却（秒）')
                 merged.pop('cooldown', None)
+            if type(merged.get('enabled')) is not bool:
+                raise ValueError('掉落开关需为布尔值')
+            if merged['enabled']:
+                codes = merged.get('codes')
+                if not isinstance(codes, list) or not (1 <= len(codes) <= 20):
+                    raise ValueError('开启掉落时优惠码需为 1-20 个')
+                for code in codes:
+                    if not isinstance(code, str) or not (3 <= len(code) <= 32) or re.search(r'\s', code):
+                        raise ValueError('优惠码需为 3-32 位且不含空白：%s' % code)
             bot['surprise'] = merged
         return bot
 
@@ -1929,6 +1946,12 @@ class Handler(BaseHTTPRequestHandler):
                 if revision != body['revision']:
                     return self._json(409, {'ok': False, 'error': '配置已变化，请刷新后重试'})
                 config['chat_bot'] = self._fc_chat_merge(config.get('chat_bot') or {}, body['chat_bot'])
+                if (CHAT_CONFIG.parent / 'chat_panel.py').is_file():
+                    chat_panel = fc_chat_panel_module()
+                    chat_panel.validate_chat_config(config['chat_bot'])
+                    chat_panel.validate_surprise_config(config['chat_bot'].get('surprise'))
+                serialized = (json.dumps(config, ensure_ascii=False, indent=2) + '\n').encode('utf-8')
+                new_revision = hashlib.sha256(serialized).hexdigest()
                 backup = CFG['data_dir'] / 'backups' / ('fc-chat-config-%s.json' % time.time_ns())
                 backup.parent.mkdir(parents=True, exist_ok=True)
                 shutil.copy2(CHAT_CONFIG, backup)
@@ -1937,9 +1960,8 @@ class Handler(BaseHTTPRequestHandler):
                 st = CHAT_CONFIG.stat()
                 fd, tmp = tempfile.mkstemp(prefix='.fc-chat-config-', dir=str(CHAT_CONFIG.parent))
                 try:
-                    with os.fdopen(fd, 'w', encoding='utf-8', newline='\n') as f:
-                        json.dump(config, f, ensure_ascii=False, indent=2)
-                        f.write('\n')
+                    with os.fdopen(fd, 'wb') as f:
+                        f.write(serialized)
                         f.flush()
                         os.fsync(f.fileno())
                     os.chmod(tmp, st.st_mode & 0o777)
@@ -1961,7 +1983,7 @@ class Handler(BaseHTTPRequestHandler):
             except (OSError, KeyError, TypeError):
                 return self._json(500, {'ok': False, 'error': '聊天机器人配置保存未确认，请刷新核对'})
         return self._json(200, {'ok': True, 'backup': backup.name, 'restarted': restarted,
-                                'chat_bot': self._fc_chat_view(config)})
+                                'revision': new_revision, 'chat_bot': self._fc_chat_view(config)})
 
     def _fc_player_config(self):
         if not self._require_login():
