@@ -53,7 +53,14 @@ for name in sorted(names):
  if name.startswith('ui/'):
   orig='shell.js' if name.endswith('.js') else 'workspace.css';template=template.replace(oldurl+orig,rooturl+name).replace('/'+oldid+'/'+orig,'/'+rid+'/'+name)
  else:template=template.replace('/'+oldid+'/', '/'+rid+'/')
- text+='\n'+template+'\n'
+ # Only versioned executable/style/media assets get a long cache lifetime.
+ suffix=Path(name).suffix.lower()
+ cache=('private, max-age=2592000, immutable'
+        if suffix in {'.js','.css','.png','.jpg','.jpeg','.webp','.avif','.gif','.svg','.ico','.woff','.woff2'}
+        else 'no-store' if suffix=='.html' else 'private, no-cache')
+ template=re.sub(r'^\s*(?:expires|add_header Cache-Control)\b[^\n]*\n','\n',template,flags=re.M)
+ directive='    add_header Cache-Control "'+cache+'"'+('' if cache.endswith('immutable') else ' always')+';'
+ text+='\n'+template[:-1]+directive+'\n}\n'
 C=N/'candidate/fs-home';C.mkdir(parents=True,exist_ok=True);(C/'index.html').write_bytes((A/'home.html').read_bytes());(C/'navigation.js').write_bytes((U/'adapters/navigation.js').read_bytes())
 (N/'candidate/formal.conf').write_text(text);shutil.copy2(OLD/'candidate/retired-radar.conf',N/'candidate/retired-radar.conf')
 old=json.loads((OLD/'release-contract.json').read_text());m={**old,'scope':'FS UI system native visual migration; business contracts unchanged','releaseReady':False,'releaseId':rid}

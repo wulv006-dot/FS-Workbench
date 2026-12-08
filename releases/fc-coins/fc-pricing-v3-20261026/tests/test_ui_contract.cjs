@@ -94,7 +94,9 @@ const curveCapturedAt=new Date().toISOString();
 const readonlyMarketId='0d0d4870-f3dd-4f23-bae6-bf9892e48e03';
 let readonlyJob=null,readonlyMarket=null,readonlyReads=[];
 let executeGate=null,releaseExecution=null,executeFailure=false,executeReplyMissing=false,executeReject=null,executeStatus='done',idSequence=0;
+const refreshReads=[];
 const fetch=async (url,options={})=>{
+  if(!options.method)refreshReads.push({url,signal:options.signal});
   if(url.includes('/weekly-ladder/')){weeklyBodies.push({url,body:JSON.parse(options.body)});return {ok:true,json:async()=>({status:'CONFIRMED'})};}
   if(url.endsWith('/pricing/v3/state')){stateReads++;if(stateReadGate)await stateReadGate;}
   if(url.endsWith('/pricing/collect')){
@@ -153,11 +155,25 @@ const fetch=async (url,options={})=>{
   }
   return normalFetch(url,options);
 };
-vm.runInNewContext(script, { document, window, fetch, sessionStorage, crypto: { randomUUID: () => 'new-id-'+(++idSequence) }, AbortSignal: { timeout: () => null },
+vm.runInNewContext(script, { document, window, fetch, sessionStorage, crypto: { randomUUID: () => 'new-id-'+(++idSequence) }, AbortController, AbortSignal,
   setInterval: (fn,ms) => {refreshIntervals.push(ms);}, setTimeout: (fn,ms)=>{if(ms===10000){scheduledCurve=fn;return 1;}assert.equal(ms,7000);progressTimers.set(++timerId,fn);return timerId;}, clearTimeout:id=>{progressTimers.delete(id);}, Intl, Date, console });
 const tick = () => new Promise(resolve => setTimeout(resolve, 5));
 (async () => {
   await tick();
+  const endpoints=['state','automation','monitor','player-sync','market'];
+  assert.deepEqual(refreshReads.map(({url})=>url.split('/').at(-1)),endpoints);
+  refreshReads.length=0;
+  let releaseState;
+  stateReadGate=new Promise(resolve=>{releaseState=resolve;});
+  const oldRefresh=elements['v3-refresh'].events.click();
+  assert.deepEqual(refreshReads.map(({url})=>url.split('/').at(-1)),endpoints,
+    'market starts in the same batch while state is pending');
+  const oldReads=refreshReads.slice();
+  const newRefresh=elements['v3-refresh'].events.click();
+  assert.ok(oldReads.every(({signal})=>signal.aborted),'superseded requests are cancelled');
+  assert.deepEqual(refreshReads.slice(5).map(({url})=>url.split('/').at(-1)),endpoints);
+  stateReadGate=null;releaseState();
+  await Promise.all([oldRefresh,newRefresh]);
   assert.deepEqual(refreshIntervals,[300000],'background status refresh every five minutes; manual refresh stays immediate');
   state.active_plans.push({mode:'revenue_sprint',resources:['base:PS','base:XBOX','base:PC'],parameters:{preferred_undercut_pct:'5'}});
   elements['v3-mode'].value='smart';elements['v3-mode'].events.change();

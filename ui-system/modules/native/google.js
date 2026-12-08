@@ -272,7 +272,7 @@ function rangeControls(toolbar,container,model,periods,selector){
  controls.addEventListener('submit',async event=>{
   event.preventDefault();if(!start.value||!end.value||start.value>end.value){scope.rangeStatus={kind:'error',message:'起始日期不能晚于结束日期。'};paintRangeStatus(container);return;}
   if(scope.rangePending&&scope.rangeStatus?.lo===start.value&&scope.rangeStatus?.hi===end.value)return;
-  const lo=start.value,hi=end.value,generation=++scope.rangeGeneration;clearTimeout(scope.rangeNoticeTimer);scope.rangePending=true;scope.rangeStatus={kind:'loading',lo,hi};paintRangeStatus(container);
+  const lo=start.value,hi=end.value,generation=++scope.rangeGeneration;scope.marketingRead?.controller.abort();clearTimeout(scope.rangeNoticeTimer);scope.rangePending=true;scope.rangeStatus={kind:'loading',lo,hi};paintRangeStatus(container);
   const slowTimer=setTimeout(()=>{if(generation===scope.rangeGeneration&&scope.rangePending){scope.rangeStatus.slow=true;paintRangeStatus(container);}},20000);
   try{
    const url='/dashboard/marketing/range.json?'+new URLSearchParams({start:lo,end:hi});let result;
@@ -380,8 +380,29 @@ function render(container,model){
  const audit=el('details',null,'source-details');audit.append(el('summary','数据更新与口径'),el('p','快照生成 '+(model.data_generated_at||'未知')+'；来源时区、数据截至和覆盖分别列示。Admin主源，Order仅补缺；参考利润保持估算。','snapshot-time'));container.append(audit);workspaceSync();
 }
 
-async function load(container){if(scope.rangePending)return;const generation=scope.rangeGeneration||0;try{const response=await fetch('/dashboard/marketing/data.json',{cache:'no-store',credentials:'same-origin'});if(!response.ok)throw Error('DATA_NOT_AVAILABLE');scope.checkedAt=new Date().toISOString();const fresh=await response.json();if(scope.rangePending||generation!==(scope.rangeGeneration||0))return;if(scope.customRange){fresh.details.periods=[scope.customRange.period,...fresh.details.periods];fresh.businessLinks=scope.customRange.businessLinks;}render(container,fresh);}catch{const old=container.querySelector('.refresh-error');if(old)old.remove();container.prepend(el('p','本次更新未成功；若有已显示数据则保留，重新登录后再刷新。','refresh-error failure'));}}
-window.MMOEXPMarketing={render,load};const target=document.getElementById('marketing');if(target){load(target);setInterval(()=>{if(!document.hidden)load(target);},300000);document.addEventListener('visibilitychange',()=>{if(!document.hidden)load(target);});}
+function load(container){
+ if(scope.rangePending||scope.signal.aborted)return;
+ if(scope.marketingRead&&!scope.marketingRead.controller.signal.aborted)return scope.marketingRead.pending;
+ const generation=scope.rangeGeneration||0,controller=new AbortController();
+ const pending=(async()=>{
+  try{
+   const response=await fetch('/dashboard/marketing/data.json',{cache:'no-store',credentials:'same-origin',signal:AbortSignal.any([controller.signal,scope.signal])});
+   if(!response.ok)throw Error('DATA_NOT_AVAILABLE');
+   const fresh=await response.json();
+   if(controller.signal.aborted||scope.signal.aborted||scope.rangePending||generation!==(scope.rangeGeneration||0))return;
+   scope.checkedAt=new Date().toISOString();
+   if(scope.customRange){fresh.details.periods=[scope.customRange.period,...fresh.details.periods];fresh.businessLinks=scope.customRange.businessLinks;}
+   render(container,fresh);
+  }catch{
+   if(controller.signal.aborted||scope.signal.aborted)return;
+   container.querySelector('.refresh-error')?.remove();
+   container.prepend(el('p','本次更新未成功；若有已显示数据则保留，重新登录后再刷新。','refresh-error failure'));
+  }
+ })().finally(()=>{if(scope.marketingRead?.controller===controller)scope.marketingRead=null;});
+ scope.marketingRead={controller,pending};
+ return pending;
+}
+window.MMOEXPMarketing={render,load};const target=document.getElementById('marketing');if(target){load(target);setInterval(()=>{if(!document.hidden)load(target);},300000);}
 })();
 let workspaceQueued=false;
 function workspaceState(){const target=document.getElementById('marketing');scope.businessProfile=target.querySelector('[aria-label="经营项目"]')?.value||scope.businessProfile||scope.seed?.g_business_profile||'MMOEXP';return {g_brand:target.dataset.brand||'mmoexp',g_period:target.dataset.period||'',g_source:scope.source||'all',g_project:scope.trafficProject||'all',g_business_profile:scope.businessProfile,details:target.querySelector('.snapshot-time')?.textContent,generatedAt:scope.model?.data_generated_at,checkedAt:scope.checkedAt,phase:scope.rangePending?'loading':target.querySelector('.refresh-error')?'error':target.querySelector('.brand-tabs')?'available':'loading'};}

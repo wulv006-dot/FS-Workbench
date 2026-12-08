@@ -656,8 +656,17 @@ def selfcheck():
                  "opt/fs-access-policy/access_policy.py","opt/iggm-web/core.py",
                  "opt/mlb-online/mlb_writeback.py","opt/mmoexp-taskboard/green_plan.py",
                  "opt/nba-reprice/backend/server.js","opt/iggm-web/deploy/setup.sh"):
-        if select([path]) != ["ops-modules"]:
+        expected = ["ops-modules", "taskboard-performance"] if path.startswith("opt/mmoexp-taskboard/") else ["ops-modules"]
+        if select([path]) != expected:
             raise RuntimeError("ops_module_mapping_missing:"+path)
+    for path, group in (
+        ("opt/bot-console/static/index.html", "bot-console-performance"),
+        ("opt/bot-console/lucky_proxy.py", "bot-console-performance"),
+        ("opt/mmoexp-taskboard/web/test_performance.cjs", "taskboard-performance"),
+        ("ui-system/tests/performance.cjs", "fs-ui-system"),
+    ):
+        if group not in select([path]):
+            raise RuntimeError("performance_mapping_missing:"+path)
     for path in ("tests/test_fs_iam_rbac.py","tests/test_fs_iam_console.py","tests/test_fs_iam_password_request.cjs"):
         if select([path]) != ["iam"]:
             raise RuntimeError("iam_mapping_missing:"+path)
@@ -840,6 +849,10 @@ def select(paths):
             groups.add('knowledge-directory');continue
         if name == "docs/planning/fs-query-perf-20261119/release_archive_timers.py":
             groups.add("user-analytics");continue
+        if name.startswith("opt/bot-console/"):
+            groups.add("bot-console-performance")
+        if name.startswith("opt/mmoexp-taskboard/"):
+            groups.add("taskboard-performance")
         if name.startswith('opt/mmoexp-lucky-loot/') or name == 'opt/bot-console/lucky_proxy.py':
             groups.add('lucky-loot');continue
         if name in ('opt/d4follow/app.py', 'opt/d4follow/console_web.py',
@@ -1455,6 +1468,13 @@ def main():
                    "test_safety_review", "test_release_safety"])
         elif group=="g2g":units("tools",["pr_fast_tests.G2GModuleContracts"])
         elif group=="bots":units("tools",["pr_fast_tests.BotModuleContracts"])
+        elif group=="bot-console-performance":
+            units("opt/bot-console",["test_performance"])
+            if "fc-community" not in groups:
+                node("opt/bot-console/test_player_picker.cjs")
+        elif group=="taskboard-performance":
+            units("opt/mmoexp-taskboard",["test_performance"])
+            node("opt/mmoexp-taskboard/web/test_performance.cjs")
         elif group=="lucky-loot":
             node("opt/mmoexp-lucky-loot/test/core.test.cjs")
             node("opt/mmoexp-lucky-loot/test/cards.test.cjs")
@@ -1898,6 +1918,7 @@ def main():
             node("ui-system/tests/syntax.cjs")
             node("ui-system/tests/theme.cjs")
             node("ui-system/tests/navigation.cjs")
+            node("ui-system/tests/performance.cjs")
             for script in ('build.cjs', 'test-nav.cjs', 'test-identity.cjs', 'test-static-identity.cjs'):
                 node('ui-system/modules/navigation-experience/' + script)
         elif group=="fs-menu-cache":

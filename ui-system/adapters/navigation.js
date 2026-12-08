@@ -14,10 +14,10 @@ function rememberMenuIdentity(user){
 }
 async function menuAccess(path,type,probe){
  const key=menuIdentityKey,slot=JSON.stringify([path,type]);
- try{const cache=JSON.parse(sessionStorage.getItem(menuCacheSlot)||'null');if(key&&cache?.key===key&&cache.paths?.[slot]===true)return true;}catch{}
+ try{const cache=JSON.parse(sessionStorage.getItem(menuCacheSlot)||'null');if(key&&cache?.key===key&&typeof cache.paths?.[slot]==='boolean')return cache.paths[slot];}catch{}
  const available=await probe();
- try{const cache=JSON.parse(sessionStorage.getItem(menuCacheSlot)||'null');if(available&&key&&menuIdentityKey===key&&cache?.key===key){cache.paths[slot]=true;sessionStorage.setItem(menuCacheSlot,JSON.stringify(cache));}}catch{}
- return available;
+ try{const cache=JSON.parse(sessionStorage.getItem(menuCacheSlot)||'null');if(typeof available==='boolean'&&key&&menuIdentityKey===key&&cache?.key===key){cache.paths[slot]=available;sessionStorage.setItem(menuCacheSlot,JSON.stringify(cache));}}catch{}
+ return available===true;
 }
 addEventListener('storage',event=>{if(event.key===menuEpochSlot||event.key===null)clearMenuCache();});
 
@@ -28,7 +28,7 @@ function closeMenu(){ $('sidebar').classList.remove('open');$('scrim').hidden=tr
 function link(path,label,cls){const a=el('a',label,cls);a.href=path;a.onclick=closeMenu;return a;}
 function safePath(path){return typeof path==='string'&&(/^\/dashboard\/analytics\/\?mode=(business|google)$/.test(path)||/^\/dashboard\/fs-home\/brain\/index\.html\?report_kind=(daily|weekly|monthly)#reports$/.test(path)||/^\/(?!\/)[a-zA-Z0-9_./-]+$/.test(path)&&!path.split('/').includes('..'));}
 async function head(path,type='text/html'){if(!safePath(path))return false;return menuAccess(path,type,()=>probeHead(path,type));}
-async function probeHead(path,type='text/html'){if(!safePath(path))return false;try{let r=await fetch(path,{method:'HEAD',credentials:'same-origin',cache:'no-store',redirect:'manual',signal:AbortSignal.timeout(10000)});if([404,405,501].includes(r.status))r=await fetch(path,{method:'GET',credentials:'same-origin',cache:'no-store',redirect:'manual',signal:AbortSignal.timeout(10000)});return r.status===200&&!r.redirected&&r.headers.get('content-type')?.includes(type);}catch{return false;}}
+async function probeHead(path,type='text/html'){if(!safePath(path))return false;try{let r=await fetch(path,{method:'HEAD',credentials:'same-origin',cache:'no-store',redirect:'manual',signal:AbortSignal.timeout(10000)});if([404,405,501].includes(r.status))r=await fetch(path,{method:'GET',credentials:'same-origin',cache:'no-store',redirect:'manual',signal:AbortSignal.timeout(10000)});if(r.status>=500||r.status===429)return null;return r.status===200&&!r.redirected&&Boolean(r.headers.get('content-type')?.includes(type));}catch{return null;}}
 async function verify(path){try{const r=await fetch(path,{credentials:'same-origin',cache:'no-store',redirect:'manual',signal:AbortSignal.timeout(10000)});return r.status===200&&!r.redirected?r:null;}catch{return null;}}
 function renderNavigation(){
  const nav=$('navigation');nav.replaceChildren();
@@ -56,12 +56,16 @@ function applyTransaction(data){
 async function refresh(){if(!watcher)return;$('refresh').disabled=true;$('refresh').textContent='读取中…';await watcher.check();$('refresh').disabled=false;$('refresh').textContent='检查新快照';}
 async function boot(){
  // One provider: existing signed portal session and current global membership.
- const r=await verify('/__auth/verify');
- if(!r)clearMenuCache();
- if(r){
-  const groups=(r.headers.get('X-Auth-Groups')||'').split(',').map(x=>x.trim()).filter(Boolean);
-  if(groups.includes('dashboard')){identity.groups=groups;identity.global=true;identity.origin='portal';rememberMenuIdentity({name:r.headers.get('X-Auth-User'),role:r.headers.get('X-Auth-Role'),groups});$('profile-name').textContent=r.headers.get('X-Auth-User')||'当前账号';}
+ let user;
+ if(window.fsPortalIdentity){
+  user=await window.fsPortalIdentity.initial.catch(()=>null);
+ }else{
+  const r=await verify('/__auth/verify');
+  if(r)user={name:r.headers.get('X-Auth-User'),role:r.headers.get('X-Auth-Role'),groups:(r.headers.get('X-Auth-Groups')||'').split(',').map(x=>x.trim()).filter(Boolean)};
  }
+ if(user?.groups.includes('dashboard')){
+  identity.groups=user.groups;identity.global=true;identity.origin='portal';rememberMenuIdentity(user);$('profile-name').textContent=user.name||'当前账号';
+ }else clearMenuCache();
  try{
   const r=await fetch('/dashboard/fs-home/navigation.json',{credentials:'same-origin',cache:'no-store',redirect:'error',signal:AbortSignal.timeout(10000)});if(!r.ok||!r.headers.get('content-type')?.includes('application/json'))throw Error('registry_unavailable');registry=await r.json();if(registry.schemaVersion!==1||!Array.isArray(registry.tools)||!Array.isArray(registry.sections))throw Error('invalid_registry');
   const permitted=registry.tools.filter(t=>safePath(t.path));

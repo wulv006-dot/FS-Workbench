@@ -32,6 +32,9 @@ L3 字段级：editor 只能修改「自己名下任务」的进展、状态与�
 
 from __future__ import annotations
 
+import gzip
+import hashlib
+import http.client
 import json
 import os
 import re
@@ -44,6 +47,7 @@ import urllib.parse
 from datetime import date, datetime, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from queue import Empty, Full, LifoQueue
 
 VERSION = "1.0.0"
 HERE = Path(__file__).resolve().parent
@@ -61,7 +65,7 @@ CFG = {
     "data_dir": Path(_env("TASKBOARD_DATA") or (HERE / "data")),
     "seed": Path(_env("TASKBOARD_SEED") or (HERE / "seed.json")),
     "max_body": 1 << 20,          # 请求体上限 1 MiB
-    "max_events": 400,            # 每个任务最多保留的审计事件条数
+    "max_events": 400,            # 每个任务清理后的审计事件条数
     # 未在任务台登记过的账号如何处置：
     #   deny（默认）—— 拒绝访问。因为统一门户的 /verify 在门户会话失效时会回退到 FC27
     #                  只读门禁，把 FC27 的外部自注册用户也算作 dashboard 组成员返回，
@@ -190,7 +194,7 @@ CREATE INDEX IF NOT EXISTS idx_events_task    ON task_events(task_id, id DESC);
 
 def db_connect() -> sqlite3.Connection:
     CFG["data_dir"].mkdir(parents=True, exist_ok=True)
-    conn = sqlite3.connect(str(CFG["db"]), timeout=10)
+    conn = sqlite3.connect(str(CFG["db"]), timeout=5)
     conn.row_factory = sqlite3.Row
     conn.execute("PRAGMA foreign_keys=ON")
     return conn
@@ -409,11 +413,12 @@ def record(conn, ctx: Ctx, task_id, action: str, field: str = "", old="", new=""
            VALUES(?,?,?,?,?,?,?,?,?,?)""",
         (now_iso(), task_id, ctx.user, action, field,
          str(old)[:500], str(new)[:500], note[:MAX_NOTE], ctx.ip, ctx.ua[:200]))
-    if task_id:
+    if task_id and q(conn, "SELECT 1 FROM task_events WHERE task_id=? ORDER BY id DESC LIMIT 1 OFFSET ?",
+                     (task_id, CFG["max_events"] + 19), one=True):
         conn.execute(
-            """DELETE FROM task_events WHERE task_id=? AND id NOT IN
-               (SELECT id FROM task_events WHERE task_id=? ORDER BY id DESC LIMIT ?)""",
-            (task_id, task_id, CFG["max_events"]))
+            """DELETE FROM task_events WHERE task_id=? AND id <
+               (SELECT id FROM task_events WHERE task_id=? ORDER BY id DESC LIMIT 1 OFFSET ?)""",
+            (task_id, task_id, CFG["max_events"] - 1))
 
 
 # --------------------------------------------------------------------------- 读取
@@ -425,10 +430,12 @@ def load_task(conn, task_id: int):
     return row
 
 
-def task_json(conn, row, ctx: Ctx, events: int = 0) -> dict:
+def task_json(conn, row, ctx: Ctx, events: int = 0, check_rows=None) -> dict:
+    if check_rows is None:
+        check_rows = q(conn, "SELECT * FROM checks WHERE task_id=? ORDER BY idx", (row["id"],))
     checks = [{"idx": c["idx"], "text": c["text"], "done": bool(c["done"]),
                "doneBy": c["done_by"] or None, "doneAt": c["done_at"] or None}
-              for c in q(conn, "SELECT * FROM checks WHERE task_id=? ORDER BY idx", (row["id"],))]
+              for c in check_rows]
     out = {
         "id": row["id"], "project": row["project"], "dept": row["dept"], "horizon": row["horizon"],
         "title": row["title"], "assignee": row["assignee"], "ack": bool(row["ack"]),
@@ -478,15 +485,18 @@ def members_json(conn) -> list:
     return out
 
 
-def board_json(conn, ctx: Ctx) -> dict:
+def board_json(conn, ctx: Ctx, structure=None, members=None) -> dict:
     rows = q(conn, "SELECT * FROM tasks ORDER BY sort, id")
+    checks = {}
+    for check in q(conn, "SELECT * FROM checks ORDER BY task_id, idx"):
+        checks.setdefault(check["task_id"], []).append(check)
     return {
         "schemaVersion": 1,
         "serverTime": now_iso(),
         "viewer": ctx.to_json(),
-        "structure": structure_json(conn),
-        "members": members_json(conn),
-        "tasks": [task_json(conn, r, ctx) for r in rows],
+        "structure": structure_json(conn) if structure is None else structure,
+        "members": members_json(conn) if members is None else members,
+        "tasks": [task_json(conn, r, ctx, check_rows=checks.get(r["id"], ())) for r in rows],
     }
 
 
@@ -722,21 +732,34 @@ def op_upsert_member(ctx: Ctx, payload: dict) -> dict:
 
 # --------------------------------------------------------------------------- HTTP
 
+_VERIFY_POOL = LifoQueue(maxsize=8)
+
+
 def _registration_verified_identity(handler):
     """Verify independently so direct clients cannot create identity with headers."""
-    import http.client
-    connection = http.client.HTTPConnection('127.0.0.1', 8895, timeout=3)
+    try:
+        connection = _VERIFY_POOL.get_nowait()
+    except Empty:
+        connection = http.client.HTTPConnection('127.0.0.1', 8895, timeout=3)
+    reusable = False
     # Derive public URI from actual backend path; never trust client originals.
     public = '/dashboard/tasks' + handler.path
     try:
-        connection.request('GET', '/verify', headers={
-            'Cookie': handler.headers.get('Cookie', ''),
-            'X-Original-Method': handler.command,
-            'X-Original-URI': public})
-        response = connection.getresponse()
+        headers = {'Cookie': handler.headers.get('Cookie', ''),
+                   'X-Original-Method': handler.command, 'X-Original-URI': public}
+        for attempt in range(2):
+            try:
+                connection.request('GET', '/verify', headers=headers)
+                response = connection.getresponse()
+                break
+            except (http.client.RemoteDisconnected, BrokenPipeError, ConnectionResetError):
+                connection.close()
+                if attempt:
+                    raise
         subject = response.getheader('X-Auth-User')
         verified_role = response.getheader('X-Auth-Role')
         response.read()
+        reusable = connection.sock is not None
         if response.status != 200:
             raise ApiError(503 if response.status >= 500 else response.status,
                            'global verification unavailable' if response.status >= 500 else 'access denied')
@@ -749,10 +772,22 @@ def _registration_verified_identity(handler):
     except (OSError, http.client.HTTPException):
         raise ApiError(503, 'global verification unavailable') from None
     finally:
-        connection.close()
+        if reusable:
+            try:
+                _VERIFY_POOL.put_nowait(connection)
+            except Full:
+                connection.close()
+        else:
+            connection.close()
+
+
+class TaskboardServer(ThreadingHTTPServer):
+    request_queue_size = 128
+    daemon_threads = True
 
 
 class Handler(BaseHTTPRequestHandler):
+    timeout = 45
     server_version = "MMOEXPTaskboard/" + VERSION
     protocol_version = "HTTP/1.1"
 
@@ -761,16 +796,20 @@ class Handler(BaseHTTPRequestHandler):
         if isinstance(body, str):
             body = body.encode("utf-8")
         self.send_response(code)
-        self.send_header("Content-Type", ctype)
-        self.send_header("Content-Length", str(len(body)))
-        self.send_header("Cache-Control", "no-store, no-cache, must-revalidate")
+        if code != 304:
+            self.send_header("Content-Type", ctype)
+            self.send_header("Content-Length", str(len(body)))
+        if self.close_connection:
+            self.send_header("Connection", "close")
+        if not any(k.lower() == "cache-control" for k, _ in (headers or [])):
+            self.send_header("Cache-Control", "no-store, no-cache, must-revalidate")
         self.send_header("X-Content-Type-Options", "nosniff")
         self.send_header("X-Robots-Tag", "noindex, nofollow")
         self.send_header("Referrer-Policy", "same-origin")
         for k, v in (headers or []):
             self.send_header(k, v)
         self.end_headers()
-        if self.command != "HEAD" and body:
+        if self.command != "HEAD" and code != 304 and body:
             try:
                 self.wfile.write(body)
             except (BrokenPipeError, ConnectionResetError):
@@ -828,6 +867,8 @@ class Handler(BaseHTTPRequestHandler):
         self._route("DELETE")
 
     def _route(self, method: str):
+        if method not in ("GET", "HEAD") or self.headers.get("Transfer-Encoding") or self.headers.get("Content-Length") not in (None, "0"):
+            self.close_connection = True
         parsed = urllib.parse.urlsplit(self.path)
         path = parsed.path.rstrip("/") or "/"
         try:
@@ -865,11 +906,16 @@ class Handler(BaseHTTPRequestHandler):
                     conn.close()
 
             if path == "/api/board" and method in ("GET", "HEAD"):
-                conn = db_connect()
-                try:
-                    return self._json(200, board_json(conn, ctx))
-                finally:
-                    conn.close()
+                return self._serve_board(ctx)
+
+            static = {"/": ("index.html", "text/html"), "/index.html": ("index.html", "text/html"),
+                      "/app.js": ("app.js", "application/javascript"), "/styles.css": ("styles.css", "text/css")}
+            if method in ("GET", "HEAD") and path in static:
+                name, mime = static[path]
+                body = (HERE / "web" / name).read_bytes()
+                etag = 'W/"' + hashlib.sha256(body).hexdigest() + '"'
+                return self._send_revalidated(body, etag, mime + "; charset=utf-8",
+                                              "no-store" if mime == "text/html" else "private, no-cache")
 
             if path == "/api/members" and method in ("GET", "HEAD"):
                 conn = db_connect()
@@ -938,6 +984,43 @@ class Handler(BaseHTTPRequestHandler):
             log("未处理异常：" + traceback.format_exc(), "error")
             return self._error(500, "服务内部错误")
 
+    def _serve_board(self, ctx):
+        conn = db_connect()
+        try:
+            conn.execute("BEGIN")
+            structure, members = structure_json(conn), members_json(conn)
+            # All task/check mutations are audited in the same transaction. Count and
+            # timestamps also cover imported tasks and checks.
+            tasks = tuple(q(conn, "SELECT MAX(updated_at), COUNT(*) FROM tasks", one=True))
+            checks = tuple(q(conn, "SELECT MAX(id), MAX(done_at), COUNT(*) FROM checks", one=True))
+            events = q(conn, "SELECT MAX(id) FROM task_events", one=True)[0]
+            version = (VERSION, tasks, checks, events, ctx.to_json(), structure, members)
+            etag = 'W/"' + hashlib.sha256(json.dumps(version).encode()).hexdigest() + '"'
+            body = b""
+            if not self._etag_matches(etag):
+                body = json.dumps(board_json(conn, ctx, structure, members), ensure_ascii=False).encode("utf8")
+        finally:
+            conn.close()
+        return self._send_revalidated(body, etag, "application/json; charset=utf-8", "private, no-cache")
+
+    def _etag_matches(self, etag):
+        validators = {tag.strip().removeprefix("W/") for tag in self.headers.get("If-None-Match", "").split(",")}
+        return "*" in validators or etag[2:] in validators
+
+    def _send_revalidated(self, body, etag, mime, cache):
+        headers = [("Cache-Control", cache), ("ETag", etag), ("Vary", "Accept-Encoding, Cookie")]
+        if self._etag_matches(etag):
+            return self._send(304, headers=headers)
+        encodings = {}
+        for entry in self.headers.get("Accept-Encoding", "").lower().split(","):
+            name, _, quality = entry.partition(";")
+            encodings[name.strip()] = quality.strip().replace(" ", "")
+        gzip_quality = encodings.get("gzip", encodings.get("*"))
+        if gzip_quality is not None and (not gzip_quality or re.fullmatch(r"q=(?:1(?:\.0*)?|0\.\d*[1-9]\d*)", gzip_quality)):
+            body = gzip.compress(body, compresslevel=5, mtime=0)
+            headers.append(("Content-Encoding", "gzip"))
+        return self._send(200, body, ctype=mime, headers=headers)
+
     def log_message(self, fmt, *args):
         if os.environ.get("TASKBOARD_QUIET"):
             return
@@ -962,9 +1045,8 @@ def main(argv=None) -> int:
     info = init_db()
     log("任务台服务启动 version=%s db=%s" % (VERSION, CFG["db"]))
     log("初始化：%s" % json.dumps(info, ensure_ascii=False))
-    srv = ThreadingHTTPServer((CFG["bind"], CFG["port"]), Handler)
-    srv.daemon_threads = True
-    log("监听 http://%s:%d （仅本机；身份由 nginx 注入 X-Auth-User）" % (CFG["bind"], CFG["port"]))
+    srv = TaskboardServer((CFG["bind"], CFG["port"]), Handler)
+    log("监听 http://%s:%d （仅本机；访问身份由 auth-portal 核验）" % (CFG["bind"], CFG["port"]))
     try:
         srv.serve_forever()
     except KeyboardInterrupt:

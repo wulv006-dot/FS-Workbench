@@ -27,6 +27,16 @@ class ReleaseContract(unittest.TestCase):
     row=next(r for r in manifest['immutableAssets'] if r['url']==rooturl+name)
     self.assertEqual(sha(output/'native'/row['candidate']),row['sha256'])
     self.assertIn('location = '+rooturl+name+' {',routes)
+   for name, want in [('shell.js','private, max-age=2592000, immutable'),
+                      ('google.css','private, max-age=2592000, immutable'),
+                      ('navigation.json','private, no-cache'),('index.html','no-store'),('home.html','no-store')]:
+    block=re.search(r'location = '+re.escape(rooturl+name)+r' \{.*?\n\}',routes,re.S).group(0)
+    self.assertIn('add_header Cache-Control "'+want+'"',block)
+    self.assertEqual(block.count('Cache-Control'),1)
+    self.assertNotIn('expires ',block)
+   for route in re.finditer(r'location = ([^\s{]+) \{.*?\n\}',routes,re.S):
+    if route.group(1).startswith(rooturl) and 'immutable' in route.group(0):
+     self.assertIn(Path(route.group(1)).suffix, {'.js','.css','.png','.jpg','.jpeg','.webp','.avif','.gif','.svg','.ico','.woff','.woff2'})
  def test_payload_hashes(self):
   p=D/'native';m=json.loads((p/'release-manifest.json').read_text());rows=native.validate(m,None)
   self.assertEqual(len(rows),17)

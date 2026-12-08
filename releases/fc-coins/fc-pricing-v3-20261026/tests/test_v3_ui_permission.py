@@ -24,8 +24,8 @@ class V3UiPermissionTest(unittest.TestCase):
         self.assertFalse(writer['can_edit_discount_rules'])
         self.assertFalse(reader['can_edit_discount_rules'])
         script = (SOURCE / 'fc-pricing-v3.js').read_text(encoding='utf-8')
-        self.assertIn('(await response.json()).can_manage_v3===true', script)
-        self.assertNotIn('(await response.json()).can_edit_discount_rules', script)
+        self.assertIn('canWrite=automation?.can_manage_v3===true', script)
+        self.assertNotIn('.can_edit_discount_rules', script)
 
 
 if __name__ == '__main__':

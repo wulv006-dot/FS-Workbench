@@ -1,6 +1,8 @@
 """Green plan: isolated tables, existing identity, stdlib only (Python 3.9)."""
 import json
 import re
+import threading
+import time
 from datetime import datetime, timezone, date
 from pathlib import Path
 from urllib.parse import urlsplit
@@ -10,6 +12,33 @@ BASE = '/api/green-plan'
 STATUSES = ('todo', 'doing', 'blocked', 'review', 'done')
 STRUCTURE = {'priority','stream','title','start','end','owner','support','depends','deliverable','acceptance','effort','assignee'}
 EXECUTION = {'status','progress','notes','blocker','evidence'}
+_PROBE_SPECS = (
+    ('business','经营快照','/var/www/dashboard/fs-home/transactions/current.json','generatedAt',180),
+    ('google','Google营销','/var/www/mmoexp-marketing/current/data.json','data_generated_at',1800),
+    ('weekly','运营周报','/opt/mmoexp-weekly-report/public/current.json',None,None),
+    ('fc-monitor','FC巡检','/var/lib/fc-ops-readonly-monitor/latest.json',None,None),
+)
+_ATTEMPT = Path('/opt/mmoexp-weekly-report/public/attempt.json')
+_READ_LOCK = threading.Lock()
+_SEED_CACHE = None
+_PROBE_CACHE = None
+
+
+def file_key(path):
+    try:
+        st = path.stat()
+        return (path, st.st_mtime_ns, st.st_ino, st.st_size)
+    except OSError:
+        return (path,)
+
+
+def read_seed():
+    global _SEED_CACHE
+    with _READ_LOCK:
+        key = file_key(SEED)
+        if _SEED_CACHE is None or _SEED_CACHE[0] != key:
+            _SEED_CACHE = (key, json.loads(SEED.read_text(encoding='utf-8-sig')))
+        return _SEED_CACHE[1]
 
 
 def stamp():
@@ -22,7 +51,7 @@ def init(conn):
     CREATE TABLE IF NOT EXISTS green_plan_events (
       id INTEGER PRIMARY KEY AUTOINCREMENT, task_id TEXT NOT NULL,
       at TEXT NOT NULL, actor TEXT NOT NULL, action TEXT NOT NULL, summary TEXT NOT NULL);''')
-    seed = json.loads(SEED.read_text(encoding='utf-8-sig'))
+    seed = read_seed()
     with conn:
         for src in seed['tasks']:
             task = dict(src, assignee='',status='todo',progress=0,notes='',blocker='',evidence='',
@@ -168,13 +197,19 @@ def mutate(host,ctx,payload,code=None):
 
 
 def probes():
+    global _PROBE_CACHE
+    with _READ_LOCK:
+        key = tuple(file_key(Path(spec[2])) for spec in _PROBE_SPECS) + (file_key(_ATTEMPT),)
+        now = time.monotonic()
+        if _PROBE_CACHE is None or _PROBE_CACHE[0] != key or now - _PROBE_CACHE[1] >= 30:
+            _PROBE_CACHE = (key, now, _read_probes())
+        return [dict(item) for item in _PROBE_CACHE[2]]
+
+
+def _read_probes():
     now = datetime.now(timezone.utc)
     results = []
-    specs = [('business','经营快照','/var/www/dashboard/fs-home/transactions/current.json','generatedAt',180),
-             ('google','Google营销','/var/www/mmoexp-marketing/current/data.json','data_generated_at',1800),
-             ('weekly','运营周报','/opt/mmoexp-weekly-report/public/current.json',None,None),
-             ('fc-monitor','FC巡检','/var/lib/fc-ops-readonly-monitor/latest.json',None,None)]
-    for code,title,path,key,minutes in specs:
+    for code,title,path,key,minutes in _PROBE_SPECS:
         item = dict(id=code,title=title,status='unknown',observedAt=stamp(),detail='只读文件缺失或无法解析，不代表业务完成')
         try:
             raw = json.loads(Path(path).read_text(encoding='utf-8'))
@@ -189,8 +224,7 @@ def probes():
                     item['detail'] += '；非模拟数据标识未通过'
             elif code == 'weekly':
                 # 周报文件存在不证明自然周期；只返回明确来源和尝试信息。
-                attempt_path = Path('/opt/mmoexp-weekly-report/public/attempt.json')
-                attempt = json.loads(attempt_path.read_text(encoding='utf-8')) if attempt_path.is_file() else {}
+                attempt = json.loads(_ATTEMPT.read_text(encoding='utf-8')) if _ATTEMPT.is_file() else {}
                 origin = raw.get('generationInvocation') or raw.get('publicationMode') or raw.get('mode') or raw.get('source') or raw.get('trigger') or 'unknown'
                 item.update(status='warning',detail='当前周报可读；生成%s；来源%s；自然周期未验。最近尝试状态%s' % (raw.get('generatedAt','unknown'),origin,attempt.get('status','unknown')))
             else:
@@ -215,8 +249,7 @@ def board(host,ctx):
         tasks = list(all_tasks(conn).values())
         for task in tasks:
             task['canEdit'] = host.can_edit_task(ctx,task)
-        project = json.loads(SEED.read_text(encoding='utf-8-sig'))
-        project.pop('tasks')
+        project = {key: value for key, value in read_seed().items() if key != 'tasks'}
         members = host.members_json(conn)
         if ctx.is_admin and not any(m['username'] == ctx.user for m in members):
             members.append(dict(username=ctx.user,displayName=ctx.user,role='admin',active=True))

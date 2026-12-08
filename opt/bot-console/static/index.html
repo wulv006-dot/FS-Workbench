@@ -436,6 +436,8 @@ function chanSelect(id, channels, val, ph){
     });
     opts.push('</optgroup>');
   });
+  if (val && !channels.some(c=>TEXT_TYPES.has(c.type)&&String(c.id)===String(val)))
+    opts.push(`<option value="${esc(val)}" selected>${esc(val)}</option>`);
   return `<select id="${id}">${opts.join('')}</select>`;
 }
 
@@ -487,6 +489,22 @@ function textToBrands(text){
   }).filter(b=>b.core);
 }
 
+function guardRoleChips(meta, selected){
+  const roles = [...(meta?.roles || [])];
+  for (const id of selected) {
+    if (!roles.some(role=>String(role.id)===id)) roles.push({id,name:id});
+  }
+  const chips = roles.map(r=>`
+    <label class="chip${selected.has(String(r.id))?' on':''}" data-role="${esc(r.id)}">
+      <input type="checkbox" value="${esc(r.id)}"${selected.has(String(r.id))?' checked':''}>
+      ${esc(r.name)}${r.position == null ? '' : `<span class="pos">pos${r.position}</span>`}</label>`).join('');
+  return chips || `<div class="skeleton">${meta ? '读不到角色列表（检查 Token / 机器人是否在服内）' : '加载中…'}</div>`;
+}
+
+function guildLabel(meta){
+  return `<b>${esc(meta?.guild?.name || '—')}</b>${meta?.guild?.member_count ? `（${meta.guild.member_count.toLocaleString()} 名成员）` : ''}`;
+}
+
 function panelGuard(bot, b, cfg, meta, wl){
   const g = cfg || {};
   const action = g.action || 'kick';
@@ -494,24 +512,18 @@ function panelGuard(bot, b, cfg, meta, wl){
   const wlUsers = ((wl||{}).userIds||[]).join('\n');
   const extra = ((g.extraStartsWith)||[]).join('\n');
   const brandsText = brandsToText(g.brandList);
-  const roles = (meta && meta.roles) || [];
-
-  const roleChips = roles.length ? roles.map(r=>`
-    <label class="chip${wlRoles.has(String(r.id))?' on':''}" data-role="${esc(r.id)}">
-      <input type="checkbox" value="${esc(r.id)}"${wlRoles.has(String(r.id))?' checked':''}>
-      ${esc(r.name)}<span class="pos">pos${r.position}</span></label>`).join('')
-    : `<div class="skeleton">${meta ? '读不到角色列表（检查 Token / 机器人是否在服内）' : '加载中…'}</div>`;
+  const roleChips = guardRoleChips(meta, wlRoles);
 
   return `
+
   ${statusBarHTML(b.status, bot)}
-  ${alertHTML(bot, meta)}
+  <div data-meta-alert>${alertHTML(bot, meta)}</div>
 
   <div class="card">
     <h2>基础信息</h2>
     <div class="hint">机器人账号：<b>${esc((b.identity&&b.identity.username)||'—')}</b>
       ${b.identity&&b.identity.id?`<code>${esc(b.identity.id)}</code>`:''} ·
-      所在服务器：<b>${esc((meta&&meta.guild&&meta.guild.name)||'—')}</b>
-      ${meta&&meta.guild&&meta.guild.member_count?`（${meta.guild.member_count.toLocaleString()} 名成员）`:''}</div>
+      所在服务器：<span data-meta-guild>${guildLabel(meta)}</span></div>
 
     <div class="grid">
       <div class="field">
@@ -683,7 +695,7 @@ function panelShugo(bot, b, cfg, meta){
 
   const roleOpts = (sel) => {
     const rs = (meta&&meta.roles)||[];
-    if (!rs.length) return `<option value="${esc(sel||'')}">${esc(sel||'（先在上面填服务器ID）')}</option>`;
+    if (sel && !rs.some(r=>String(r.id)===String(sel))) return `<option value="${esc(sel)}">${esc(sel)}</option>`;
     return ['<option value="">（未选择）</option>'].concat(
       rs.map(r=>`<option value="${esc(r.id)}"${String(r.id)===String(sel)?' selected':''}>${esc(r.name)}</option>`)
     ).join('');
@@ -700,13 +712,12 @@ function panelShugo(bot, b, cfg, meta){
 
   return `
   ${statusBarHTML(b.status, bot)}
-  ${alertHTML(bot, meta)}
+  <div data-meta-alert>${alertHTML(bot, meta)}</div>
 
   <div class="card">
     <h2>基础信息</h2>
     <div class="hint">机器人账号：<b>${esc((b.identity&&b.identity.username)||'—')}</b> ·
-      所在服务器：<b>${esc((meta&&meta.guild&&meta.guild.name)||'—')}</b>
-      ${meta&&meta.guild&&meta.guild.member_count?`（${meta.guild.member_count.toLocaleString()} 名成员）`:''}</div>
+      所在服务器：<span data-meta-guild>${guildLabel(meta)}</span></div>
     <div class="grid">
       <div class="field">
         <label>服务器 ID <span class="opt">guild_id</span></label>
@@ -1189,21 +1200,48 @@ async function showLogs(bot){
    ===================================================================== */
 let META = {}, CFGS = {}, WL = {};
 
-async function loadMeta(bot){
-  try{ META[bot] = await api(`/api/${bot}/meta`); }
-  catch(e){ META[bot] = { ok:false, errors:[e.message], roles:[], channels:[] }; }
+async function loadMeta(bot, panel){
+  let meta;
+  try{ meta = await api(`/api/${bot}/meta`); }
+  catch(e){ meta = { ok:false, errors:[e.message], roles:[], channels:[] }; }
+  if (!panel.isConnected) return;
+  META[bot] = meta;
+  panel.querySelector('[data-meta-alert]').innerHTML = alertHTML(bot, meta);
+  panel.querySelector('[data-meta-guild]').innerHTML = guildLabel(meta);
+
+  const channels = meta.channels || [];
+  for (const id of bot==='guard' ? ['g-logChannelId'] : ['s-menu_channel_id','s-news_channel_id']) {
+    const select = $('#'+id), value = select.value;
+    const template = document.createElement('template');
+    template.innerHTML = chanSelect(id, channels, value, select.options[0].textContent);
+    select.replaceChildren(...template.content.firstElementChild.children);
+    select.value = value;
+  }
+  if (bot==='guard'){
+    const roles = $('#g-wlRoles');
+    roles.innerHTML = guardRoleChips(meta, new Set(chipVals('#g-wlRoles input:checked')));
+    wireChips(roles);
+    updateRoleCount();
+  } else {
+    panel.querySelectorAll('.rr-role').forEach(select=>{
+      const value = select.value;
+      select.replaceChildren(new Option('（未选择）',''));
+      for (const role of meta.roles || []) select.add(new Option(role.name,role.id));
+      if (value && !Array.from(select.options).some(option=>option.value===value))
+        select.add(new Option(value,value));
+      select.value = value;
+    });
+  }
 }
 
-async function render(){
+function render(){
+  META = {};
   $('#whoami').textContent = '已登录：' + STATE.user;
   $('#roleBadge').innerHTML = STATE.actions_allowed
     ? '<span class="badge admin">管理员 · 可配置</span>'
     : '<span class="badge ro">只读</span>';
 
   const guardCfg = CFGS.guard || {};
-
-  // 先加载两个 bot 的 meta（并行）
-  await Promise.all(Object.keys(STATE.bots).map(loadMeta));
 
   $('#panels').innerHTML =
     Object.values(STATE.bots).map(b=>{
@@ -1221,6 +1259,10 @@ async function render(){
   syncDryRunText();
   updateRoleCount();
   refreshAllDirty();
+  $$('#panels [data-meta-guild]').forEach(guild=>{
+    const panel = guild.closest('.panel');
+    void loadMeta(panel.dataset.bot, panel);
+  });
 }
 
 function syncDryRunText(){
@@ -1243,9 +1285,8 @@ function refreshAllDirty(){
 /* =====================================================================
    事件绑定
    ===================================================================== */
-function wire(){
-  // 折叠切换
-  $$('.chip').forEach(c=>{
+function wireChips(root){
+  root.querySelectorAll('.chip').forEach(c=>{
     c.addEventListener('click', ev=>{
       ev.preventDefault();
       const cb = c.querySelector('input');
@@ -1255,6 +1296,11 @@ function wire(){
     });
   });
 
+}
+
+let bansSearchTimer;
+function wire(){
+  wireChips(document);
   const dr = $('#g-dryRun');
   if (dr) dr.addEventListener('change', ()=>{ syncDryRunText(); guardDryRunConfirm(); });
 
@@ -1281,7 +1327,10 @@ function wire(){
     if (el) el.onchange = ()=> renderBans();
   });
   const bq = $('#bans-q');
-  if (bq) bq.oninput = ()=> renderBans();
+  if (bq) bq.oninput = ()=>{
+    clearTimeout(bansSearchTimer);
+    bansSearchTimer = setTimeout(renderBans, 150);
+  };
 
   // 顶栏刷新
   $('#btnRefresh').onclick = ()=> hardReload(true);
@@ -1436,7 +1485,7 @@ async function hardReload(announce){
       }catch(e){ CFGS[k] = {}; if (k==='guard') WL[k]={roleIds:[],userIds:[]}; }
     });
     await Promise.all(cfgJobs);
-    await render();
+    render();
     if (announce) toast('已刷新', '配置与状态均已重新载入', 'ok');
   }catch(e){
     document.body.insertAdjacentHTML('afterbegin',

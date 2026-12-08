@@ -70,16 +70,28 @@ const assigneeName = u => {
   return m && m.displayName && m.displayName !== u ? `${m.displayName}（${u}）` : u;
 };
 
+function newStats() {
+  return {n: 0, done: 0, doing: 0, blocked: 0, unassigned: 0, unacked: 0, sum: 0};
+}
+
+function countTask(s, task) {
+  s.n++;
+  if (task.status === 'done') s.done++;
+  if (task.status === 'doing') s.doing++;
+  if (task.status === 'blocked') s.blocked++;
+  if (!task.assignee) s.unassigned++;
+  else if (!task.ack) s.unacked++;
+  // 自检清单是放行闸门，完成度沿用任务推进程度。
+  s.sum += task.status === 'done' ? 1 : task.progress / 100;
+}
+
+function progressOf(s) { return s.n ? Math.round(s.sum / s.n * 100) : 0; }
+
 function stat(list) {
-  const n = list.length;
-  const done = list.filter(t => t.status === 'done').length;
-  const doing = list.filter(t => t.status === 'doing').length;
-  const blocked = list.filter(t => t.status === 'blocked').length;
-  const unassigned = list.filter(t => !t.assignee).length;
-  const unacked = list.filter(t => t.assignee && !t.ack).length;
-  // 完成度按任务推进程度加权；自检清单是放行闸门，不参与折算（口径与看板说明一致）
-  const progress = n ? Math.round(list.reduce((s, t) => s + (t.status === 'done' ? 1 : t.progress / 100), 0) / n * 100) : 0;
-  return { n, done, doing, blocked, unassigned, unacked, progress };
+  const s = newStats();
+  for (const task of list) countTask(s, task);
+  s.progress = progressOf(s);
+  return s;
 }
 
 /* ---------------------------------------------------------------- 提示条 */
@@ -98,8 +110,19 @@ function notify(kind, text) {
 }
 
 /* ---------------------------------------------------------------- API */
+let boardETag;
+let boardRequest = 0;
+let renderedBoardDate;
+const BOARD_UNCHANGED = Symbol('board unchanged');
+
 async function api(method, path, body) {
-  const opt = { method, credentials: 'same-origin', cache: 'no-store', headers: {} };
+  const opt = { method, credentials: 'same-origin', cache: 'no-store', headers: {}, signal: AbortSignal.timeout(15000) };
+  const boardRead = method === 'GET' && path === '/board';
+  if (boardRead && boardETag) opt.headers['If-None-Match'] = boardETag;
+  if (method !== 'GET') {
+    boardETag = undefined;
+    boardRequest++;
+  }
   if (body !== undefined) {
     opt.headers['Content-Type'] = 'application/json';
     opt.body = JSON.stringify(body);
@@ -108,8 +131,9 @@ async function api(method, path, body) {
   try {
     res = await fetch(API + path, opt);
   } catch (e) {
-    throw new Error('网络不可达，请检查登录状态后重试');
+    throw new Error(e.name === 'TimeoutError' ? '请求超时，请刷新确认当前任务状态' : '网络不可达，请检查登录状态后重试');
   }
+  if (boardRead && res.status === 304) return BOARD_UNCHANGED;
   if (res.status === 401) {
     location.assign('/__auth/login?next=' + encodeURIComponent('/dashboard/tasks/'));
     throw new Error('会话已过期');
@@ -124,11 +148,20 @@ async function api(method, path, body) {
     err.status = res.status;
     throw err;
   }
-  return data;
+  return boardRead ? {data, etag: res.headers.get('ETag')} : data;
 }
 
-async function loadBoard(quiet) {
-  const data = await api('GET', '/board');
+async function loadBoard() {
+  const request = ++boardRequest;
+  const result = await api('GET', '/board');
+  if (request !== boardRequest) return false;
+  $('sync-state').className = 'pill live';
+  if (result === BOARD_UNCHANGED) {
+    $('sync-state').textContent = '已连接 · ' + fmtTime(new Date(), false);
+    return false;
+  }
+  const {data, etag} = result;
+  boardETag = etag;
   BOARD = {
     viewer: data.viewer,
     structure: data.structure,
@@ -140,10 +173,18 @@ async function loadBoard(quiet) {
   GROUPS = BOARD.structure.groups;
   DEPTS = BOARD.structure.depts;
   PROJECTS = GROUPS.flatMap(g => g.projects);
-  if (isAdmin()) $('nav-members').hidden = false;
+  $('nav-members').hidden = !isAdmin();
   $('sync-state').textContent = '已连接 · ' + fmtTime(BOARD.serverTime, false);
-  $('sync-state').className = 'pill live';
-  if (!quiet) { /* 首次渲染由 boot 统一处理 */ }
+  return true;
+}
+
+async function refreshBoard() {
+  const changed = await loadBoard();
+  if (changed) {
+    initFilters();
+    refreshMemberDatalist();
+  }
+  if (changed || renderedBoardDate !== beijingToday()) renderAll();
 }
 
 /* 用服务端返回的单条任务替换本地副本 */
@@ -173,16 +214,47 @@ function scopeList() { return scope === 'all' ? TASKS : TASKS.filter(t => t.hori
 
 function renderOverview() {
   const list = scopeList();
-  const s = stat(list);
-  const dueSoon = list.filter(t => t.status !== 'done' && daysLeft(t.due) <= 7 && daysLeft(t.due) >= 0).length;
-  const overdue = list.filter(t => t.status !== 'done' && daysLeft(t.due) < 0).length;
+  const s = newStats();
+  const projects = new Map(), departments = new Map(), people = new Map(), risks = [];
+  let dueSoon = 0, overdue = 0, short = 0, long = 0;
+  function bucket(map, key) {
+    if (!map.has(key)) map.set(key, newStats());
+    return map.get(key);
+  }
+  for (const t of list) {
+    const {project: name, dept} = t;
+    if (!projects.has(name)) projects.set(name, {stats: newStats(), depts: new Map(), assignees: new Set()});
+    const project = projects.get(name);
+    countTask(s, t);
+    countTask(project.stats, t);
+    countTask(bucket(project.depts, dept), t);
+    countTask(bucket(departments, dept), t);
+    if (t.horizon === 'short') short++;
+    if (t.horizon === 'long') long++;
+    const open = t.status !== 'done', due = daysLeft(t.due);
+    if (open && due < 0) overdue++;
+    if (open && due >= 0 && due <= 7) dueSoon++;
+    if (t.status === 'blocked' || !t.assignee || !t.ack) risks.push({task: t, due});
+    if (t.assignee) {
+      project.assignees.add(t.assignee);
+      if (!people.has(t.assignee)) people.set(t.assignee, {open: 0, short: 0, long: 0, blocked: 0, projects: new Set()});
+      const person = people.get(t.assignee);
+      person.projects.add(name);
+      if (open) {
+        person.open++;
+        if (t.horizon === 'short') person.short++;
+        if (t.horizon === 'long') person.long++;
+      }
+      if (t.status === 'blocked') person.blocked++;
+    }
+  }
 
   $('ov-sub').textContent = `${GROUPS.length} 个分组 · ${PROJECTS.length} 个游戏项目 · ${DEPTS.length} 个下发部门 · 共 ${TASKS.length} 条任务`;
 
   $('kpis').innerHTML = [
     kpi('i-board', 'bg-blue', '任务总数', s.n,
-      `短期 ${list.filter(t => t.horizon === 'short').length} · 长期 ${list.filter(t => t.horizon === 'long').length}`),
-    kpi('i-trend', 'bg-violet', '整体完成度', s.progress + '%', `${s.done} 条已完成`),
+      `短期 ${short} · 长期 ${long}`),
+    kpi('i-trend', 'bg-violet', '整体完成度', progressOf(s) + '%', `${s.done} 条已完成`),
     kpi('i-clock', 'bg-blue', '进行中', s.doing, `${dueSoon} 条 7 日内到期`),
     kpi('i-block', s.blocked ? 'bg-danger' : 'bg-ok', '受阻', s.blocked, overdue ? `${overdue} 条已逾期` : '暂无逾期'),
     kpi('i-user-check', 'bg-warn', '待认领 / 待确认', s.unassigned + s.unacked,
@@ -191,17 +263,18 @@ function renderOverview() {
 
   $('project-groups').innerHTML = GROUPS.map(g => {
     const cards = g.projects.map(p => {
-      const ps = stat(list.filter(t => t.project === p));
-      const cls = ps.blocked ? 'danger' : (ps.progress >= 80 ? 'ok' : (ps.n && ps.progress < 35 ? 'warn' : ''));
-      const chips = DEPTS.filter(d => list.some(t => t.project === p && t.dept === d))
+      const project = projects.get(p);
+      const ps = project?.stats || newStats(), progress = progressOf(ps);
+      const cls = ps.blocked ? 'danger' : (progress >= 80 ? 'ok' : (ps.n && progress < 35 ? 'warn' : ''));
+      const chips = DEPTS.filter(d => project?.depts.has(d))
         .map(d => {
-          const ds = stat(list.filter(t => t.project === p && t.dept === d));
+          const ds = project.depts.get(d);
           return `<span class="tag${ds.blocked ? ' blk' : ''}">${esc(d)} ${ds.done}/${ds.n}</span>`;
         }).join('');
-      const people = new Set(list.filter(t => t.project === p && t.assignee).map(t => t.assignee)).size;
+      const people = project?.assignees.size || 0;
       return `<button class="card" data-jump="${esc(p)}">
-        <span class="card-top"><span class="card-name">${esc(p)}</span><span class="card-pct">${ps.progress}%</span></span>
-        <span class="bar ${cls}"><i style="width:${ps.progress}%"></i></span>
+        <span class="card-top"><span class="card-name">${esc(p)}</span><span class="card-pct">${progress}%</span></span>
+        <span class="bar ${cls}"><i style="width:${progress}%"></i></span>
         <span class="card-meta">${chips || '<span class="tag">暂无任务</span>'}</span>
         <span class="card-foot"><span>${ps.n} 条任务 · ${people} 人</span>
         ${ps.blocked ? `<span class="tag blk">受阻 ${ps.blocked}</span>` : `<span>完成 ${ps.done}</span>`}</span>
@@ -211,22 +284,20 @@ function renderOverview() {
   }).join('');
 
   $('dept-rows').innerHTML = DEPTS.map(d => {
-    const ds = stat(list.filter(t => t.dept === d));
-    if (!ds.n) return `<tr><td>${esc(d)}</td><td>0</td><td colspan="4" style="color:var(--faint)">本范围内暂无任务</td></tr>`;
+    const ds = departments.get(d), progress = ds ? progressOf(ds) : 0;
+    if (!ds) return `<tr><td>${esc(d)}</td><td>0</td><td colspan="4" style="color:var(--faint)">本范围内暂无任务</td></tr>`;
     return `<tr data-dept="${esc(d)}" style="cursor:pointer">
       <td><b style="font-weight:500">${esc(d)}</b></td><td>${ds.n}</td>
-      <td><span class="mini-bar"><i style="width:${ds.progress}%"></i></span>${ds.progress}%</td>
+      <td><span class="mini-bar"><i style="width:${progress}%"></i></span>${progress}%</td>
       <td>${ds.doing}</td>
       <td>${ds.blocked ? `<span class="tag blk">${ds.blocked}</span>` : '0'}</td>
       <td>${ds.unassigned ? `<span class="tag asy">${ds.unassigned}</span>` : '0'}</td></tr>`;
   }).join('');
 
-  const risks = list.filter(t => t.status === 'blocked' || (t.assignee && !t.ack) || !t.assignee)
-    .sort((a, b) => daysLeft(a.due) - daysLeft(b.due));
+  risks.sort((a, b) => a.due - b.due);
   $('risk-count').textContent = risks.length + ' 项';
   $('risk-count').className = 'pill' + (risks.length ? ' danger' : '');
-  $('risk-list').innerHTML = risks.length ? risks.slice(0, 8).map(t => {
-    const d = daysLeft(t.due);
+  $('risk-list').innerHTML = risks.length ? risks.slice(0, 8).map(({task: t, due: d}) => {
     const why = t.status === 'blocked' ? '受阻' : (!t.assignee ? '待指派' : '待接手确认');
     return `<div class="assign-row" style="border-top:0;border-bottom:1px solid var(--border)">
       <span style="flex:1"><b style="font-weight:500">${esc(t.title)}</b>
@@ -234,21 +305,15 @@ function renderOverview() {
     </div>`;
   }).join('') : '<div class="empty">当前范围内没有受阻或待认领的任务</div>';
 
-  const people = {};
-  list.forEach(t => { if (!t.assignee) return; (people[t.assignee] = people[t.assignee] || []).push(t); });
-  const sorted = Object.keys(people).sort((a, b) => {
-    const oa = people[a].filter(t => t.status !== 'done').length;
-    const ob = people[b].filter(t => t.status !== 'done').length;
-    return ob - oa || a.localeCompare(b);
-  });
+  const sorted = [...people.keys()].sort((a, b) => people.get(b).open - people.get(a).open || a.localeCompare(b));
   const shown = sorted.slice(0, 14);
   $('people-rows').innerHTML = shown.length ? shown.map(p => {
-    const ps = people[p], open = ps.filter(t => t.status !== 'done');
-    return `<tr><td><b style="font-weight:500">${esc(assigneeName(p))}</b></td><td>${open.length}</td>
-      <td>${open.filter(t => t.horizon === 'short').length}</td>
-      <td>${open.filter(t => t.horizon === 'long').length}</td>
-      <td>${ps.filter(t => t.status === 'blocked').length || '0'}</td>
-      <td style="color:var(--muted)">${[...new Set(ps.map(t => t.project))].map(esc).join('、')}</td></tr>`;
+    const person = people.get(p);
+    return `<tr><td><b style="font-weight:500">${esc(assigneeName(p))}</b></td><td>${person.open}</td>
+      <td>${person.short}</td>
+      <td>${person.long}</td>
+      <td>${person.blocked || '0'}</td>
+      <td style="color:var(--muted)">${[...person.projects].map(esc).join('、')}</td></tr>`;
   }).join('') + (sorted.length > shown.length
     ? `<tr><td colspan="6" style="color:var(--faint);font-size:11px">另有 ${sorted.length - shown.length} 位接手人，可在「接手确认」视图查看完整分配</td></tr>`
     : '') : '<tr><td colspan="6" class="empty">当前还没有指派任务 · 请到「接手确认」为各部门指定接手人</td></tr>';
@@ -559,6 +624,7 @@ function setView(v) {
 }
 
 function renderAll() {
+  renderedBoardDate = beijingToday();
   const s = stat(TASKS);
   const a = auth();
   $('nav-count').textContent = TASKS.length;
@@ -672,10 +738,7 @@ document.addEventListener('click', e => {
 
   if (e.target.id === 'btn-refresh') {
     return guard(async () => {
-      await loadBoard(true);
-      initFilters();
-      refreshMemberDatalist();
-      renderAll();
+      await refreshBoard();
       notify('ok', '已刷新到最新数据');
     });
   }
@@ -689,7 +752,7 @@ document.addEventListener('click', e => {
       };
       if (!username) { notify('err', '请填写统一登录账号'); return; }
       await api('POST', '/members', payload);
-      await loadBoard(true);
+      await loadBoard();
       refreshMemberDatalist();
       renderAll();
       $('mb-user').value = ''; $('mb-name').value = '';
@@ -744,7 +807,7 @@ document.addEventListener('change', e => {
   if (rp) {
     return guard(async () => {
       await api('POST', '/members', { username: rp, role: f.value });
-      await loadBoard(true);
+      await loadBoard();
       refreshMemberDatalist();
       renderAll();
       notify('ok', `${rp} 的角色已更新为 ${ROLE_LABEL[f.value]}`);
@@ -765,10 +828,13 @@ document.addEventListener('change', e => {
   }
 });
 
+let searchTimer;
 document.addEventListener('input', e => {
   if (e.target.id === 'f-q') {
     filters.q = e.target.value;
-    return renderMatrix();
+    clearTimeout(searchTimer);
+    searchTimer = setTimeout(renderMatrix, 150);
+    return;
   }
   const p = e.target.dataset && e.target.dataset.prog;
   if (p) {
@@ -789,8 +855,8 @@ window.addEventListener('popstate', closeDrawer);
 function startPolling() {
   clearInterval(pollTimer);
   pollTimer = setInterval(() => {
-    if (document.hidden || editingId) return;
-    loadBoard(true).then(() => { initFilters(); refreshMemberDatalist(); renderAll(); }).catch(() => {
+    if (document.hidden || editingId || busy) return;
+    refreshBoard().catch(() => {
       $('sync-state').textContent = '同步中断 · 请刷新';
       $('sync-state').className = 'pill danger';
     });

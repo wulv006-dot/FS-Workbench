@@ -132,7 +132,16 @@ async function nativeLoad(retried=false){
   const retry=node('button','重新加载数据页');retry.type='button';retry.onclick=()=>location.reload();$('content-panel').append(retry);}
 }
 function scopeSignal(){return active?AbortSignal.any([active.scope.signal,AbortSignal.timeout(20000)]):AbortSignal.timeout(20000);}
-async function verify(){return sessionIdentity();}
+async function verify(){
+ if(!window.fsPortalIdentity){
+  if(window.fsPortalIdentityPending)return window.fsPortalIdentityPending;
+  const pending=sessionIdentity().finally(()=>{if(window.fsPortalIdentityPending===pending)delete window.fsPortalIdentityPending;});
+  return window.fsPortalIdentityPending=pending;
+ }
+ const user=await window.fsPortalIdentity.read();
+ if(!user.name||!user.groups.includes('dashboard'))throw Object.assign(Error('session_denied'),{status:403});
+ return user;
+}
 const homeShortcuts=[['management','经营管理台'],['game-monitor','游戏监控台'],['coins','FC 改价台'],['d4','RPG 改价台'],['tasks','工作任务分配台']];
 async function boot(){
  const id=++epoch;let loadEpoch=id;
@@ -218,8 +227,26 @@ document.addEventListener('visibilitychange',async()=>{
   else {$('status').textContent='检查失败，保留当前视图；可稍后检查新版本。';$('status').dataset.state='error';}
  }finally{if(visibilityCheck===pending)visibilityCheck=null;}
 });
-const permissionTimer=setInterval(async()=>{if(document.hidden||!identity)return;const id=epoch,user=identity.name;try{const next=await verify();if(id!==epoch||!identity)return;if(next.name!==user||JSON.stringify(next.groups)!==JSON.stringify(identity.groups)){halt(403);return;}identity=next;accountNavigation(next);}catch(e){if(id===epoch&&e.status)halt(e.status);}},60000);
-addEventListener('pagehide',()=>{clearInterval(permissionTimer);epoch++;active?.scope.destroy();active=null;homeController?.abort();watcher?.stop();});addEventListener('pageshow',e=>{if(e.persisted){if(home&&identity)homeData();else nativeLoad();}});boot();
+function applyHeartbeat({user,status}){
+ if(!identity)return;
+ if(status===401||status===403){halt(status);return;}
+ if(!user)return;
+ if(user.name!==identity.name||user.role!==identity.role||JSON.stringify(user.groups)!==JSON.stringify(identity.groups)){halt(403);return;}
+ identity=user;accountNavigation(user);
+}
+addEventListener('fs-portal-identity',e=>applyHeartbeat(e.detail));
+function startHeartbeatFallback(){
+ if(window.fsPortalIdentity||window.fsPortalHeartbeatTimer)return;
+ window.fsPortalHeartbeatTimer=setInterval(async()=>{
+  if(document.hidden||!identity)return;
+  const id=epoch;
+  try{const user=await verify();if(id===epoch)applyHeartbeat({user});}
+  catch(e){if(id===epoch)applyHeartbeat({status:e.status});}
+ },60000);
+}
+startHeartbeatFallback();
+addEventListener('pagehide',()=>{if(!window.fsPortalIdentity){clearInterval(window.fsPortalHeartbeatTimer);delete window.fsPortalHeartbeatTimer;}epoch++;active?.scope.destroy();active=null;homeController?.abort();watcher?.stop();});
+addEventListener('pageshow',e=>{if(e.persisted){startHeartbeatFallback();if(home&&identity)homeData();else nativeLoad();}});boot();
 
 {const href=new URL('/__hub/hubnav.js?v=nav-unified-20261120-d05bb14f7406',document.baseURI).href;if(!document.getElementById('hubNav')&&![...document.scripts].some(s=>s.src===href)){const sharedNav=document.createElement('script');sharedNav.src=href;sharedNav.defer=true;document.head.append(sharedNav);}}
 
