@@ -11,6 +11,12 @@ Restart=always
 RestartSec=5
 TimeoutStopSec=15
 KillSignal=SIGINT
+MemoryAccounting=true
+MemoryLimit=512M
+CPUAccounting=true
+CPUQuota=15%
+OOMScoreAdjust=500
+Nice=10
 
 [Install]
 WantedBy=multi-user.target
