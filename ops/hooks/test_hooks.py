@@ -193,6 +193,9 @@ class Faults(unittest.TestCase):
                 os.utime(replacement,ns=(stamp,stamp))
                 replacement.replace(target)
                 self.assertEqual(hooks.snapshot_probe(root,NOW)['status'],'unavailable')
+                with patch.object(Path,'is_symlink',return_value=True), \
+                        patch.object(Path,'resolve',side_effect=RuntimeError('symlink_loop')):
+                    self.assertEqual(hooks.snapshot_probe(root,NOW)['status'],'unavailable')
                 target.unlink()
                 self.assertEqual(hooks.snapshot_probe(root,NOW)['status'],'unavailable')
 

@@ -69,8 +69,10 @@ def snapshot_probe(root=WEB, at=None):
         if manifest.get('path') != 'snapshots/'+identity+'/snapshot.json':
             raise ValueError('snapshot_path_invalid')
         path = root/manifest['path']
+        if path.is_symlink():
+            raise ValueError('snapshot_path_invalid')
         resolved = path.resolve()
-        if path.is_symlink() or not resolved.is_relative_to(root.resolve()):
+        if not resolved.is_relative_to(root.resolve()):
             raise ValueError('snapshot_path_invalid')
         path_stat = resolved.stat()
         with resolved.open('rb') as stream:
