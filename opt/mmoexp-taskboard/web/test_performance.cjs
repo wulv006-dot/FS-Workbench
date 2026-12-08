@@ -15,12 +15,18 @@ const document = {
 };
 const requests = [];
 let poll;
+let now = '2026-01-01T15:59:00Z';
+class TestDate extends Date {
+  constructor(...args) { super(...(args.length ? args : [now])); }
+}
 const payload = {
   viewer: {user: 'qa', role: 'admin'}, serverTime: '2026-01-01T00:00:00Z',
-  structure: {groups: [], depts: []}, tasks: [], members: []
+  structure: {groups: [], depts: []}, members: [],
+  tasks: [{id: 1, title: 'fixture', status: 'doing', due: '2026-01-01',
+    horizon: 'short', assignee: 'qa', ack: true, progress: 50}]
 };
 const context = vm.createContext({
-  document, window: {addEventListener() {}}, AbortSignal,
+  document, window: {addEventListener() {}}, AbortSignal, Date: TestDate,
   setInterval(fn) { poll = fn; }, clearInterval() {},
   async fetch(url, options) {
     requests.push({url, options});
@@ -35,13 +41,31 @@ run(source.replace(/\bboot\(\);\s*$/, ''));
 
 (async () => {
   assert.equal(await run('loadBoard()'), true);
-  run('initFilters = renderAll = refreshMemberDatalist = () => { throw Error("unexpected re-render"); }; startPolling();');
+  run(`
+    renderAll();
+    const originalRender = renderAll;
+    let redraws = 0;
+    renderAll = () => { redraws++; originalRender(); };
+    initFilters = refreshMemberDatalist = () => { throw Error("unexpected filter reload"); };
+    startPolling();
+  `);
   poll();
   await new Promise(setImmediate);
   assert.equal(requests.length, 2);
   assert.equal(requests[1].options.headers['If-None-Match'], 'W/"first"');
   assert.ok(requests[1].options.signal instanceof AbortSignal);
   assert.equal(elements.get('sync-state').className, 'pill live');
+  assert.equal(run('redraws'), 0);
+  assert.match(elements.get('kpis').innerHTML, /暂无逾期/);
+
+  now = '2026-01-01T16:01:00Z';
+  poll();
+  await new Promise(setImmediate);
+  assert.equal(requests[2].options.headers['If-None-Match'], 'W/"first"');
+  assert.equal(run('redraws'), 1);
+  assert.match(elements.get('kpis').innerHTML, /1 条已逾期/);
+  await run('refreshBoard()');
+  assert.equal(run('redraws'), 1);
 
   const fieldReads = run(`
     let reads = 0;

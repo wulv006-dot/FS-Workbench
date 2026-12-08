@@ -112,6 +112,7 @@ function notify(kind, text) {
 /* ---------------------------------------------------------------- API */
 let boardETag;
 let boardRequest = 0;
+let renderedBoardDate;
 const BOARD_UNCHANGED = Symbol('board unchanged');
 
 async function api(method, path, body) {
@@ -175,6 +176,15 @@ async function loadBoard() {
   $('nav-members').hidden = !isAdmin();
   $('sync-state').textContent = '已连接 · ' + fmtTime(BOARD.serverTime, false);
   return true;
+}
+
+async function refreshBoard() {
+  const changed = await loadBoard();
+  if (changed) {
+    initFilters();
+    refreshMemberDatalist();
+  }
+  if (changed || renderedBoardDate !== beijingToday()) renderAll();
 }
 
 /* 用服务端返回的单条任务替换本地副本 */
@@ -614,6 +624,7 @@ function setView(v) {
 }
 
 function renderAll() {
+  renderedBoardDate = beijingToday();
   const s = stat(TASKS);
   const a = auth();
   $('nav-count').textContent = TASKS.length;
@@ -727,11 +738,7 @@ document.addEventListener('click', e => {
 
   if (e.target.id === 'btn-refresh') {
     return guard(async () => {
-      if (await loadBoard()) {
-        initFilters();
-        refreshMemberDatalist();
-        renderAll();
-      }
+      await refreshBoard();
       notify('ok', '已刷新到最新数据');
     });
   }
@@ -849,9 +856,7 @@ function startPolling() {
   clearInterval(pollTimer);
   pollTimer = setInterval(() => {
     if (document.hidden || editingId || busy) return;
-    loadBoard().then(changed => {
-      if (changed) { initFilters(); refreshMemberDatalist(); renderAll(); }
-    }).catch(() => {
+    refreshBoard().catch(() => {
       $('sync-state').textContent = '同步中断 · 请刷新';
       $('sync-state').className = 'pill danger';
     });
