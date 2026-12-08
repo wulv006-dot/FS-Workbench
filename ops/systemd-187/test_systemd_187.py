@@ -41,7 +41,7 @@ PERIPHERAL_SERVICES = {
 
 
 class Systemd187Contracts(unittest.TestCase):
-    def service(self, path):
+    def config(self, path):
         # systemd allows repeated list directives such as Environment.
         parser = configparser.ConfigParser(interpolation=None, delimiters=("=",), strict=False)
         parser.optionxform = str
@@ -52,7 +52,11 @@ class Systemd187Contracts(unittest.TestCase):
                 {"MemoryMax", "StartLimitIntervalSec"} & section.keys(),
                 f"{path} uses a directive unsupported by systemd 219",
             )
-        if path.is_relative_to(INVENTORY):
+        return parser
+
+    def service(self, path):
+        parser = self.config(path)
+        if path.is_relative_to(INVENTORY) and path.suffix == '.conf':
             self.assertEqual(parser.sections(), ["Service"])
         return parser["Service"]
 
@@ -69,13 +73,36 @@ class Systemd187Contracts(unittest.TestCase):
             self.assertEqual(service.get("StartLimitInterval"), "0")
 
     def test_drop_in_inventory_matches_187_scope(self):
-        expected = {*P0_DROP_INS, CORE_GUARD, *PERIPHERAL_DROP_INS}
+        expected = {*P0_DROP_INS, CORE_GUARD, *PERIPHERAL_DROP_INS,
+                    'zram-2g.service', 'journald-300m.conf'}
         actual = {
             path.relative_to(INVENTORY).as_posix()
             for path in INVENTORY.rglob("*")
             if path.is_file() and path.suffix in {".conf", ".service", ".timer"}
         }
         self.assertEqual(actual, expected)
+
+    def test_zram_uses_kernel_310_sysfs_and_gates_swap_on_p0_readback(self):
+        service = self.service(INVENTORY / 'zram-2g.service')
+        self.assertEqual(service['Type'], 'oneshot')
+        self.assertEqual(service['RemainAfterExit'], 'yes')
+        self.assertEqual(service['ExecStart'], '/bin/bash /usr/local/sbin/fs-zram-setup.sh start')
+        self.assertEqual(service['ExecStop'], '/bin/bash /usr/local/sbin/fs-zram-setup.sh stop')
+        script = (INVENTORY / 'zram-setup.sh').read_text(encoding='utf-8')
+        self.assertNotIn('zramctl', script)
+        for text in ('/sys/block/zram0', '$sysfs/disksize', '$sysfs/reset', 'size=2147483648',
+                     'modprobe zram', 'mkswap "$device"', 'swapon -p 100', 'swapoff "$device"',
+                     '/memory.swappiness', "printf '0\\n'", 'memory.swappiness=0', 'vm.swappiness=10'):
+            self.assertIn(text, script)
+        for unit in (*[path.split('.d/')[0] for path in P0_DROP_INS],
+                     *[Path(path).name for path in P0_SERVICES], 'fc27-cloud-browser'):
+            self.assertIn(unit, script)
+        self.assertLess(script.index('protect_pid "$unit"'), script.index('swapon -p 100'))
+
+    def test_journald_cap_and_retention(self):
+        journal = self.config(INVENTORY / 'journald-300m.conf')
+        self.assertEqual(journal.sections(), ['Journal'])
+        self.assertEqual(dict(journal['Journal']), {'SystemMaxUse': '300M', 'MaxRetentionSec': '14day'})
 
     def test_p0_drop_ins(self):
         required = {

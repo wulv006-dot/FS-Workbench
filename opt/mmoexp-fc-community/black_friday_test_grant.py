@@ -1,7 +1,7 @@
 """A single operator-reviewed D4 test entitlement. Never used for public claims."""
 import hashlib
 import json
-import sqlite3
+from community_db import connect, enable_wal
 from contextlib import closing
 from decimal import Decimal
 from pathlib import Path
@@ -30,7 +30,8 @@ def issue(state, owner, email, bridge=None):
     coupon_id = cfg['coupon_id']
     adapter = bridge or CouponBridge()
     batch = 'FC27R_' + hashlib.sha256(('BF26-D4-single:' + digest).encode()).hexdigest()[:32].upper()
-    with closing(sqlite3.connect(state / 'real-grant.sqlite3', timeout=10)) as db:
+    with closing(connect(state / 'real-grant.sqlite3')) as db:
+        enable_wal(db)
         db.execute('CREATE TABLE IF NOT EXISTS grants (batch TEXT PRIMARY KEY, coupon INTEGER, status TEXT, job TEXT, receipt TEXT)')
         def read():
             return db.execute('SELECT coupon,status,job,receipt FROM grants WHERE batch=?', (batch,)).fetchone()

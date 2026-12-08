@@ -21,6 +21,7 @@ import time
 from dataclasses import replace
 from pathlib import Path
 
+import aiohttp
 import discord
 from discord import app_commands
 
@@ -157,6 +158,7 @@ class ChatClient(discord.Client):
         self.tree = app_commands.CommandTree(self)
         self.config = config
         self.chat_config = config['chat_bot']
+        self.chat_http = None
         self.brain = chat_brain.ChatBrain(self.chat_config)
         self.router = chat_panel.ChatRouter(self.chat_config)
         self.limiter = chat_panel.ChatLimiter(
@@ -213,9 +215,13 @@ class ChatClient(discord.Client):
             self.add_view(self.matchday_intro_view)
         for guild_id in guild_ids(self.chat_config):
             await self.tree.sync(guild=discord.Object(guild_id))
+        self.chat_http = aiohttp.ClientSession(cookie_jar=aiohttp.DummyCookieJar())
+        self.brain.session = self.chat_http
+        if self.focus_brain is not None:
+            self.focus_brain.session = self.chat_http
         targets = chat_panel.topic_targets(self.chat_config)
         if self.chat_config.get('carnival_2026_first_weekend') and not self.post_topic_now:
-            self.carnival_task = asyncio.create_task(carnival_chat.run(self, OFFICIAL_GUILD, FC_GAME_CHAT))
+            self.carnival_task = asyncio.create_task(carnival_chat.run(self, OFFICIAL_GUILD, FC_GAME_CHAT, self.chat_http))
         if self.post_topic_now:
             self.topic_task = asyncio.create_task(self.post_topics_once())
         elif targets and self.topic_pool:
@@ -409,13 +415,22 @@ class ChatClient(discord.Client):
                                         allowed_mentions=discord.AllowedMentions.none())
 
     async def close(self):
-        for task in (self.topic_task, self.followup_task, self.carnival_task, *self.focus_retry_tasks.values()):
-            if task is not None and task is not asyncio.current_task():
-                task.cancel()
+        tasks = [task for task in (self.topic_task, self.followup_task, self.carnival_task,
+                                   *self.focus_retry_tasks.values())
+                 if task is not None and task is not asyncio.current_task()]
         self.topic_task = None
         self.followup_task = None
+        self.carnival_task = None
         self.focus_retry_tasks.clear()
-        await super().close()
+        for task in tasks:
+            task.cancel()
+        try:
+            if tasks:
+                await asyncio.gather(*tasks, return_exceptions=True)
+            await super().close()
+        finally:
+            if self.chat_http is not None:
+                await self.chat_http.close()
 
     async def add_commands(self):
         for guild_id in guild_ids(self.chat_config):

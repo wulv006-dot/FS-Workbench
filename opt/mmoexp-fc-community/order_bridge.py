@@ -13,6 +13,7 @@ import socket
 import socketserver
 import stat
 import struct
+import threading
 from urllib.parse import urlencode
 from urllib.request import Request
 
@@ -21,6 +22,37 @@ from order_service import ORDER_NUMBER, PROBLEM_SUPPORT, STATUS, order_not_found
 SHARED = Path('/opt/fs-order-session/fc_shared_admin.py')
 SHARED_SHA256 = 'c6eaf37907ef350459a3e980f8e8c8611db3e36c37755965e38d987e3f6a0327'
 SOCKET = '/run/fc-order/order.sock'
+MAX_REQUESTS = 4
+
+
+class OrderServer(socketserver.ThreadingUnixStreamServer):
+    """Bound handler threads before accepting more in-flight Admin reads."""
+
+    def __init__(self, *args):
+        self.slots = threading.BoundedSemaphore(MAX_REQUESTS)
+        super().__init__(*args)
+
+    def process_request(self, request, client_address):
+        if not self.slots.acquire(blocking=False):
+            try:
+                request.settimeout(0.1)
+                request.sendall(b'{"ok":false}\n')
+            except OSError:
+                pass
+            finally:
+                self.shutdown_request(request)
+            return
+        try:
+            super().process_request(request, client_address)
+        except BaseException:
+            self.slots.release()
+            raise
+
+    def process_request_thread(self, request, client_address):
+        try:
+            super().process_request_thread(request, client_address)
+        finally:
+            self.slots.release()
 
 
 def load_shared():
@@ -105,7 +137,7 @@ def serve(reader, allowed_uid):
                 pass
 
     # Refuse existing sockets: the publisher must reconcile stale runtime state.
-    with socketserver.UnixStreamServer(SOCKET, Handler) as server:
+    with OrderServer(SOCKET, Handler) as server:
         os.chmod(SOCKET, 0o660)
         server.serve_forever()
 

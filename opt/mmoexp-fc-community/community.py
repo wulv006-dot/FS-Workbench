@@ -3,6 +3,8 @@ import sqlite3
 from contextlib import contextmanager
 from urllib.parse import urlsplit
 
+from community_db import connect, enable_wal
+
 
 class CommunityError(Exception):
     pass
@@ -19,6 +21,7 @@ class CommunityStore:
         self.path = path
         self.staff_ids = frozenset(str(v) for v in staff_ids)
         with self.db() as conn:
+            enable_wal(conn)
             conn.executescript('''
                 CREATE TABLE IF NOT EXISTS content (
                     id INTEGER PRIMARY KEY, title TEXT NOT NULL, kind TEXT NOT NULL,
@@ -48,7 +51,7 @@ class CommunityStore:
 
     @contextmanager
     def db(self):
-        conn = sqlite3.connect(self.path, timeout=5)
+        conn = connect(self.path)
         conn.row_factory = sqlite3.Row
         conn.execute('PRAGMA foreign_keys=ON')
         try:

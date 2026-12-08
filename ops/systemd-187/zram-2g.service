@@ -1,0 +1,9 @@
+[Unit]
+Description=187 compressed swap on zram0 (2 GiB)
+After=nginx.service auth-portal.service fc27-cloud-api.service fc27-cloud-worker.service dc-proxy-fs.service dc-proxy.service fc-pricing-v3.service fs-order-session.service docker.service
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/bin/bash /usr/local/sbin/fs-zram-setup.sh start
+ExecStop=/bin/bash /usr/local/sbin/fs-zram-setup.sh stop

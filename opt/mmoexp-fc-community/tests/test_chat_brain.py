@@ -1,12 +1,43 @@
 import os
 import unittest
-from unittest.mock import patch
+from unittest.mock import AsyncMock, MagicMock, patch
 
 import chat_brain
 import chat_service
 
 
 class ChatProviderConfigTests(unittest.IsolatedAsyncioTestCase):
+    async def test_chat_lookup_and_carnival_share_one_session_until_shutdown(self):
+        config = {'chat_bot': {'enabled': True, 'carnival_2026_first_weekend': True,
+                               'routes': {'1565922092518613064': {'channels': {'1568260661010497627': {}}}}},
+                  'matchday_focus': {'model_provider': {}}}
+        client = chat_service.ChatClient(config)
+        session = MagicMock()
+        session.close = AsyncMock()
+        response = session.post.return_value.__aenter__.return_value
+        response.status = 200
+        response.raise_for_status = MagicMock()
+        response.text = AsyncMock(return_value='{"choices":[{"message":{"content":"Hello"}}]}')
+        response.json = AsyncMock(return_value={'output': []})
+        with patch.object(client, 'add_commands', new_callable=AsyncMock), \
+                patch.object(chat_service, 'guild_ids', return_value=()), \
+                patch.object(chat_service.chat_panel, 'topic_targets', return_value=()), \
+                patch.object(chat_service.aiohttp, 'ClientSession', return_value=session) as make_session, \
+                patch.object(chat_service.carnival_chat, 'run', new_callable=AsyncMock) as carnival, \
+                patch.object(chat_service.fut_lookup, 'reserve', return_value=True):
+            await client.setup_hook()
+            try:
+                self.assertIs(client.focus_brain.session, session)
+                self.assertEqual(await client.brain._ask(client.brain.providers[0], []), 'Hello')
+                self.assertEqual(await client.brain.lookup.answer('fixture', 'TOTW', session=client.brain.session),
+                                 chat_service.fut_lookup.NO_FACT)
+                self.assertEqual([c.kwargs['timeout'].total for c in session.post.call_args_list], [12, 24])
+                self.assertIs(carnival.call_args.args[-1], session)
+                make_session.assert_called_once()
+            finally:
+                await client.close()
+        session.close.assert_awaited_once()
+
     def test_offline_validation_does_not_read_provider_credentials(self):
         config = {'fallbacks': [{}]}
         with patch.object(os, 'environ') as environment:

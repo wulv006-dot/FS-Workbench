@@ -191,6 +191,8 @@ class NewsStore:
     def __init__(self, path):
         self.path = str(path)
         with self.db() as db, db:
+            if db.execute('PRAGMA journal_mode=WAL').fetchone()[0].lower() != 'wal':
+                raise sqlite3.OperationalError('News database requires WAL mode')
             db.executescript('''
               CREATE TABLE IF NOT EXISTS news_items (
                 id INTEGER PRIMARY KEY, external_id TEXT UNIQUE NOT NULL,
@@ -214,7 +216,13 @@ class NewsStore:
             db.execute('UPDATE news_items SET last_seen_at=created_at WHERE last_seen_at IS NULL')
 
     def db(self):
+        # Bot Console loads this source directly by path, outside the bot import path.
         connection = sqlite3.connect(self.path, timeout=5)
+        try:
+            connection.execute('PRAGMA synchronous=NORMAL')
+        except BaseException:
+            connection.close()
+            raise
         connection.row_factory = sqlite3.Row
         return closing(connection)
 
@@ -229,6 +237,11 @@ class NewsStore:
             cur = db.execute("INSERT INTO news_batches(started_at,state) VALUES(?,'collecting')", (now,))
             db.execute("INSERT OR REPLACE INTO news_meta(key,value) VALUES('last_attempt_at',?)", (str(now),))
             return cur.lastrowid
+
+    def next_collection_due(self, interval):
+        with self.db() as db:
+            last = db.execute('SELECT started_at FROM news_batches ORDER BY id DESC LIMIT 1').fetchone()
+        return last[0] + interval if last else None
 
     def finish_cycle(self, batch_id, outcomes, now=None):
         now = int(time.time() if now is None else now)

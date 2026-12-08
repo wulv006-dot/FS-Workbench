@@ -52,7 +52,7 @@ class MatchdayEngagementTests(unittest.TestCase):
                               BEGIN SELECT RAISE(ABORT, 'test delivery failure'); END""")
                 pulse = MatchPulse(TEST_GUILD, 'one|two', 'One', 'Two', '1-0', 'goal',
                                    'https://example.test/card', SOURCE, SOURCE, SOURCE)
-                with patch('matchday_engagement.sqlite3.connect', return_value=db):
+                with patch('matchday_engagement.connect', return_value=db):
                     with self.assertRaisesRegex(sqlite3.IntegrityError, 'test delivery failure'):
                         store.claim(1571184986541789366, pulse, 100)
                 with self.assertRaises(sqlite3.ProgrammingError):

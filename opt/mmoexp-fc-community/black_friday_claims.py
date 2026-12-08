@@ -5,6 +5,7 @@ from contextlib import closing, contextmanager
 from dataclasses import dataclass
 from decimal import Decimal
 
+from community_db import connect, enable_wal
 from black_friday import BONUS_PERCENT
 from match_rewards_delivery import EMAIL
 
@@ -45,7 +46,7 @@ class Campaign:
             raise ValueError('Black Friday coupon configuration is invalid.')
         self.path = state / ledger
         self.coupons, self.lookup, self.bridge = coupons, lookup, bridge
-        with self.transaction() as db:
+        with self.transaction(initialize=True) as db:
             db.execute('''CREATE TABLE IF NOT EXISTS claims (
                 discord_id INTEGER PRIMARY KEY, member_id INTEGER UNIQUE,
                 email_hash TEXT NOT NULL UNIQUE, tier TEXT NOT NULL)''')
@@ -64,8 +65,10 @@ class Campaign:
                 self.import_prior_claim(db, state, legacy)
 
     @contextmanager
-    def transaction(self):
-        with closing(sqlite3.connect(self.path, timeout=10)) as db, db:
+    def transaction(self, *, initialize=False):
+        with closing(connect(self.path)) as db, db:
+            if initialize:
+                enable_wal(db)
             db.execute('BEGIN IMMEDIATE')
             yield db
 

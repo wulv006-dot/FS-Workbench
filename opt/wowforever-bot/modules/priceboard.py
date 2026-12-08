@@ -15,6 +15,7 @@
 """
 import asyncio
 import json
+from collections import OrderedDict
 import logging
 import os
 import re
@@ -106,6 +107,26 @@ class PriceBoardModule(Module):
         self.ledger = ""
         self._mtim = 0
         self._loop = None
+        self._panels = OrderedDict()
+
+    def panel_selection(self, message_id):
+        key = str(message_id)
+        entry = self._panels.get(key)
+        if entry is None:
+            return {}
+        expires, selection = entry
+        if expires <= time.monotonic():
+            del self._panels[key]
+            return {}
+        self._panels.move_to_end(key)
+        return selection
+
+    def remember_panel(self, message_id, region, tkey):
+        key = str(message_id)
+        self._panels[key] = (time.monotonic() + 3600, {"region": region, "type": tkey})
+        self._panels.move_to_end(key)
+        if len(self._panels) > 500:
+            self._panels.popitem(last=False)
 
     # ------------------------------------------------------------ 视图
     def views(self):
@@ -116,7 +137,8 @@ class PriceBoardModule(Module):
         """快照由 sync_wow_gold.py 从 183 台账写入，这里只读。"""
         if os.path.exists(PRICE_FILE):
             try:
-                d = json.load(open(PRICE_FILE, encoding="utf-8"))
+                with open(PRICE_FILE, encoding="utf-8") as price_file:
+                    d = json.load(price_file)
                 self.rows = d.get("rows") or []
                 self.fetched_at = int(d.get("fetched_at") or 0)
                 self.ledger_ts = d.get("ledger_ts") or ""
@@ -336,7 +358,7 @@ class BoardRegionSelect(discord.ui.Select):
             ephemeral=True)
         try:
             sent = await itx.original_response()
-            m.store.set("panel_%s" % sent.id, {"region": region, "type": types[0]})
+            m.remember_panel(sent.id, region, types[0])
         except Exception:                                     # noqa: BLE001
             log.debug("面板状态写入失败（不影响使用）")
 
@@ -402,9 +424,9 @@ class PanelRegionSelect(discord.ui.Select):
         region = self.values[0]
         types = m.types_in(region) or ["NORMAL"]
         mid = str(getattr(itx.message, "id", ""))
-        prev = m.store.get("panel_%s" % mid) or {}
+        prev = m.panel_selection(mid)
         tkey = prev.get("type") if prev.get("type") in types else types[0]
-        m.store.set("panel_%s" % mid, {"region": region, "type": tkey})
+        m.remember_panel(mid, region, tkey)
         await itx.response.edit_message(embed=m.panel_embed(region, tkey),
                                         view=m.panel_view(region, tkey))
 
@@ -420,10 +442,10 @@ class PanelTypeSelect(discord.ui.Select):
         m = self.module
         tkey = self.values[0]
         mid = str(getattr(itx.message, "id", ""))
-        prev = m.store.get("panel_%s" % mid) or {}
+        prev = m.panel_selection(mid)
         region = prev.get("region") if prev.get("region") in m.regions() else (
             m.regions() or ["US"])[0]
-        m.store.set("panel_%s" % mid, {"region": region, "type": tkey})
+        m.remember_panel(mid, region, tkey)
         await itx.response.edit_message(embed=m.panel_embed(region, tkey),
                                         view=m.panel_view(region, tkey))
 

@@ -86,6 +86,10 @@ LINE_RE = re.compile(
     r'^(?P<ip>[0-9A-Fa-f.:]+) - (?P<user>\S+) \[(?P<ts>[^\]]+)\] '
     r'"(?P<req>[^"]*)" (?P<status>\d{3}) (?P<bytes>\S+) '
     r'"(?P<ref>[^"]*)" "(?P<ua>[^"]*)"')
+LOG_TIME = re.compile(r'([0-9]{1,2})/([a-zA-Z]{3})/([0-9]{4}):([0-9]{2}):'
+                      r'([0-9]{2}):([0-9]{2}) ([+-])([0-9]{2})([0-9]{2})')
+MONTHS = {month: i for i, month in enumerate(
+    ('jan', 'feb', 'mar', 'apr', 'may', 'jun', 'jul', 'aug', 'sep', 'oct', 'nov', 'dec'), 1)}
 
 # R1：渗透特征路径
 ATTACK_PATH_RE = re.compile(
@@ -237,6 +241,23 @@ def parse_request(req):
     return parts[0], parts[1]
 
 
+def parse_log_time(raw):
+    match = LOG_TIME.fullmatch(raw[:26])
+    if match is None:
+        return None
+    day, month, year, hour, minute, second, sign, offset_h, offset_m = match.groups()
+    try:
+        offset_h, offset_m = int(offset_h), int(offset_m)
+        if offset_h > 23 or offset_m > 59:
+            return None
+        utc = datetime.datetime(int(year), MONTHS[month.lower()], int(day), int(hour),
+                                int(minute), int(second), tzinfo=datetime.timezone.utc)
+        offset = 3600 * offset_h + 60 * offset_m
+        return utc.timestamp() - (offset if sign == '+' else -offset)
+    except (KeyError, ValueError):
+        return None
+
+
 def scan(window, tail, log=ACCESS_LOG):
     """返回 agg[(rule, ip)] = {"n", "paths", "uas", "status"}"""
     now = time.time()
@@ -248,18 +269,24 @@ def scan(window, tail, log=ACCESS_LOG):
     totals = collections.Counter()          # 窗口内每个来源的总请求数
     logins = collections.Counter()          # 窗口内每个来源的登录尝试数
 
-    for line in tail_lines(log, tail):
+    recent = []
+    for line in reversed(tail_lines(log, tail)):
         m = LINE_RE.match(line)
         if not m:
             continue
-        try:
-            ts = datetime.datetime.strptime(
-                m.group("ts")[:26], "%d/%b/%Y:%H:%M:%S %z").timestamp()
-        except ValueError:
+        ts = parse_log_time(m.group('ts'))
+        if ts is None:
             continue
         if ts < cutoff:
+            # Live Nginx main access.log is appended in time order. An explicit
+            # replay file can contain merged or reordered segments.
+            if log == ACCESS_LOG:
+                break
             continue
+        recent.append(m)
 
+    # Counter.most_common and equal alert counts use first-seen order.
+    for m in reversed(recent):
         ip = m.group("ip")
         method, path = parse_request(m.group("req"))
         path = path.split("?", 1)[0]

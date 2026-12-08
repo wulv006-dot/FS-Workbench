@@ -1,9 +1,10 @@
+import asyncio
 import tempfile
 import unittest
 from datetime import datetime, timezone
 from pathlib import Path
 from types import SimpleNamespace
-from unittest.mock import AsyncMock, MagicMock
+from unittest.mock import AsyncMock, MagicMock, patch
 
 from community import CommunityStore
 from content_bot import ContentClient, TEST_GUILD, OFFICIAL_GUILD, validate_config
@@ -40,6 +41,31 @@ class RelayIntegrationTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(view.kind, 'packs')
         self.assertEqual(view.allowed_routes[OFFICIAL_GUILD], {self.channel_id: 'packs'})
         self.assertTrue(self.client.intents.message_content)
+
+    async def test_idle_relay_waits_for_gateway_message_before_reopening_store(self):
+        idle = asyncio.Event()
+        delivery = asyncio.Event()
+        next_due = self.client.quote_relay.next_due
+
+        def observe_due():
+            idle.set()
+            return next_due()
+
+        async def observe_send(*_args, **_kwargs):
+            delivery.set()
+
+        self.channel.send.side_effect = observe_send
+        with patch.object(self.client.tree, 'sync', new_callable=AsyncMock), \
+                patch.object(self.client, 'wait_until_ready', new_callable=AsyncMock), \
+                patch.object(self.client, 'is_ready', return_value=True), \
+                patch.object(self.client.quote_relay, 'next_due', side_effect=observe_due) as due:
+            await self.client.setup_hook()
+            await asyncio.wait_for(idle.wait(), timeout=2)
+            due.assert_called_once()
+            with patch('content_bot.time.time', return_value=1000):
+                await self.client.on_message(self.event())
+            await asyncio.wait_for(delivery.wait(), timeout=2)
+        self.channel.send.assert_awaited_once()
 
     async def test_wrong_resolved_guild_never_sends(self):
         self.client.quote_relay.accept(self.event(), 1000)

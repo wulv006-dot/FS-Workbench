@@ -50,15 +50,19 @@ jobs:
           if git diff --name-only "$PR_BASE" "$PR_HEAD" | grep -Eq '^opt/(mmoexp-lucky-loot/|bot-console/lucky_proxy.py$)'; then
             npm ci --prefix opt/mmoexp-lucky-loot --ignore-scripts --no-audit --no-fund
           fi
-      - name: Prepare FC community runtime dependency
+      - name: Prepare affected Discord bot runtime dependencies
         shell: bash
         env:
           PR_BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
           PR_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
         run: |
           set -euo pipefail
-          if git diff --name-only "$PR_BASE" "$PR_HEAD" | grep -Eq '^opt/(mmoexp-fc-community/|mmoexp-fc-quotes/|fc27-news-fetch/|bot-console/(server.py|test_fc_console.py|static/fc27.html)$)'; then
+          paths=$(git diff --name-only "$PR_BASE" "$PR_HEAD")
+          if grep -Eq '^opt/(mmoexp-fc-community/|wowforever-bot/.*\.py$|mmoexp-fc-quotes/|fc27-news-fetch/|bot-console/(server.py|test_fc_console.py|static/fc27.html)$)' <<< "$paths"; then
             python -m pip install --disable-pip-version-check -r opt/mmoexp-fc-community/requirements.txt
+          fi
+          if grep -Eq '^opt/mmoexp-guardbot/.*\.(js|cjs|mjs)$' <<< "$paths"; then
+            npm ci --prefix opt/mmoexp-guardbot --ignore-scripts --no-audit --no-fund
           fi
       - name: Prepare affected IGGM runtime dependency
         shell: bash

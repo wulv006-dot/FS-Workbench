@@ -5,16 +5,23 @@ must authenticate the current member before it invokes the reward ledger.
 """
 
 import hashlib
+from http.client import HTTPConnection, HTTPException
 import json
 import re
-import shutil
-import subprocess
-from pathlib import Path
+from datetime import datetime, timedelta, timezone
+from urllib.parse import urlencode
 
 from match_rewards import RewardError, coupon_snapshot_fingerprint
 
 
 EMAIL = re.compile(r"[^\s@,;<>]+@[^\s@,;<>]+\.[^\s@,;<>]+\Z")
+COUPON_FIELDS = (
+    'id', 'title', 'type', 'fetch_scene', 'status', 'mode_type', 'attain', 'reduce',
+    'max_reduce', 'limit_qty', 'repeat_qty', 'time_effect', 'start_time', 'end_time',
+    'days', 'site_id', 'game_id', 'product_type', 'goods_id', 'scope_bindings', 'is_open',
+)
+COUNTS = ('success', 'not_found', 'pending_register', 'skipped_limit', 'failed')
+ADAPTER_ERROR = 'Coupon adapter is unavailable'
 
 
 def verified_email(site_member, expected_member_id):
@@ -37,39 +44,117 @@ def email_fingerprint(email):
 
 
 class CouponBridge:
-    """Call the existing Lucky Loot coupon adapter over stdin, never argv."""
+    """Use the existing loopback HMAC proxy, which owns signing and credentials."""
 
-    def __init__(self, node=None, script=None):
-        self.node = node or shutil.which("node")
-        self.script = Path(script or Path(__file__).with_name("reward_coupon_bridge.cjs"))
-        if not self.node or not self.script.is_file():
-            raise RewardError("Coupon adapter is unavailable")
-
-    def _call(self, payload):
+    def _request(self, path, payload=None):
+        connection = HTTPConnection('127.0.0.1', 8911, timeout=95)
         try:
-            done = subprocess.run([self.node, str(self.script)],
-                                  input=json.dumps(payload, separators=(",", ":")),
-                                  text=True, capture_output=True, timeout=105,
-                                  check=False)
-            if done.returncode or len(done.stdout) > 200000 or not done.stdout:
-                raise RewardError("Coupon adapter is unavailable")
-            result = json.loads(done.stdout)
-            if not isinstance(result, dict) or result.get("ok") is not True:
-                raise RewardError("Coupon adapter is unavailable")
-            return result["result"]
-        except (OSError, subprocess.TimeoutExpired, ValueError, KeyError):
-            raise RewardError("Coupon adapter is unavailable") from None
+            body = None if payload is None else json.dumps(
+                payload, ensure_ascii=False, separators=(',', ':')).encode('utf-8')
+            connection.request('GET' if payload is None else 'POST', path,
+                               body, {'Content-Type': 'application/json'})
+            with connection.getresponse() as response:
+                if not 200 <= response.status < 300:
+                    raise RewardError(ADAPTER_ERROR)
+                raw = response.read(2_000_000)
+            if len(raw) >= 2_000_000:
+                raise RewardError(ADAPTER_ERROR)
+            result = json.loads(raw)
+            if not isinstance(result, dict) or type(result.get('code')) is bool or result.get('code') != 1:
+                raise RewardError(ADAPTER_ERROR)
+            return result.get('data')
+        except (OSError, HTTPException, ValueError):
+            raise RewardError(ADAPTER_ERROR) from None
+        finally:
+            connection.close()
+
+    @staticmethod
+    def _validate_id(coupon_id):
+        if type(coupon_id) is not int or not 0 < coupon_id < 2**53:
+            raise RewardError(ADAPTER_ERROR)
+
+    @staticmethod
+    def _recipient(email, batch_no):
+        if (not isinstance(email, str) or len(email) > 254 or not EMAIL.fullmatch(email)
+                or not isinstance(batch_no, str) or not re.fullmatch(r'FC27R_[A-F0-9]{32}', batch_no)):
+            raise RewardError(ADAPTER_ERROR)
+        return email.lower()
 
     def detail(self, coupon_id):
-        return self._call({"action": "detail", "coupon_id": coupon_id})
+        self._validate_id(coupon_id)
+        data = self._request(f'/admin/market.Coupon/edit?id={coupon_id}')
+        row = data.get('row') if isinstance(data, dict) else None
+        if not isinstance(row, dict):
+            raise RewardError(ADAPTER_ERROR)
+        try:
+            if (float(row['id']) != coupon_id or float(row['site_id']) not in (0, 266)
+                    or type(row.get('fetch_scene')) is bool or row.get('fetch_scene') != 4
+                    or type(row.get('status')) is bool or row.get('status') != 1):
+                raise RewardError(ADAPTER_ERROR)
+        except (KeyError, ValueError, TypeError, OverflowError):
+            raise RewardError(ADAPTER_ERROR) from None
+        if row.get('time_effect') == 1 and row.get('time_effect') is not True and row.get('end_time'):
+            try:
+                expires = datetime.fromisoformat(row['end_time'].replace(' ', 'T') + '+08:00')
+            except ValueError:
+                pass  # The previous adapter ignored unparseable Date.parse results.
+            except (AttributeError, TypeError):
+                raise RewardError(ADAPTER_ERROR) from None
+            else:
+                if expires < datetime.now(timezone(timedelta(hours=8))):
+                    raise RewardError(ADAPTER_ERROR)
+        return {key: row[key] for key in COUPON_FIELDS if key in row}
 
     def grant(self, coupon_id, email, batch_no):
-        return self._call({"action": "grant", "coupon_id": coupon_id,
-                           "email": email, "batch_no": batch_no})
+        self._validate_id(coupon_id)
+        email = self._recipient(email, batch_no)
+        data = self._request('/admin/market.CouponGrant/import', {
+            'site_id': 266, 'coupon_id': coupon_id, 'grant_batch_no': batch_no, 'emails': email,
+        })
+        return grant_result(data, email, batch_no)
 
     def reconcile(self, job_id, email, batch_no):
-        return self._call({"action": "reconcile", "job_id": job_id,
-                           "email": email, "batch_no": batch_no})
+        email = self._recipient(email, batch_no)
+        if not isinstance(job_id, str) or not re.fullmatch(r'[A-Za-z0-9:_-]{1,128}', job_id):
+            raise RewardError(ADAPTER_ERROR)
+        data = self._request('/admin/market.CouponGrant/jobStatus?' + urlencode({'job_id': job_id}))
+        return grant_result(data, email, batch_no, job_id)
+
+
+def grant_result(data, email, batch_no, job_id=None):
+    """Interpret the same exact recipient, batch and job as Lucky Loot grantResult."""
+    unknown = {'state': 'unknown', 'reason': '发券结果未确认，请核对原记录'}
+    if not isinstance(data, dict) or (data.get('batch_no') and data['batch_no'] != batch_no):
+        return unknown
+    if job_id and str(data.get('job_id') or job_id) != job_id:
+        return unknown
+    if not job_id and data.get('mode') == 'async' and data.get('job_id'):
+        return {'state': 'pending', 'job_id': str(data['job_id']), 'reason': '后台发券任务处理中'}
+    if job_id and data.get('status') in ('running', 'pending'):
+        return {'state': 'pending', 'job_id': job_id, 'reason': '后台发券任务处理中'}
+    rows = data.get('rows')
+    row = rows[0] if isinstance(rows, list) and len(rows) == 1 else None
+    if not isinstance(row, dict) or str(row.get('email') or '').lower() != email:
+        return unknown
+    if any(type(data[k]) not in (int, float) or data[k] not in (0, 1)
+           for k in COUNTS if k in data):
+        return unknown
+    if any(type(data[k]) is bool or data[k] != 1 for k in ('total', 'processed') if k in data):
+        return unknown
+    if sum(data.get(k) == 1 for k in COUNTS) != 1:
+        return unknown
+    member_coupon_id = str(row.get('member_coupon_id') or '')
+    issued = re.fullmatch(r'[1-9][0-9]*', member_coupon_id)
+    if data.get('success') == 1 and issued and data.get('status') != 'failed':
+        return {'state': 'confirmed', 'member_coupon_id': member_coupon_id, 'reason': '优惠券已发放到账户'}
+    if data.get('success') == 0 and not issued:
+        if data.get('pending_register') == 1:
+            return {'state': 'pending_register', 'reason': '后台已记录，等待该邮箱注册；请勿重复发送'}
+        if data.get('skipped_limit') == 1:
+            return {'state': 'limit', 'reason': '该邮箱已达此券领取上限'}
+        if data.get('failed') == 1 or data.get('not_found') == 1:
+            return {'state': 'rejected', 'reason': '后台未发放，需管理员处理'}
+    return unknown
 
 
 class RewardDelivery:
