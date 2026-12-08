@@ -75,8 +75,9 @@ def validate(arguments, schema):
 
 
 class Catalog:
-    def __init__(self, authorize, catalog_path=None, *, scm_subjects=()):
+    def __init__(self, authorize, catalog_path=None, *, scm_subjects=(), authorize_many=None):
         self.authorize = authorize
+        self.authorize_many = authorize_many
         self.document = json.loads(Path(catalog_path or Path(__file__).with_name('catalog.json')).read_text('utf-8'))
         self.scm_subjects = frozenset(scm_subjects)
         if self.scm_subjects:
@@ -103,13 +104,32 @@ class Catalog:
     def list(self, principal, module=None):
         if module is not None and (not isinstance(module, str) or not module):
             raise ValidationError('invalid_module')
-        visible = []
+        if not getattr(principal, 'subject', None) or not getattr(principal, 'session_cookie', None):
+            raise CatalogPermissionError(401)
+        subject = principal.subject
+        operations = [row for row in self.operations.values()
+                      if (module is None or row['module'] == module)
+                      and (row.get('adapter') != 'scm' or subject in self.scm_subjects)]
+        coverage_rows = [row for row in self.document['coverage'] if module is None or row['module'] == module]
+        authorize = self.authorize
+        if self.authorize_many is not None:
+            routes = dict.fromkeys((row['permission_path'], row['method']) for row in operations)
+            routes.update(dict.fromkeys((row['permission_path'], 'GET') for row in coverage_rows if row.get('permission_path')))
+            try:
+                decisions = self.authorize_many(principal, list(routes))
+            except Exception as exc:
+                if getattr(exc, 'status', None) == 401:
+                    raise CatalogPermissionError(401) from None
+                raise CatalogUnavailable('authorization_unavailable') from None
+            if decisions is not None:
+                authorize = lambda _, path, method: decisions[path, method]
+
         checked = {}
         def allowed(path, method):
             key = (path, method)
             if key not in checked:
                 try:
-                    permit(self.authorize, principal, path, method)
+                    permit(authorize, principal, path, method)
                 except CatalogPermissionError as error:
                     if error.status_code == 401:
                         raise
@@ -117,19 +137,12 @@ class Catalog:
                 else:
                     checked[key] = True
             return checked[key]
-        for operation in self.operations.values():
-            if operation.get('adapter') == 'scm' and getattr(principal, 'subject', None) not in self.scm_subjects:
-                continue
-            if module is not None and operation['module'] != module:
-                continue
-            if not allowed(operation['permission_path'], operation['method']):
-                continue
-            visible.append({key: deepcopy(operation[key]) for key in ('name', 'module', 'description', 'input_schema', 'provenance', 'limits')})
+        fields = ('name', 'module') if module is None else ('name', 'module', 'description', 'input_schema', 'provenance', 'limits')
+        visible = [deepcopy({key: row[key] for key in fields}) for row in operations
+                   if allowed(row['permission_path'], row['method'])]
         modules = {item['module'] for item in visible}
-        coverage = [deepcopy(row) for row in self.document['coverage']
-                    if (module is None or row['module'] == module)
-                    and (row['module'] in modules or row.get('permission_path')
-                         and allowed(row['permission_path'], 'GET'))]
+        coverage = [deepcopy(row) for row in coverage_rows if row['module'] in modules or row.get('permission_path')
+                    and allowed(row['permission_path'], 'GET')]
         if module is not None and not (visible or coverage):
             raise ValidationError('invalid_module')
         names = {item['name'] for item in visible}
@@ -149,7 +162,6 @@ class Catalog:
                     if identity in first: row[field]={'$ref':f'#/operations/{first[identity]}/{field}'}
                     else: first[identity]=i
         if module is None:
-            visible = [{key: row[key] for key in ('name', 'module')} for row in visible]
             coverage = [{key: row[key] for key in ('module', 'status', 'operations')} for row in coverage]
             methods = {'version': methods.get('version'), 'sources': [],
                        'guides': [{key: row[key] for key in ('id', 'operations')} for row in methods.get('guides', [])]}

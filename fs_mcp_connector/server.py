@@ -69,7 +69,7 @@ async def _params(request: Request) -> dict:
 
 def create_app(*, store, portal, catalog, backend, issuer: str, resource_url: str,
                cookie_names: tuple[str, ...] = ("MMOEXP_AUTH", "FS_ACCESS_CANDIDATE"),
-               login_path: str = "/__auth/login") -> Starlette:
+               login_path: str = "/__auth/login", shutdown=()) -> Starlette:
     """Dependencies use the same portal/IAM and query services as FS; never caller identities."""
     issuer = issuer.rstrip("/")
     origin = urlsplit(issuer)
@@ -294,8 +294,12 @@ def create_app(*, store, portal, catalog, backend, issuer: str, resource_url: st
 
     @asynccontextmanager
     async def lifespan(app):
-        async with manager.run():
-            yield
+        try:
+            async with manager.run():
+                yield
+        finally:
+            for close in shutdown:
+                close()
 
     class MCPRoute:
         async def __call__(self, scope, receive, send):

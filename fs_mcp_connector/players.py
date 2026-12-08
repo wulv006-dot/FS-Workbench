@@ -11,6 +11,7 @@ from urllib.parse import urlsplit
 import httpx
 
 from .catalog import ValidationError, permit, validate
+from .http_clients import client
 from .redaction import has_credential_fields, redact_data
 
 
@@ -62,15 +63,21 @@ def _project(value):
 
 
 class PlayersService:
-    def __init__(self, base_url, authorize, *, transport=None, clock=time.monotonic):
+    SESSION_LIMIT = 512
+
+    def __init__(self, base_url, authorize, *, transport=None, clock=time.monotonic, live_cookie_keys=None):
         origin = urlsplit(base_url)
         if (origin.scheme != 'https' or not origin.hostname or origin.username is not None
                 or origin.password is not None or origin.path not in ('', '/') or origin.query
                 or origin.fragment or '\\' in base_url or any(ord(c) < 33 for c in base_url)):
             raise ValueError('fixed_https_origin_required')
         self.base_url, self.authorize = base_url.rstrip('/'), authorize
-        self.transport, self.clock = transport, clock
+        self._client, self.clock = client(timeout=5, transport=transport), clock
+        self.live_cookie_keys = live_cookie_keys
         self._sessions, self._lock = {}, threading.Lock()
+
+    def close(self):
+        self._client.close()
 
     def _session(self, principal):
         cookie = principal.session_cookie
@@ -78,11 +85,14 @@ class PlayersService:
                 or any(ord(c) < 32 or ord(c) > 126 for c in cookie)
                 or re.search(r'(?:^|;\s*)FC27PLAYER_SID=', cookie)):
             raise PlayersError('invalid_saved_session', 401)
-        key = (principal.subject, hashlib.sha256(cookie.encode()).digest())
+        key = (principal.subject, hashlib.sha256(cookie.encode()).hexdigest())
         with self._lock:
             if key not in self._sessions:
-                # Upstream bootstrap records never expire; do not evict and silently recreate them.
-                if len(self._sessions) >= 512:
+                if len(self._sessions) >= self.SESSION_LIMIT and self.live_cookie_keys is not None:
+                    # Keep every cookie backed by a live OAuth grant, including idle sessions.
+                    live = self.live_cookie_keys()
+                    self._sessions = {key: value for key, value in self._sessions.items() if key in live}
+                if len(self._sessions) >= self.SESSION_LIMIT:
                     raise PlayersError('players_session_capacity')
                 self._sessions[key] = _Session()
             return self._sessions[key]
@@ -96,28 +106,27 @@ class PlayersService:
         maximum = 16384 if path in {'/api/bootstrap', '/api/auth/shared'} else 4194304
         started = time.monotonic()
         try:
-            with httpx.Client(transport=self.transport, follow_redirects=False, trust_env=False, timeout=5) as client:
-                kwargs = {'params': params} if method == 'GET' else {'json': {}}
-                with client.stream(method, self.base_url+ROOT+path, headers=headers, **kwargs) as response:
-                    if 300 <= response.status_code < 400:
-                        raise PlayersError('players_redirect_rejected', 502)
-                    if response.headers.get('Content-Encoding', 'identity') != 'identity':
-                        raise PlayersError('players_response_encoding_rejected', 502)
-                    length = response.headers.get('Content-Length')
-                    if length is not None and (not length.isdigit() or int(length) > maximum):
+            kwargs = {'params': params} if method == 'GET' else {'json': {}}
+            with self._client.stream(method, self.base_url+ROOT+path, headers=headers, **kwargs) as response:
+                if 300 <= response.status_code < 400:
+                    raise PlayersError('players_redirect_rejected', 502)
+                if response.headers.get('Content-Encoding', 'identity') != 'identity':
+                    raise PlayersError('players_response_encoding_rejected', 502)
+                length = response.headers.get('Content-Length')
+                if length is not None and (not length.isdigit() or int(length) > maximum):
+                    raise PlayersError('players_response_too_large', 502)
+                body = bytearray()
+                for chunk in response.iter_bytes(65536):
+                    if len(body) + len(chunk) > maximum:
                         raise PlayersError('players_response_too_large', 502)
-                    body = bytearray()
-                    for chunk in response.iter_bytes(65536):
-                        body.extend(chunk)
-                        if len(body) > maximum:
-                            raise PlayersError('players_response_too_large', 502)
-                        if time.monotonic()-started > 25:
-                            raise PlayersError('players_timeout', 504)
-                    value = json.loads(body)
-                    if not isinstance(value, dict):
-                        raise PlayersError('players_invalid_response', 502)
-                    cookies = response.headers.get_list('Set-Cookie')
-                    return response.status_code, value, cookies
+                    body.extend(chunk)
+                    if time.monotonic()-started > 25:
+                        raise PlayersError('players_timeout', 504)
+                value = json.loads(body)
+                if not isinstance(value, dict):
+                    raise PlayersError('players_invalid_response', 502)
+                cookies = response.headers.get_list('Set-Cookie')
+                return response.status_code, value, cookies
         except httpx.TimeoutException:
             raise PlayersError('players_timeout', 504) from None
         except httpx.HTTPError:

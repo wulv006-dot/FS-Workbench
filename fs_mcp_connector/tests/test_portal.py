@@ -12,14 +12,20 @@ class PortalTests(unittest.TestCase):
         cls.status = 200
         cls.subject = 'alice'
         cls.duplicate = False
+        cls.peers = []
         class Handler(BaseHTTPRequestHandler):
+            protocol_version = 'HTTP/1.1'
+
             def do_GET(self):
                 cls.requests.append((self.path, dict(self.headers)))
+                cls.peers.append(self.client_address)
                 self.send_response(cls.status)
                 if cls.subject:
                     self.send_header('X-Auth-User', cls.subject)
                     if cls.duplicate:
                         self.send_header('X-Auth-User', 'admin')
+                self.send_header('Content-Length', '0')
+                self.send_header('Set-Cookie', 'unused=upstream; Path=/')
                 self.end_headers()
             def log_message(self, *_):
                 pass
@@ -37,6 +43,7 @@ class PortalTests(unittest.TestCase):
         self.__class__.status, self.__class__.subject = 200, 'alice'
         self.__class__.duplicate = False
         self.portal = Portal('http://127.0.0.1:%s' % self.server.server_port)
+        self.addCleanup(self.portal.close)
 
     def test_uses_only_server_portal_identity_and_forwards_real_resource(self):
         principal = self.portal.verify('fs_session=opaque', '/api/users?limit=20', 'POST')
@@ -72,6 +79,13 @@ class PortalTests(unittest.TestCase):
         self.__class__.duplicate = True
         with self.assertRaises(PortalError):
             self.portal.verify('cookie=valid', '/dashboard/')
+
+    def test_verification_reuses_connections_without_retaining_cookies(self):
+        self.portal.verify('first=1', '/')
+        self.portal.verify('second=2', '/')
+        self.assertEqual(self.peers[-1], self.peers[-2])
+        self.assertEqual(self.requests[-1][1]['Cookie'], 'second=2')
+        self.assertFalse(self.portal._client.cookies)
 
 
 if __name__ == '__main__':

@@ -1,10 +1,18 @@
 """Explicit boot hook for native Handler. Import does not import/start the portal."""
+from contextlib import contextmanager
 import json
+import os
+import socketserver
+import stat
+import threading
 import time
 from pathlib import Path
 import types
 from urllib.parse import parse_qs, urlsplit
 from runtime import build, core, HERE
+
+BATCH_SOCKET = Path('/var/lib/fs-data-connector/verify-batch.sock')
+BATCH_PATH = '/verify-batch'
 
 
 class Bridge:
@@ -70,6 +78,99 @@ class Bridge:
         except Exception:
             return self.send(handler, 503, 'verification unavailable')
 
+    @contextmanager
+    def batch_listener(self, native_handler, path=BATCH_SOCKET):
+        # This existing connector bind mount is root-owned and private on 187.
+        # Nginx only reaches the TCP listener and cannot traverse this directory.
+        try:
+            directory = path.parent.lstat()
+            if (not stat.S_ISDIR(directory.st_mode) or directory.st_uid != os.geteuid()
+                    or directory.st_mode & 0o077):
+                raise OSError('batch socket directory must be private')
+            if path.is_socket():
+                path.unlink()  # A systemd restart may leave the previous socket node.
+
+            class BatchServer(socketserver.ThreadingMixIn, socketserver.UnixStreamServer):
+                daemon_threads = True
+
+                def get_request(self):
+                    connection, address = super().get_request()
+                    connection.settimeout(5)
+                    return connection, address
+
+            class BatchHandler(native_handler):
+                def _route(handler):
+                    return self.verify_batch(handler)
+
+            server = BatchServer(str(path), BatchHandler)
+            try:
+                path.chmod(0o600)
+            except OSError:
+                server.server_close()
+                path.unlink(missing_ok=True)
+                raise
+        except FileNotFoundError:
+            yield  # Hosts without the connector mount retain single verification.
+            return
+        except OSError as exc:
+            self.portal.log('batch verification socket unavailable: %s' % exc, 'error')
+            yield
+            return
+
+        try:
+            thread = threading.Thread(target=server.serve_forever, daemon=True)
+            thread.start()
+            try:
+                yield
+            finally:
+                server.shutdown()
+                thread.join()
+        finally:
+            server.server_close()
+            path.unlink(missing_ok=True)
+
+    def verify_batch(self, handler):
+        handler.close_connection = True
+        if handler.path != BATCH_PATH or any(name in handler.headers for name in (
+                'Forwarded', 'X-Forwarded-For', 'X-Real-IP', 'X-Original-URI', 'X-Original-Method')):
+            return self.send(handler, 404, 'not found')
+        if handler.command != 'POST':
+            return self.send(handler, 405, 'method not allowed')
+        lengths = handler.headers.get_all('Content-Length', [])
+        try:
+            if (handler.headers.get('Transfer-Encoding') or len(lengths) != 1
+                    or not lengths[0].isascii() or not lengths[0].isdecimal()
+                    or len(lengths[0]) > 6 or not 0 < int(lengths[0]) <= 131072):
+                raise ValueError('invalid framing')
+            length = int(lengths[0])
+            body = handler.rfile.read(length)
+            if len(body) != length:
+                raise ValueError('incomplete verification batch')
+            checks = json.loads(body)
+            if not isinstance(checks, list) or not 0 < len(checks) <= 256:
+                raise ValueError('invalid checks')
+            for check in checks:
+                if not isinstance(check, dict) or set(check) != {'method', 'uri', 'group'} or any(
+                    not isinstance(value, str) or len(value) > 8192
+                    or any(not 32 <= ord(char) <= 126 for char in value) for value in check.values()
+                ):
+                    raise ValueError('invalid check')
+        except (OSError, ValueError, RecursionError):
+            return self.send(handler, 400, 'invalid verification batch')
+
+        try:
+            cookies = self.portal.parse_cookies(handler.headers.get('Cookie', ''))
+        except Exception:
+            return self.send(handler, 503, 'verification unavailable')
+        results = []
+        for check in checks:
+            try:
+                code, headers = self.adapter.verify(cookies, check['method'], check['uri'], check['group'])
+            except Exception:
+                code, headers = 503, {}
+            results.append({'status': code, 'headers': headers})
+        return self.send(handler, 200, json.dumps(results), 'application/json; charset=utf-8')
+
     def route(self, handler, old_route):
         if handler.command not in ('GET', 'HEAD'):
             # Rejected legacy writes/framing must not leave unread bodies on a
@@ -77,6 +178,8 @@ class Bridge:
             handler.close_connection = True
         parsed = urlsplit(handler.path)
         path = parsed.path
+        if path.rstrip('/') == BATCH_PATH:
+            return self.send(handler, 404, 'not found')
         # Current nginx strips /__auth/, public JS URLs keep that prefix.
         # Match the actual old _route rstrip('/') normalization ONLY for legacy
         # logout. Keep the fixed static/API path matching exact and unchanged.

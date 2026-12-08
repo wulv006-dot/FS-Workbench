@@ -1,9 +1,13 @@
 import ast
 from datetime import datetime, timedelta
 from graphlib import TopologicalSorter
+from http.client import HTTPConnection
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 from pathlib import Path
+from threading import Thread
 import unittest
+from unittest.mock import patch
 from zoneinfo import ZoneInfo
 
 from fs_mcp_connector.backend import Backend, BackendError
@@ -12,6 +16,46 @@ from fs_mcp_connector.portal import Principal
 
 
 class BackendTests(unittest.TestCase):
+    def test_original_reads_pool_completed_connections_and_discard_oversized_responses(self):
+        peers = []
+
+        class Handler(BaseHTTPRequestHandler):
+            protocol_version = 'HTTP/1.1'
+
+            def do_GET(self):
+                peers.append(self.client_address)
+                self.send_response(200)
+                self.send_header('Transfer-Encoding', 'chunked')
+                self.end_headers()
+                self.wfile.write(b'2\r\n{}\r\n0\r\n\r\n')
+
+            def log_message(self, *_):
+                pass
+
+        with ThreadingHTTPServer(('127.0.0.1', 0), Handler) as server:
+            thread = Thread(target=server.serve_forever, daemon=True)
+            thread.start()
+            backend = Backend(Catalog(lambda *_: 200), 'https://fs.example')
+            try:
+                def local(_, timeout):
+                    return HTTPConnection(*server.server_address, timeout=timeout)
+
+                with patch.object(backend, '_connection', side_effect=local) as connect:
+                    for _ in range(2):
+                        self.assertEqual(backend._request('GET', '/', {}, None,
+                            {'timeout_seconds': 5, 'response_bytes': 2}), (200, b'{}'))
+                    self.assertEqual(peers[0], peers[1])
+                    self.assertEqual(connect.call_count, 1)
+                    with self.assertRaisesRegex(BackendError, 'upstream_response_too_large'):
+                        backend._request('GET', '/', {}, None, {'timeout_seconds': 5, 'response_bytes': 1})
+                    backend._request('GET', '/', {}, None, {'timeout_seconds': 5, 'response_bytes': 2})
+                    self.assertEqual(connect.call_count, 2)
+                    self.assertNotEqual(peers[2], peers[3])
+            finally:
+                backend.close()
+                server.shutdown()
+                thread.join()
+
     def test_connector_modules_have_no_circular_imports(self):
         package = Path(__file__).resolve().parents[1]
         modules = {path.stem for path in package.glob('*.py')}

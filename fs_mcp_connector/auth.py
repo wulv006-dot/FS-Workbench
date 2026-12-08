@@ -10,6 +10,7 @@ import re
 import secrets
 import sqlite3
 import stat
+import threading
 import time
 from urllib.parse import urlsplit
 
@@ -45,13 +46,23 @@ class AuthStore:
     CODE_TTL = 300
     ACCESS_TTL = 3600
     REFRESH_TTL = 30 * 86400
+    CLEANUP_INTERVAL = 300
     TABLE_LIMITS = {'clients': 10000, 'login_requests': 10000, 'pending': 10000,
                     'codes': 10000, 'grants': 10000, 'tokens': 100000}
+    EXPIRY_FILTERS = {
+        'codes': 'expires<=:now',
+        'pending': 'expires<=:now',
+        'login_requests': 'expires<=:now',
+        'tokens': 'expires<=:now OR grant_id IN (SELECT id FROM grants WHERE expires<=:now OR revoked=1)',
+        'grants': 'expires<=:now OR revoked=1 OR NOT EXISTS (SELECT 1 FROM tokens WHERE tokens.grant_id=grants.id)',
+    }
 
     def __init__(self, path, resource, portal, *, clock=time.time):
         if not _redirect_valid(resource) or urlsplit(resource).query:
             raise ValueError('absolute protected resource URL required')
         self.path, self.resource, self.portal, self.clock = Path(path).absolute(), resource, portal, clock
+        self._cleanup_lock = threading.Lock()
+        self._next_cleanup = 0
         if any(p.is_symlink() for p in (self.path, *self.path.parents)):
             raise ValueError('OAuth storage links are not allowed')
         # The deployment creates a dedicated private directory; never change a shared parent's mode.
@@ -69,7 +80,9 @@ class AuthStore:
                 raise ValueError('OAuth database must be a private regular file')
         finally:
             os.close(fd)
-        with self._db() as db:
+        with self._db(write=False) as db:
+            if db.execute('PRAGMA journal_mode=WAL').fetchone()[0] != 'wal':
+                raise ValueError('OAuth database requires WAL')
             db.executescript('''
                 CREATE TABLE IF NOT EXISTS clients (
                     id TEXT PRIMARY KEY, redirects TEXT NOT NULL, name TEXT NOT NULL,
@@ -107,9 +120,11 @@ class AuthStore:
 
     @contextmanager
     def _db(self, *, write=True):
-        db = sqlite3.connect(self.path, timeout=10)
+        # sqlite3's timeout sets busy_timeout. Both settings are connection-local.
+        db = sqlite3.connect(self.path, timeout=5)
         db.row_factory = sqlite3.Row
         try:
+            db.execute('PRAGMA synchronous=NORMAL')
             if write:
                 db.execute('BEGIN IMMEDIATE')
             yield db
@@ -120,19 +135,39 @@ class AuthStore:
         finally:
             db.close()
 
-    def cleanup(self):
+    def cleanup(self, *, force=True):
+        if not force and time.monotonic() < self._next_cleanup:
+            return
+        with self._cleanup_lock:
+            if not force and time.monotonic() < self._next_cleanup:
+                return
+            now = self.clock()
+            with self._db() as db:
+                for table in self.EXPIRY_FILTERS:
+                    self._purge_expired(db, table, now)
+            self._next_cleanup = time.monotonic() + self.CLEANUP_INTERVAL
+
+    def _purge_expired(self, db, table, now):
+        db.execute('DELETE FROM ' + table + ' WHERE ' + self.EXPIRY_FILTERS[table], {'now': now})
+
+    def live_cookie_keys(self):
         now = self.clock()
-        with self._db() as db:
-            db.execute('DELETE FROM codes WHERE expires<=?', (now,))
-            db.execute('DELETE FROM pending WHERE expires<=?', (now,))
-            db.execute('DELETE FROM login_requests WHERE expires<=?', (now,))
-            db.execute('''DELETE FROM tokens WHERE expires<=? OR grant_id IN
-                          (SELECT id FROM grants WHERE expires<=? OR revoked=1)''', (now, now))
-            db.execute('''DELETE FROM grants WHERE expires<=? OR revoked=1
-                          OR NOT EXISTS (SELECT 1 FROM tokens WHERE tokens.grant_id=grants.id)''', (now,))
+        with self._db(write=False) as db:
+            return {(row['subject'], _hash(row['cookie'])) for row in db.execute('''
+                SELECT DISTINCT g.subject, g.cookie FROM grants g
+                WHERE g.revoked=0 AND g.expires>? AND EXISTS (
+                    SELECT 1 FROM tokens t WHERE t.grant_id=g.id AND t.expires>?)''', (now, now))}
 
     def _capacity(self, db, table, adding=1):
-        if db.execute('SELECT count(*) FROM ' + table).fetchone()[0] + adding > self.TABLE_LIMITS[table]:
+        count = 'SELECT count(*) FROM ' + table
+        if db.execute(count).fetchone()[0] + adding <= self.TABLE_LIMITS[table]:
+            return
+        if table in self.EXPIRY_FILTERS:
+            now = self.clock()
+            if table == 'grants':
+                self._purge_expired(db, 'tokens', now)
+            self._purge_expired(db, table, now)
+        if db.execute(count).fetchone()[0] + adding > self.TABLE_LIMITS[table]:
             raise AuthError('temporarily_unavailable')
 
     def register_client(self, redirect_uris, client_name='', grant_types=None):
@@ -149,7 +184,7 @@ class AuthStore:
                 or set(grant_types) - {'authorization_code', 'refresh_token'}):
             raise AuthError('invalid_client_metadata')
         client_id = secrets.token_urlsafe(32)
-        self.cleanup()
+        self.cleanup(force=False)
         with self._db() as db:
             self._capacity(db, 'clients')
             db.execute('INSERT INTO clients (id,redirects,name,grant_types) VALUES (?,?,?,?)',
@@ -194,7 +229,7 @@ class AuthStore:
     def create_login_request(self, params):
         self._validate_request(params)
         request_id = secrets.token_urlsafe(32)
-        self.cleanup()
+        self.cleanup(force=False)
         with self._db() as db:
             self._capacity(db, 'login_requests')
             db.execute('INSERT INTO login_requests VALUES (?,?,?)',
@@ -213,7 +248,7 @@ class AuthStore:
     def create_pending(self, params, principal):
         self._validate_request(params)
         pending, csrf = secrets.token_urlsafe(32), secrets.token_urlsafe(32)
-        self.cleanup()
+        self.cleanup(force=False)
         with self._db() as db:
             self._capacity(db, 'pending')
             db.execute('INSERT INTO pending VALUES (?,?,?,?,?,?)', (pending, json.dumps(params),
@@ -235,7 +270,7 @@ class AuthStore:
         self.validate_authorization(client_id, redirect_uri, resource, code_challenge, scope)
         self._verify(principal.subject, principal.session_cookie)
         code = secrets.token_urlsafe(32)
-        self.cleanup()
+        self.cleanup(force=False)
         with self._db() as db:
             self._capacity(db, 'codes')
             db.execute('INSERT INTO codes VALUES (?,?,?,?,?,?,?,?,?,NULL)', (_hash(code), client_id,
@@ -280,7 +315,7 @@ class AuthStore:
             raise AuthError()
         challenge = base64.urlsafe_b64encode(hashlib.sha256(code_verifier.encode()).digest()).rstrip(b'=').decode()
         replay = False
-        self.cleanup()
+        self.cleanup(force=False)
         with self._db() as db:
             row = db.execute('SELECT * FROM codes WHERE hash=?', (_hash(code),)).fetchone()
             if (row is None or row['expires'] <= self.clock() or row['client'] != client_id
@@ -324,7 +359,7 @@ class AuthStore:
 
     def refresh(self, refresh_token, client_id, resource):
         replay = False
-        self.cleanup()
+        self.cleanup(force=False)
         with self._db() as db:
             row = self._token(db, refresh_token, 'refresh', resource, client_id)
             if row['used']:

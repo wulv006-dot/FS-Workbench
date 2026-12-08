@@ -1,9 +1,14 @@
 """Real loopback HTTP requests against the isolated production dispatcher."""
 import http.client
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+import importlib.util
+from io import BytesIO
 import json
+import socket
 import threading
+from types import SimpleNamespace
 import unittest
+from unittest.mock import patch
 import test_accounts as fixtures
 import runtime
 OLD, NEW = fixtures.OLD, fixtures.NEW
@@ -74,6 +79,141 @@ class HttpTests(unittest.TestCase):
         self.assertEqual(200, self.request('POST', '/api/account-password', form)[0])
         self.assertEqual(409, self.request('POST', '/api/account-password', form)[0])
         self.assertEqual(1, len(self.request('GET', '/api/account-audit')[1]['items']))
+
+
+class PortalBridgeTests(unittest.TestCase):
+    def setUp(self):
+        self.fixture = fixtures.AccountsTests(methodName='runTest')
+        self.fixture.setUp()
+        self.addCleanup(self.fixture.tearDown)
+        revision = fixtures.HERE.parent
+        root = revision.parents[2]
+        locate = importlib.util.spec_from_file_location
+
+        def load(name, path):
+            spec = locate(name, path)
+            mod = importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(mod)
+            return mod
+
+        with patch.object(importlib.util, 'spec_from_file_location', side_effect=lambda name, _: locate(
+                name, root / 'opt/fs-access-policy/access_policy.py')):
+            native = load('test_native_auth_portal', root / 'opt/auth-portal/auth_portal.py')
+        native.CFG.update(self.fixture.portal.CFG)
+        native.GROUPS = self.fixture.portal.GROUPS
+        native._fs_policy = fixtures.policy
+        bridge_module = load('test_live_portal_bridge', revision /
+                             'account-release/candidate/account-runtime/portal_bridge.py')
+        self.store, self.adapter, _ = bridge_module.install(native, 'https://synthetic.invalid', isolated=True)
+        self.native, self.bridge = native, native._registration_bridge
+        self.checks = [dict(method=method, uri='/dashboard/', group=group) for method, group in (
+            ('GET', 'dashboard'), ('HEAD', 'dashboard'), ('GET', 'deploy'), ('POST', 'dashboard'))]
+
+    def batch(self, cookie, **proxy_headers):
+        data = json.dumps(self.checks).encode()
+        headers = http.client.HTTPMessage()
+        for key, value in {'Cookie': cookie, 'Content-Length': str(len(data)), **proxy_headers}.items():
+            headers[key] = value
+        handler = SimpleNamespace(path='/verify-batch', command='POST', headers=headers, rfile=BytesIO(data),
+            _send=lambda code, body, ctype, headers: (code, body))
+        result = self.bridge.verify_batch(handler)
+        self.assertTrue(handler.close_connection)
+        return result
+
+    def test_batch_preserves_live_decisions_and_parses_cookie_once(self):
+        subject = self.fixture.register()
+        uid = subject.removeprefix('reg:')
+        token, _ = self.store.login('newreader', OLD)
+        expired, _ = self.store.new_session(uid=uid)
+        with self.store.transaction() as db:
+            db.execute('UPDATE sessions SET expires=0 WHERE token_hash=?', (runtime.core.digest(expired),))
+        cases = [(runtime.core.COOKIE + '=' + token, [200, 200, 403, 403]),
+                 (runtime.core.COOKIE + '=' + expired, [401]*4), ('invalid=1', [401]*4),
+                 ('SYNTHETIC_AUTH=' + self.fixture.token, [200]*4)]
+        for cookie, statuses in cases:
+            self.assert_batch_parity(cookie, statuses)
+        self.fixture.grants(subject, enabled=False)
+        # A disabled ledger row with an existing session reaches the explicit 403 branch.
+        disabled, _ = self.store.new_session(uid=uid)
+        self.assert_batch_parity(runtime.core.COOKIE + '=' + disabled, [403]*4)
+
+    def assert_batch_parity(self, cookie, expected):
+        cookies = self.native.parse_cookies(cookie)
+        with patch.object(self.bridge.portal, 'parse_cookies', wraps=self.native.parse_cookies) as parse:
+            code, raw = self.batch(cookie)
+            parse.assert_called_once_with(cookie)
+        self.assertEqual(code, 200)
+        results = json.loads(raw)
+        self.assertEqual([item['status'] for item in results], expected)
+        for check, item in zip(self.checks, results):
+            self.assertEqual((item['status'], item['headers']), self.adapter.verify(cookies, **check))
+
+    def test_tcp_listener_rejects_batch_even_from_loopback_and_sets_connection_timeout(self):
+        with self.native.PortalServer(('127.0.0.1', 0), self.native.Handler) as server:
+            self.assertEqual(server.request_queue_size, 128)
+            with socket.create_connection(server.server_address):
+                conn, _ = server.get_request()
+                with conn:
+                    self.assertEqual(conn.gettimeout(), 45)
+            thread = threading.Thread(target=server.serve_forever, daemon=True)
+            thread.start()
+            conn = http.client.HTTPConnection(*server.server_address, timeout=5)
+            try:
+                conn.request('POST', '/verify-batch', body='[]', headers={'X-Forwarded-For': '192.0.2.1'})
+                response = conn.getresponse()
+                self.assertEqual(response.status, 404)
+                self.assertEqual(response.getheader('Connection'), 'close')
+                response.read()
+            finally:
+                conn.close()
+                server.shutdown()
+                thread.join()
+        with patch.object(self.adapter, 'verify', side_effect=AssertionError('proxy reached adapter')) as verify:
+            for header in ('Forwarded', 'X-Forwarded-For', 'X-Real-IP', 'X-Original-URI'):
+                self.assertEqual(404, self.batch('', **{header: ''})[0])
+            verify.assert_not_called()
+
+    @unittest.skipUnless(hasattr(socket, 'AF_UNIX'), 'Unix socket requires POSIX')
+    def test_batch_listener_accepts_only_private_unix_socket(self):
+        path = self.fixture.root / 'verify-batch.sock'
+
+        class UnixConnection(http.client.HTTPConnection):
+            def connect(self):
+                self.sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+                self.sock.settimeout(self.timeout)
+                self.sock.connect(str(path))
+
+        with self.bridge.batch_listener(self.native.Handler, path):
+            self.assertEqual(path.stat().st_mode & 0o777, 0o600)
+            conn = UnixConnection('localhost', timeout=5)
+            try:
+                conn.request('POST', '/verify-batch', body=json.dumps(self.checks),
+                             headers={'Cookie': 'SYNTHETIC_AUTH=' + self.fixture.token})
+                response = conn.getresponse()
+                self.assertEqual(response.status, 200)
+                self.assertEqual([row['status'] for row in json.loads(response.read())], [200]*4)
+            finally:
+                conn.close()
+        self.assertFalse(path.exists())
+
+    def test_portal_file_caches_refresh_on_mtime(self):
+        htpasswd = str(self.fixture.file)
+        with patch.object(self.native.os, 'stat', wraps=self.native.os.stat) as stat, \
+                patch.object(self.native.time, 'monotonic', return_value=10) as clock:
+            matches = self.native.load_htpasswd(htpasswd)
+            self.assertIs(self.native.load_htpasswd(htpasswd), matches)
+            self.assertEqual(stat.call_count, 1)
+            self.fixture.file.write_text('synthetic:fixture\n', encoding='utf-8')
+            clock.return_value += 1
+            self.assertEqual(self.native.load_htpasswd(htpasswd), {'synthetic': 'fixture'})
+        template = self.fixture.root / 'template.html'
+        template.write_text('first', encoding='utf-8')
+        with patch.object(self.native, 'open', wraps=open, create=True) as read:
+            self.assertEqual(self.native._load_tpl(template), 'first')
+            self.assertEqual(self.native._load_tpl(template), 'first')
+            self.assertEqual(read.call_count, 1)
+            template.write_text('second', encoding='utf-8')
+            self.assertEqual(self.native._load_tpl(template), 'second')
 
 
 if __name__ == '__main__':
