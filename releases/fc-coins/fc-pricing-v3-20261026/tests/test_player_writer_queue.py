@@ -3,7 +3,7 @@ import ast
 from contextlib import contextmanager
 from copy import deepcopy
 from datetime import datetime,timedelta,timezone
-import hashlib,json,os
+import hashlib,json,os,stat
 from pathlib import Path
 from types import SimpleNamespace
 import tempfile,unittest,uuid
@@ -25,14 +25,17 @@ class PlayerWriterQueue(unittest.TestCase):
             self.assertFalse(self.held);self.held=True
             try:yield
             finally:self.held=False
-        host_os=SimpleNamespace(**{name:getattr(os,name) for name in ('open','fdopen','fsync','fstat','close','O_RDWR','O_WRONLY','O_CREAT','O_EXCL')},O_NOFOLLOW=getattr(os,'O_NOFOLLOW',0),chown=lambda *args:None)
+        host_os=SimpleNamespace(**{name:getattr(os,name) for name in ('scandir','stat','open','fdopen','fsync','fstat','close','O_RDWR','O_WRONLY','O_CREAT','O_EXCL')},O_NOFOLLOW=getattr(os,'O_NOFOLLOW',0),chown=lambda *args:None)
         self.ns=dict(ROOT=self.root,JOBS=self.root/'jobs',QUEUE=self.root/'queue',datetime=Clock,timezone=timezone,
-            json=json,hashlib=hashlib,os=host_os,uuid=uuid,queue_mutation=mutex,sync_directory=lambda *args:None,
+            json=json,hashlib=hashlib,os=host_os,stat=stat,uuid=uuid,_terminal_followups=set(),
+            queue_mutation=mutex,sync_directory=lambda *args:None,
             utc=lambda value:datetime.fromisoformat(value.replace('Z','+00:00')),load_player_sync_policy=lambda:dict(enabled=True,revision=10))
         def save(job):(self.root/'jobs'/(job['job_id']+'.json')).write_text(json.dumps(job,sort_keys=True))
         self.ns['save_job']=save
         worker=ast.parse((SOURCE/'fc27_cloud_worker.py').read_text())
-        names={'_player_writer_available','_player_queue_expired','_player_not_sent_busy','_player_busy_retry_matches','_retry_player_lock_busy_locked','_retry_player_followups_locked','claim_next_job','handle'}
+        names={'_job_entries','_job_file_key','_player_writer_available','_player_queue_expired',
+               '_player_busy_candidate','_player_not_sent_busy','_player_busy_retry_matches',
+               '_retry_player_lock_busy_locked','_retry_player_followups_locked','claim_next_job','handle'}
         functions=[node for node in worker.body if isinstance(node,ast.FunctionDef) and node.name in names]
         tick=ast.parse((SOURCE/'automation_tick.py').read_text());functions.append(next(n for n in tick.body if isinstance(n,ast.FunctionDef) and n.name=='exclusive_json'))
         exec(compile(ast.Module(body=functions,type_ignores=[]),'actual_worker_queue_functions','exec'),self.ns)
@@ -50,6 +53,74 @@ class PlayerWriterQueue(unittest.TestCase):
 
     def retry(self):self.ns['_retry_player_followups_locked']()
     def claim(self):return self.ns['claim_next_job']()
+
+    def test_terminal_history_needs_no_reads_or_parses_after_first_scan(self):
+        jobs = self.root / 'jobs'
+        for i in range(1500):
+            job = (dict(self.job, status='completed') if i % 2 else
+                   dict(kind='v3_cycle', status='ready', result=dict(status='confirmed'),
+                        player_sync_intent=dict(enabled=True), player_sync=dict(status='already_queued')))
+            (jobs / f'{i}.json').write_text(json.dumps(job), encoding='utf-8')
+        with patch.object(Path, 'read_text', autospec=True, side_effect=Path.read_text) as read, \
+                patch.object(json, 'loads', wraps=json.loads) as parse:
+            self.retry()
+            self.assertEqual((read.call_count, parse.call_count), (1500, 1500))
+            read.reset_mock()
+            parse.reset_mock()
+            self.retry()
+            read.assert_not_called()
+            parse.assert_not_called()
+
+        path = jobs / '0.json'
+        path.write_text(json.dumps(dict(kind='v3_cycle', status='ready', result=dict(status='confirmed'),
+                                       job_id='0', player_sync_intent=dict(enabled=True, revision=10))),
+                        encoding='utf-8')
+        enqueue = self.ns['_enqueue_player_sync_locked'] = Mock(return_value=dict(status='queued'))
+        self.retry()
+        enqueue.assert_called_once()
+        path.unlink()
+        self.retry()
+        self.assertEqual(len(self.ns['_terminal_followups']), 1499)
+        self.assertNotIn('0.json', {key[0] for key in self.ns['_terminal_followups']})
+
+    def test_busy_candidate_blocked_by_external_files_is_retried_when_they_disappear(self):
+        self.failed_busy()
+        ledger = self.root / 'player-sync' / f'{self.ident}.json'
+        ledger.write_text('{}')
+        self.retry()
+        self.assertFalse(self.ns['_terminal_followups'])
+        self.assertFalse(list((self.root / 'queue').iterdir()))
+        ledger.unlink()
+        self.retry()
+        self.assertTrue((self.root / 'queue' / f'{self.ident}.json').is_file())
+
+    def test_policy_mismatch_does_not_cache_eligible_cycle(self):
+        policy = self.root / 'policy.json'
+        policy.write_text(json.dumps(dict(enabled=True, revision=9)))
+        self.ns['load_player_sync_policy'] = lambda: json.loads(policy.read_text())
+        cycle = dict(job_id=self.ident, kind='auto_cycle', status='ready',
+                     result=dict(status='no_price_change'), player_sync_basis={'coin_execution_id': self.coin},
+                     player_sync_intent=dict(enabled=True, revision=10))
+        self.ns['save_job'](cycle)
+        enqueue = self.ns['_enqueue_player_sync_locked'] = Mock(return_value=dict(status='queued'))
+        self.retry()
+        enqueue.assert_not_called()
+        self.assertFalse(self.ns['_terminal_followups'])
+        policy.write_text(json.dumps(dict(enabled=True, revision=10)))
+        self.retry()
+        enqueue.assert_called_once_with(dict(cycle, player_sync=dict(status='queued')),
+                                        dict(enabled=True, revision=10))
+
+    def test_file_read_or_parse_errors_are_retried_on_the_same_version(self):
+        self.ns['save_job'](dict(self.job, status='ready'))
+        for failure in (OSError('temporary read error'), ValueError('bad JSON'), KeyError('missing field')):
+            with self.subTest(failure=failure), patch.object(json, 'loads', side_effect=failure) as parse:
+                self.retry()
+                self.retry()
+                self.assertEqual(parse.call_count, 2)
+                self.assertFalse(self.ns['_terminal_followups'])
+        self.retry()
+        self.assertEqual(len(self.ns['_terminal_followups']), 1)
 
     def test_busy_player_remains_byte_identical_unclaimed_and_other_work_can_run(self):
         path=self.queue();raw=path.read_bytes();other=dict(job_id=str(uuid.uuid4()),kind='collect',status='queued',created_at=NOW.isoformat());other_path=self.queue(other)

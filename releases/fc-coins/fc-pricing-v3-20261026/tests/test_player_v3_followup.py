@@ -4,7 +4,7 @@ from tempfile import TemporaryDirectory
 from types import ModuleType,SimpleNamespace
 from unittest.mock import ANY,Mock,patch
 from contextlib import redirect_stdout
-import ast,hashlib,importlib.util,io,json,os,sys,unittest,uuid
+import ast,hashlib,importlib.util,io,json,os,stat,sys,unittest,uuid
 
 RELEASE=Path(__file__).resolve().parents[1]
 sys.path.insert(0,str(RELEASE/'source'))
@@ -227,7 +227,8 @@ class PlayerV3Followup(unittest.TestCase):
         audit['after']['rows']=[dict(platform=p,b2c=str(ADMIN_OK[p])) for p in ('PS','XBOX','PC')]
         audit['pricing_decision_receipt'].update(decision_bundle_id=coin,snapshot_id=parent,sha256='a'*64,action=deepcopy(operation['bundle']['action']))
         tree=ast.parse((RELEASE/'source/fc27_cloud_worker.py').read_text(encoding='utf-8'))
-        names={'_enqueue_player_sync_locked','v3_player_completion','_retry_player_followups_locked','handle'}
+        names={'_enqueue_player_sync_locked','v3_player_completion','_retry_player_followups_locked',
+               '_job_entries','_job_file_key','handle'}
         functions=[n for n in tree.body if isinstance(n,ast.FunctionDef) and n.name in names]
         with TemporaryDirectory() as folder:
             root=Path(folder)
@@ -237,8 +238,9 @@ class PlayerV3Followup(unittest.TestCase):
             original_parent=dict(job_id=parent,kind='v3_cycle',status='ready',request=dict(v3_operation_id=coin),result=dict(status='UNKNOWN'))
             (root/'jobs'/(parent+'.json')).write_text(json.dumps(original_parent),encoding='utf-8')
             def save(job):(root/'jobs'/(job['job_id']+'.json')).write_text(json.dumps(job),encoding='utf-8')
-            host_os=SimpleNamespace(open=os.open,fdopen=os.fdopen,fsync=os.fsync,O_WRONLY=os.O_WRONLY,O_CREAT=os.O_CREAT,O_EXCL=os.O_EXCL,chown=lambda *a:None)
-            namespace=dict(ROOT=root,JOBS=root/'jobs',QUEUE=root/'queue',json=json,uuid=uuid,os=host_os,datetime=runtime.datetime,timezone=runtime.timezone,
+            host_os=SimpleNamespace(scandir=os.scandir,stat=os.stat,open=os.open,fdopen=os.fdopen,fsync=os.fsync,O_WRONLY=os.O_WRONLY,O_CREAT=os.O_CREAT,O_EXCL=os.O_EXCL,chown=lambda *a:None)
+            namespace=dict(ROOT=root,JOBS=root/'jobs',QUEUE=root/'queue',json=json,uuid=uuid,os=host_os,stat=stat,
+                _terminal_followups=set(),datetime=runtime.datetime,timezone=runtime.timezone,
                 sync_directory=lambda *a:None,save_job=save,load_player_sync_policy=lambda:config)
             exec(compile(ast.Module(body=functions,type_ignores=[]),'original-worker-followup','exec'),namespace)
             enqueue=Mock(side_effect=OSError('queue busy'))

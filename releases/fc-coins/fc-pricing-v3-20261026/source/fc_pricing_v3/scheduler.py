@@ -8,8 +8,10 @@ import os
 from pathlib import Path
 import signal
 import sqlite3
+import sys
 import tempfile
 import time
+import traceback
 import uuid
 
 from .engine import POLICIES
@@ -542,7 +544,18 @@ def tick(executors, running):
     natural_wakes=[]
     for key,future in list(running.items()):
         if future.done():
-            future.result()
+            try:
+                future.result()
+            except Exception as exc:
+                try:
+                    print(json.dumps({
+                        'event': 'scheduler_future_failed', 'lane': key,
+                        'error_type': type(exc).__name__,
+                        'traceback': traceback.format_tb(exc.__traceback__, limit=-5),
+                    }), file=sys.stderr, flush=True)
+                except Exception:
+                    pass  # Logging must not replace the failure that triggers startup recovery.
+                raise
             del running[key]
     from .daily import due_date
     date=due_date(now)
