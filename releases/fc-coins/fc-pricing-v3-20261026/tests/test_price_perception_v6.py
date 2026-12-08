@@ -118,6 +118,15 @@ class PricePerception(unittest.TestCase):
                     primary_inputs={}, all_inputs={}, all_targets={},
                     temporary_cost_protection=dict(final_curve=current, final_key=curve_key(current),
                         stability={}, segments={}, preference={}, market_anchor={}, gaps=[], status='PROVEN'))
+        # A non-decision round that only repairs unit_price must not pick up a business price move.
+        hold = deepcopy(base)
+        hold['temporary_cost_protection']['final_key'] = 'unit-price-repair'
+        quiet = dict(margin, decision_round={'is_decision_round': False})
+        runtime._freeze_price_perception(hold, inputs, proof, 'live', quiet, schedule_hold=False)
+        self.assertFalse(hold['temporary_cost_protection']['preference']['price_perception']['would_apply_live'])
+        self.assertEqual(hold['temporary_cost_protection']['final_curve'], current)
+        self.assertEqual(hold['all_targets'], {})
+
         for mode in ('shadow', 'live'):
             entry = deepcopy(base)
             runtime._freeze_price_perception(entry, inputs, proof, mode, margin, schedule_hold=False)

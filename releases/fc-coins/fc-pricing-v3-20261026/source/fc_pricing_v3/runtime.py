@@ -1843,8 +1843,9 @@ def _freeze_price_perception(entry, inputs_for, proof, mode, margin_band, *, sch
               | set(insurance.get('clipped', {})))
     locked.update(band for band, row in frozen['stability'].items() if row['reason'] == 'release_hysteresis')
     locked.update(band for band, row in margin_band['bands'].items() if row.get('cost_drop_unconfirmed'))
-    original_write = frozen['final_key'] != curve_key(current)
-    eligible = original_write or (not schedule_hold and margin_band['decision_round']['is_decision_round'])
+    # Business price moves only on decision rounds. A non-decision round may still
+    # repair unit_price or apply financial protection; perception just records there.
+    eligible = not schedule_hold and margin_band['decision_round']['is_decision_round']
 
     def prove(audit):
         anchors = {COIN_BAND_ANCHORS[band]: price for band, price in audit['new_anchors'].items()
