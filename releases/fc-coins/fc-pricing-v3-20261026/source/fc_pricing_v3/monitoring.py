@@ -153,7 +153,7 @@ def projection(root=Path('/var/lib/fc27-cloud'),now=None):
         owned=[p for p in executable if p['state'] in ('ACTIVE','ENDING')]
         owned += [p for p in plans if p['state']=='SUSPENDED']
         operations=[json.loads(row[0]) for row in db.execute('SELECT body FROM operations')]
-        completed_cycles=[json.loads(row[0]) for row in db.execute("SELECT body FROM durable_jobs WHERE kind='cycle' AND state='done'")]
+        completed_cycles=[json.loads(row[0]) for row in db.execute("SELECT body FROM durable_jobs WHERE kind='cycle' AND state='done' ORDER BY rowid")]
         completed_cycles=[c for c in completed_cycles if (c.get('result') or {}).get('status')!='superseded']
         snapshots=[]
         for plan in owned:
@@ -162,7 +162,7 @@ def projection(root=Path('/var/lib/fc27-cloud'),now=None):
                 snapshot_id=json.loads(pointer[0])['snapshot_id']
                 row=db.execute('SELECT body FROM pricing_snapshots WHERE id=?',(snapshot_id,)).fetchone()
                 if row:snapshots.append(json.loads(row[0]))
-        jobs=[dict(id=row[0],kind=row[1],due_at=row[2],state=row[3],body=json.loads(row[4])) for row in db.execute("SELECT id,kind,due_at,state,body FROM durable_jobs WHERE state IN ('queued','running')")]
+        jobs=[dict(id=row[0],kind=row[1],due_at=row[2],state=row[3],body=json.loads(row[4])) for row in db.execute("SELECT id,kind,due_at,state,body FROM durable_jobs WHERE state IN ('queued','running') ORDER BY rowid")]
         shadow=shadow_progress(db,root,now)
         from .scheduler import next_cycle_at
         last_cycles=[p['last_cycle_at'] for p in owned if p.get('last_cycle_at')]

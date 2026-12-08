@@ -17,12 +17,14 @@ import uuid
 from .engine import POLICIES
 from .dispatch import CURVE_WRITE_PROTOCOL
 from .financial import fingerprint, instant
-from .ledger import clock
+from .ledger import clock, operation_candidates
 from .runtime import ledger, ROOT, STORE, execute_run, reconcile, complete_player_followup, recover_curve_cost_alerts
 
 PRIORITY={'deadline':0,'exit':1,'reconcile':2,'start':3,'postwrite_refresh':3,'uk_retirement':3,'cycle':4,'outcomes':5,'observe':5,'daily':5,'history':5}
 BACKOFF=(5,15,30,60)
 WAITING_FOR_ES = 'waiting_for_yesterday_es'
+RECONCILE_STATES = ('DISPATCHED', 'UNKNOWN', 'PARTIALLY_APPLIED', 'BACKEND_CONFIRMED',
+                    'CACHE_CONFIRMED', 'PUBLIC_PENDING', 'KNOWN_PARTIAL_PUBLIC_PENDING')
 SHADOW_EXPORT=STORE/'shadow-readonly.sqlite3'
 
 def cycle_interval(policy=None):
@@ -131,16 +133,25 @@ def next_cycle_at(db,plan,policy=None):
     if not anchor:
         def completed_times(conn):
             completed=[]
-            for row in conn.execute('SELECT body FROM operations'):
-                op=json.loads(row[0])
-                if (op.get('plan_id')==plan['plan_id'] and op.get('status') in ('COMPLETED','NO_CHANGE')
+            statuses = ('COMPLETED', 'NO_CHANGE')
+            for op in operation_candidates(conn, statuses, plan_ids=(plan['plan_id'],)):
+                if (op.get('plan_id')==plan['plan_id'] and op.get('status') in statuses
                         and op.get('completed_at') and not op.get('bundle', {}).get('curve_restore_preview_id')):
                     completed.append(instant(op['completed_at']))
             return completed
         if isinstance(db,sqlite3.Connection):
-            completed=completed_times(db)
+            if db.in_transaction:
+                completed = completed_times(db)
+            else:
+                db.execute('BEGIN')
+                try:
+                    completed = completed_times(db)
+                finally:
+                    db.rollback()
         else:
-            with db.connect() as conn:completed=completed_times(conn)
+            with db.connect() as conn:
+                conn.execute('BEGIN')
+                completed = completed_times(conn)
         if completed:anchor=max(completed).isoformat()
     anchors=[instant(anchor or plan['starts_at'])]
     if plan.get('resumed_at'):anchors.append(instant(plan['resumed_at']))
@@ -156,6 +167,13 @@ def next_cycle_at(db,plan,policy=None):
         last=max(anchors+[start])
         return start+(max(0,(last-start)//interval)+1)*interval
     return max(anchors)+interval
+
+
+def reconciliation_operations(db):
+    with db.connect() as conn:
+        conn.execute('BEGIN')
+        return [op for op in operation_candidates(conn, RECONCILE_STATES)
+                if op['status'] in RECONCILE_STATES]
 
 
 def finish_cycle(db,conn,body,result,at):
@@ -257,7 +275,7 @@ def cycle(body=None):
             raise ValueError('pricing_manual_preview_scope_changed')
         if clock()>=instant(manual['valid_until']):
             raise ValueError('pricing_manual_preview_expired')
-    pending=[o for o in db.all('operations') if o['status'] in ('DISPATCHED','UNKNOWN','PARTIALLY_APPLIED','BACKEND_CONFIRMED','CACHE_CONFIRMED','PUBLIC_PENDING','KNOWN_PARTIAL_PUBLIC_PENDING') and set(o['resources'])&set(requested['resources'])]
+    pending=[o for o in reconciliation_operations(db) if set(o['resources'])&set(requested['resources'])]
     for op in pending:
         reconcile(op['operation_id'])
     if pending:
@@ -601,14 +619,13 @@ def tick(executors, running):
                 scheduled['scheduled_at']=due_at.isoformat()
             key='cycle:'+plan['plan_id']+':'+str(int(due_at.timestamp()))+':r'+str(plan.get('resume_count',0))
             db.enqueue('cycle',key,now,dict(plan_id=plan['plan_id'],revision=plan['revision'],**scheduled))
-    for op in db.all('operations'):
-        if op['status'] in ('DISPATCHED','UNKNOWN','PARTIALLY_APPLIED','BACKEND_CONFIRMED','CACHE_CONFIRMED','PUBLIC_PENDING','KNOWN_PARTIAL_PUBLIC_PENDING'):
-            with db.connect() as conn:
-                pending=any(json.loads(row[0]).get('operation_id')==op['operation_id'] for row in
-                            conn.execute('SELECT body FROM durable_jobs WHERE kind=\'reconcile\' AND state IN (\'queued\',\'running\')'))
-            if not pending:
-                db.enqueue('reconcile','reconcile:'+op['operation_id']+':'+str(int(now.timestamp())//300),now,
-                           dict(operation_id=op['operation_id']))
+    for op in reconciliation_operations(db):
+        with db.connect() as conn:
+            pending=any(json.loads(row[0]).get('operation_id')==op['operation_id'] for row in
+                        conn.execute('SELECT body FROM durable_jobs WHERE kind=\'reconcile\' AND state IN (\'queued\',\'running\')'))
+        if not pending:
+            db.enqueue('reconcile','reconcile:'+op['operation_id']+':'+str(int(now.timestamp())//300),now,
+                       dict(operation_id=op['operation_id']))
     with db.transaction() as conn:
         cursor=conn.execute("SELECT value FROM consumer_cursors WHERE id='external_market_observer'").fetchone()
         after=cursor[0] if cursor else 0
@@ -622,7 +639,7 @@ def tick(executors, running):
             if conn.execute("UPDATE consumer_cursors SET value=? WHERE id='external_market_observer'",(event['id'],)).rowcount==0:
                 conn.execute("INSERT INTO consumer_cursors VALUES ('external_market_observer',?)",(event['id'],))
     with db.connect() as conn:
-        due=[dict(row) for row in conn.execute('SELECT * FROM durable_jobs WHERE state=\'queued\' AND due_at<=?',(now.isoformat(),))]
+        due=[dict(row) for row in conn.execute('SELECT * FROM durable_jobs WHERE state=\'queued\' AND due_at<=? ORDER BY rowid',(now.isoformat(),))]
         future_cycle=conn.execute("SELECT MIN(due_at) FROM durable_jobs WHERE state='queued' "
                                   "AND kind='cycle' AND due_at>?", (now.isoformat(),)).fetchone()[0]
     if future_cycle:

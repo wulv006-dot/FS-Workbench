@@ -16,6 +16,11 @@
     让两侧识别同一终态。
 """
 
+from contextlib import closing
+import json
+from pathlib import Path
+import sqlite3
+
 from .admin_readback import matches_targets
 from .dispatch import CURVE_REJECTED
 from .platforms import action_key
@@ -229,23 +234,45 @@ def closed_audit_state(audit, receipt, ledger_status, closed_at):
     return updated
 
 
+def ledger_operation_statuses(ids, *, root, require_order_admin_close=(), on_error=None):
+    """Read original-operation status and any required close proof from one snapshot."""
+    statuses = dict.fromkeys(ids)
+    path = Path(root) / 'v3/control.sqlite3'
+    if not statuses or not path.exists():
+        return statuses
+    ids = tuple(statuses)
+    require_order_admin_close = frozenset(require_order_admin_close)
+    try:
+        with closing(sqlite3.connect(path.resolve().as_uri() + '?mode=ro', uri=True, timeout=2)) as db:
+            db.execute('BEGIN')
+            for offset in range(0, len(ids), 500):
+                batch = ids[offset:offset + 500]
+                marks = ','.join('?' for _ in batch)
+                for operation_id, raw in db.execute('SELECT id, body FROM operations WHERE id IN (' + marks + ')', batch):
+                    try:
+                        operation = json.loads(raw)
+                        if not operation:
+                            continue
+                        status = operation.get('status')
+                        if operation_id in require_order_admin_close and (
+                                operation.get('operation_id') != operation_id or status != 'COMPLETED'
+                                or (operation.get('order_close') or {}).get('reason') !=
+                                'order_write_confirmed_admin_price_matched'):
+                            continue
+                        statuses[operation_id] = status
+                    except (ValueError, TypeError, AttributeError):
+                        if on_error is not None:
+                            on_error()
+    except (OSError, sqlite3.Error):
+        if on_error is not None:
+            on_error()
+    return statuses
+
+
 def ledger_operation_status(operation_id, *, root, require_order_admin_close=False):
     """Read the original operation without importing browser writer dependencies."""
-    import json,sqlite3
-    from pathlib import Path
-    path=Path(root)/'v3/control.sqlite3'
-    if not path.exists():return None
-    try:
-        db=sqlite3.connect('file:'+str(path)+'?mode=ro',uri=True,timeout=2)
-        try:row=db.execute('SELECT body FROM operations WHERE id=?',(operation_id,)).fetchone()
-        finally:db.close()
-        operation=json.loads(row[0]) if row else None
-        if require_order_admin_close and (not operation or operation.get('operation_id')!=operation_id
-                or operation.get('status')!='COMPLETED'
-                or (operation.get('order_close') or {}).get('reason')!='order_write_confirmed_admin_price_matched'):
-            return None
-        return operation.get('status') if operation else None
-    except Exception:return None
+    return ledger_operation_statuses((operation_id,), root=root, require_order_admin_close=(
+        (operation_id,) if require_order_admin_close else ()))[operation_id]
 
 
 def execution_is_unresolved(state, ledger_status=None):

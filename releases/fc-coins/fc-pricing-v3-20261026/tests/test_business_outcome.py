@@ -154,10 +154,13 @@ class BusinessOutcome(unittest.TestCase):
         plan=dict(mode='revenue_sprint',plan_id='p',state='ACTIVE',revision=2,resources=['base:console','base:pc'])
         for reason,business in [('pricing_v3_infeasible:NO_SAFE_COMMIT_PATH',True),('storefront_incomplete',False),('UNKNOWN',False)]:
             with self.subTest(reason=reason):
-                db=Mock();db.active_plan.return_value=plan;db.get.return_value=None;db.all.return_value=[];db.generation.return_value=dict(id='g')
+                db=Mock();db.active_plan.return_value=plan;db.get.return_value=None;db.generation.return_value=dict(id='g')
                 db.connect.return_value=closing(Mock(close=Mock()))
                 saved=[];worker=SimpleNamespace(collect_quote=Mock(side_effect=ValueError(reason)),save_job=lambda j:saved.append(deepcopy(j)))
-                with patch.dict(sys.modules,{'fc27_cloud_worker':worker}),patch.object(scheduler,'ledger',return_value=db),patch.object(automation_policy,'load_policy',return_value=dict(system_enabled=True,mode='auto',revision=41)),patch.object(scheduler,'execute_run') as execute:
+                with patch.dict(sys.modules,{'fc27_cloud_worker':worker}),patch.object(scheduler,'ledger',return_value=db), \
+                        patch.object(scheduler, 'reconciliation_operations', return_value=[]), \
+                        patch.object(automation_policy,'load_policy',return_value=dict(system_enabled=True,mode='auto',revision=41)), \
+                        patch.object(scheduler,'execute_run') as execute:
                     if business:
                         result=scheduler.cycle(dict(request_id='same-original'));self.assertEqual(result['status'],'INFEASIBLE');db.incident.assert_not_called();self.assertEqual(saved[-1]['status'],'ready')
                     else:

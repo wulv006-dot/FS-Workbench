@@ -1,7 +1,9 @@
 """Authenticated local API for FC27 server jobs and review artifacts."""
 from __future__ import annotations
 
+from concurrent.futures import Future, ThreadPoolExecutor
 from contextlib import closing
+from contextvars import ContextVar
 from datetime import datetime, timezone, timedelta
 from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -14,6 +16,7 @@ import shutil
 import sqlite3
 import subprocess
 import sys
+from threading import Lock
 import time
 import urllib.error
 import urllib.request
@@ -34,6 +37,118 @@ APP = Path("/opt/fc27-cloud-browser")
 WRITE_ENABLE_FILE = Path("/etc/fc27-cloud/write-enabled")
 WRITERS = {name.strip() for name in os.environ.get("FC27_CLOUD_WRITERS", "wulv,chenchao,DY").split(",") if name.strip()}
 ID_PATTERN = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}")
+READ_TTL = 2.5
+JOB_CACHE_BYTES = 4 * 1024 * 1024
+_cacheable = ContextVar("cacheable_read_view", default=False)
+_execution_cache_lock = Lock()
+_terminal_executions = set()
+_job_cache_lock = Lock()
+_job_cache = {}
+
+
+def _skip_read_cache():
+    _cacheable.set(False)
+
+
+class ReadViews:
+    def __init__(self):
+        self.lock = Lock()
+        self.values = {}
+        self.flights = {}
+        self.mutations = 0
+
+    def mutation(self, change):
+        with self.lock:
+            self.mutations += change
+            self.values.clear()
+            self.flights.clear()
+
+    def read(self, name, load):
+        with self.lock:
+            cached = self.values.get(name)
+            if cached and time.monotonic() < cached[0]:
+                return cached[1]
+            flight = self.flights.get(name)
+            leader = flight is None
+            if leader:
+                flight = self.flights[name] = Future()
+        if not leader:
+            return flight.result()
+        token = _cacheable.set(True)
+        try:
+            result = load()
+            with self.lock:
+                if self.flights.get(name) is flight and not self.mutations and _cacheable.get():
+                    self.values[name] = (time.monotonic() + READ_TTL, result)
+            flight.set_result(result)
+            return result
+        except BaseException as exc:
+            flight.set_exception(exc)
+            raise
+        finally:
+            _cacheable.reset(token)
+            with self.lock:
+                if self.flights.get(name) is flight:
+                    del self.flights[name]
+
+
+def _json_entries(directory, *, uuid_names=False):
+    try:
+        entries = os.scandir(directory)
+    except FileNotFoundError:
+        return
+    with entries:
+        for entry in entries:
+            if not entry.name.endswith(".json") or (uuid_names and not valid_id(entry.name[:-5])):
+                continue
+            try:
+                stat = entry.stat()
+            except FileNotFoundError:
+                _skip_read_cache()
+                continue
+            key = (entry.name, stat.st_ino, stat.st_mtime_ns, stat.st_ctime_ns, stat.st_size)
+            yield Path(entry.path), key
+
+
+def _run_paths():
+    entries = sorted(_json_entries(ROOT / "runs", uuid_names=True), key=lambda entry: entry[1][2], reverse=True)
+    return (path for path, _ in entries)
+
+
+def _incomplete_executions():
+    from fc_pricing_v3.dispatch import CURVE_REJECTED
+    from fc_pricing_v3.order_close import (UNRESOLVED_AUDIT_STATUS, execution_is_unresolved,
+                                           ledger_operation_statuses)
+
+    global _terminal_executions
+    incomplete = 0
+    pending = {}
+    order_close_ids = set()
+    with _execution_cache_lock:
+        terminal = set()
+        for path, key in _json_entries(ROOT / "executions"):
+            if key in _terminal_executions:
+                terminal.add(key)
+                continue
+            try:
+                state = read_json(path)
+                status = state.get("status")
+            except (OSError, ValueError):
+                _skip_read_cache()
+                incomplete += 1
+                continue
+            if status in ("CONFIRMED", "FAILED_BEFORE_WRITE"):
+                terminal.add(key)
+            elif status == "PUBLIC_CONFIRMED" and state.get("execution_id") != path.stem:
+                incomplete += 1
+            elif status in UNRESOLVED_AUDIT_STATUS or status in ("PUBLIC_CONFIRMED", CURVE_REJECTED):
+                pending[path.stem] = state
+                if status == "PUBLIC_CONFIRMED":
+                    order_close_ids.add(path.stem)
+        _terminal_executions = terminal
+    statuses = ledger_operation_statuses(pending, root=ROOT, require_order_admin_close=order_close_ids,
+                                         on_error=_skip_read_cache)
+    return incomplete + sum(execution_is_unresolved(state, statuses[ident]) for ident, state in pending.items())
 
 
 def _without_replay_paths(value):
@@ -154,6 +269,7 @@ def certificate_health():
         else:
             result["status"] = "ok"
     except (OSError, ValueError, KeyError, TypeError):
+        _skip_read_cache()
         result["status"] = "invalid"
     return result
 
@@ -164,6 +280,43 @@ def writer_status():
     if not WRITE_ENABLE_FILE.exists():
         return "https_required"
     return "ready" if certificate_health()["status"] == "ok" else "certificate_unhealthy"
+
+
+
+def _health_probe(spec):
+    key, url, timeout = spec
+    result = {"order_session": "missing"} if key == "order_session" else {}
+    try:
+        request = (urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0"})
+                   if key in ("browser", "p2pah_session") else url)
+        with urllib.request.urlopen(request, timeout=timeout) as response:
+            payload = json.load(response)
+        if key == "p2pah_session":
+            result["admin_dc"] = "reachable"
+            identity = (payload.get("data") or {}).get("adminInfo") or {}
+            valid = payload.get("code") == 1 and identity.get("username") in ("wulvapi", "chenchaoapi")
+            result["admin_identity"] = result[key] = "ok" if valid else "missing"
+        elif key == "tab_count":
+            result[key] = sum(tab.get("type") == "page" for tab in payload)
+        else:
+            field = "Browser" if key == "browser" else "ready"
+            result[key] = "ok" if payload.get(field) else "missing"
+    except urllib.error.HTTPError as exc:
+        exc.close()
+        if key == "p2pah_session":
+            result["admin_dc"] = "reachable"
+        return result, False
+    except (OSError, ValueError, TypeError, AttributeError):
+        return result, False
+    return result, True
+
+
+HEALTH_PROBES = (
+    ("browser", "http://127.0.0.1:9225/json/version", 2),
+    ("p2pah_session", "http://127.0.0.1:8912/admin/index/index", 2),
+    ("order_session", "http://127.0.0.1:8768/health", 8),
+    ("tab_count", "http://127.0.0.1:9225/json", 2),
+)
 
 
 def health():
@@ -182,85 +335,54 @@ def health():
             age = datetime.now(timezone.utc) - datetime.fromisoformat(read_json(heartbeat)["at"])
             result["worker"] = "ok" if age.total_seconds() <= 15 else "stale"
         except (OSError, ValueError, KeyError):
-            pass
-    for key, url in (("browser", "http://127.0.0.1:9225/json/version"),
-                     ("p2pah_session", "http://127.0.0.1:8912/admin/index/index")):
-        try:
-            with urllib.request.urlopen(urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0"}), timeout=2) as response:
-                payload = json.load(response)
-                if key == "p2pah_session":
-                    result["admin_dc"] = "reachable"
-                    identity = (payload.get("data") or {}).get("adminInfo") or {}
-                    valid = payload.get("code") == 1 and identity.get("username") in ("wulvapi", "chenchaoapi")
-                    result["admin_identity"] = "ok" if valid else "missing"
-                    result[key] = result["admin_identity"]
-                else:
-                    result[key] = "ok" if payload.get("Browser") else "missing"
-        except urllib.error.HTTPError:
-            if key == "p2pah_session":
-                result["admin_dc"] = "reachable"
-        except (OSError, ValueError, TypeError, AttributeError):
-            pass
-    result['order_session'] = 'missing'
-    try:
-        with urllib.request.urlopen('http://127.0.0.1:8768/health', timeout=8) as response:
-            if json.load(response).get('ready'):
-                result['order_session'] = 'ok'
-    except (OSError, ValueError):
-        pass
-    runs = [path for path in (ROOT / "runs").glob("*.json") if valid_id(path.stem)]
-    if runs:
-        last = max(runs, key=lambda p: p.stat().st_mtime)
-        payload = read_json(last)
-        result["last_run"] = {"run_id": payload.get("run_id"),
-                              "status": payload.get("status"),
-                              "created_at": payload.get("created_at")}
+            _skip_read_cache()
+    with ThreadPoolExecutor(max_workers=4) as executor:
+        for fields, healthy in executor.map(_health_probe, HEALTH_PROBES):
+            result.update(fields)
+            if not healthy:
+                _skip_read_cache()
+    for path in _run_paths():
+        payload = read_json(path)
+        if result["last_run"] is None:
+            result["last_run"] = {"run_id": payload.get("run_id"),
+                                  "status": payload.get("status"),
+                                  "created_at": payload.get("created_at")}
+            if payload.get("status") == "ready_for_quote":
+                source_names = {"Lootbar": "lootbar", "U4GM": "u4gm", "U7Buy": "u7buy"}
+                for source, key in source_names.items():
+                    matches = [row for row in payload.get("competitors", []) if row.get("source") == source]
+                    result["sources"][key] = "ok" if len(matches) == 3 and all(row.get("status") == "valid" for row in matches) else "missing"
+                costs = payload.get("costs", [])
+                result["sources"]["p2pah_cost"] = "ok" if len(costs) == 3 and all(row.get("status") == "valid" for row in costs) else "missing"
+                result["sources"]["fx"] = "ok" if payload.get("fx", {}).get("status") == "valid" else "missing"
         if payload.get("status") == "ready_for_quote":
-            source_names = {"Lootbar": "lootbar", "U4GM": "u4gm", "U7Buy": "u7buy"}
-            for source, key in source_names.items():
-                matches = [row for row in payload.get("competitors", []) if row.get("source") == source]
-                result["sources"][key] = "ok" if len(matches) == 3 and all(row.get("status") == "valid" for row in matches) else "missing"
-            costs = payload.get("costs", [])
-            result["sources"]["p2pah_cost"] = "ok" if len(costs) == 3 and all(row.get("status") == "valid" for row in costs) else "missing"
-            result["sources"]["fx"] = "ok" if payload.get("fx", {}).get("status") == "valid" else "missing"
-        successful = [path for path in runs if read_json(path).get("status") == "ready_for_quote"]
-        if successful:
-            result["last_successful_run"] = read_json(max(successful, key=lambda p: p.stat().st_mtime)).get("created_at")
+            result["last_successful_run"] = payload.get("created_at")
+            break
     result["queue_depth"] = len(list((ROOT / "queue").glob("*.json")))
-    try:
-        with urllib.request.urlopen("http://127.0.0.1:9225/json", timeout=2) as response:
-            result["tab_count"] = len([tab for tab in json.load(response) if tab.get("type") == "page"])
-    except (OSError, ValueError):
-        pass
     result["disk_free_gb"] = round(shutil.disk_usage(ROOT).free / (1024 ** 3), 2)
-    from fc_pricing_v3.order_close import execution_is_unresolved, ledger_operation_status
-    for path in (ROOT / "executions").glob("*.json"):
-        try:
-            state=read_json(path)
-            status=ledger_operation_status(path.stem, root=ROOT,
-                require_order_admin_close=state.get('status')=='PUBLIC_CONFIRMED')
-            if (state.get('status')=='PUBLIC_CONFIRMED' and state.get('execution_id')!=path.stem) or execution_is_unresolved(state,status):
-                result["incomplete_executions"] += 1
-        except (OSError, ValueError):
-            result["incomplete_executions"] += 1
+    result["incomplete_executions"] = _incomplete_executions()
     return result
 
 
-def automation_view(policy, actor=None):
+def automation_view(policy, actor=None, *, load_records=None, cycle=None):
     policy={**policy,'can_edit_discount_rules':False,'can_manage_v3':actor in WRITERS}
     from fc_pricing_v3.monitoring import projection
     v3=projection(ROOT)
+    if (v3.get('shadow') or {}).get('status') == 'cursor_unreadable':
+        _skip_read_cache()
     if v3['enabled']:return dict(policy,schedule=v3['schedule'],v3=v3)
     try:
-        last = latest_cycle()
-        collection_status = due(policy, last)
-        retry = retry_plan(policy, last)
+        last = latest_cycle() if load_records is None else cycle
+        scan = {} if load_records is None else dict(load_records=load_records, on_error=_skip_read_cache)
+        collection_status = due(policy, last, **scan)
+        retry = retry_plan(policy, last, **scan)
         status = collection_status
         if policy["system_enabled"] and policy["mode"] == "auto":
-            gate = player_sync_gate()
+            gate = player_sync_gate(**scan)
             if gate != "ready":
                 status = "player_sync_" + gate
     except (OSError, ValueError, KeyError, TypeError):
+        _skip_read_cache()
         return {**policy, "schedule": {"status": "unavailable", "last_job_id": None,
                                         "last_status": None, "last_result": None,
                                         "last_error": None, "next_at": None}}
@@ -278,16 +400,39 @@ def automation_view(policy, actor=None):
                                     "next_at": next_at, "collection_retry": retry}}
 
 
-def player_sync_view(policy):
-    paths = list((ROOT / "jobs").glob("*.json")) + list((ROOT / "queue").glob("*.json"))
-    jobs = []
-    for path in paths:
+def _job_snapshot():
+    """Read each directory once and share its ordered records across monitor views."""
+    global _job_cache
+    records = {}
+    with _job_cache_lock:
+        current = {}
+        cached_bytes = 0
         try:
-            row = read_json(path)
-            if row.get("kind") == "player_sync":
-                jobs.append(row)
+            for folder in ("queue", "jobs"):
+                rows = records[folder] = []
+                for path, key in _json_entries(ROOT / folder):
+                    row = _job_cache[key] if folder == "jobs" and key in _job_cache else read_json(path)
+                    if folder == "jobs" and cached_bytes + key[4] <= JOB_CACHE_BYTES:
+                        current[key] = row
+                        cached_bytes += key[4]
+                    rows.append(row)
         except (OSError, ValueError):
-            continue
+            raise ValueError("automation_job_unreadable") from None
+        _job_cache = current
+    return records.__getitem__
+
+
+def player_sync_view(policy, *, load_records=None):
+    def from_disk(folder):
+        for path in (ROOT / folder).glob("*.json"):
+            try:
+                yield read_json(path)
+            except (OSError, ValueError):
+                continue
+
+    load_records = load_records or from_disk
+    jobs = [row for folder in ("jobs", "queue") for row in load_records(folder)
+            if row.get("kind") == "player_sync"]
     latest = max(jobs, key=lambda row: row.get("created_at") or "") if jobs else None
     progress = None
     if latest:
@@ -296,6 +441,7 @@ def player_sync_view(policy):
             try:
                 progress = read_json(progress_path)
             except (OSError, ValueError):
+                _skip_read_cache()
                 progress = {"status": "unavailable"}
     return {**policy, "price_verification": "disabled",
             "price_verification_waived": bool(latest and player_price_readback_waived(latest)),
@@ -314,10 +460,8 @@ def player_sync_view(policy):
 
 
 def latest_complete_collection():
-    paths = sorted((path for path in (ROOT / "runs").glob("*.json") if valid_id(path.stem)),
-                   key=lambda path: path.stat().st_mtime, reverse=True)
     last_attempt = None
-    for path in paths:
+    for path in _run_paths():
         try:
             run = read_json(path)
             if last_attempt is None:
@@ -350,6 +494,7 @@ def latest_complete_collection():
                                   "proposals": proposals,
                                   "quote_created_at": quote.get("created_at") if proposals else None}
         except (OSError, ValueError, TypeError, KeyError):
+            _skip_read_cache()
             continue
     return last_attempt, None
 
@@ -358,7 +503,7 @@ def admin_curve_publication(storefront, now, interval_minutes):
     """Compare the owned V6 Admin receipts to independent public 100K observations."""
     from fc_pricing_v3.dispatch import CURVE_WRITE_PROTOCOL
     from fc_pricing_v3.financial import instant, number
-    from fc_pricing_v3.ledger import confirmed_curve_window, fully_owned_plans
+    from fc_pricing_v3.ledger import confirmed_curve_window, fully_owned_plans, operation_candidates
     from fc_pricing_v3.platforms import PLATFORMS
     from fc_pricing_v3.price_curve import TWO_BAND_PRICE_EDIT
 
@@ -373,7 +518,9 @@ def admin_curve_publication(storefront, now, interval_minutes):
                   for p in PLATFORMS if 'base:' + p in plan['resources']}
         if not owners:
             return {}
-        operations = [json.loads(raw) for (raw,) in db.execute('SELECT body FROM operations')]
+        plan_ids = tuple(dict.fromkeys(owner[0] for owner in owners.values()))
+        operations = list(operation_candidates(db, ('COMPLETED',), plan_ids=plan_ids,
+                                               write_protocol=CURVE_WRITE_PROTOCOL))
 
     newest = {}
     for op in operations:
@@ -410,6 +557,7 @@ def admin_curve_publication(storefront, now, interval_minutes):
                 continue
             tier = next(t for t in curve['tiers'] if t['purchase_k'] == '100')
         except (KeyError, TypeError, ValueError, StopIteration):
+            _skip_read_cache()
             continue
         backend = Decimal(tier['native_price_usd']).quantize(Decimal('0.01'), rounding=ROUND_HALF_UP)
         detail.update(execution_id=op['operation_id'], backend_checked_at=confirmed_at.isoformat(),
@@ -424,6 +572,7 @@ def admin_curve_publication(storefront, now, interval_minutes):
             public = number(row.get('package_usd'))
             checked = instant(row.get('checked_at'))
         except (TypeError, ValueError):
+            _skip_read_cache()
             continue
         detail['public_page_usd'] = str(public)
         if checked < confirmed_at:
@@ -471,6 +620,7 @@ def legacy_publication_view(storefront):
                     and valid_id(audit.get("execution_id")) and checked.tzinfo is not None):
                 audits.append(audit)
         except (OSError, ValueError, TypeError):
+            _skip_read_cache()
             continue
     written_at = max((row['created_at'] for row in audits), default=None)
     # Read-only previews validate the live game/platform/site filters before persisting.
@@ -493,6 +643,7 @@ def legacy_publication_view(storefront):
                            'created_at': preview['created_at'], 'after': backend,
                            'basis': 'backend_preview'})
         except (OSError, ValueError, TypeError, KeyError):
+            _skip_read_cache()
             continue
     if not audits:
         return {"status": "no_confirmed_write", "platforms": []}
@@ -542,6 +693,7 @@ def legacy_publication_view(storefront):
                                "automatic" if latest.get("automatic") is True else "unknown"),
                 "backend_written_at": None if latest.get('basis') == 'backend_preview' else latest["created_at"], "platforms": details}
     except (KeyError, TypeError, ValueError, InvalidOperation):
+        _skip_read_cache()
         return {"status": "evidence_incomplete", "execution_id": execution_id, "platforms": []}
 
 
@@ -550,6 +702,7 @@ def monitor_view():
     try:
         storefront = read_json(ROOT / "monitor/storefront.json")
     except (OSError, ValueError, TypeError):
+        _skip_read_cache()
         storefront = {"status": "unavailable", "last_attempt_at": None, "rows": {}}
     rows = {}
     for platform in ("PS", "XBOX", "PC"):
@@ -565,24 +718,21 @@ def monitor_view():
                                capture_output=True, text=True, timeout=2)
         timer_status = timer.stdout.strip() if timer.stdout.strip() in {"active", "inactive", "failed"} else "unknown"
     except (OSError, subprocess.TimeoutExpired):
+        _skip_read_cache()
         timer_status = "unknown"
     last_attempt, collection = latest_complete_collection()
-    cycle = latest_cycle()
+    jobs = _job_snapshot()
+    cycle = latest_cycle(jobs)
     page_readback = (cycle or {}).get("public_page_readback") or {}
-    cache_jobs = []
-    for path in (ROOT / "jobs").glob("*.json"):
-        try:
-            job = read_json(path)
-            if job.get("kind") in {"auto_cycle", "execute"} and job.get("cache_refresh"):
-                cache_jobs.append(job)
-        except (OSError, ValueError, TypeError):
-            continue
-    cache_job = max(cache_jobs, key=lambda row: row.get("created_at", "")) if cache_jobs else {}
+    cache_jobs = (job for job in jobs("jobs")
+                  if job.get("kind") in {"auto_cycle", "execute"} and job.get("cache_refresh"))
+    cache_job = max(cache_jobs, key=lambda row: row.get("created_at", ""), default={})
     try:
-        player_sync = player_sync_view(load_player_sync_policy())
+        player_sync = player_sync_view(load_player_sync_policy(), load_records=jobs)
     except (OSError, ValueError, TypeError):
+        _skip_read_cache()
         player_sync = {"enabled": None, "revision": None, "last_job": None}
-    automation = automation_view(load_policy())
+    automation = automation_view(load_policy(), load_records=jobs, cycle=cycle)
     return {"generated_at": current_time.isoformat(),
             "storefront": {"status": storefront.get("status", "unavailable"),
                            "last_attempt_at": storefront.get("last_attempt_at"), "rows": rows,
@@ -740,16 +890,46 @@ def activity_feed(actor, limit=100, day=None, now=None, deep=False):
             "retention_days": activity_log_store.KEEP_DAYS}
 
 
+class CloudHTTPServer(ThreadingHTTPServer):
+    request_queue_size = 128
+    daemon_threads = True
+
+    def __init__(self, *args, **kwargs):
+        self.read_views = ReadViews()
+        super().__init__(*args, **kwargs)
+
+    def get_request(self):
+        connection, address = super().get_request()
+        connection.settimeout(45)
+        return connection, address
+
+
 class Handler(BaseHTTPRequestHandler):
+    protocol_version = "HTTP/1.1"
+
+    def parse_request(self):
+        if not super().parse_request():
+            return False
+        # A rejected request or a GET with an unexpected body can leave bytes unread.
+        if (self.command not in ("GET", "HEAD") or self.headers.get("Transfer-Encoding") is not None
+                or self.headers.get_all("Content-Length", []) not in ([], ["0"])):
+            self.close_connection = True
+        return True
+
     def respond(self, status, payload):
+        if self.command == "POST":
+            self.server.read_views.mutation(0)
         body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
         self.send_response(status)
         self.send_header("Content-Type", "application/json; charset=utf-8")
         self.send_header("Cache-Control", "no-store")
         self.send_header("X-Content-Type-Options", "nosniff")
         self.send_header("Content-Length", str(len(body)))
+        if self.close_connection:
+            self.send_header("Connection", "close")
         self.end_headers()
-        self.wfile.write(body)
+        if self.command != "HEAD":
+            self.wfile.write(body)
 
     def actor(self):
         name = self.headers.get("X-Authenticated-User", "").strip()
@@ -762,11 +942,17 @@ class Handler(BaseHTTPRequestHandler):
         host = self.headers.get("Host", "")
         if origin and origin not in {"http://" + host, "https://" + host}:
             raise ValueError("origin_invalid")
-        length = int(self.headers.get("Content-Length", "0"))
+        lengths = self.headers.get_all("Content-Length", [])
+        if self.headers.get("Transfer-Encoding") is not None or len(lengths) != 1:
+            raise ValueError("request_size_invalid")
+        length = int(lengths[0])
         limit = 65536 if urlsplit(self.path).path == "/local-collection/submit" else 4096
         if not 0 < length <= limit:
             raise ValueError("request_size_invalid")
-        return json.loads(self.rfile.read(length))
+        body = self.rfile.read(length)
+        if len(body) != length:
+            raise ValueError("request_size_invalid")
+        return json.loads(body)
 
     def enqueue(self, kind, actor, payload, job_id=None, *, idempotent=False):
         job_id = job_id or str(uuid.uuid4())
@@ -797,7 +983,15 @@ class Handler(BaseHTTPRequestHandler):
         parts = [x for x in parsed.path.strip("/").split("/") if x]
         if actor == "dot_fc_observer":
             from fc_observer import read_observation
-            code, payload = read_observation(sys.modules[__name__], parsed)
+            def observe():
+                result = read_observation(sys.modules[__name__], parsed)
+                if result[0] != 200:
+                    _skip_read_cache()
+                return result
+            if self.command == "GET" and parsed.path == "/monitor" and not (parsed.query or parsed.fragment):
+                code, payload = self.server.read_views.read("observer_monitor", observe)
+            else:
+                code, payload = observe()
             self.respond(code, payload)
             return
         try:
@@ -820,10 +1014,10 @@ class Handler(BaseHTTPRequestHandler):
                 self.respond(200,view)
                 return
             if parts == ["health"]:
-                self.respond(200, health())
+                self.respond(200, self.server.read_views.read("health", health) if self.command == "GET" else health())
                 return
             if parts == ["monitor"]:
-                self.respond(200, monitor_view())
+                self.respond(200, self.server.read_views.read("monitor", monitor_view) if self.command == "GET" else monitor_view())
                 return
             if parts == ["activity"]:
                 try:
@@ -878,7 +1072,16 @@ class Handler(BaseHTTPRequestHandler):
             self.respond(503, {"error": "state_unavailable", "read_failure": failure,
                                "retryable_read": isinstance(exc, PermissionError)})
 
+    do_HEAD = do_GET
+
     def do_POST(self):
+        self.server.read_views.mutation(1)
+        try:
+            self.post()
+        finally:
+            self.server.read_views.mutation(-1)
+
+    def post(self):
         actor = self.actor()
         if actor == "dot_fc_observer":
             self.respond(403, {"error": "observer_read_only"})
@@ -1089,4 +1292,4 @@ if __name__ == "__main__":
         result = activity_feed("system-archive", 1, deep=True)
         print(json.dumps({"status": "ok", "warnings": result["warnings"]}))
     else:
-        ThreadingHTTPServer(("127.0.0.1", 8879), Handler).serve_forever()
+        CloudHTTPServer(("127.0.0.1", 8879), Handler).serve_forever()

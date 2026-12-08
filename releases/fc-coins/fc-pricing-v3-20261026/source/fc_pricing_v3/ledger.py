@@ -23,6 +23,62 @@ TABLES=TABLES+('manual_previews','market_observations','historical_inputs')
 TABLES=TABLES+('ladder_proposals',)
 PENDING = {'PREPARED', 'AUTHORIZED', 'DISPATCHED', 'UNKNOWN', 'PARTIALLY_APPLIED',
            'BACKEND_CONFIRMED', 'CACHE_CONFIRMED', 'PUBLIC_CONFIRMED'}
+OPERATION_COLUMNS = ('status', 'plan_id', 'write_protocol', 'completed_at')
+OPERATION_COLUMN_LIST = ', '.join(OPERATION_COLUMNS)
+OPERATION_ASSIGNMENTS = ', '.join(column + '=?' for column in OPERATION_COLUMNS)
+
+
+def _operation_index_values(body):
+    return (body.get('status'), body.get('plan_id'),
+            (body.get('bundle') or {}).get('write_protocol'), body.get('completed_at'))
+
+
+def operations_index_ready(db):
+    """Check readiness in the same read transaction as the indexed query."""
+    migrated = db.execute("SELECT 1 FROM sqlite_master WHERE type='index' "
+                          "AND name='idx_operations_status'").fetchone()
+    # Status is present on every real operation. The other fields are optional.
+    return bool(migrated) and db.execute(
+        'SELECT 1 FROM operations WHERE status IS NULL LIMIT 1').fetchone() is None
+
+
+def operation_candidates(db, statuses, *, plan_ids=(), write_protocol=None):
+    """Narrow the body scan when the projection is verified. Callers still check the body."""
+    sql = 'SELECT body FROM operations'
+    params = ()
+    if operations_index_ready(db):
+        sql += ' WHERE status IN (' + ','.join('?' for _ in statuses) + ')'
+        params = tuple(statuses)
+        if plan_ids:
+            sql += ' AND plan_id IN (' + ','.join('?' for _ in plan_ids) + ')'
+            params += tuple(plan_ids)
+        if write_protocol is not None:
+            sql += ' AND write_protocol=?'
+            params += (write_protocol,)
+    return (json.loads(raw) for (raw,) in db.execute(sql + ' ORDER BY rowid', params))
+
+
+def _migrate_operations(db):
+    if operations_index_ready(db):
+        return
+    db.execute('BEGIN IMMEDIATE')
+    if operations_index_ready(db):
+        return
+    existing = {row[1] for row in db.execute('PRAGMA table_info(operations)')}
+    for column in OPERATION_COLUMNS:
+        if column not in existing:
+            db.execute('ALTER TABLE operations ADD COLUMN ' + column + ' TEXT')
+    rows = 'SELECT id, body, ' + OPERATION_COLUMN_LIST + ' FROM operations ORDER BY rowid'
+    for ident, raw, *indexed in db.execute(rows):
+        values = _operation_index_values(json.loads(raw))
+        if values != tuple(indexed):
+            db.execute('UPDATE operations SET ' + OPERATION_ASSIGNMENTS + ' WHERE id=?', (*values, ident))
+    for ident, raw, *indexed in db.execute(rows):
+        if _operation_index_values(json.loads(raw)) != tuple(indexed):
+            raise ValueError('operations_index_backfill_mismatch:' + ident)
+    db.execute('CREATE INDEX IF NOT EXISTS idx_operations_status ON operations(status)')
+    db.execute('CREATE INDEX IF NOT EXISTS idx_operations_protocol_completed '
+               'ON operations(write_protocol, completed_at)')
 
 
 def clock():
@@ -115,6 +171,7 @@ class Ledger:
                 CREATE TABLE IF NOT EXISTS durable_jobs (
                     id TEXT PRIMARY KEY, kind TEXT NOT NULL, due_at TEXT NOT NULL,
                     state TEXT NOT NULL, attempt INTEGER NOT NULL DEFAULT 0, body TEXT NOT NULL);
+                CREATE INDEX IF NOT EXISTS idx_durable_jobs_state_due_kind ON durable_jobs(state, due_at, kind);
                 CREATE TABLE IF NOT EXISTS event_outbox (
                     id INTEGER PRIMARY KEY AUTOINCREMENT, event_key TEXT UNIQUE NOT NULL,
                     kind TEXT NOT NULL, body TEXT NOT NULL);
@@ -122,6 +179,7 @@ class Ledger:
             ''')
             for table in TABLES:
                 db.execute('CREATE TABLE IF NOT EXISTS '+table+' (id TEXT PRIMARY KEY, body TEXT NOT NULL)')
+            _migrate_operations(db)
 
     def connect(self):
         db = sqlite3.connect(str(self.path), timeout=5, factory=Connection)
@@ -146,6 +204,13 @@ class Ledger:
             with self.transaction() as conn:
                 return self.put(table, key, body, conn)
         value=json.dumps(body, ensure_ascii=False, sort_keys=True)
+        if table == 'operations':
+            values = _operation_index_values(body)
+            if db.execute('UPDATE operations SET body=?, ' + OPERATION_ASSIGNMENTS + ' WHERE id=?',
+                          (value, *values, key)).rowcount == 0:
+                db.execute('INSERT INTO operations (id, body, ' + OPERATION_COLUMN_LIST + ') VALUES (?,?,?,?,?,?)',
+                           (key, value, *values))
+            return body
         if db.execute('UPDATE '+table+' SET body=? WHERE id=?',(value,key)).rowcount==0:
             db.execute('INSERT INTO '+table+' (id,body) VALUES (?,?)',(key,value))
         return body
