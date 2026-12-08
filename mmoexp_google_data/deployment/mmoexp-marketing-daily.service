@@ -12,4 +12,10 @@ Environment=GOOGLE_APPLICATION_CREDENTIALS=/etc/mmoexp-marketing/service-account
 Environment=PYTHONWARNINGS=ignore
 Environment=TZ=Asia/Shanghai
 ExecStart=/opt/mmoexp-marketing/venv-ssl/bin/python /opt/mmoexp-marketing/deployment/server_run_integrated.py --trigger scheduled
-TimeoutStartSec=10min
+TimeoutStartSec=30min
+MemoryAccounting=true
+MemoryLimit=512M
+CPUAccounting=true
+CPUQuota=50%
+OOMScoreAdjust=500
+Nice=10

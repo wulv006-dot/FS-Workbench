@@ -17,8 +17,12 @@ PrivateTmp=true
 ProtectSystem=full
 ReadWriteDirectories=/opt/mmoexp-fc-community/var
 UMask=0077
+MemoryAccounting=true
 MemoryLimit=256M
+CPUAccounting=true
 CPUQuota=25%
+OOMScoreAdjust=500
+Nice=10
 
 [Install]
 WantedBy=multi-user.target

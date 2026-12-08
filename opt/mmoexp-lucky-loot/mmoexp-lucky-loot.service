@@ -21,8 +21,12 @@ PrivateTmp=true
 ProtectSystem=full
 ProtectHome=true
 ReadWriteDirectories=/var/lib/mmoexp-lucky-loot /etc/mmoexp-lucky-loot /run/mmoexp-lucky-loot
+MemoryAccounting=true
 MemoryLimit=320M
+CPUAccounting=true
 CPUQuota=30%
+OOMScoreAdjust=500
+Nice=10
 StandardOutput=journal
 StandardError=journal
 

@@ -84,6 +84,17 @@ OPS_MODULE_PATHS = (
     "opt/mmoexp-taskboard/",     # 任务台（含 green_plan）
 )
 
+SYSTEMD_187_SERVICES = {
+    "opt/mmoexp-fc-community/deploy/mmoexp-fc-community.service": "fc-community",
+    "opt/mmoexp-lucky-loot/mmoexp-lucky-loot.service": "lucky-loot",
+    "opt/mmoexp-guardbot/mmoexp-guardbot.service": "bots",
+    "opt/wowforever-bot/deploy/wowforever-bot.service": "bots",
+    "opt/wowforever-bot/deploy/wowforever-goldsync.service": "bots",
+    "mmoexp_google_data/deployment/mmoexp-marketing-daily.service": "hermes-nightly-publisher",
+    "releases/fc-coins/fc-pricing-v3-20261026/source/systemd/fc-pricing-v3.service": "fc-pricing-v3",
+    "order_global_session_20261021/fs-order-session.service": "order-global-session",
+}
+
 
 # 新增白名单须经吴律确认。
 ORDER_SINGLE_SESSION_ALLOWLIST = frozenset({
@@ -628,10 +639,15 @@ def selfcheck():
     if select(["releases/fs-dashboard/metrics-fix-20261009/assets/runtime.js"]) != ["fs-metrics-fix"]:
         raise RuntimeError("fs_metrics_fix_mapping_missing")
     for path in ("opt/wowforever-bot/bot.py", "opt/wowforever-bot/modules/giveaway.py",
-                 "opt/wowforever-bot/deploy/wowforever-bot.service",
                  "opt/wowforever-bot/deploy/wowforever-goldsync.timer"):
         if select([path]) != ["bots"]:
             raise RuntimeError("wowforever_bot_mapping_missing:"+path)
+    for path, existing_group in SYSTEMD_187_SERVICES.items():
+        if select([path]) != [existing_group, "systemd-187"]:
+            raise RuntimeError("systemd_187_service_mapping_missing:"+path)
+    for path in ("README.md", "test_systemd_187.py", "nginx.service.d/90-p0-shield.conf"):
+        if select(["ops/systemd-187/"+path]) != ["systemd-187"]:
+            raise RuntimeError("systemd_187_inventory_mapping_missing:"+path)
     # ops-modules 覆盖 6 个 /opt 模块；漏一条就等于放一条改动能不跑测试地进主干。
     for path in ("opt/auth-portal/auth_portal.py","opt/auth-portal/fs_ip_alert.py",
                  "opt/fs-access-policy/access_policy.py","opt/iggm-web/core.py",
@@ -808,6 +824,10 @@ RELEASE_CHECK_GROUPS = {
 def select(paths):
     groups=set();unmapped=[]
     for name in paths:
+        if name.startswith("ops/systemd-187/"):
+            groups.add("systemd-187");continue
+        if name in SYSTEMD_187_SERVICES:
+            groups.add("systemd-187")
         if name.startswith('releases/d4-inventory/aoeah-notify/'):
             groups.add('d4-aoeah-notify');continue
         if name == "releases/fs-dashboard/daily-archive-20261021/source/range_api.py":
@@ -922,9 +942,11 @@ def select(paths):
             groups.add("fs-ui-system");continue
         if name in ("fc27_players_cloud/player_web/existing_action_service.py","fc27_players_cloud/player_web/main.py","fc27_players_cloud/player_web/settings.py","fc27_players_cloud/player_web/static/app.js","fc27_players_cloud/player_web/media_client.py","fc27_players_cloud/player_web/model_image_service.py","fc27_players_cloud/VERSION","fc27_players_cloud/source_manifest.json") or name.startswith(("fc27_players_cloud/tests_cloud/","releases/fc-players/manual-recommend-cloud10-20261017/")):
             groups.add("fc-players-cloud10");continue
-        if name in ("releases/fs-dashboard/hermes-fc-pilot-20261013/shared_candidate/release_navigation.py","releases/fs-dashboard/hermes-fc-pilot-20261013/test_nightly_release.py"):
+        if name in ("releases/fs-dashboard/hermes-fc-pilot-20261013/shared_candidate/release_navigation.py",
+                    "releases/fs-dashboard/hermes-fc-pilot-20261013/test_nightly_release.py",
+                    "mmoexp_google_data/deployment/mmoexp-marketing-daily.service"):
             groups.add("hermes-nightly-publisher");continue
-        if name in ("mmoexp_google_data/deployment/server_run_integrated.py","mmoexp_google_data/deployment/mmoexp-marketing-daily.timer","mmoexp_google_data/deployment/mmoexp-marketing-daily.service"):
+        if name in ("mmoexp_google_data/deployment/server_run_integrated.py","mmoexp_google_data/deployment/mmoexp-marketing-daily.timer"):
             groups.add("hermes-fc-pilot");continue
         if name == "releases/fs-dashboard/hermes-fc-pilot-20261013/admin_order_capabilities_20261014/shared_candidate/fc_order_diagnostics.py":
             groups.update(("hermes-fc-pilot","fc-deep-advisor"));continue
@@ -1129,6 +1151,9 @@ def main():
     # Workflow/governance-only PR still tests the stable failure gate.
     selfcheck()
     for group in groups:
+        if group == 'systemd-187':
+            units('ops/systemd-187', ['test_systemd_187'])
+            continue
         if group == 'knowledge-directory':
             check_knowledge_directory()
             continue
