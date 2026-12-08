@@ -1,4 +1,4 @@
-import io,json,os,sys,tempfile,time,unittest
+import ast,io,json,os,sys,tempfile,time,unittest
 from contextlib import ExitStack
 from datetime import datetime,timedelta
 from pathlib import Path
@@ -8,7 +8,7 @@ from http.client import IncompleteRead
 PACKAGE=Path(__file__).resolve().parents[1]
 sys.path[:0]=[str(PACKAGE/'source'),str(PACKAGE.parent/'dashboard-refresh-20261025/source'),str(PACKAGE.parent/'dashboard-refresh-20261025/tests/fixtures')]
 import archive_jobs as jobs
-from daily_archive import encoded
+from daily_archive import encoded,summary_key
 
 def route_response(status, raw):
     response=io.BytesIO(raw)
@@ -28,18 +28,163 @@ class Jobs(unittest.TestCase):
         self.marketing=dict(profile='marketing',start='2026-10-26',end='2026-10-26')
         self.business=dict(mode='summary',profile='FC27',start='2026-10-26',end='2026-10-26')
         self.other=dict(self.business,profile='AION2')
+        self.definitions={'FC27':('FC27','FC27',1322,1327,'sports'),'AION2':('AION2','Aion2',826,891,'rpg')}
         self.store=Mock();self.store.get.return_value=None
         self.work=[self.marketing,self.business,self.other]
         self.stack=ExitStack();self.addCleanup(self.stack.close)
-        for name,value in [('ROOT',self.root),('datetime',Clock),('Archive',lambda:self.store),('profiles',lambda:{'FC27':('FC27','FC27',1322,1327,'sports'),'AION2':('AION2','Aion2',826,891,'rpg')}),('candidates',lambda *a:iter(self.work)),('atomic',lambda p,v:p.write_bytes(encoded(v)))]:
+        for name,value in [('ROOT',self.root),('datetime',Clock),('Archive',lambda:self.store),('profiles',lambda:self.definitions),('candidates',lambda *a:iter(self.work)),('atomic',lambda p,v:p.write_bytes(encoded(v)))]:
             self.stack.enter_context(patch.object(jobs,name,value))
         self.stack.enter_context(patch.object(jobs,'complete_summary',side_effect=lambda v:v.get('fixture_complete') is True))
         self.stack.enter_context(patch.object(jobs,'complete_native',side_effect=lambda v:v.get('fixture_complete') is True))
     def key(self,args,daily=True):return jobs.hashlib.sha256(encoded(dict(cadence='daily' if daily else 'history',query=args))).hexdigest()
     def state(self):
         p=self.root/'scheduler-state.json';return json.loads(p.read_text()) if p.exists() else {}
-    def seed(self,args,**values):
-        s=self.state();s[self.key(args)]=dict(query=args,**values);(self.root/'scheduler-state.json').write_bytes(encoded(s))
+    def seed(self,args,*,daily=True,**values):
+        s=self.state();s[self.key(args,daily)]=dict(query=args,cadence='daily' if daily else 'history',**values)
+        (self.root/'scheduler-state.json').write_bytes(encoded(s))
+
+    def test_history_reuses_summary_archived_for_wulv(self):
+        from live_summary import query
+        self.work=[self.business]
+        params={k:[v] for k,v in self.business.items()}
+        wulv_scope='actor:'+jobs.hashlib.sha256(b'wulv').hexdigest()
+        selector=summary_key(query(params,self.definitions,now=Clock.at,authorization_scope=wulv_scope))
+        fresh_at=Clock.now(jobs.timezone.utc).isoformat()
+        archives={('summary',encoded(selector)):dict(fixture_complete=True,generatedAt=fresh_at)}
+        self.store.get.side_effect=lambda family,key:archives.get((family,encoded(key)))
+        with patch.object(jobs,'read_route',return_value=(200,dict(fixture_complete=True))) as read:
+            result=jobs.run_once(False,5)
+        read.assert_not_called()
+        self.assertEqual((result['completed'],result['reused']),(0,1))
+
+    def test_expired_actor_scoped_summary_archive_is_not_reused(self):
+        from live_summary import query
+        self.work=[self.business]
+        params={k:[v] for k,v in self.business.items()}
+        wulv_scope='actor:'+jobs.hashlib.sha256(b'wulv').hexdigest()
+        selector=summary_key(query(params,self.definitions,now=Clock.at,authorization_scope=wulv_scope))
+        now_utc=Clock.now(jobs.timezone.utc)
+        for label,cached,should_reuse in (
+            ('expired-8d',dict(fixture_complete=True,generatedAt=(now_utc-timedelta(days=8)).isoformat()),False),
+            ('missing-generatedAt',dict(fixture_complete=True),False),
+            ('fresh-6d',dict(fixture_complete=True,generatedAt=(now_utc-timedelta(days=6)).isoformat()),True),
+        ):
+            for daily in (False,True):
+                with self.subTest(label=label,daily=daily):
+                    (self.root/'scheduler-state.json').unlink(missing_ok=True)
+                    archives={('summary',encoded(selector)):cached}
+                    self.store.get.side_effect=lambda family,key,a=archives:a.get((family,encoded(key)))
+                    with patch.object(jobs,'read_route',return_value=(200,dict(fixture_complete=True,generatedAt=now_utc.isoformat()))) as read:
+                        result=jobs.run_once(daily,5)
+                    self.assertEqual(read.call_count,0 if should_reuse else 1)
+                    self.assertEqual((result['reused'],result['completed']),(1,0) if should_reuse else (0,1))
+
+    def test_summary_archive_selector_matches_authenticated_range_route(self):
+        from live_summary import query
+        self.work=[self.business]
+        with patch.object(jobs,'build_opener') as opener:
+            opener.return_value.open.return_value=route_response(202,b'{"status":"pending"}')
+            jobs.read_route(self.business)
+        actor=opener.return_value.open.call_args.args[0].get_header('X-auth-user')
+        self.assertEqual(actor,'wulv')
+
+        path=PACKAGE.parent/'dashboard-refresh-20261025/source/range_api.py'
+        tree=ast.parse(path.read_text(encoding='utf-8'))
+        get_range=next(node for node in tree.body if isinstance(node,ast.FunctionDef) and node.name=='get_range')
+        env=dict(hashlib=jobs.hashlib,PROFILE_MAP=self.definitions,summary_query=query,
+                 SUMMARY=Mock(),USERS=None)
+        env['SUMMARY'].get.side_effect=lambda q:(202,q)
+        exec(compile(ast.Module(body=[get_range],type_ignores=[]),str(path),'exec'),env)
+        params={k:[v] for k,v in self.business.items()}
+        _,route_query=env['get_range'](params,summary_actor=actor)
+
+        self.store.get.return_value=dict(fixture_complete=True,generatedAt=Clock.now(jobs.timezone.utc).isoformat())
+        with patch.object(jobs,'read_route') as read:
+            jobs.run_once(False,5)
+        read.assert_not_called()
+        self.store.get.assert_called_once_with('summary',summary_key(route_query))
+
+    def test_daily_summary_completion_advances_correction_day_and_skips_second_run(self):
+        self.work=[self.business]
+        self.seed(self.business,status='complete',correctionDay='2026-10-27')
+        with patch.object(jobs,'read_route',return_value=(200,dict(fixture_complete=True))) as read:
+            self.assertEqual(jobs.run_once(True,5)['completed'],1)
+            self.assertEqual(self.state()[self.key(self.business)]['correctionDay'],'2026-10-28')
+            self.assertEqual(jobs.run_once(True,5)['completed'],0)
+        read.assert_called_once()
+
+    def test_prior_day_pending_marketing_completion_keeps_today_refresh_due(self):
+        self.work=[self.marketing]
+        attempt=(Clock.now(jobs.timezone.utc)-timedelta(days=1)).isoformat()
+        self.seed(self.marketing,status='pending',correctionDay='2026-10-27',attemptStartedAt=attempt)
+        with patch.object(jobs,'read_route',side_effect=[(200,dict(status='available',generatedAt=attempt)),(202,dict(status='pending'))]) as read:
+            self.assertEqual(jobs.run_once(True,5)['completed'],1)
+            self.assertEqual(self.state()[self.key(self.marketing)]['correctionDay'],'2026-10-27')
+            jobs.run_once(True,5)
+        self.assertNotIn('refresh',read.call_args_list[0].args[0])
+        self.assertEqual(read.call_args_list[1].args[0]['refresh'],'true')
+
+    def test_history_marketing_reuses_only_a_recent_valid_observation(self):
+        self.work=[self.marketing]
+        now=Clock.now(jobs.timezone.utc)
+        recent=(now-timedelta(hours=23)).isoformat().replace('+00:00','Z')
+        old=(now-timedelta(hours=25)).isoformat()
+        for timestamps,should_reuse in ((dict(lastObservedAt=recent,at=old),True),
+                                        (dict(at=recent),True),
+                                        (dict(lastObservedAt=old),False),
+                                        (dict(lastObservedAt=(now-timedelta(days=1)).isoformat()),False),
+                                        (dict(lastObservedAt='invalid',at=recent),True),
+                                        (dict(lastObservedAt='invalid',at=None),False)):
+            with self.subTest(timestamps=timestamps):
+                self.seed(self.marketing,daily=False,status='complete',**timestamps)
+                with patch.object(jobs,'read_route',return_value=(200,dict(status='available'))) as read:
+                    result=jobs.run_once(False,5)
+                self.assertEqual((result['reused'],result['completed']),(int(should_reuse),int(not should_reuse)))
+                self.assertEqual(read.call_count,int(not should_reuse))
+                if not should_reuse:self.assertNotIn('refresh',read.call_args.args[0])
+
+    def test_prunes_only_expired_inactive_receipts_in_its_cadence_and_legacy(self):
+        self.work=[self.business]
+        def stamp(days):return (Clock.at-timedelta(days=days)).isoformat()
+        self.seed(self.business,status='failed',reason='invalid_archive_arguments',retryable=False,failures=1,at=stamp(45))
+        active=self.state()
+        expired={
+            'legacy':dict(status='complete',at=stamp(1)),
+            'daily-old-complete':dict(cadence='daily',status='complete',at=stamp(15)),
+            'daily-old-busy':dict(cadence='daily',status='busy',lastObservedAt=stamp(31)),
+        }
+        retained={
+            **active,
+            'daily-14-day-complete':dict(cadence='daily',status='complete',at=stamp(14)),
+            'daily-recent-failed':dict(cadence='daily',status='failed',at=stamp(29)),
+            'daily-30-day-failed':dict(cadence='daily',status='failed',at=stamp(30)),
+            'daily-unknown-age':dict(cadence='daily',status='pending',at='invalid'),
+            'history-old-complete':dict(cadence='history',status='complete',at=stamp(45)),
+            'history-old-pending':dict(cadence='history',status='pending',at=stamp(45)),
+        }
+        (self.root/'scheduler-state.json').write_bytes(encoded({**expired,**retained}))
+        with patch.object(jobs,'atomic',wraps=jobs.atomic) as write,patch.object(jobs,'read_route') as read:
+            jobs.run_once(True,5)
+            self.assertEqual(self.state(),retained)
+            jobs.run_once(True,5)
+        read.assert_not_called()
+        write.assert_called_once()
+
+    def test_3000_reusable_history_summaries_do_not_rewrite_each_receipt(self):
+        days=[(Clock.at.date()-timedelta(days=i)).isoformat() for i in range(1,3001)]
+        self.work=[dict(self.business,start=day,end=day) for day in days]
+        state={self.key(q,False):dict(query=q,cadence='history',status='complete',at=Clock.at.isoformat()) for q in self.work}
+        state['legacy']=dict(status='complete')
+        (self.root/'scheduler-state.json').write_bytes(encoded(state))
+        scope='actor:'+jobs.hashlib.sha256(b'wulv').hexdigest()
+        fresh_at=Clock.now(jobs.timezone.utc).isoformat()
+        self.store.get.side_effect=lambda family,key:dict(fixture_complete=True,generatedAt=fresh_at) if key.get('authorization_scope')==scope else None
+        with patch.object(jobs,'atomic') as write,patch.object(jobs,'read_route',return_value=(200,dict(fixture_complete=True))) as read:
+            result=jobs.run_once(False,480)
+        self.assertEqual(result['reused'],3000)
+        read.assert_not_called()
+        self.assertLessEqual(write.call_count,2)
+
     def test_pending_is_one_observation_and_does_not_wait_or_block_other_profile(self):
         for q in self.work:self.seed(q,status='pending',failures=0,retryAfter=0)
         with patch.object(jobs,'read_route',return_value=(202,dict(status='pending'))) as read,patch.object(jobs.time,'sleep') as sleep:
@@ -308,7 +453,7 @@ class Jobs(unittest.TestCase):
     def test_950_old_busy_keys_make_one_rejected_request_and_resume_on_next_tick(self):
         stamp=Clock.now(jobs.timezone.utc).timestamp()
         self.work=[dict(self.business,start=(Clock.at.date()-timedelta(days=i+1)).isoformat(),end=(Clock.at.date()-timedelta(days=i+1)).isoformat()) for i in range(950)]
-        original={self.key(q):dict(query=q,status='busy',retryable=True,failures=12,retryAfter=stamp+14400,
+        original={self.key(q):dict(query=q,cadence='daily',status='busy',retryable=True,failures=12,retryAfter=stamp+14400,
                     requestedAt='2026-10-01T00:00:00+00:00',rangeId='original_'+str(i),
                     lastObservedAt=(Clock.now(jobs.timezone.utc)-timedelta(minutes=10)).isoformat()) for i,q in enumerate(self.work)}
         (self.root/'scheduler-state.json').write_bytes(encoded(original))
@@ -365,7 +510,7 @@ class Jobs(unittest.TestCase):
         self.assertEqual(result['terminalCount'],0)
     def test_complete_existing_archive_marks_original_pending_complete_without_source(self):
         self.work=[self.business];self.seed(self.business,status='pending',failures=3,retryAfter=jobs.time.time()+500)
-        self.store.get.return_value=dict(fixture_complete=True)
+        self.store.get.return_value=dict(fixture_complete=True,generatedAt=Clock.now(jobs.timezone.utc).isoformat())
         with patch.object(jobs,'read_route') as read:result=jobs.run_once(True,5)
         read.assert_not_called();value=self.state()[self.key(self.business)]
         self.assertEqual(value['status'],'complete');self.assertEqual(value['reason'],'existing_complete_archive');self.assertEqual(value['failures'],0)
@@ -376,7 +521,7 @@ class Jobs(unittest.TestCase):
         self.assertEqual(read.call_count,1);self.assertEqual(self.state()[self.key(self.business)]['status'],'pending')
     def test_complete_archive_can_resolve_terminal_failure_without_retrying_source(self):
         self.work=[self.business];self.seed(self.business,status='failed',retryable=False,failures=1)
-        self.store.get.return_value=dict(fixture_complete=True)
+        self.store.get.return_value=dict(fixture_complete=True,generatedAt=Clock.now(jobs.timezone.utc).isoformat())
         with patch.object(jobs,'read_route') as read:jobs.run_once(True,5)
         read.assert_not_called();self.assertEqual(self.state()[self.key(self.business)]['status'],'complete')
     def test_one_daily_marketing_refresh_then_timeout_continues_without_new_refresh(self):
@@ -408,6 +553,7 @@ class Jobs(unittest.TestCase):
         invalid=dict(self.business,start='not-a-date');self.work=[invalid,self.other]
         with patch.object(jobs,'read_route',return_value=(200,dict(fixture_complete=True))) as read:jobs.run_once(True,5)
         self.assertEqual(read.call_count,1);self.assertFalse(self.state()[self.key(invalid)]['retryable'])
+        self.assertEqual(self.state()[self.key(invalid)]['reason'],'invalid_archive_arguments')
         with patch.object(jobs,'read_route') as read:jobs.run_once(True,5)
         read.assert_not_called();self.assertEqual(self.state()[self.key(invalid)]['failures'],1)
     def test_never_attempted_query_precedes_seen_marketing(self):
