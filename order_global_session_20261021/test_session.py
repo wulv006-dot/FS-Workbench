@@ -14,6 +14,7 @@ from pathlib import Path
 from threading import Event, Thread
 import unittest
 from unittest.mock import Mock, patch
+from urllib.error import HTTPError
 from urllib.parse import parse_qs
 
 import client
@@ -150,6 +151,31 @@ class SessionTests(unittest.TestCase):
         entry = next(item for item in json.loads(manifest.read_text(encoding='utf-8'))['files']
                      if item['source'].endswith('/service.py'))
         self.assertEqual(entry['sha256'], hashlib.sha256(source.read_bytes().replace(b'\r\n', b'\n')).hexdigest())
+
+    def test_empty_pooled_redirect_closes_connection_and_renews_immediately(self):
+        session = Session()
+        session.accept({'ready': True, 'cookies': [{'name': 'PHPSESSID', 'value': 'fixture'}]})
+        session.checked = time.monotonic() - service.HEALTHY_PROBE_INTERVAL
+        connection = Mock()
+        wire = io.BytesIO(b'HTTP/1.1 302 Found\r\nLocation: /admin\r\nContent-Length: 0\r\n\r\n')
+        response = service.HTTPResponse(Mock(makefile=Mock(return_value=wire)))
+        response.begin()
+        connection.getresponse.return_value = response
+        session.probe_transport.idle = connection
+
+        def renew(_deadline):
+            self.assertIsNone(session.last_ready)
+            self.assertIsNone(session.probe_transport.idle)
+            connection.close.assert_called_once_with()
+            return 'order_login_page_unavailable'
+
+        with patch.object(service, 'OrderHTTPSConnection', side_effect=AssertionError('unexpected connection')), \
+             patch.object(session.opener, 'open', side_effect=AssertionError('unexpected redirect follow')), \
+             patch.object(session, 'renew', side_effect=renew) as renewal:
+            self.assertEqual(session.get(refresh=True), session.failure('order_login_page_unavailable'))
+        renewal.assert_called_once()
+        self.assertTrue(response.closed)
+        connection.getresponse.assert_called_once_with()
 
     def test_waiter_does_not_get_stale_result(self):
         session = Session(lambda: {'ready': True, 'cookies': [], 'error': None})
@@ -507,6 +533,19 @@ class HTTPTests(unittest.TestCase):
         self.probe_headers = {'Location': '/admin'}
         self.replies = [{'code': 1}]
         self.assertTrue(self.session.get()['ready'])
+
+    def test_http_error_redirect_keeps_status_and_location_without_a_readable_stream(self):
+        closed = io.BytesIO()
+        closed.close()
+        headers = {'Location': '/admin'}
+        for label, stream in (('none', None), ('missing', None), ('empty', io.BytesIO()), ('closed', closed)):
+            with self.subTest(stream=label):
+                self.outcome = HTTPError(service.BASE + service.PROBE_PATH, 302, 'Found', headers, stream)
+                if label == 'missing':
+                    del self.outcome.fp
+                self.assertEqual(self.session.check_identity(time.monotonic() + 1), 'expired')
+                if stream is not None:
+                    self.assertTrue(stream.closed)
 
     def test_unexpected_redirect_never_logs_in(self):
         self.outcome = (302, '')
