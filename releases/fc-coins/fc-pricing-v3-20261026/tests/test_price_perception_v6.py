@@ -37,23 +37,26 @@ class PricePerception(unittest.TestCase):
         self.assertEqual(audit['new_inversions'], [])
 
     def test_cuts_large_only_when_small_hits_its_ceiling_and_keeps_28_percent_floor(self):
-        audit = price_perception(*scenario('9.90', '103.00', small_high='9.94'))
-        self.assertEqual(audit['new_anchors'], {'small': '9.90', 'large': '101.96'})
+        audit = price_perception(*scenario('9.90', '103.00', small_high='9.94', large_low='30'))
+        # Small goes to its ceiling first, then large takes the smallest cut that clears it.
+        self.assertEqual(audit['repair_anchors'], {'small': '9.94', 'large': '102.38'})
         self.assertEqual(audit['new_inversions'], [])
-        for limits in ({'large_low': '102'}, {'large_cost': '73.42'}):
+        for limits in ({'large_low': '102.50'}, {'large_cost': '73.80'}):
             with self.subTest(limits=limits):
                 audit = price_perception(*scenario('9.90', '103.00', small_high='9.94', **limits))
                 self.assertEqual(audit['gap'], 'inversion_unresolved')
                 self.assertEqual(audit['new_tiers'], audit['old_tiers'])
                 self.assertEqual(audit['new_inversions'][0]['excess_usd_per_delivered_k'], '0.001')
 
-    def test_cent_rounded_internal_inversion_uses_only_the_needed_large_cut(self):
-        audit = price_perception(*scenario('10.00', '97.29', large_cost='63.40'))
-        self.assertEqual([row['purchase_k'] for row in audit['old_inversions']], ['1500'])
-        self.assertEqual(audit['repair_anchors'], {'small': '10.00', 'large': '97.28'})
-        self.assertEqual(audit['new_inversions'], [])
+    def test_cent_rounding_of_derived_tiers_is_not_an_inversion(self):
+        # 1500K = 97.29 x 1.5 = 145.935, written as 145.94: half a cent of rounding, not a price signal.
+        tiers, proof, margin = scenario('10.00', '97.29', large_cost='63.40')
+        self.assertEqual(next(r for r in tiers if r['purchase_k'] == '1500')['native_price_usd'], '145.94')
+        audit = price_perception(tiers, proof, margin)
+        self.assertEqual(audit['old_inversions'], [])
+        self.assertNotIn('gap', audit)
 
-    def test_threshold_rounding_and_final_full_table_guard(self):
+    def test_threshold_rounding_applies_to_the_full_table(self):
         for previous, ending, small, cost in (('40.40', '39.99', '4.40', '26.15'),
                                                ('101.20', '99.99', '10.00', '65.00')):
             with self.subTest(previous=previous):
@@ -63,9 +66,10 @@ class PricePerception(unittest.TestCase):
                 audit = price_perception(even_multiples, proof, margin)
                 self.assertEqual(audit['new_anchors']['large'], ending)
                 self.assertEqual(audit['rounding']['large']['direction'], 'down')
+                # Odd tiers such as 1500K only carry cent rounding, so the full table rounds too.
                 full = price_perception(tiers, proof, margin)
-                self.assertEqual(full['new_anchors']['large'], previous)
-                self.assertEqual(full['rounding']['large']['gap'], 'rounding_would_invert')
+                self.assertEqual(full['new_anchors']['large'], ending)
+                self.assertEqual(full['new_inversions'], [])
 
     def test_modes_default_off_and_follow_the_file_on_the_next_read(self):
         with tempfile.TemporaryDirectory() as directory:

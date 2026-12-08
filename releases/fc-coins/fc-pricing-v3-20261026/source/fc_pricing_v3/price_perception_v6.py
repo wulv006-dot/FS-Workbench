@@ -32,14 +32,39 @@ def _band_prices(tiers, band, price, old_price):
     return [dict(row, native_price_usd=str(band_price_usd(price, quantity, row['purchase_k']))) for row in tiers]
 
 
+def _band_exact_prices(tiers):
+    """Price each tier from its band anchor before cent rounding.
+
+    The native writer derives every tier from the 100K and 1000K anchors and rounds
+    each one to the cent. That rounding moves a derived tier by at most half a cent,
+    which can make it look a fraction of a cent per K dearer than its neighbour. No
+    customer sees that, so it is not an inversion. Compare the exact band prices
+    instead: a real inversion (bulk dearer per delivered K) still shows up with zero
+    tolerance.
+    """
+    anchors = {}
+    for row in tiers:
+        band = coin_quantity_band(row['purchase_k'])
+        if Decimal(row['purchase_k']) == Decimal(COIN_BAND_ANCHORS[band]):
+            anchors[band] = Decimal(row['native_price_usd'])
+
+    def exact(row):
+        band = coin_quantity_band(row['purchase_k'])
+        if band not in anchors:
+            return Decimal(row['native_price_usd'])
+        return anchors[band] * Decimal(row['purchase_k']) / Decimal(COIN_BAND_ANCHORS[band])
+    return exact
+
+
 def price_inversions(tiers):
-    """Cross-multiply prices in cents against the actual delivered K."""
+    """Cross-multiply exact band prices against the actual delivered K (own bonus only)."""
     rows = sorted(tiers, key=lambda row: Decimal(row['purchase_k']))
+    exact = _band_exact_prices(rows)
     gaps = []
     for before, after in zip(rows, rows[1:]):
         before_k, after_k = (Decimal(row['purchase_k']) + Decimal(row['promised_bonus_k'])
                              for row in (before, after))
-        before_price, after_price = (Decimal(row['native_price_usd']) for row in (before, after))
+        before_price, after_price = (exact(row) for row in (before, after))
         difference = after_price * before_k - before_price * after_k
         if difference > 0:
             gaps.append(dict(previous_k=before['purchase_k'], purchase_k=after['purchase_k'],

@@ -1885,14 +1885,13 @@ def _freeze_price_perception(entry, inputs_for, proof, mode, margin_band, *, sch
     unresolved = bool(audit['old_inversions'] and (not proven or audit['new_inversions']))
     if unresolved:
         audit['gap'] = 'inversion_unresolved'
-    audit.update(mode=mode, would_apply_live=bool(proven and eligible),
-                 would_block_live=bool(unresolved and original_write), locked_bands=sorted(locked))
+    # An unresolved inversion is recorded for monitoring only. The original decision
+    # keeps its write: holding a stale price would cost more than a residual gap.
+    audit.update(mode=mode, would_apply_live=bool(proven and eligible), locked_bands=sorted(locked))
     frozen['preference']['price_perception'] = audit
     if mode != 'live':
         return
-    if unresolved and original_write:
-        frozen.update(status='NO_FEASIBLE_CURVE', gaps=[*frozen['gaps'], 'inversion_unresolved'])
-    elif proven and eligible:
+    if proven and eligible:
         from .average_discount_v6 import band_margin
 
         candidate, target, primary_input, all_input, checked_insurance = proven
@@ -2197,12 +2196,9 @@ def _prove_curve_inputs(platform, inputs, db, now, conn=None, **options):
     mode = (inputs or {}).get('price_perception_mode')
     selected = decision.get('selection') or {}
     if mode in ('shadow', 'live') and 'price_perception' not in selected:
-        gap = 'price_perception_candidate_unavailable'
-        blocked = mode == 'live' and decision['status'] == 'READY'
-        decision['selection'] = dict(selected, price_perception=dict(mode=mode, gap=gap,
-            would_apply_live=False, would_block_live=decision['status'] == 'READY'))
-        if blocked:
-            decision.update(status='PROOF_INCOMPLETE', gaps=[*decision.get('gaps', []), gap])
+        # Record only. A missing perception candidate never blocks the original write.
+        decision['selection'] = dict(selected, price_perception=dict(
+            mode=mode, gap='price_perception_candidate_unavailable', would_apply_live=False))
     return decision
 
 

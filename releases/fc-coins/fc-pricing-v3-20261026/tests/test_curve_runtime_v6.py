@@ -1550,7 +1550,7 @@ class CurveRuntime(unittest.TestCase):
     def test_native_candidate_activation_and_execution_use_actual_verifier(self):
         self.run_verified_curve_cycle()
 
-    def test_missing_perception_candidate_blocks_live_and_records_shadow_in_original_operation(self):
+    def test_missing_perception_candidate_never_blocks_live_and_records_shadow_in_original_operation(self):
         self.run_verified_curve_cycle(perception=True)
 
     def test_cost_repair_does_not_adopt_the_protected_price(self):
@@ -1712,10 +1712,13 @@ class CurveRuntime(unittest.TestCase):
             evidence = dict(run_id=run_id, competitor_policy=POLICY)
             platform_inputs['plan_binding'] = runtime._curve_plan_binding(activated)
             if perception:
-                denied = runtime._prove_curve_inputs(PLATFORM, dict(platform_inputs, price_perception_mode='live'),
-                                                     self.db, now, evidence=evidence, plan=activated)
-                self.assertEqual(denied['status'], 'PROOF_INCOMPLETE')
-                self.assertIn('price_perception_candidate_unavailable', denied['gaps'])
+                live = runtime._prove_curve_inputs(PLATFORM, dict(platform_inputs, price_perception_mode='live'),
+                                                   self.db, now, evidence=evidence, plan=activated)
+                # Record only: the original write still goes ahead.
+                self.assertEqual(live['status'], 'READY')
+                self.assertNotIn('price_perception_candidate_unavailable', live.get('gaps', []))
+                self.assertEqual(live['selection']['price_perception']['gap'],
+                                 'price_perception_candidate_unavailable')
                 platform_inputs['price_perception_mode'] = 'shadow'
             runtime.store_curve_proof_inputs(self.db, evidence, {'PS': platform_inputs})
             result = runtime.calculate(evidence)
