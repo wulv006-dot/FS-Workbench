@@ -8,7 +8,9 @@ import hashlib
 import os
 import re
 from pathlib import Path
+import stat
 import subprocess
+import sys
 import threading
 import time
 import uuid
@@ -26,6 +28,8 @@ from automation_tick import resolved_execution
 APP = Path("/opt/fc27-cloud-browser")
 QUEUE = ROOT / "queue"
 JOBS = ROOT / "jobs"
+_terminal_followups = set()
+_player_sync_job_index = {}
 
 
 def save_job(job):
@@ -651,11 +655,56 @@ def handle(job):
     raise ValueError("job_kind_unsupported")
 
 
+def _job_entries():
+    try:
+        entries = os.scandir(JOBS)
+    except (FileNotFoundError, NotADirectoryError, PermissionError):
+        return
+    with entries:
+        for entry in entries:
+            if entry.name.endswith(".json"):
+                yield entry
+
+
+def _job_file_key(name, info):
+    return name, info.st_ino, info.st_mtime_ns, info.st_ctime_ns, info.st_size
+
+
+def _latest_superseded_player_job():
+    global _player_sync_job_index
+    index = {}
+    latest = None
+    for entry in _job_entries():
+        key = _job_file_key(entry.name, os.stat(entry.path, follow_symlinks=False))
+        if key in _player_sync_job_index:
+            summary = _player_sync_job_index[key]
+        else:
+            row = json.loads(supersession_bytes("jobs/" + entry.name))
+            summary = (utc(row["created_at"]), row.get("status")) if row.get("kind") == "player_sync" else None
+            if _job_file_key(entry.name, os.stat(entry.path, follow_symlinks=False)) != key:
+                raise ValueError("supersession_job_changed_during_scan")
+        index[key] = summary
+        # Match max(..., key=created_at): the first entry wins a timestamp tie.
+        if summary is not None and (latest is None or summary[0] > latest[0]):
+            latest = summary[0], summary[1], key
+    _player_sync_job_index = index
+    if latest is None or latest[1] != "superseded":
+        return None
+    key = latest[2]
+    name = key[0]
+    row = json.loads(supersession_bytes("jobs/" + name))
+    if _job_file_key(name, (JOBS / name).lstat()) == key:
+        return row
+    return None
+
+
 def heartbeat():
     payload={"at": datetime.now(timezone.utc).isoformat(), "pid": os.getpid(),
              "queue_protocol": "existing-tick-inode-v4"}
     try:
-        basis=superseded_basis()
+        record = _latest_superseded_player_job()
+        # The index only selects the job. Recheck all supersession evidence each pulse.
+        basis = superseded_basis(record) if record is not None else None
         if basis:
             receipt=supersession_receipt(basis['old_player_job_id'])
             payload['supersession_gate']={'player_job_id':basis['old_player_job_id'],
@@ -710,14 +759,22 @@ def _player_queue_expired(job):
     return (datetime.now(timezone.utc)-utc(job['created_at'])).total_seconds()>=3700
 
 
-def _player_not_sent_busy(job):
+def _player_busy_candidate(job):
     try:
-        if str(uuid.UUID(job.get('job_id','')))!=job.get('job_id'):return False
-    except (ValueError,TypeError,AttributeError):return False
-    if (job.get('kind')!='player_sync' or job.get('actor')!='system-automation' or job.get('status')!='failed'
-            or job.get('error')!='player_sync_not_confirmed' or job.get('error_detail')!='busy'
-            or type(job.get('sync_exit_code')) is not int or job['sync_exit_code']!=75
-            or job.get('sync_result')!={'status':'busy'} or job.get('result') or 'post_response' in job):return False
+        if str(uuid.UUID(job.get('job_id', ''))) != job.get('job_id'):
+            return False
+    except (ValueError, TypeError, AttributeError):
+        return False
+    return (job.get('kind') == 'player_sync' and job.get('actor') == 'system-automation'
+            and job.get('status') == 'failed' and job.get('error') == 'player_sync_not_confirmed'
+            and job.get('error_detail') == 'busy'
+            and type(job.get('sync_exit_code')) is int and job['sync_exit_code'] == 75
+            and job.get('sync_result') == {'status': 'busy'}
+            and not job.get('result') and 'post_response' not in job)
+
+
+def _player_not_sent_busy(job):
+    if not _player_busy_candidate(job):return False
     for folder in ('player-sync','requests'):
         path=ROOT/folder/(job['job_id']+'.json')
         if path.exists() or path.is_symlink():return False
@@ -749,24 +806,41 @@ def _retry_player_lock_busy_locked(job,path):
 
 
 def _retry_player_followups_locked():
-    for path in JOBS.glob("*.json"):
+    global _terminal_followups
+    terminal = set()
+    for entry in _job_entries():
         try:
+            info = os.stat(entry.path, follow_symlinks=False)
+            key = _job_file_key(entry.name, info)
+            if key in _terminal_followups:
+                terminal.add(key)
+                continue
+            path = JOBS / entry.name
             job = json.loads(path.read_text(encoding="utf-8"))
             if job.get('kind')=='player_sync':
-                _retry_player_lock_busy_locked(job,path)
-                continue
-            intent = job.get("player_sync_intent") or {}
-            if (job.get("kind") not in ("auto_cycle","v3_cycle") or job.get("status") != "ready"
-                    or not ((job.get("result") or {}).get("status")=="confirmed" or ((job.get("result") or {}).get("status")=="no_price_change" and job.get("player_sync_basis")))
-                    or not intent.get("enabled")
-                    or (job.get("player_sync") or {}).get("status") in {"queued", "already_queued"}):
-                continue
-            config = load_player_sync_policy()
-            if config["enabled"] and config["revision"] == intent.get("revision"):
-                job["player_sync"] = _enqueue_player_sync_locked(job, config)
-                save_job(job)
+                if _player_busy_candidate(job):
+                    _retry_player_lock_busy_locked(job,path)
+                    continue
+            else:
+                intent = job.get("player_sync_intent") or {}
+                if (job.get("kind") in ("auto_cycle", "v3_cycle") and job.get("status") == "ready"
+                        and ((job.get("result") or {}).get("status") == "confirmed"
+                             or ((job.get("result") or {}).get("status") == "no_price_change" and job.get("player_sync_basis")))
+                        and intent.get("enabled")
+                        and (job.get("player_sync") or {}).get("status") not in {"queued", "already_queued"}):
+                    config = load_player_sync_policy()
+                    if config["enabled"] and config["revision"] == intent.get("revision"):
+                        job["player_sync"] = _enqueue_player_sync_locked(job, config)
+                        save_job(job)
+                    continue
+            # Only the file-local decision is reusable, and only for this version.
+            if stat.S_ISREG(info.st_mode) and _job_file_key(entry.name, path.lstat()) == key:
+                terminal.add(key)
         except (OSError, ValueError, KeyError):
             pass
+    _terminal_followups = terminal
+
+
 def claim_next_job():
     with queue_mutation():
         queued = sorted(QUEUE.glob("*.json"), key=lambda p: p.stat().st_mtime)
@@ -795,11 +869,27 @@ def claim_next_job():
         return None
 
 
-def main():
-    def pulse():
-        while True:
+def pulse():
+    last_error = None
+    last_report = 0
+    while True:
+        try:
             heartbeat()
-            time.sleep(5)
+        except Exception as exc:
+            error = type(exc), str(exc)
+            now = time.monotonic()
+            if error != last_error or now - last_report >= 60:
+                print(f"FC worker heartbeat failed ({error[0].__name__}): {error[1]}", file=sys.stderr, flush=True)
+                last_report = now
+            last_error = error
+        else:
+            if last_error is not None:
+                print("FC worker heartbeat recovered", file=sys.stderr, flush=True)
+                last_error = None
+        time.sleep(5)
+
+
+def main():
     threading.Thread(target=pulse, daemon=True).start()
     startup_recovered = False
     while True:

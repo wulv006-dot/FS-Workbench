@@ -1,8 +1,11 @@
+import io
+import json
 import sqlite3
 import sys
 import tempfile
 import unittest
 from concurrent.futures import Future
+from contextlib import redirect_stderr
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from unittest.mock import Mock, patch
@@ -59,6 +62,34 @@ class SchedulerWakeupTest(unittest.TestCase):
         future.set_result(None)
         self.assertEqual(self.wait({'collection': future}), 'collection_finished')
         self.assertEqual(self.sleeps, 1)
+
+    def test_tick_logs_failed_future_and_reraises_original_error(self):
+        failure = sqlite3.OperationalError('database locked')
+        future = Future()
+        future.set_exception(failure)
+        running = {'collection': future}
+        stderr = io.StringIO()
+        with patch.object(scheduler, 'ledger'), redirect_stderr(stderr), \
+                self.assertRaises(sqlite3.OperationalError) as raised:
+            scheduler.tick({}, running)
+        self.assertIs(raised.exception, failure)
+        self.assertEqual(running, {'collection': future})
+        record = json.loads(stderr.getvalue())
+        self.assertEqual(record['event'], 'scheduler_future_failed')
+        self.assertEqual(record['lane'], 'collection')
+        self.assertEqual(record['error_type'], 'OperationalError')
+        self.assertIn('future.result()', ''.join(record['traceback']))
+
+    def test_tick_reraises_original_error_when_stderr_fails(self):
+        failure = sqlite3.OperationalError('database locked')
+        future = Future()
+        future.set_exception(failure)
+        stderr = Mock()
+        stderr.write.side_effect = OSError('stderr closed')
+        with patch.object(scheduler, 'ledger'), redirect_stderr(stderr), \
+                self.assertRaises(sqlite3.OperationalError) as raised:
+            scheduler.tick({}, {'control': future})
+        self.assertIs(raised.exception, failure)
 
     def test_natural_due_wakes_at_original_target(self):
         self.assertEqual(self.wait(natural=self.now + timedelta(seconds=17)), 'natural')
