@@ -651,6 +651,9 @@ def selfcheck():
     for path in ("README.md", "test_systemd_187.py", "nginx.service.d/90-p0-shield.conf"):
         if select(["ops/systemd-187/"+path]) != ["systemd-187"]:
             raise RuntimeError("systemd_187_inventory_mapping_missing:"+path)
+    for path in ("upstreams-keepalive.conf", "99-fs-187-sockets.conf", "test_nginx_187.py"):
+        if select(["ops/nginx-187/"+path]) != ["nginx-187"]:
+            raise RuntimeError("nginx_187_mapping_missing:"+path)
     # ops-modules 覆盖 6 个 /opt 模块；漏一条就等于放一条改动能不跑测试地进主干。
     for path in ("opt/auth-portal/auth_portal.py","opt/auth-portal/fs_ip_alert.py",
                  "opt/fs-access-policy/access_policy.py","opt/iggm-web/core.py",
@@ -838,6 +841,8 @@ def select(paths):
     for name in paths:
         if name.startswith("ops/systemd-187/"):
             groups.add("systemd-187");continue
+        if name.startswith("ops/nginx-187/"):
+            groups.add("nginx-187");continue
         if name in SYSTEMD_187_SERVICES:
             groups.add("systemd-187")
         if name.startswith('releases/d4-inventory/aoeah-notify/'):
@@ -1172,6 +1177,9 @@ def main():
         if group == 'systemd-187':
             units('ops/systemd-187', ['test_systemd_187'])
             continue
+        if group == 'nginx-187':
+            units('ops/nginx-187', ['test_nginx_187'])
+            continue
         if group == 'knowledge-directory':
             check_knowledge_directory()
             continue
@@ -1392,6 +1400,7 @@ def main():
         elif group=="transaction-today-api":
             units("fs_transaction_snapshot_20260930", ["test_today_api"])
         elif group=="business-dashboard-refresh":
+            node("releases/fs-dashboard/dashboard-refresh-20261025/tests/test_business_assets.cjs")
             node("releases/fs-dashboard/dashboard-refresh-20261025/tests/test_summary_first.cjs")
             node("releases/fs-dashboard/dashboard-refresh-20261025/tests/test_home_summary.cjs")
             node("releases/fs-dashboard/dashboard-refresh-20261025/tests/test_fc_shell.cjs", timeout=60)

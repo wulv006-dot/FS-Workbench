@@ -51,6 +51,14 @@ const server=http.createServer((req,res)=>{
  }
  if(u.pathname==='/__auth/verify'){res.writeHead(200,{'X-Auth-Groups':'dashboard','X-Auth-User':'fictional-test'});res.end();return;}
  if(u.pathname==='/boot.js'){res.setHeader('Content-Type','text/javascript');res.end(boot);return;}
+ const asset=u.pathname.match(/^\/business-assets\/([a-z0-9]+\.(?:png|json))$/);
+ if(asset){
+  const file=path.join(source,'business-assets',asset[1]);
+  if(fs.existsSync(file)){
+   res.setHeader('Content-Type',file.endsWith('.png')?'image/png':'application/json');
+   res.end(fs.readFileSync(file));return;
+  }
+ }
  const file={'/fs-tokens.css':path.join(base,'fs-tokens.css'),'/fs-ui.css':path.join(base,'fs-ui.css'),'/native-alias.css':path.join(base,'native-alias.css'),'/runtime.js':path.join(base,'runtime.js'),'/business.html':path.join(base,'business.html'),'/business.css':path.join(base,'business.css'),'/business.js':path.join(source,process.env.RS_VARIANT||'business.js')}[u.pathname];
  if(file){res.setHeader('Content-Type',file.endsWith('.js')?'text/javascript':file.endsWith('.css')?'text/css':'text/html');res.end(fs.readFileSync(file));return;}
  res.setHeader('Content-Type','text/html');res.end('<!doctype html><html lang="zh-CN" data-theme="light"><meta charset="utf-8"><meta name="viewport" content="width=device-width"><title>RS 交互验收 · 模拟数据</title><link rel="stylesheet" href="/fs-tokens.css"><body class="fs-ui-page" style="margin:0;padding:20px;background:var(--fs-bg);font-family:var(--fs-font)"><p style="margin:0 0 16px;padding:10px;background:var(--fs-brand-soft)">RS适配离线验收 · 本页全部为模拟数据</p><div id="app" class="native-content" data-theme="light"></div><script type="module" src="/boot.js"></script></body></html>');
