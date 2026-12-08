@@ -210,12 +210,11 @@ class OwnerHistory(unittest.TestCase):
 
     def test_data_connector_for_same_owner_keeps_its_original_history_and_cannot_read_private_pages(self):
         from fs_mcp_connector.knowledge import KnowledgeService
-        try:
-            from fs_mcp_connector.portal import Principal
-        except ModuleNotFoundError as error:
-            # The connector SDK (httpx) is only installed when connector files change;
-            # connector PRs still run this test with it.
-            self.skipTest(f'connector SDK unavailable: {error.name}')
+        from types import SimpleNamespace
+        # KnowledgeService only reads principal.subject. A stand-in keeps this test off
+        # fs_mcp_connector.portal, which imports httpx (installed only for connector PRs).
+        def Principal(subject, session_cookie):
+            return SimpleNamespace(subject=subject, session_cookie=session_cookie)
         self.manager['history_entry_ids'] = ['fc.pricing.constraints']
         self.manager['private_business_history_entry_ids'] = sorted(self.historical)
         (self.fs/'knowledge-load-policy.json').write_bytes(overlay.encoded(self.policy))

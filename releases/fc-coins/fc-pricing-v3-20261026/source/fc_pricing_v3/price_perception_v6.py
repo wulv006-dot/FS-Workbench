@@ -197,10 +197,12 @@ def price_perception(tiers, proof, margin_band, *, position=None, locked_bands=(
             # A band priced below the target band (large capped by the market) may round
             # within one point of where it sits; the 28% large floor and market corridor
             # still apply. The upper limit never goes past the target band.
-            margin = band_margin(proof, band, retained=retained, anchor_price=price)
-            if margin is None:
+            if band != 'large':
                 return limits
-            return min(limits[0], margin - CENT), max(limits[1], margin)
+            margin = band_margin(proof, band, retained=retained, anchor_price=price)
+            if margin is None or margin >= limits[0]:
+                return limits
+            return margin - CENT, limits[1]
 
         choices = {band: (_rounding_choices(price, band, proof, bounds, rounding_limits(band, price), retained)
                           if band not in locked_bands else ([price], 'legacy_price_protection'))

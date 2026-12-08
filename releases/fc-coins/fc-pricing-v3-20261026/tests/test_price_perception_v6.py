@@ -78,6 +78,12 @@ class PricePerception(unittest.TestCase):
         self.assertEqual(audit['rounding']['large']['direction'], 'up')
         self.assertEqual(audit['new_inversions'], [])
 
+    def test_small_threshold_rounding_stays_inside_the_target_band(self):
+        # $5.04 at 34.13%: $4.99 would fall to 33.47%, below the 34% lower edge, so small holds.
+        audit = price_perception(*scenario('5.04', '51.00', small_cost='3.32', large_cost='33.15', large_low='45'))
+        self.assertEqual(audit['new_anchors']['small'], '5.04')
+        self.assertEqual(audit['new_inversions'], [])
+
     def test_modes_default_off_and_follow_the_file_on_the_next_read(self):
         with tempfile.TemporaryDirectory() as directory:
             config = Path(directory) / 'config.json'
