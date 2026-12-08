@@ -46,9 +46,9 @@ def _card(row, include_unavailable=False):
 
 
 class PlayerCatalog:
-    def __init__(self, client, verified_prices=None, tag_client=None, allowed_tag_ids=()):
+    def __init__(self, client, verified_prices=None, tag_client=None, allowed_tag_ids=(), catalog=None):
         self.client = client
-        self.catalog = QuoteCatalog(client)
+        self.catalog = catalog if catalog is not None else QuoteCatalog(client)
         self.tag_client = tag_client
         if not isinstance(allowed_tag_ids, (list, tuple)) or len(allowed_tag_ids) > 25:
             raise ValueError('invalid allowed tags')
@@ -62,7 +62,7 @@ class PlayerCatalog:
 
     def _model(self, mid):
         self.catalog._require_leaf(CID)
-        payload = self.client.get_model(mid)
+        payload = self.catalog.get_model(mid)
         try:
             row = payload['data']['row']
             card = _card(row)
@@ -193,13 +193,11 @@ class PlayerCatalog:
         """Check live goods structure and sale price; historical website checks remain metadata."""
         mid = _product(product_id)
         card = self._model(mid)
-        result = self.client.list_goods(gid=GID, mid=mid, site_id=SITE, page=1, limit=25)
-        if type(result.total) is not int or result.total != len(result.rows) or len(result.rows) > 25:
-            raise ValueError('incomplete player goods')
-        platforms = []
-        for aid, label in AREAS.items():
-            rows = [row for row in result.rows if _equals(row.get('aid'), aid)]
-            item = {'aid': aid, 'platform': label, 'goods_id': None, 'available': False,
+        listing = self._list_goods(mid)
+
+        def inspect(aid):
+            rows = [row for row in listing if _equals(row.get('aid'), aid)]
+            item = {'aid': aid, 'platform': AREAS[aid], 'goods_id': None, 'available': False,
                     'sale_price': None, 'currency': 'USD', 'verified': aid in self.verified_prices.get(mid, set()),
                     'quote_enabled': False, 'reason': 'missing' if not rows else 'ambiguous'}
             if len(rows) == 1:
@@ -219,41 +217,56 @@ class PlayerCatalog:
                         item['sale_price'] = str(_decimal(detail['price']).quantize(Decimal('0.01'), rounding=ROUND_HALF_UP))
                 except Exception:
                     item['reason'] = 'read_failed'
-            platforms.append(item)
+            return item
+
+        platforms = list(self.catalog.platform_reads.map(inspect, AREAS))
         return {'model_id': mid, 'title': card['title'], 'platforms': platforms, 'checked_at': int(time.time()),
                 'verification_note': 'Live product/platform mapping checked; website verification is historical only.'}
 
-    def options(self, product_id):
-        mid = _product(product_id)
-        card = self._model(mid)
-        result = self.client.list_goods(gid=GID, mid=mid, site_id=SITE, page=1, limit=25)
+    def _list_goods(self, mid):
+        result = self.catalog.list_goods(gid=GID, mid=mid, site_id=SITE, page=1, limit=25)
         if type(result.total) is not int or result.total != len(result.rows) or len(result.rows) > 25:
             raise ValueError('incomplete player goods')
-        options, seen = [], set()
-        for row in result.rows:
+        return result.rows
+
+    def _platform_goods(self, mid):
+        goods = {}
+        for row in self._list_goods(mid):
             aid = _integer(row['aid'])
             if aid not in AREAS:
                 continue
-            if aid in seen:
+            if aid in goods:
                 raise ValueError('ambiguous player platform')
-            seen.add(aid)
-            detail = self.client.get_goods(_integer(row['id']))
-            if self._valid_goods(detail, mid, card) and _integer(detail['id']) == _integer(row['id']) and _integer(detail['aid']) == aid:
-                options.append({'id': str(detail['id']), 'label': AREAS[aid]})
-        return options
+            goods[aid] = row
+        return goods
+
+    def _offered_goods(self, mid, card):
+        def read(item):
+            aid, raw = item
+            goods_id = _integer(raw['id'])
+            detail = self.client.get_goods(goods_id)
+            if self._valid_goods(detail, mid, card) and _integer(detail['id']) == goods_id and _integer(detail['aid']) == aid:
+                return detail
+            return None
+
+        return [detail for detail in self.catalog.platform_reads.map(read, self._platform_goods(mid).items())
+                if detail is not None]
+
+    def options(self, product_id):
+        mid = _product(product_id)
+        return [{'id': str(row['id']), 'label': AREAS[_integer(row['aid'])]}
+                for row in self._offered_goods(mid, self._model(mid))]
 
     def quote(self, product_id, option_id):
         mid, goods_id = _product(product_id), _integer(option_id)
         card = self._model(mid)
-        # Revalidate the unique live model/platform mapping even for direct quote requests.
-        options = self.options(product_id)
-        if str(goods_id) not in {option['id'] for option in options}:
+        matches = [aid for aid, row in self._platform_goods(mid).items() if _integer(row['id']) == goods_id]
+        if len(matches) != 1:
             raise ValueError('player mapping unavailable')
-        row = self.client.get_goods(goods_id)
-        if (not self._valid_goods(row, mid, card) or _integer(row['id']) != goods_id
-                or not any(option['id'] == str(goods_id) and option['label'] == AREAS[_integer(row['aid'])]
-                           for option in options)):
-            raise ValueError('player quote unavailable')
+        return self._read_quote(mid, card, goods_id, matches[0])
+
+    @staticmethod
+    def _quote_row(card, row):
         amount = _decimal(row['price']).quantize(Decimal('0.01'), rounding=ROUND_HALF_UP)
         return {'title': card['title'], 'option_label': AREAS[_integer(row['aid'])], 'amount': str(amount),
                 'currency': 'USD', 'price_basis': 'sale', 'url': URL, 'queried_at': int(time.time())}
@@ -265,26 +278,14 @@ class PlayerCatalog:
             raise ValueError('invalid player platform')
         mid = _product(product_id)
         card = self._model(mid)
-        result = self.client.list_goods(gid=GID, mid=mid, site_id=SITE, page=1, limit=25)
-        if type(result.total) is not int or result.total != len(result.rows) or len(result.rows) > 25:
-            raise ValueError('incomplete player goods')
-        rows, seen = [], set()
-        for item in result.rows:
-            item_aid = _integer(item['aid'])
-            if item_aid not in AREAS:
-                continue
-            if item_aid in seen:
-                raise ValueError('ambiguous player platform')
-            seen.add(item_aid)
-            if item_aid == aid:
-                rows.append(item)
-        if len(rows) != 1:
+        raw = self._platform_goods(mid).get(aid)
+        if raw is None:
             raise ValueError('player mapping unavailable')
-        goods_id = _integer(rows[0]['id'])
+        return self._read_quote(mid, card, _integer(raw['id']), aid)
+
+    def _read_quote(self, mid, card, goods_id, aid):
         row = self.client.get_goods(goods_id)
         if (not self._valid_goods(row, mid, card) or _integer(row['id']) != goods_id
                 or _integer(row['aid']) != aid):
             raise ValueError('player quote unavailable')
-        amount = _decimal(row['price']).quantize(Decimal('0.01'), rounding=ROUND_HALF_UP)
-        return {'title': card['title'], 'option_label': platform, 'amount': str(amount),
-                'currency': 'USD', 'price_basis': 'sale', 'url': URL, 'queried_at': int(time.time())}
+        return self._quote_row(card, row)

@@ -3,7 +3,7 @@ import tempfile
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
-from unittest.mock import AsyncMock, Mock
+from unittest.mock import AsyncMock, Mock, patch
 
 from player_service import ProductProvider, validate_player_config
 from quote_bridge import dispatch
@@ -16,6 +16,24 @@ def config():
 
 
 class ServiceTests(unittest.TestCase):
+    def test_config_cache_reuses_parsed_content_and_detects_same_size_replacement(self):
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / 'content.config.json'
+            initial = json.dumps({'player_panel': config()})
+            path.write_text(initial, encoding='utf-8')
+            service = ProductProvider(Mock(), Client(), path)
+            first, _ = service.players()
+            self.assertIs(service.players()[0], first)
+            changed = Path(folder) / 'next.json'
+            changed.write_text(initial.replace('[101]', '[102]', 1), encoding='utf-8')
+            import os
+            stamp = path.stat().st_mtime_ns
+            os.utime(changed, ns=(stamp, stamp))
+            changed.replace(path)
+            updated, cfg = service.players()
+            self.assertIsNot(updated, first)
+            self.assertEqual(cfg['featured_model_ids'], [102])
+
     def test_bridge_to_live_sale_and_configuration_reload(self):
         with tempfile.TemporaryDirectory() as folder:
             path = Path(folder) / 'config.json'
@@ -116,7 +134,7 @@ class ServiceTests(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     dispatch(service, {'action': 'player_manage_search', 'args': args})
             client.models[1]['cid'] = 9625
-            with self.assertRaises(ValueError):
+            with patch('quote_catalog.time.monotonic', return_value=float('inf')), self.assertRaises(ValueError):
                 service.player_manage_search('102', 1)
 
     def test_signature_quotes_use_real_verified_standard_goods_and_never_relabel_price(self):

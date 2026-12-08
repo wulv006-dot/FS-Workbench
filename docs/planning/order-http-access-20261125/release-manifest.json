@@ -6,7 +6,7 @@
       "source": "order_global_session_20261021/service.py",
       "target": "/opt/fs-order-session/service.py",
       "beforeSha256": "34f90debc892dfb54fc33519c8b84344f6a8a9e6aef01d8b223c907a32baac6d",
-      "sha256": "2a124c78a925a16c692f79c8627200a65b962ed37022b3b3d3023c834895bedc"
+      "sha256": "0cc421419484374b134612e94831d5c72157e6b6a543af74acfcfef5726d6186"
     },
     {
       "source": "order_global_session_20261021/client.py",

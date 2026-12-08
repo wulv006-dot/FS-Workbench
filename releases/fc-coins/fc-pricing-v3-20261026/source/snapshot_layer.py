@@ -263,8 +263,8 @@ def public_lootbar_packages(run_id, event):
     return small, [r for r in selected if r['purchase_k'] == '1000']
 
 
-def collect_market_sources(run_id, *, curve_v6):
-    from fc_pricing_v3.competitor_offers import CURRENT_QUANTITIES, normalize_offers
+def collect_lootbar(run_id, *, curve_v6):
+    from fc_pricing_v3.competitor_offers import normalize_offers
 
     snapshots = missing_competitors(run_id, "collector_not_connected")
     failures = []
@@ -305,15 +305,23 @@ def collect_market_sources(run_id, *, curve_v6):
             if row.get('status')!='valid':continue
             try:quantity_offers.extend(normalize_offers([row],run_id,datetime.now(timezone.utc)))
             except ValueError as exc:failures.append('Lootbar:'+str(exc))
-        before=set(glob.glob(str(ROOT/'evidence/U7Buy-*.json')))
-        try:
-            process=subprocess.run([str(PUBLIC_COLLECTOR),'U7Buy',','.join(CURRENT_QUANTITIES)],capture_output=True,timeout=100)
-            if process.returncode:raise ValueError(collector_failure('U7Buy-*.json',before,'U7Buy'))
-            payload=newest_evidence('U7Buy-*.json',before)
-            quantity_offers.extend(public_snapshots(run_id,'U7Buy',payload,requested=CURRENT_QUANTITIES))
-        except (OSError,ValueError,subprocess.TimeoutExpired,json.JSONDecodeError) as exc:
-            failures.append('U7Buy:'+(str(exc) if isinstance(exc,ValueError) else type(exc).__name__))
     return snapshots, quantity_offers, failures
+
+
+def collect_u7buy(run_id):
+    from fc_pricing_v3.competitor_offers import CURRENT_QUANTITIES
+
+    before = set(glob.glob(str(ROOT / 'evidence/U7Buy-*.json')))
+    try:
+        process = subprocess.run([str(PUBLIC_COLLECTOR), 'U7Buy', ','.join(CURRENT_QUANTITIES)],
+                                 capture_output=True, timeout=100)
+        if process.returncode:
+            raise ValueError(collector_failure('U7Buy-*.json', before, 'U7Buy'))
+        payload = newest_evidence('U7Buy-*.json', before)
+        return public_snapshots(run_id, 'U7Buy', payload, requested=CURRENT_QUANTITIES), []
+    except (OSError, ValueError, subprocess.TimeoutExpired) as exc:
+        reason = str(exc) if isinstance(exc, ValueError) else type(exc).__name__
+        return [], ['U7Buy:' + reason]
 
 
 def collect_order_cost(run_id, *, curve_v6):
@@ -381,14 +389,20 @@ def collect_once(run_id=None, competitor_policy=None):
         raise ValueError("invalid_run_id")
     started = datetime.now(timezone.utc).isoformat()
     if competitor_policy == POLICY:
-        # Preserve source locks and deadlines while the current Order and market reads overlap.
-        with ThreadPoolExecutor(max_workers=1) as executor:
+        # Each wrapper retains its own source lock and deadline.
+        with ThreadPoolExecutor(max_workers=4) as executor:
             order = executor.submit(collect_order_cost, run_id, curve_v6=True)
-            snapshots, quantity_offers, failures = collect_market_sources(run_id, curve_v6=True)
-            fx, fx_failure = collect_fx()
+            lootbar = executor.submit(collect_lootbar, run_id, curve_v6=True)
+            u7buy = executor.submit(collect_u7buy, run_id)
+            fx_result = executor.submit(collect_fx)
+            snapshots, quantity_offers, failures = lootbar.result()
+            u7buy_offers, u7buy_failures = u7buy.result()
+            quantity_offers.extend(u7buy_offers)
+            failures.extend(u7buy_failures)
             costs, cost_failure, cost_failure_text = order.result()
+            fx, fx_failure = fx_result.result()
     else:
-        snapshots, quantity_offers, failures = collect_market_sources(run_id, curve_v6=False)
+        snapshots, quantity_offers, failures = collect_lootbar(run_id, curve_v6=False)
         costs, cost_failure, cost_failure_text = collect_order_cost(run_id, curve_v6=False)
         fx, fx_failure = collect_fx()
     coverage = (quantity_coverage(quantity_offers, requested=CURRENT_QUANTITIES, sources=('Lootbar','U7Buy')) if competitor_policy == POLICY

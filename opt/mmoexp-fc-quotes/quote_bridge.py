@@ -6,6 +6,7 @@ import re
 import socket
 import socketserver
 import sys
+from threading import BoundedSemaphore
 
 MAX_RESPONSE = 1024 * 1024
 CATEGORIES = {'sbc', 'packs', 'evolutions', 'boosting', 'gallery', 'coins', 'players'}
@@ -117,7 +118,37 @@ class SocketProvider:
         return self.call('player_tag', [str(tag_id), page])
 
 
-def serve(provider, path):
+def log_failure(event, exc):
+    print(json.dumps({'event': event, 'error_type': type(exc).__name__}), file=sys.stderr, flush=True)
+
+
+class QuoteServer(getattr(socketserver, 'ThreadingUnixStreamServer', socketserver.ThreadingTCPServer)):
+    daemon_threads = True
+    request_queue_size = 128
+
+    def __init__(self, path, handler):
+        self._slots = BoundedSemaphore(16)
+        super().__init__(path, handler)
+
+    def process_request(self, request, client_address):
+        self._slots.acquire()
+        try:
+            super().process_request(request, client_address)
+        except BaseException:
+            self._slots.release()
+            raise
+
+    def process_request_thread(self, request, client_address):
+        try:
+            super().process_request_thread(request, client_address)
+        finally:
+            self._slots.release()
+
+    def handle_error(self, request, client_address):
+        log_failure('quote_socket_failed', sys.exc_info()[1])
+
+
+def make_server(provider, path):
     class Handler(socketserver.StreamRequestHandler):
         def handle(self):
             self.request.settimeout(45)
@@ -129,15 +160,20 @@ def serve(provider, path):
                 response = json.dumps(result, ensure_ascii=False).encode() + b'\n'
                 if len(response) > MAX_RESPONSE:
                     raise ValueError('Response too large')
-            except Exception:
+            except Exception as exc:
+                log_failure('quote_request_failed', exc)
                 response = b'{"ok":false}\n'
             try:
                 self.wfile.write(response)
-            except OSError:
-                pass
+            except OSError as exc:
+                log_failure('quote_response_failed', exc)
 
+    return QuoteServer(path, Handler)
+
+
+def serve(provider, path):
     # RuntimeDirectory is service-owned; refuse an existing socket instead of unlinking another process.
-    with socketserver.UnixStreamServer(path, Handler) as server:
+    with make_server(provider, path) as server:
         os.chmod(path, 0o660)
         server.serve_forever()
 
@@ -149,7 +185,8 @@ if __name__ == '__main__':
     args = parser.parse_args()
     sys.path.insert(0, '/opt/fc27-sbc-tool')
     from admin_client import AdminClient
-    from quote_catalog import QuoteCatalog
+    from quote_catalog import PooledOpener, QuoteCatalog
     from player_service import ProductProvider
     client = AdminClient()
+    client._opener = PooledOpener()
     serve(ProductProvider(QuoteCatalog(client), client, args.config, tag_client=client), args.socket)

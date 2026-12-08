@@ -413,10 +413,14 @@ def selfcheck():
         raise RuntimeError('fc_players_direct_json_mapping_missing')
     if select(['fc27_players_cloud/player_web/model_service.py']) != ['fc-players-direct-json']:
         raise RuntimeError('fc_players_model_service_mapping_missing')
+    if select(['fc27_players_cloud/球员维护工具/admin_client.py']) != ['fc-players-cloud10', 'fc-players-direct-json']:
+        raise RuntimeError('fc_players_admin_transport_mapping_missing')
     if select(['docs/planning/business-dashboard-refresh-20261025/CONTRACT.md']) != ['fc-pricing-v3','knowledge-layering']:
         raise RuntimeError('dashboard_contract_knowledge_pin_coverage_missing')
     if select(['releases/ops/shared-admin-direct-20261028/source/fc_shared_admin.py']) != ['shared-admin-direct']:
         raise RuntimeError('shared_admin_direct_mapping_missing')
+    if select(['releases/ops/shared-admin-direct-20261028/source/dc_proxy.py']) != ['shared-admin-direct']:
+        raise RuntimeError('dc_proxy_mapping_missing')
     if select(['releases/fc-coins/cost-timeout-20261025/source/collect_p2pah_cost.sh']) != ['fc-cost-timeout']:
         raise RuntimeError('fc_cost_timeout_mapping_missing')
     if select(['releases/fc-coins/fc-cost-live-recovery-20261025/source/collect_p2pah_cost.py']) != ['fc-cost-live-recovery']:
@@ -899,6 +903,8 @@ def select(paths):
         if name.startswith("releases/registration/iam-modules-20261031/") or name == "tests/test_fs_iam_module_access.py":
             groups.add("iam"); continue
         if name.startswith(('releases/fc-players/direct-json-20261029/', 'releases/fc-sbc/tag-index-20261108/')) or name in ('fc27_players_cloud/player_web/model_service.py', 'fc27_players_cloud/球员维护工具/admin_client.py'):
+            if name == 'fc27_players_cloud/球员维护工具/admin_client.py':
+                groups.add('fc-players-cloud10')
             groups.add('fc-players-direct-json');continue
         if name in ('releases/fs-dashboard/dashboard-refresh-20261025/source/daily_archive.py',
                     'releases/fs-dashboard/shipping-profit-20261024/source/profit_queries.py'):
@@ -1331,7 +1337,7 @@ def main():
             node('releases/fc-players/admin-api-repair-20261031/check_add_tags.cjs')
             node('releases/fc-players/admin-api-repair-20261031/check_image_batch.cjs')
         elif group == 'shared-admin-direct':
-            units('releases/ops/shared-admin-direct-20261028/tests', ['test_shared_admin'])
+            units('releases/ops/shared-admin-direct-20261028/tests', ['test_shared_admin', 'test_dc_proxy'])
             continue
         if group == 'hermes-review-archive':
             units('releases/fs-dashboard/hermes-review-archive-20261024', ['test_archive'])
@@ -1529,7 +1535,8 @@ def main():
         elif group=="fc-players-history-five":
             node("releases/fc-players/history-five-20261024/check_job_history.cjs")
         elif group=="fc-players-cloud10":
-            units("fc27_players_cloud",["tests_cloud.test_manual_existing_recommend","tests_cloud.test_model_images"])
+            units("fc27_players_cloud",["tests_cloud.test_manual_existing_recommend","tests_cloud.test_model_images",
+                "tests_cloud.test_upstream_performance"])
             node("fc27_players_cloud/tests_cloud/check_manual_recommend_button.cjs")
         elif group=="fc-evo-admin-session":
             units("releases/fc-evolutions/admin-session-20261110/tests",["test_evolutions"])

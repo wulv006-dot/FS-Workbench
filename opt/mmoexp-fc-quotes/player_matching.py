@@ -4,44 +4,44 @@ No Discord calls or writes. FUTBIN IDs are never used as EasySBC resource IDs.
 """
 import json
 import re
-import time
 import unicodedata
 import urllib.request
+from urllib.error import HTTPError
 from urllib.parse import urlsplit, parse_qs
+
+from quote_catalog import PooledOpener, ReadCache
 
 API = 'https://api-fc27.easysbc.io'
 SITE = 'https://www.easysbc.io'
 MAX_BYTES = 4 * 1024 * 1024
 
 
-class _NoRedirect(urllib.request.HTTPRedirectHandler):
-    def redirect_request(self, req, fp, code, msg, headers, newurl):
-        raise ValueError('Unexpected source redirect')
-
-
 class PublicSource:
     """Only the three paths observed in the official FC27 website bundle."""
     def __init__(self):
-        self._base = None
-        self._base_at = 0
+        self._cache = ReadCache()
+        self._open = PooledOpener(MAX_BYTES)
 
     def _request(self, path, payload=None):
         data = None if payload is None else json.dumps(payload).encode('utf-8')
         request = urllib.request.Request(API + path, data=data,
                                         headers={'Content-Type': 'application/json', 'User-Agent': 'MMOEXP-FC27/1.0'})
-        with urllib.request.build_opener(_NoRedirect).open(request, timeout=6) as response:
-            body = response.read(MAX_BYTES + 1)
-        if len(body) > MAX_BYTES:
-            raise ValueError('Source response too large')
-        return json.loads(body)
+        try:
+            with self._open(request, timeout=6) as response:
+                return json.load(response)
+        except HTTPError as exc:
+            if exc.code in (301, 302, 303, 307, 308) and exc.headers.get('Location'):
+                raise ValueError('Unexpected source redirect') from None
+            raise
 
     def base_data(self):
-        if self._base is None or time.monotonic() - self._base_at > 600:
+        def load():
             value = self._request('/base-data')
             if not isinstance(value, dict) or not isinstance(value.get('versionAssets'), dict):
                 raise ValueError('Invalid version dictionary')
-            self._base, self._base_at = value, time.monotonic()
-        return self._base
+            return value
+
+        return self._cache.get('base_data', 600, load)
 
     def search(self, name):
         # Official UI uses page=1. Live probes show subsequent pages repeat the same response.

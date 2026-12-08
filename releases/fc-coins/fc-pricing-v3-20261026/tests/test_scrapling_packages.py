@@ -1,9 +1,33 @@
 """Ordinary FC27 price evidence through the public package reader."""
+import asyncio
 from importlib.util import find_spec
+from types import SimpleNamespace
 import unittest
 from datetime import datetime, timezone
 
-from fc_collection.package_reader import parse_packages
+from fc_collection.package_reader import collect, parse_packages
+
+
+class PackageConcurrency(unittest.TestCase):
+    def test_three_gets_overlap_and_429_stops_evidence_acceptance(self):
+        async def run():
+            entered = []
+            all_started = asyncio.Event()
+
+            async def get(url):
+                slot = len(entered)
+                entered.append(url)
+                if len(entered) == 3:
+                    all_started.set()
+                await asyncio.wait_for(all_started.wait(), 2)
+                status = (502, 429, 403)[slot]
+                return SimpleNamespace(status=status, headers={'retry-after': '90'}, url=url, body=b'')
+
+            result = await collect('Lootbar', [('PS', '100'), ('XBOX', '100'), ('PC', '100')], get)
+            self.assertEqual(len(set(entered)), 3)
+            return result
+
+        self.assertEqual(asyncio.run(run()), ([], ['http_502', 'http_429'], 90))
 
 
 @unittest.skipUnless(find_spec('scrapling'), 'run in the separate market-package worker environment')
