@@ -50,6 +50,9 @@ SCHEMA = """CREATE TABLE IF NOT EXISTS maintenance_email_policy (
     daily_limit INTEGER NOT NULL, changed_at TEXT, actor TEXT, reason TEXT, enabled_at TEXT
 )"""
 DEFER_REASONS = {'frequency_72h', 'frequency_30d', 'quiet_hours'}
+# 12/08: Apple Mail bounced every Mamba API send (all other domains delivered). Automatic mail skips these
+# mailboxes until Mamba fixes the API route; remove a domain here to resume it.
+PAUSED_MAIL_DOMAINS = frozenset({'icloud.com', 'me.com', 'mac.com'})
 MULTI_ZONE_COUNTRIES = {
     'US': ('America/New_York', 'America/Los_Angeles'),
     'CA': ('America/Vancouver', 'America/Edmonton', 'America/Winnipeg', 'America/Toronto',
@@ -60,6 +63,17 @@ MULTI_ZONE_COUNTRIES = {
     'RU': ('Europe/Kaliningrad', 'Europe/Moscow', 'Europe/Samara', 'Asia/Yekaterinburg', 'Asia/Omsk',
            'Asia/Krasnoyarsk', 'Asia/Irkutsk', 'Asia/Yakutsk', 'Asia/Vladivostok', 'Asia/Magadan', 'Asia/Kamchatka'),
 }
+
+
+def mail_domain_paused(address):
+    return isinstance(address, str) and email_key(address).rsplit('@', 1)[-1] in PAUSED_MAIL_DOMAINS
+
+
+class AutoSuppressions(dict):
+    """Callback suppressions; membership also covers mailbox domains automatic mail skips."""
+
+    def __contains__(self, address):
+        return dict.__contains__(self, address) or mail_domain_paused(address)
 
 
 def quiet_hours(now, country):
@@ -463,25 +477,35 @@ class MambaOutbox:
             events = db.execute(f"""SELECT s.id,e.status,s.created FROM events e JOIN sends s
                                    ON s.provider_id=e.batch_id AND s.recipient=e.recipient
                                    WHERE s.provider='mamba' AND s.mode IN ({slots})""", modes).fetchall()
-            suppressed = _mailbox_suppressions(db)
+            suppressed = AutoSuppressions(_mailbox_suppressions(db))
+            paused = {ident for ident, recipient in db.execute(
+                f"SELECT id,recipient FROM sends WHERE provider='mamba' AND mode IN ({slots})", modes)
+                if mail_domain_paused(recipient)}
             callback_daily = _callback_daily(db)
             failures = _recent_failures(db, since, modes)
             history = _mail_history(db, now)
             mid_today = len(mid_mail_ids(db, day_start))
         statuses = Counter()
         recent = Counter()
+        # The breaker judges only mailboxes automatic mail still sends to.
+        circuit = Counter()
         for ident, state, created in sends:
             statuses[state] += 1
             if created >= since:
                 recent[state] += 1
+                if ident not in paused:
+                    circuit[state] += 1
         for ident, status, created in set(events):
             statuses[status] += 1
             if created >= since:
                 recent[status] += 1
+                if ident not in paused:
+                    circuit[status] += 1
         for prefix, counter in ((statuses, events), (recent, (item for item in events if item[2] >= since))):
             prefix['unsubscribe'] = len({ident for ident, status, _ in counter
                                          if status in ('list_unsubscribe', 'link_unsubscribe')})
-        return dict(available=True, total=dict(statuses), recent=dict(recent), suppressed=suppressed, callback_daily=callback_daily,
+        return dict(available=True, total=dict(statuses), recent=dict(recent), circuit_recent=dict(circuit),
+                    suppressed=suppressed, callback_daily=callback_daily,
                     failures=failures, sent={row[0] for row in sends}, today=sum(row[2] >= day_start for row in sends),
                     history=history, mid_today=mid_today)
 
@@ -509,6 +533,8 @@ class MambaOutbox:
                                    'AND created>=?', (*AUTO_MODES, midnight)).fetchone()[0]
                 if not mail_slots(mid_limit, today, len(mid_mail_ids(db, midnight)), mid=True):
                     return 'daily_limit'
+            if mode != TEST_MODE and mail_domain_paused(recipient):
+                return 'suppressed'
             db.create_function('mailbox_key', 1, str.casefold)
             if db.execute("""SELECT 1 FROM external_suppressions WHERE email=?
                              UNION ALL SELECT 1 FROM events WHERE status IN (?,?,?,?) AND mailbox_key(recipient)=?
@@ -632,7 +658,7 @@ class CouponMail:
     def circuit_reason(measured):
         if not measured['available']:
             return 'circuit_unavailable'
-        recent = measured['recent']
+        recent = measured.get('circuit_recent', measured['recent'])
         accepted = recent.get('accepted', 0)
         bounces, complaints = recent.get('bounce', 0), recent.get('spam_complaint', 0)
         # Floors keep the small-sample counts once the 2% / 0.1% rates take over (no cliff at 50 accepted).

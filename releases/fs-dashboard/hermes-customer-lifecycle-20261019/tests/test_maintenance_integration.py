@@ -1572,6 +1572,48 @@ class Integration(unittest.TestCase):
             self.assertEqual(expected, send(number, self.now + timedelta(seconds=number), code, {}))
         self.assertEqual(['mamba_api_error'] * 3 + ['coupon_send_streak'], events)
 
+    def test_automatic_mail_skips_paused_apple_domains_and_their_bounces(self):
+        import maintenance_email as email
+
+        module = ROOT.parent / 'email-channels-20261103' / 'source' / 'email_channels.py'
+        with patch.object(email, 'CHANNEL_SOURCE', module):
+            channel = email.channel(self.path.with_name('mail-apple'))
+        channel.save(dict(provider='mamba', secret='fixture', from_email='sender@example.invalid',
+                          from_name='FS', reply_to='reply@example.invalid'))
+        self.now = datetime.now(SH)
+        outbox = email.MambaOutbox(lambda: channel)
+        mail = email.CouponMail(self.service, outbox)
+        # 12/08 shape: 60 deliveries elsewhere, 3 instant Apple bounces from before the pause.
+        with channel.connect() as db:
+            for number in range(63):
+                apple = number < 3
+                address = f'fixture-{number}@icloud.com' if apple else f'fixture-{number}@example.invalid'
+                db.execute('INSERT INTO sends VALUES (?,?,?,?,?,?,?,?,?)',
+                           (f'FCSM_{number:032X}', 'fixture', 'mamba', address, 'accepted', f'batch-{number}',
+                            self.now.timestamp() - 60, 'customer-maintenance', email.MODE))
+                db.execute('INSERT INTO events VALUES (?,?,?,?,?)', (f'event-{number}', f'batch-{number}', address,
+                           'bounce' if apple else 'delivery', int(self.now.timestamp())))
+        state = outbox.state(self.now)
+        self.assertEqual(3, state['recent']['bounce'])
+        self.assertEqual('circuit_bounce', mail.circuit_reason(dict(state, circuit_recent=state['recent'])))
+        self.assertEqual((60, 0), (state['circuit_recent']['accepted'], state['circuit_recent'].get('bounce', 0)))
+        self.assertIsNone(mail.circuit_reason(state))
+        self.assertTrue(mail.save('operator', 0, True, 20)['enabled'])
+        self.assertIn('Buyer@Me.com', state['suppressed'])
+        self.assertIn('fixture-0@icloud.com', state['suppressed'])
+        self.assertNotIn('buyer@gmail.com', state['suppressed'])
+        calls = []
+        channel.sender = lambda *args: calls.append(args) or (
+            200, dict(batch_id='ok', status='all_success', total_accepted_recipients=1))
+        message = dict(revision='fixture', subject='Coupon', html='<p>Coupon</p>')
+        for number, address in enumerate(('buyer@mac.com', 'Buyer@iCloud.com')):
+            self.assertEqual('suppressed', outbox.send(dict(batch=f'FCSM_{0xA0 + number:032X}', email=address),
+                                                       message, self.now, mode=email.REMINDER_MODES['expiry']))
+        self.assertEqual([], calls)
+        self.assertEqual('accepted', outbox.send(dict(batch='FCSM_' + 'B' * 32, email='buyer@gmail.com'),
+                                                 message, self.now))
+        self.assertEqual(1, len(calls))
+
     def test_rejected_coupon_mail_keeps_masked_mamba_reason_for_the_zone(self):
         import maintenance_email as email
 
