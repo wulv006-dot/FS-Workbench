@@ -33,7 +33,7 @@ PERIPHERAL_DROP_INS = {
 PERIPHERAL_SERVICES = {
     "opt/mmoexp-fc-community/deploy/mmoexp-fc-community.service": ("256M", "25%"),
     "opt/mmoexp-lucky-loot/mmoexp-lucky-loot.service": ("320M", "30%"),
-    "opt/mmoexp-guardbot/mmoexp-guardbot.service": ("160M", "15%"),
+    "opt/mmoexp-guardbot/mmoexp-guardbot.service": ("512M", "15%"),
     "opt/wowforever-bot/deploy/wowforever-bot.service": ("192M", "20%"),
     "opt/wowforever-bot/deploy/wowforever-goldsync.service": ("128M", "20%"),
     "mmoexp_google_data/deployment/mmoexp-marketing-daily.service": ("512M", "50%"),
