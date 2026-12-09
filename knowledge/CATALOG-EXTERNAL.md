@@ -40,10 +40,10 @@
 | FC | 如何核日、周、月及自定义经营复盘的取数范围？ | 项目取数说明。依所选游戏、期间和证据源核读回。 | [2026-11-19 · acb43e7b8bb3](../docs/planning/fc-project-review-20261119/README.md) |
 | 活动 | 活动页如何衔接商品、领取、结账和追踪？ | 业务技能。按本次活动的商品、页面与真实授权使用。 | [原文 · 7e2f610ddce6](../.agents/skills/fc-activity-wiring/SKILL.md) |
 | 活动 | 万圣节活动当时确定了什么，哪些仍是本地候选？ | 历史决定与候选并存。分段读取已确定事项、示例与待补条件。只用于当期活动回放。 | [2026-10-26 · 2269b6728142](../docs/planning/activity-center-v3/HALLOWEEN51-DECISIONS.md) |
-| 渠道与增长 | 怎样检查自然搜索、广告和落地页转化？ | 业务技能。分别查 SEO、Ads 与页面证据。 | [原文 · 1eeab756ac56](../.agents/skills/fc-growth-page-audit/SKILL.md) |
+| 渠道与增长 | 怎样检查自然搜索、广告和落地页转化？ | 业务技能。分别查 SEO、Ads 与页面证据。 | [原文 · 79befb214c85](../.agents/skills/fc-growth-page-audit/SKILL.md) |
 | 定价 | 怎样审查价格合同、逐档写入与核价？ | 业务技能。选择本次协议，保留原写入身份与核验要求。 | [原文 · ece05ed5f1a8](../.agents/skills/fc-pricing-change-review/SKILL.md) |
 | 报告 | 正式 FC 报告如何画图并交代单位和基准？ | 业务技能。按比较对象和报告用途选图。 | [原文 · 3ab242850fd9](../.agents/skills/fc-report-visuals/SKILL.md) |
-| 报告 | FC 周报怎样串起付款、客户、渠道与履约证据？ | 业务技能。按可比日期核对销售变化、行动负责人及复查指标。 | [原文 · 08eda0e918e7](../.agents/skills/fc-weekly-business-review/SKILL.md) |
+| 报告 | FC 周报怎样串起付款、客户、渠道与履约证据？ | 业务技能。按可比日期核对销售变化、行动负责人及复查指标。 | [原文 · ad7963cf96a8](../.agents/skills/fc-weekly-business-review/SKILL.md) |
 | 报告 | FC 月报怎样复用现役取数和分析方法？ | 业务技能。按当期窗口、客户、采购与渠道覆盖复盘。 | [原文 · 9f42b8c46175](../.agents/skills/fc27-monthly-report/SKILL.md) |
 
 ## 按原件回查

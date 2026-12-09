@@ -18,7 +18,7 @@ description: MMOEXP FC 增长、渠道与页面转化审查：覆盖 SEO（GSC �
 
 ## 2. 四源交叉取证（按任务分支按需加载）
 
-先按[发起人取数路径](docs/agents/backend-access.md#read-routing)选择管理者 SSH 只读通道或成员本人连接器。读 [四源取数与字段避坑](references/data-sources.md) 获取只读接口口径与已知字段陷阱，再按本次问题对应加载 [五套审查与辩论量表](references/audit-rubrics.md)：
+先按[发起人取数路径](https://github.com/wulv006-dot/FS-Workbench/blob/main/docs/agents/backend-access.md#read-routing)（本地 `docs/agents/backend-access.md`）选择管理者 SSH 只读通道或成员本人连接器。读 [四源取数与字段避坑](references/data-sources.md) 获取只读接口口径与已知字段陷阱，再按本次问题对应加载 [五套审查与辩论量表](references/audit-rubrics.md)：
 
 - **GA4 + 187 后台因果账（所有改版/转化复盘必走）**：
   - 拉 GA4 `Sess→ATC`、`ATC→Chk`、`Chk→Buy` 与 `/Cart.html` 人均浏览次数，抓改版当日单日断点；
