@@ -13,9 +13,10 @@ description: FS-Workbench 开发任务的开工与收尾流程。开始功能开
 2. **看现场**：报告当前绝对路径、`git remote -v`、当前分支、`git status`。正式 clone（`D:/codex/FC27/codegraph-sources/FS-Workbench`）只用于收尾快进同步，开发和提交在任务 Worktree 中完成。
 3. **旧任务还是新任务**：先 `git worktree list` 和 `git branch --list "*<关键词>*"`。已有同任务分支或 Worktree 就沿用，核对 HEAD，保留未提交内容；不借用别的任务目录，不为对齐基线重置旧分支。
 4. **新任务建 Worktree**：`git fetch origin main`，记下 `origin/main` 的 SHA 作为基线，再建：
+   - 在 Orca 中启动的任一客户端：直接沿用 Orca 为本任务创建的工作区，核对其基线为最新 `origin/main`，不再套建第二层 Worktree。
    - Claude：`git worktree add -b claude/<task-id> D:/FS/claude-worktrees/<task-id> origin/main`
    - Codex：优先用原生 Worktree 能力。
-   - Antigravity：优先用 T3 原生 Worktree。否则使用 `D:/FS/agy-worktrees/<task-id>`，分支 `agy/<task-id>`。
+   - Antigravity：不在 Orca 中时使用 `D:/FS/agy-worktrees/<task-id>`，分支 `agy/<task-id>`。
    - DSH：`D:/FS/DSH-worktrees/<task-id>`，分支 `dsh/<task-id>`。
 5. **CodeGraph**：纯文案、简单配置、范围明确的微小改动跳过。其余先 `codegraph_explore`，且每次显式传本任务 Worktree 的绝对路径 `projectPath`；必须有一次实调返回源码与行号才算接入（配置存在或命令行成功都不算）。无索引就在该 Worktree 初始化，不复制其他任务的索引库；初始化前先确认 `.codegraph/` 已被 Git 忽略。工具故障或索引过期时说明原因，改用源码检索继续。图只用于导航，不证明生产版本、权限或业务状态。
 6. **读合同**：按任务读取受影响的合同。FC 定价看[定价合同入口](docs/agents/fc-pricing.md#pricing-contracts)，其余看对应模块合同、`docs/collaboration/OWNERS.json` 和 `SOURCE-MAP.json`。
