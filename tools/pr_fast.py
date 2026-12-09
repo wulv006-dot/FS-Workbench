@@ -1419,6 +1419,7 @@ def main():
         elif group=="transaction-today-api":
             units("fs_transaction_snapshot_20260930", ["test_today_api"])
         elif group=="business-dashboard-refresh":
+            units("releases/fs-dashboard/dashboard-refresh-20261025/tests", ["test_coins_pricing_parameters"])
             node("releases/fs-dashboard/dashboard-refresh-20261025/tests/test_business_assets.cjs")
             node("releases/fs-dashboard/dashboard-refresh-20261025/tests/test_summary_first.cjs")
             node("releases/fs-dashboard/dashboard-refresh-20261025/tests/test_home_summary.cjs")

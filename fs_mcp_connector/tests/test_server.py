@@ -256,13 +256,13 @@ class ServerTests(unittest.TestCase):
             batched = self.rpc(token, 'tools/call', params).json()['result']
             self.assertFalse(batched['isError'])
             self.assertEqual(len(batch_calls), 1)
-            self.assertEqual(len(batch_calls[0]), 93)
+            self.assertEqual(len(batch_calls[0]), 94)
             self.assertEqual(single_calls, [])
             for status in (404, 405):
                 single_calls.clear()
                 fallback = self.rpc(token, 'tools/call', params).json()['result']
                 self.assertEqual(fallback['structuredContent'], batched['structuredContent'])
-                self.assertEqual(len(single_calls), 72)
+                self.assertEqual(len(single_calls), 73)
             single_calls.clear()
             status = 503
             failure = self.rpc(token, 'tools/call', params).json()['result']

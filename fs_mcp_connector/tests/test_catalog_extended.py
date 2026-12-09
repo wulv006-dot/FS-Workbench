@@ -58,6 +58,22 @@ class ExtendedCatalogTests(unittest.TestCase):
                 self.assertEqual(limits['response_bytes'], 250000)
                 self.assertNotIn('Authorization', headers)
 
+    def test_pricing_parameters_requires_admin_and_uses_only_range_get(self):
+        name = 'coins.pricing_parameters'
+        def authorize(principal, path, method):
+            return 403 if path == '/admin/' and principal.subject != 'manager' else 200
+        catalog = Catalog(authorize)
+        backend = Backend(catalog, 'https://fs.example', transport=self.backend.transport)
+        self.assertNotIn(name, [op['name'] for op in catalog.list(self.principal)['operations']])
+        with self.assertRaises(CatalogPermissionError):
+            backend.query(self.principal, name, {})
+        self.assertFalse(self.calls)
+        manager = Principal('manager', 'MMOEXP_AUTH=fixture')
+        self.assertIn(name, [op['name'] for op in catalog.list(manager)['operations']])
+        backend.query(manager, name, {})
+        self.assertEqual([(method, path, body) for method, path, _, body, _ in self.calls],
+                         [('GET', '/dashboard/fs-home/range.json?mode=coins-pricing-parameters', None)])
+
     def test_buyer_email_schema_only_accepts_bounded_exact_ids(self):
         row = self.catalog.operation('orders.buyer_email_lookup')
         validate({'buyer_ids': ['a' * 32, 'B' * 32]}, row['input_schema'])
