@@ -38,14 +38,14 @@ def main() -> None:
     if len(matches) != 1:
         raise SystemExit(f"expected one {ENTRY_ID} entry, found {len(matches)}")
     entry = matches[0]
-    if entry.get("revision") != CONTRACT_ID or entry.get("layer") != "candidate" or entry.get("status") != "candidate":
-        raise SystemExit("Hermes knowledge entry must remain the matching candidate revision")
+    if entry.get("revision") != CONTRACT_ID or entry.get("layer") != "archive" or entry.get("status") != "archived":
+        raise SystemExit("Hermes knowledge entry must remain the matching archived revision")
     source = entry.get("source", {})
     if source.get("path") != str(CONTRACT).replace("\\", "/"):
         raise SystemExit("Hermes knowledge source must point to the FC contract")
     if source.get("sha256") != normalized_sha256(CONTRACT) or source.get("hash_basis") != "utf8_lf":
         raise SystemExit("Hermes knowledge source hash does not match the UTF-8/LF contract")
-    print("FC dashboard contract and Hermes candidate index are consistent.")
+    print("FC dashboard contract and archived Hermes index are consistent.")
 
 
 if __name__ == "__main__":
