@@ -112,6 +112,96 @@ def manager_route(policy):
     return route
 
 
+def member_routes(policy):
+    manager = manager_route(policy)
+    tasks = policy['task_routes']['routes']
+    native = policy.get('native', {})
+    desktop = native.get('routes', [])
+    if (native.get('enabled') is not True or len(desktop) != 1 or desktop[0].get('platform') != 'desktop'
+            or len(tasks) != 7 or tasks[0] is not manager
+            or any(r.get('channel') != 'feishu' or not r.get('owner') or r['owner'] == 'wulv' for r in tasks[1:])):
+        raise ValueError('member_route_scope_changed')
+    return [desktop[0], *tasks[1:]]
+
+
+def member_policy_bytes(original, updated):
+    """Patch the two JSON string values in place, including for non-canonical snapshot formatting."""
+    text = original.decode('utf-8')
+    decode = json.JSONDecoder().raw_decode
+
+    def value_start(position, path):
+        for key in path:
+            opening = text[position]
+            position += 1
+            index = 0
+            while True:
+                position += len(text[position:]) - len(text[position:].lstrip())
+                if opening == '{':
+                    label, end = decode(text, position)
+                    position = text.index(':', end) + 1
+                    position += len(text[position:]) - len(text[position:].lstrip())
+                else:
+                    label = index
+                if label == key:
+                    break
+                _, end = decode(text, position)
+                position = text.index(',', end) + 1
+                index += 1
+        return position
+
+    replacements = []
+    for i, route in enumerate(member_routes(updated)):
+        path = ('task_routes' if i else 'native', 'routes', i)
+        for field in ('catalog', 'sha256'):
+            start = value_start(len(text) - len(text.lstrip()), (*path, field))
+            _, end = decode(text, start)
+            replacements.append((start, end, json.dumps(route[field])))
+    for start, end, value in sorted(replacements, reverse=True):
+        text = text[:start] + value + text[end:]
+    if json.loads(text) != updated:
+        raise ValueError('member_unrelated_policy_change')
+    return text.encode('utf-8')
+
+
+def check_member_refresh(manifest, candidate):
+    original = (candidate / 'artifact/originals/policy.json').read_bytes()
+    before = json.loads(original)
+    after = (candidate / POLICY_FILE).read_bytes()
+    updated = json.loads(after)
+    policy_file = next(r for r in manifest['files'] if r['candidate'] == POLICY_FILE)
+    if hashlib.sha256(original).hexdigest() != policy_file['beforeSha256']:
+        raise ValueError('member_policy_cas')
+    if member_policy_bytes(original, updated) != after:
+        raise ValueError('member_unrelated_policy_change')
+    protected = {r['path']: r['sha256'] for r in manifest['unchangedRequired']}
+    if (not {BASELINE_TARGET, READER_TARGET, HISTORY_TARGETS[HOST_FILE], HISTORY_TARGETS[NATIVE_FILE]} <= protected.keys()
+            or any(protected.get(FS_ROOT + r['catalog']) != r['sha256'] for r in
+                   [*before.get('requests', {}).values(), *before['task_routes']['routes'], *before['native']['routes']])):
+        raise ValueError('member_protected_sources_required')
+    prefix = 'knowledge-releases/' + manifest['knowledgeRelease'] + '/'
+    for old, new in zip(member_routes(before), member_routes(updated)):
+        name = new['catalog'].removeprefix(prefix)
+        if new['catalog'] != prefix + name or not re.fullmatch(r'(?:catalog-[1-9][0-9]*/)?index\.json', name):
+            raise ValueError('member_catalog_scope')
+        slot = name.removesuffix('index.json')
+        previous = (candidate / 'artifact/originals' / (slot or 'root') / 'index.json').read_bytes()
+        raw = (candidate / 'artifact' / name).read_bytes()
+        if hashlib.sha256(previous).hexdigest() != old['sha256'] or hashlib.sha256(raw).hexdigest() != new['sha256']:
+            raise ValueError('member_catalog_cas')
+        index = json.loads(raw)
+        prior = json.loads(previous)['entries']
+        expected = set(old.get('entry_ids', [r['id'] for r in prior if r['layer'] == 'current'
+                           and r['status'] == 'effective' and set(old['modules']).intersection(r['modules'])]))
+        current = [r for r in index['entries'] if r['layer'] == 'current']
+        if (index.get('release') != manifest['knowledgeRelease'] or index.get('release_state') != 'published'
+                or index.get('source_commit') != manifest['sourceCommit'] or index.get('source_root') != prefix + slot + 'sources'
+                or {r['id'] for r in current} != expected or len(current) != len(expected)
+                or any(r.get('source_commit') != manifest['sourceCommit'] or r['status'] != 'effective'
+                       or not set(old['modules']).intersection(r['modules']) for r in current)
+                or [r for r in prior if r['layer'] != 'current'] != [r for r in index['entries'] if r['layer'] != 'current']):
+            raise ValueError('member_catalog_selection_changed')
+
+
 def navigation_references(entry):
     references = entry.get('source_references', {})
     if (not isinstance(references, dict) or set(references) - NAVIGATION_REFERENCE_SECTIONS.keys()
@@ -121,23 +211,37 @@ def navigation_references(entry):
     return references
 
 
-def check_navigation_references(candidate, commit, original_route, prior_rows, rows, references):
+def navigation_grants(grants, manager, references):
+    if grants not in ([], ['fc.marketing.retention-email']) or set(grants) != references.keys() - set(manager['entry_ids']):
+        raise ValueError('navigation_reference_grant_required')
+    return grants
+
+
+def check_navigation_references(candidate, commit, original_route, prior_rows, rows, references, grants):
     for identity, revision in references.items():
         previous = [r for r in prior_rows if r['id'] == identity and r['layer'] == 'current']
         current = [r for r in rows if r['id'] == identity and r['layer'] == 'current']
-        if (identity not in original_route['entry_ids'] or len(previous) != 1 or len(current) != 1
-                or previous[0]['status'] != 'effective' or current[0]['status'] != 'effective'
-                or current[0]['revision'] != revision or current[0]['modules'] != previous[0]['modules']
-                or ('context_mode' in current[0]) != ('context_mode' in previous[0])
-                or current[0].get('context_mode') != previous[0].get('context_mode')
+        if (len(current) != 1 or current[0]['status'] != 'effective'
+                or current[0]['revision'] != revision
                 or not set(current[0]['modules']).intersection(original_route['modules'])
                 or current[0]['authority'] != 'git'):
             raise ValueError('navigation_reference_grant_or_revision')
-        before, after = previous[0], current[0]
-        if before == after:
-            continue
-        if (before['revision'] == revision or identity + '@' + before['revision'] not in after['supersedes']
-                or after.get('source_commit') != commit):
+        after = current[0]
+        if identity in grants:
+            if any(r['id'] == identity for r in prior_rows):
+                raise ValueError('navigation_new_grant_exists')
+        else:
+            if (len(previous) != 1 or previous[0]['status'] != 'effective'
+                    or previous[0]['modules'] != after['modules']
+                    or ('context_mode' in previous[0]) != ('context_mode' in after)
+                    or previous[0].get('context_mode') != after.get('context_mode')):
+                raise ValueError('navigation_reference_grant_or_revision')
+            before = previous[0]
+            if before == after:
+                continue
+            if before['revision'] == revision or identity + '@' + before['revision'] not in after['supersedes']:
+                raise ValueError('navigation_reference_predecessor_changed')
+        if after.get('source_commit') != commit:
             raise ValueError('navigation_reference_predecessor_changed')
         source = after['source']
         prefix = 'overlay/' + revision + '/'
@@ -176,7 +280,9 @@ def check_navigation(manifest, candidate):
     if ([r for r in index['entries'] if r['layer'] != 'current' or r['id'] not in editable] !=
             [r for r in prior['entries'] if r['layer'] != 'current' or r['id'] not in editable]):
         raise ValueError('navigation_catalog_scope')
-    check_navigation_references(candidate, manifest['sourceCommit'], previous, prior['entries'], index['entries'], references)
+    grants = navigation_grants(manifest.get('grantedEntryIds', []), previous, references)
+    check_navigation_references(candidate, manifest['sourceCommit'], previous, prior['entries'], index['entries'],
+                                references, grants)
     if (entry.get('context_mode') != 'on_demand' or entry.get('status') != 'effective' or entry.get('modules') != ['FS'] or entry.get('authority') != 'git'
             or entry.get('source_commit') != manifest['sourceCommit']
             or not re.fullmatch('[a-z0-9][a-z0-9_.-]{0,99}', entry['revision'])
@@ -187,6 +293,7 @@ def check_navigation(manifest, candidate):
     previous['sha256'] = hashlib.sha256(index_raw).hexdigest()
     if NAVIGATION_ID not in previous['entry_ids']:
         previous['entry_ids'].append(NAVIGATION_ID)
+    previous['entry_ids'].extend(grants)
     if original != json.loads((candidate / 'runtime/knowledge-load-policy.json').read_bytes()):
         raise ValueError('navigation_unrelated_policy_change')
 
@@ -273,6 +380,13 @@ def targets(manifest):
                 or (files[NATIVE_FILE]['beforeSha256'], files[NATIVE_FILE]['sha256']) != (HISTORY_READER_BEFORE, HISTORY_READER_AFTER)):
             raise ValueError('owner_history_exact_scope')
         return dict(HISTORY_TARGETS)
+    if 'refreshMemberRoutes' in manifest and (
+            manifest['refreshMemberRoutes'] is not True or manifest.get('knowledgeOnly') is not True
+            or manifest.get('knowledgeRelease') != FC_V61 + '-' + str(manifest.get('sourceCommit'))
+            or 'baselinePatch' in manifest or 'navigationReaderPatch' in manifest or 'grantedEntryIds' in manifest):
+        raise ValueError('member_refresh_scope')
+    if 'grantedEntryIds' in manifest and manifest.get('knowledgeRelease') != NAVIGATION_RELEASE + '-' + str(manifest.get('sourceCommit')):
+        raise ValueError('navigation_grant_scope')
     runtime, prefix = RUNTIME, PREFIX
     baseline_contract = None
     if manifest.get('knowledgeOnly') is True:
@@ -347,12 +461,27 @@ def load_base():
         check_owner_history(manifest, HERE)
     if manifest.get('knowledgeRelease') == NAVIGATION_RELEASE + '-' + str(manifest.get('sourceCommit')):
         check_navigation(manifest, HERE / 'candidate')
+    if manifest.get('refreshMemberRoutes'):
+        check_member_refresh(manifest, HERE / 'candidate')
     adapter.HERE, adapter.SCOPE, adapter.TARGETS = HERE, SCOPE, mapping
     adapter.NEW = frozenset(r['candidate'] for r in manifest['files'] if r['candidate'].startswith('artifact/')
                             or r['candidate'] == 'runtime/knowledge_catalog.py' and r['beforeSha256'] is None)
     base = adapter.load_base()
     if owner_history:
         base.hermes_quiescent = partial(owner_history_idle, base, base.hermes_quiescent)
+    if 'grantedEntryIds' in manifest or manifest.get('refreshMemberRoutes'):
+        inspect_original = base.inspect
+
+        def inspect_routes(value, stage, root=Path('/')):
+            directory = base.rooted(root, FS_ROOT + 'knowledge-releases/' + value['knowledgeRelease'])
+            if directory.exists() or directory.is_symlink():
+                raise ValueError('immutable_release_already_exists_reconcile')
+            result = inspect_original(value, stage, root)
+            if 'grantedEntryIds' in value:
+                result['grantedEntryIds'] = value['grantedEntryIds']
+            return result
+
+        base.inspect = inspect_routes
     original_group = base.approved_daily_group
 
     def existing_shared_parent(value, root, item, info):

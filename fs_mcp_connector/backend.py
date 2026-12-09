@@ -110,6 +110,8 @@ class Backend:
     def query(self, principal, operation, arguments):
         row = self.catalog.operation(operation)
         validate(arguments, row['input_schema'])
+        if operation == 'coins.pricing_parameters':
+            permit(self.authorize, principal, row['permission_path'], 'GET')
         if row.get('adapter') == 'scm':
             self.catalog.permit_scm(principal)
             if self.scm is None:
@@ -221,6 +223,8 @@ class Backend:
             value = tracking.project(value, row['fixed']['view'])
         if has_credential_fields(value):
             raise BackendError('credential_material_in_response', 502)
+        if operation == 'coins.pricing_parameters':
+            permit(self.authorize, principal, row['permission_path'], 'GET')
         permit(self.authorize, principal, path, row['method'])
         return {'operation': operation, 'status_code': status, 'data': redact_data(value),
                 'provenance': {**row['provenance'], 'path': path, 'method': row['method'],
