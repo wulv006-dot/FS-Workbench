@@ -17,7 +17,10 @@ section against their previous Git bodies, retaining the current V6 pricing entr
 --email-only refreshes existing email entries and retains route selections and baseline.
 --customer-lifecycle refreshes the existing customer lifecycle entry and its baseline binding.
 --mmoexp-navigation stages the Git navigation page and its pinned knowledge references for wulv's existing FS task route.
-This scope requires preflight protection of each policy catalog and the original manager source tree.
+For a new retention-email grant pass --grant-entry-id fc.marketing.retention-email during navigation preparation.
+--refresh-member-routes stages current Git revisions for the existing desktop and six Feishu selections.
+Use --refresh-member-routes on both capture script operations (public pack and private snapshot).
+After navigation apply, use the same commit, a fresh snapshot/stage and a separate publisher release ID.
 """
 import argparse
 import copy
@@ -292,11 +295,15 @@ def write_payloads(root, payloads):
 
 def prepare(root, snapshot, output, commit, *, shared_admin_es=False, fc_v61=False,
             fc_v61_reporting=False, email_only=False, fc_baseline_identity=False, customer_lifecycle=False,
-            mmoexp_navigation=False, offline_navigation_source_sha=None):
-    if sum((shared_admin_es, fc_v61, fc_v61_reporting, email_only, fc_baseline_identity, customer_lifecycle, mmoexp_navigation)) > 1:
+            mmoexp_navigation=False, offline_navigation_source_sha=None, refresh_member_routes=False, granted_entry_ids=()):
+    grants = list(granted_entry_ids)
+    if grants and not mmoexp_navigation:
+        raise ValueError('grant_requires_manager_navigation')
+    if sum((shared_admin_es, fc_v61, fc_v61_reporting, email_only, fc_baseline_identity,
+            customer_lifecycle, mmoexp_navigation, refresh_member_routes)) > 1:
         raise ValueError('one_knowledge_overlay_scope_required')
     fc_overlay = fc_v61 or fc_v61_reporting or fc_baseline_identity
-    preserve_routes = shared_admin_es or fc_overlay or email_only or customer_lifecycle or mmoexp_navigation
+    preserve_routes = shared_admin_es or fc_overlay or email_only or customer_lifecycle or mmoexp_navigation or refresh_member_routes
     root, snapshot, output = Path(root).absolute(), Path(snapshot).absolute(), Path(output).absolute()
     if not re.fullmatch('[a-f0-9]{40}', commit):
         raise ValueError('full_source_commit_required')
@@ -306,10 +313,10 @@ def prepare(root, snapshot, output, commit, *, shared_admin_es=False, fc_v61=Fal
         raise ValueError('snapshot_output_overlap')
     read = git_bytes
     if offline_navigation_source_sha:
-        if not mmoexp_navigation:
+        if not (mmoexp_navigation or refresh_member_routes):
             raise ValueError('offline_source_requires_navigation_scope')
         from capture_mmoexp_navigation_snapshot import verified_public_reader
-        read = verified_public_reader(root, commit, offline_navigation_source_sha)
+        read = verified_public_reader(root, commit, offline_navigation_source_sha, refresh_member_routes=refresh_member_routes)
     catalog = pinned_module(root, commit, MODULE + '/source/knowledge_catalog.py', source_reader=read)
     publisher = pinned_module(root, commit, MODULE + '/deploy/release.py', source_reader=read)
     canonical = json.loads(read(root, commit, 'knowledge/index.json'))
@@ -318,7 +325,7 @@ def prepare(root, snapshot, output, commit, *, shared_admin_es=False, fc_v61=Fal
     overlay_ids = FC_V61_OVERLAYS if fc_v61 else SHARED_OVERLAYS if shared_admin_es else OVERLAYS
     if mmoexp_navigation:
         overlay_ids = (publisher.NAVIGATION_ID,)
-    if fc_baseline_identity:
+    if fc_baseline_identity or refresh_member_routes:
         overlay_ids = ()
     if email_only:
         overlay_ids = (EMAIL,)
@@ -419,10 +426,13 @@ def prepare(root, snapshot, output, commit, *, shared_admin_es=False, fc_v61=Fal
     if mmoexp_navigation:
         release = publisher.NAVIGATION_RELEASE + '-' + commit
         manager = publisher.manager_route(policy)
+        publisher.navigation_grants(grants, manager, references)
     if shared_admin_es:
         changes = shared_changes(root, commit, catalog, canonical, current)
     carnival = fc_v61 and constraints_revision == FC_V61_CARNIVAL_REVISION
-    retain_baseline = email_only or carnival or mmoexp_navigation
+    if refresh_member_routes:
+        release = publisher.FC_V61 + '-' + commit
+    retain_baseline = email_only or carnival or mmoexp_navigation or refresh_member_routes
     if preserve_routes:
         preflight, baseline_proof = shared_preflight(root, snapshot, commit, release,
             allow_baseline_patch=(fc_baseline_identity or customer_lifecycle or
@@ -475,21 +485,43 @@ def prepare(root, snapshot, output, commit, *, shared_admin_es=False, fc_v61=Fal
             data = bound(snapshot, name).read_bytes()
             if sha(data) != other['sha256']:
                 raise ValueError('navigation_route_catalog_cas')
-            if (publisher.NAVIGATION_ID in other.get('entry_ids', []) or
-                    publisher.NAVIGATION_ID in other.get('history_entry_ids', []) or
-                    'entry_ids' not in other and any(r['id'] == publisher.NAVIGATION_ID
+            manager_only = {publisher.NAVIGATION_ID, *grants}
+            if (manager_only.intersection(other.get('entry_ids', [])) or
+                    manager_only.intersection(other.get('history_entry_ids', [])) or
+                    'entry_ids' not in other and any(r['id'] in manager_only
                          and r['layer'] == 'current' and r['status'] == 'effective'
                          and set(r['modules']).intersection(other['modules'])
                          for r in catalog.validate(json.loads(data))['entries'])):
                 raise ValueError('navigation_nonmanager_grant')
         all_routes = [manager]
+    route_keys = []
+    member_ids = set()
+    if refresh_member_routes:
+        for route in all_routes:
+            name = route['catalog']
+            if (preflight['protected'].get(FS_RUNTIME_ROOT + name) != route['sha256']
+                    or sha(bound(snapshot, name).read_bytes()) != route['sha256']):
+                raise ValueError('member_route_catalog_cas')
+        if sha(bound(snapshot, 'knowledge_catalog.py').read_bytes()) != preflight['protected'].get(publisher.READER_TARGET):
+            raise ValueError('member_reader_cas')
+        all_routes = publisher.member_routes(policy)
     for route in all_routes:
         old_name = route['catalog']
         relative(old_name)
         if not old_name.startswith('knowledge-releases/'):
             raise ValueError('snapshot_release_boundary')
-        if old_name in remap:
-            if route['sha256'] != remap[old_name][2]:
+        route_key = old_name
+        if refresh_member_routes:
+            selection = catalog.select(snapshot, old_name, route['sha256'], route['modules'], route.get('entry_ids'))
+            if selection['status'] != 'available':
+                raise ValueError('member_original_selection_required')
+            ids = tuple(r['id'] for r in selection['entries'])
+            route_key = (old_name, ids)
+            current = {identity: current_entry(identity) for identity in ids}
+            member_ids.update(ids)
+        route_keys.append(route_key)
+        if route_key in remap:
+            if route['sha256'] != remap[route_key][2]:
                 raise ValueError('snapshot_catalog_hash_conflict')
             continue
         raw = bound(snapshot, old_name).read_bytes()
@@ -500,12 +532,15 @@ def prepare(root, snapshot, output, commit, *, shared_admin_es=False, fc_v61=Fal
                 or preflight['protected'].get(FS_RUNTIME_ROOT + old_name) != sha(raw)):
             raise ValueError('shared_admin_es_catalog_cas_invalid:' + old_name)
         if references:
-            if not references.keys() <= set(route['entry_ids']):
-                raise ValueError('navigation_reference_grant_required')
-            selected = catalog.select(snapshot, old_name, route['sha256'], route['modules'], list(references))
-            if selected['status'] != 'available' or any(r['layer'] != 'current' for r in selected['entries']):
-                raise ValueError('navigation_reference_current_selection_required')
-            live_references = {r['id']: r for r in selected['entries']}
+            if any(r['id'] in grants for r in index['entries']):
+                raise ValueError('navigation_new_grant_exists')
+            retained = [identity for identity in references if identity not in grants]
+            live_references = {}
+            if retained:
+                selected = catalog.select(snapshot, old_name, route['sha256'], route['modules'], retained)
+                if selected['status'] != 'available' or any(r['layer'] != 'current' for r in selected['entries']):
+                    raise ValueError('navigation_reference_current_selection_required')
+                live_references = {r['id']: r for r in selected['entries']}
         source_root = index.get('source_root', '')
         relative(source_root)
         if not source_root.startswith('knowledge-releases/'):
@@ -538,6 +573,8 @@ def prepare(root, snapshot, output, commit, *, shared_admin_es=False, fc_v61=Fal
                 raise ValueError('snapshot_source_changed:' + row['id'])
             catalog.extract(source_data.decode('utf-8-sig'), source.get('selector'))
         payloads['artifact/originals/' + (slot or 'root/') + 'index.json'] = raw
+        if refresh_member_routes:
+            index['entries'] = [r for r in index['entries'] if r['layer'] != 'current' or r['id'] in current]
         superseded_sources = set()
         for identity, template in current.items():
             existing = [r for r in index['entries'] if r['id'] == identity and r['layer'] == 'current']
@@ -586,9 +623,17 @@ def prepare(root, snapshot, output, commit, *, shared_admin_es=False, fc_v61=Fal
                     raise ValueError('canonical_source_changed:' + identity)
                 content = catalog.extract(source_data.decode('utf-8-sig'), source.get('selector'))
                 overlay_root = 'overlay/'
-                if email_only or customer_lifecycle or mmoexp_navigation:
+                if refresh_member_routes:
+                    overlay_root += commit + '/'
+                    if existing:
+                        row['modules'] = existing[0]['modules']
+                        if 'context_mode' in existing[0]:
+                            row['context_mode'] = existing[0]['context_mode']
+                        else:
+                            row.pop('context_mode', None)
+                elif email_only or customer_lifecycle or mmoexp_navigation:
                     overlay_root += row['revision'] + '/'
-                if identity in references:
+                if identity in references and identity not in grants:
                     live = live_references[identity]
                     if live['revision'] == template['revision']:
                         if live['content'] != content:
@@ -640,7 +685,8 @@ def prepare(root, snapshot, output, commit, *, shared_admin_es=False, fc_v61=Fal
             payloads[key] = data
             row['source_commit'] = commit
             if existing:
-                row['supersedes'] = list(dict.fromkeys(row['supersedes'] + [identity + '@' + existing[0]['revision']]))
+                if not refresh_member_routes or existing[0]['revision'] != row['revision']:
+                    row['supersedes'] = list(dict.fromkeys(row['supersedes'] + [identity + '@' + existing[0]['revision']]))
                 index['entries'][index['entries'].index(existing[0])] = row
             else:
                 index['entries'].append(row)
@@ -653,16 +699,20 @@ def prepare(root, snapshot, output, commit, *, shared_admin_es=False, fc_v61=Fal
         catalog.validate(index)
         data = encoded(index)
         payloads['artifact/' + new_name] = data
-        remap[old_name] = (release_root + '/' + new_name, sha(data), route['sha256'])
-    for route in all_routes:
+        remap[route_key] = (release_root + '/' + new_name, sha(data), route['sha256'])
+    for route, key in zip(all_routes, route_keys):
         before = copy.deepcopy(route)
-        route['catalog'], route['sha256'], _ = remap[route['catalog']]
+        route['catalog'], route['sha256'], _ = remap[key]
         if mmoexp_navigation and publisher.NAVIGATION_ID not in route['entry_ids']:
             route['entry_ids'].append(publisher.NAVIGATION_ID)
+        if mmoexp_navigation:
+            route['entry_ids'].extend(grants)
         if not preserve_routes and 'entry_ids' in route and EMAIL not in route['entry_ids']:
             route['entry_ids'].append(EMAIL)
         checks.append((before, copy.deepcopy(route)))
     payloads['runtime/knowledge-load-policy.json'] = encoded(policy)
+    if refresh_member_routes:
+        payloads[publisher.POLICY_FILE] = publisher.member_policy_bytes(policy_raw, policy)
     payloads['artifact/originals/policy.json'] = policy_raw
     baseline_patch = None
     if (preserve_routes and not retain_baseline and not baseline_proof.get('retained_current_git')
@@ -686,6 +736,10 @@ def prepare(root, snapshot, output, commit, *, shared_admin_es=False, fc_v61=Fal
                            else '/var/lib/fs-hermes-fc/fs/knowledge-load-policy.json' if name.startswith('runtime/') else prefix + name[len('artifact/'):]),
                            sha256=sha(data), beforeSha256=None, owner='0:0', mode='0o644')
                            for name, data in sorted(payloads.items())])
+    if refresh_member_routes:
+        manifest['refreshMemberRoutes'] = True
+    if mmoexp_navigation:
+        manifest['grantedEntryIds'] = grants
     if reader_patch:
         manifest['navigationReaderPatch'] = reader_patch
         next(r for r in manifest['files'] if r['candidate'] == publisher.READER_FILE)['beforeSha256'] = reader_patch['before_sha256']
@@ -730,12 +784,14 @@ def prepare(root, snapshot, output, commit, *, shared_admin_es=False, fc_v61=Fal
             hint = catalog.context(selection).removeprefix(catalog.context(header_only))
             if publisher.NAVIGATION_ID not in hint or len(hint.encode()) + 1 > 66:
                 raise ValueError('navigation_requires_on_demand_reader')
-        verify_routes(catalog, mirror, snapshot, checks, preserve_routes, current,
-                      additional_ids=overlay_ids if mmoexp_navigation else ())
+        verify_routes(catalog, mirror, snapshot, checks, preserve_routes, member_ids if refresh_member_routes else current,
+                      additional_ids=(*overlay_ids, *grants) if mmoexp_navigation else ())
     output.mkdir(parents=True)
     write_payloads(output / 'candidate', payloads)
     if mmoexp_navigation:
         publisher.check_navigation(manifest, output / 'candidate')
+    if refresh_member_routes:
+        publisher.check_member_refresh(manifest, output / 'candidate')
     if not preserve_routes:
         write_payloads(output / 'validation-fs-root', mirror_payloads)
     for name, data in copies.items():
@@ -764,11 +820,15 @@ if __name__ == '__main__':
     mode.add_argument('--fc-baseline-identity', action='store_true')
     mode.add_argument('--customer-lifecycle', action='store_true')
     mode.add_argument('--mmoexp-navigation', action='store_true')
+    mode.add_argument('--refresh-member-routes', action='store_true')
+    parser.add_argument('--grant-entry-id', action='append', default=[],
+                        help='Explicit new manager navigation grant (fc.marketing.retention-email only)')
     args = parser.parse_args()
     print(json.dumps(prepare(ROOT, args.snapshot, args.output, args.commit,
                              shared_admin_es=args.shared_admin_es, fc_v61=args.fc_v61,
                              fc_v61_reporting=args.fc_v61_reporting, email_only=args.email_only,
                              fc_baseline_identity=args.fc_baseline_identity,
                              customer_lifecycle=args.customer_lifecycle, mmoexp_navigation=args.mmoexp_navigation,
+                             refresh_member_routes=args.refresh_member_routes, granted_entry_ids=args.grant_entry_id,
                              offline_navigation_source_sha=args.offline_navigation_source_sha),
                      ensure_ascii=False, indent=2))

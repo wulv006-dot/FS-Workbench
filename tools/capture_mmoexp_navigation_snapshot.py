@@ -51,7 +51,7 @@ def publisher_protection(publisher):
     return paths
 
 
-def snapshot(guard_paths, *, owner_history=False):
+def snapshot(guard_paths, *, owner_history=False, refresh_member_routes=False):
     # The deployed reader already enforces no links, regular files, size and stable bytes.
     sys.path.insert(0, str(RUNTIME))
     import knowledge_catalog as catalog
@@ -65,7 +65,7 @@ def snapshot(guard_paths, *, owner_history=False):
     manager_catalog = managers[0]['catalog']
     data = {'policy.json': policy_raw, 'business-baseline.md': catalog.read_bound(RUNTIME, BASELINE.name)}
     protected = {str(BASELINE): sha256(data['business-baseline.md']).hexdigest()}
-    if owner_history:
+    if owner_history or refresh_member_routes:
         guard_paths = guard_paths | {RUNTIME / 'fs_native_knowledge.py', RUNTIME / 'conversation_knowledge.py'}
     routes = [*policy.get('requests', {}).values(), *policy['task_routes']['routes'],
               *policy.get('native', {}).get('routes', [])]
@@ -84,7 +84,8 @@ def snapshot(guard_paths, *, owner_history=False):
                     continue
                 path = source_root + '/' + row['source']['path']
                 absolute = str(FS / path)
-                if absolute not in protected or name == manager_catalog and path not in data:
+                retain_source = refresh_member_routes or name == manager_catalog
+                if absolute not in protected or retain_source and path not in data:
                     body = catalog.read_bound(FS, path)
                     protected[absolute] = sha256(body).hexdigest()
                     if owner_history and name == manager_catalog:
@@ -92,7 +93,7 @@ def snapshot(guard_paths, *, owner_history=False):
                         normalized = body.replace(b'\r\n', b'\n') if source.get('hash_basis') == 'utf8_lf' else body
                         if sha256(normalized).hexdigest() != source['sha256']:
                             raise ValueError('owner_history_live_source_changed:' + row['id'])
-                    elif name == manager_catalog:
+                    elif retain_source:
                         data[path] = body
             protected[str(FS / name)] = sha256(data[name]).hexdigest()
         if protected[str(FS / name)] != route['sha256']:
@@ -117,11 +118,28 @@ def snapshot(guard_paths, *, owner_history=False):
     return data
 
 
-def public_source_pack(root, commit, output, *, owner_history=False):
+def public_inputs(index_bytes, refresh_member_routes):
+    from prepare_order_email_knowledge import relative
+    entries = json.loads(index_bytes)['entries']
+    current = [r for r in entries if r['layer'] == 'current' and r['status'] == 'effective']
+    if refresh_member_routes:
+        extra = {str(relative(r['source']['path'])) for r in current}
+    else:
+        extra = {'knowledge/customer-tracking/RETENTION-EMAIL.md' for r in current
+                 if r['id'] == 'mmoexp.knowledge.navigation'
+                 and 'fc.marketing.retention-email' in r.get('source_references', {})}
+    return sorted(set(PUBLIC_INPUTS) | extra)
+
+
+def public_source_pack(root, commit, output, *, owner_history=False, refresh_member_routes=False):
     if not re.fullmatch('[a-f0-9]{40}', commit or ''):
         raise ValueError('full_merged_commit_required')
-    inputs = HISTORY_INPUTS if owner_history else PUBLIC_INPUTS
-    files = {name: subprocess.check_output(['git', 'show', commit + ':' + name], cwd=root) for name in inputs}
+    def blob(name):
+        return subprocess.check_output(['git', 'show', commit + ':' + name], cwd=root)
+
+    index = blob('knowledge/index.json')
+    inputs = HISTORY_INPUTS if owner_history else public_inputs(index, refresh_member_routes)
+    files = {name: index if name == 'knowledge/index.json' else blob(name) for name in inputs}
     if owner_history:
         from prepare_owner_history_knowledge import public_rows
         from prepare_order_email_knowledge import git_bytes, pinned_module
@@ -141,13 +159,13 @@ def public_source_pack(root, commit, output, *, owner_history=False):
                           sha256=sha256(output.read_bytes()).hexdigest(), manifest_sha256=sha256(manifest).hexdigest())))
 
 
-def verified_public_reader(root, commit, manifest_sha, *, owner_history=False):
+def verified_public_reader(root, commit, manifest_sha, *, owner_history=False, refresh_member_routes=False):
     from prepare_order_email_knowledge import bound
     raw = bound(root, 'navigation-public-files.json').read_bytes()
     if sha256(raw).hexdigest() != manifest_sha:
         raise ValueError('navigation_public_manifest_changed')
     manifest = json.loads(raw)
-    inputs = HISTORY_INPUTS if owner_history else PUBLIC_INPUTS
+    inputs = HISTORY_INPUTS if owner_history else public_inputs(bound(root, 'knowledge/index.json').read_bytes(), refresh_member_routes)
     if manifest.get('commit') != commit or set(manifest['files']) != set(inputs):
         raise ValueError('navigation_public_source_scope')
     def read(request_root, requested_commit, name):
@@ -168,11 +186,14 @@ def main():
     mode.add_argument('--output', type=Path, help='New snapshot directory in private staging on 187')
     mode.add_argument('--public-source-pack', type=Path, help='Export the allowlisted public files and pinned hashes from local Git')
     parser.add_argument('--commit', help='Full merged Git commit for --public-source-pack')
-    parser.add_argument('--owner-history', action='store_true', help='Capture policy and hashes only or export the owner history reader pack')
+    scope = parser.add_mutually_exclusive_group()
+    scope.add_argument('--refresh-member-routes', action='store_true', help='Capture member sources or export current Git sources')
+    scope.add_argument('--owner-history', action='store_true', help='Capture policy and hashes only or export the owner history reader pack')
     args = parser.parse_args()
     root = Path(__file__).resolve().parents[1]
     if args.public_source_pack:
-        public_source_pack(root, args.commit, args.public_source_pack, owner_history=args.owner_history)
+        public_source_pack(root, args.commit, args.public_source_pack, owner_history=args.owner_history,
+                           refresh_member_routes=args.refresh_member_routes)
         return
     if args.commit:
         parser.error('--commit is only used with --public-source-pack')
@@ -180,7 +201,8 @@ def main():
     if FS == output or FS in output.resolve().parents or not output.parent.is_dir():
         raise ValueError('choose_existing_staging_parent_outside_live_tree')
     os.umask(0o077)
-    data = snapshot(publisher_protection(root / BASE_PUBLISHER), owner_history=args.owner_history)
+    data = snapshot(publisher_protection(root / BASE_PUBLISHER), owner_history=args.owner_history,
+                    refresh_member_routes=args.refresh_member_routes)
     output.mkdir(mode=0o700)
     for relative, body in data.items():
         path = output / relative
