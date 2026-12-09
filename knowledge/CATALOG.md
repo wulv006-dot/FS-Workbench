@@ -87,7 +87,7 @@
 | 知识维护、权限与交付 · 现行、经验、候选分别是什么意思？ | 术语 | 解释目录用语 | `0771bbc4ca37` | [GLOSSARY.md](GLOSSARY.md) |
 | 知识维护、权限与交付 · 知识读取、发布与消费从哪里开始？ | 导航 | 按任务和身份查索引 | `220e6e754051` | [README.md](README.md) |
 | 知识维护、权限与交付 · 首批知识发布交付了哪些范围？ | 历史发布记录 | 只核原发布时点和范围 | `a983c36674df` | [RELEASED.json](RELEASED.json) |
-| 知识维护、权限与交付 · 改哪些代码参数要同步知识原文和修订？ | CI 配置 | 核对 pr-fast 登记的参数与目标条目 | `0b7ae6f1b993` | [volatile-params.json](volatile-params.json) |
+| 知识维护、权限与交付 · 改哪些代码参数要同步知识原文和修订？ | CI 配置 | 核对 pr-fast 登记的参数与目标条目 | `4454198bcf72` | [volatile-params.json](volatile-params.json) |
 | 经营看板、渠道与报告 · FC 报告与知识维护有哪些人工入口？ | 导航 | 转到对应方法或正式条目 | `5095c71840ec` | [README.md](../FC知识库/README.md) |
 | 经营看板、渠道与报告 · 经营复盘中的 SEO、广告和其他事项交给谁？ | 协作说明 | 核项目负责人和本次任务范围 | `bf822a9b4ebf` | [fc-project-owner.md](reporting/fc-project-owner.md) |
 | 经营看板、渠道与报告 · 各版报告方法如何交付，哪些入口曾实测？ | 历史交付记录 | 按记录日期和入口查验收 | `982b8b610fb5` | [DELIVERY.md](reporting/fc27-monthly/DELIVERY.md) |

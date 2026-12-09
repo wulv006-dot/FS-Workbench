@@ -50,7 +50,7 @@
       {
         "name": "frequency_30d",
         "file": "releases/fs-dashboard/hermes-customer-lifecycle-20261019/source/maintenance_email.py",
-        "pattern": "^\\s*if\\s+sum\\(cutoff\\s*-"
+        "pattern": "^\\s*if\\s+sum\\(cutoff\\s*-|^\\s*(?:params|floor)\\s*=\\s*\\((?:\\*AUTO_MODES,\\s*)?\\(?now\\s*-\\s*timedelta\\(days\\s*="
       },
       {
         "name": "daily_limit",

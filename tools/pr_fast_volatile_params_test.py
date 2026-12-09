@@ -123,6 +123,24 @@ class VolatileKnowledgeTest(unittest.TestCase):
         with self.assertRaisesRegex(RuntimeError, ATTRIBUTION):
             self.check('reuse prior published revision')
 
+    def test_frequency_30d_checks_the_history_read_before_counting(self):
+        self.entries.append(dict(self.entries[0], id=RETENTION, source={'path': RETENTION_DOC}))
+        self.index()
+        self.write(RETENTION_DOC, 'Frequency policy\n')
+        windows = [
+            'params = (*AUTO_MODES, (now - timedelta(days=30)).timestamp())',
+            'params = ((now - timedelta(days=30)).timestamp(), skip_tag, skip_tag)',
+            "floor = (now - timedelta(days=30)).astimezone(SHANGHAI).strftime('%Y-%m-%d')",
+        ]
+        source = '\n'.join(windows) + '\n'
+        self.write(MAIL, source)
+        self.base = self.commit('actual automatic and campaign history query lines')
+        for window in windows:
+            with self.subTest(window=window):
+                self.write(MAIL, source.replace(window, window.replace('days=30', 'days=28')))
+                with self.assertRaisesRegex(RuntimeError, 'frequency_30d.*' + RETENTION):
+                    self.check('omit the accepted email from day 29')
+
     def test_unmerged_base_changes_and_waiver_do_not_count_as_pr_evidence(self):
         self.write(BASELINE, 'Updated on main\n')
         self.entries[0]['revision'] = 'v2'
