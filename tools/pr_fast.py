@@ -1078,6 +1078,10 @@ def select(paths):
             unmapped.append(name);continue
         if name.startswith("tools/pr_fast") or name in (".github/workflows/pr-fast.yml", "tools/sync_agent_skills.py"):
             groups.add("self");continue
+        if name.startswith("releases/d4-build-console/"):
+            groups.add("d4-build-console")
+            if suffix==".html":groups.add("frontend")
+            continue
         if suffix not in (".py",".js",".cjs",".sh",".html",".css"):continue
         if suffix in (".html",".css"):
             groups.add("frontend");continue
@@ -1184,6 +1188,9 @@ def main():
     # Workflow/governance-only PR still tests the stable failure gate.
     selfcheck()
     for group in groups:
+        if group == 'd4-build-console':
+            units('releases/d4-build-console', ['test_revenue'])
+            continue
         if group == 'systemd-187':
             units('ops/systemd-187', ['test_systemd_187'])
             continue
