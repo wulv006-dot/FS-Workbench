@@ -4,6 +4,22 @@
 
 `mamba_callback_detail_daily(day, code, requests)` 是附加日账。405 记录方法，403 记录鉴权，400 区分长度、媒体类型、JSON、结果数组、事件对象、批次、邮箱、状态、时间戳，503 区分收件人不符和在途回执。鉴权通过且 JSON 可解析后，结果数组无效记 `unclassified_results`；有效数组按声明的状态记 `has_suppression_event` 或 `no_suppression_event`。退信、投诉、两类退订分别按请求记 `has_bounce`、`has_complaint`、`has_unsubscribe`，同请求可以命中多项。信号数包含后来拒绝的请求。新增抑制须通过单行校验，按原表的邮箱、原因和来源主键去重。日账只保留日期、固定代码和数量，旧日账、事件表与抑制表结构均沿用。
 
+### 回调状态拒绝诊断
+
+回调状态诊断按请求的首个失败事件计数。每次 `400_status` 在同一事务写入一次 `rejected`、一次原原因和一项细分。
+
+| 分项 | 首个状态错误 |
+|---|---|
+| `status_missing` | 缺少 deliver_status 键 |
+| `status_null` | 值为 JSON null |
+| `status_empty` | 值为空字符串 |
+| `status_non_string` | 值属于其他 JSON 类型 |
+| `status_unrecognized` | 批次和收件人均匹配，非空字符串未命中允许表 |
+
+最后一类另写 `mamba_callback_status_value_daily(value, day, requests)`。完整匹配 ASCII `[a-z_]{1,32}` 的值按原值累计，全表保留期间合计最多 20 个不同值。满额后已有值继续累计，其他新值及格式不符的值合入同一桶，以空串存储。合法字面值 `other` 和这个桶各自计数。普通回执接口只提供固定分类。枚举子账限服务端聚合核对，导出或交接只报告数量。
+
+此诊断单独发布时，沿下表第一行的回调范围对合并提交的 `email_channels.py` 执行原发布器 `inspect`。回退同一文件时使用本次清单和备份，保留原账及新子账。读取自然样本时，取加载成功后的 S、E 两次只读聚合差额，先核五类合计等于新增 `400_status`，再核子账全部 `SUM(requests)` 增量等于新增 `status_unrecognized`，单列其他桶与保留值种数。历史行没有细分，区间内未出现的分支注明无自然样本。重复推送按请求重新计数。
+
 ### 发布、读回与回退
 
 | 原发布器和范围 | 合并提交中的源 | 187 目标与运行时加载 |

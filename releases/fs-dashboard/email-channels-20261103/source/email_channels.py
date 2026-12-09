@@ -31,6 +31,11 @@ SUPPRESSED = tuple(SUPPRESSION_METRIC)
 class Invalid(ValueError):
     pass
 
+class InvalidStatus(Invalid):
+    def __init__(self, index):
+        super().__init__('400_status')
+        self.index = index
+
 class CallbackConflict(LookupError):
     pass
 
@@ -103,6 +108,8 @@ class Channels:
                 day TEXT NOT NULL, outcome TEXT NOT NULL, requests INTEGER NOT NULL, PRIMARY KEY(day, outcome))""")
             db.execute('''CREATE TABLE IF NOT EXISTS mamba_callback_detail_daily (
                 day TEXT NOT NULL, code TEXT NOT NULL, requests INTEGER NOT NULL, PRIMARY KEY(day, code))''')
+            db.execute('''CREATE TABLE IF NOT EXISTS mamba_callback_status_value_daily (
+                value TEXT NOT NULL, day TEXT NOT NULL, requests INTEGER NOT NULL, PRIMARY KEY(value, day))''')
         os.chmod(self.db, 0o600)
 
     @contextmanager
@@ -271,10 +278,37 @@ class Channels:
         db.executemany('INSERT OR IGNORE INTO mamba_callback_detail_daily VALUES(?,?,0)', keys)
         db.executemany('UPDATE mamba_callback_detail_daily SET requests=requests+1 WHERE day=? AND code=?', keys)
 
-    def reject_callback(self, code, day):
+    def reject_callback(self, code, day, *, status_event=None):
         with self.connect() as db:
             self._count_callback(db, 'rejected', day)
-            self._count_detail(db, [code], day)
+            codes = [code]
+            if status_event is not None:
+                status = status_event.get('deliver_status')
+                if 'deliver_status' not in status_event:
+                    codes.append('status_missing')
+                elif status is None:
+                    codes.append('status_null')
+                elif not isinstance(status, str):
+                    codes.append('status_non_string')
+                elif not status:
+                    codes.append('status_empty')
+                else:
+                    codes.append('status_unrecognized')
+                    self._count_status_value(db, day, status)
+            self._count_detail(db, codes, day)
+
+    @staticmethod
+    def _count_status_value(db, day, status):
+        value = status if re.fullmatch('[a-z_]{1,32}', status) else ''
+        if value:
+            # The rejected counter already holds the SQLite write lock for this transaction.
+            retained = {row[0] for row in db.execute(
+                "SELECT DISTINCT value FROM mamba_callback_status_value_daily WHERE value > ''")}
+            if len(retained) >= 20 and value not in retained:
+                value = ''
+        db.execute('INSERT OR IGNORE INTO mamba_callback_status_value_daily VALUES(?,?,0)', (value, day))
+        db.execute('UPDATE mamba_callback_status_value_daily SET requests=requests+1 WHERE value=? AND day=?',
+                   (value, day))
 
     @staticmethod
     def callback_daily(db):
@@ -291,7 +325,7 @@ class Channels:
         return list(days.values())[:30]
 
     @staticmethod
-    def _callback_event(event):
+    def _callback_event(event, index=None):
         if not isinstance(event, dict):
             raise Invalid('400_event')
         try:
@@ -309,7 +343,7 @@ class Channels:
         except UnicodeError:
             raise Invalid('400_batch') from None
         if not isinstance(status, str) or not status:
-            raise Invalid('400_status')
+            raise InvalidStatus(index)
         stamp = str(event.get('timestamp', ''))
         if not stamp.isdecimal() or not 1 <= len(stamp) <= 10:
             raise Invalid('400_timestamp')
@@ -352,8 +386,8 @@ class Channels:
         with self.connect() as db:
             db.execute('BEGIN IMMEDIATE')
             db.create_function('mailbox_key', 1, str.casefold)
-            for event in results:
-                batch, recipient, status, stamp = self._callback_event(event)
+            for index, event in enumerate(results):
+                batch, recipient, status, stamp = self._callback_event(event, index)
                 registered = db.execute("SELECT recipient FROM sends WHERE provider='mamba' AND provider_id=?",
                                         (batch,)).fetchall()
                 if (recipient,) not in registered:
@@ -368,7 +402,7 @@ class Channels:
                         outcome = 'blocked'
                     continue
                 if status not in allowed:
-                    raise Invalid('400_status')
+                    raise InvalidStatus(index)
                 key = hashlib.sha256(json.dumps([batch,recipient,status,stamp]).encode()).hexdigest()
                 db.execute('INSERT OR IGNORE INTO events VALUES (?,?,?,?,?)', (key,batch,recipient,status,int(stamp)))
                 if outcome == 'ignored':
@@ -420,7 +454,8 @@ def handle(handler):
             service.reject_callback(str(exc), day)
             reply({'success':False},503)
         except Invalid as exc:
-            service.reject_callback(str(exc), day)
+            status_event = body['results'][exc.index] if isinstance(exc, InvalidStatus) else None
+            service.reject_callback(str(exc), day, status_event=status_event)
             reply({'success':False},400)
         return True
     actor = authorize(handler.headers, handler.command, path)
