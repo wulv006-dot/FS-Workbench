@@ -4,7 +4,7 @@
 
 - 分 4 个 PR 施工：
   - PR-1：文档和知识条目，最大，先做；
-  - PR-2：定价参数只读接口；
+  - PR-2：定价参数卡，放在 FS 连接器只读侧，不动 P0；
   - PR-3：pr-fast 易变参数检查；
   - PR-4：知识发布器的两处扩展。
 - PR-1 和 PR-4 合并后，用同一个合并提交发一次知识索引：
@@ -56,19 +56,18 @@
 
 收尾：按 `docs/planning/knowledge-layering-20261023/CLOSEOUT.md` 跑 `python tools/knowledge_closeout.py plan`，用工具给出的受影响条目核对上表。
 
-### PR-2：定价现行参数卡（只读接口）
+### PR-2：定价现行参数卡（FS 连接器只读侧，不动 P0）
+
+总司令 12/09 决定：参数卡不改 P0 的 fc27-cloud-api（定价 v3 API 一行不改），在 FS 连接器只读侧实现，不走 P0 部署流程。
 
 | # | 文件 | 类型 | 改动 |
 |---|---|---|---|
-| B4 | `releases/fc-coins/fc-pricing-v3-20261026/source/fc_pricing_v3/api.py` | 代码 | 新增只读 GET `current-parameters`，复用现有 GET `plans` 的读取逻辑，返回见下方 B |
-| B5 | `fs_mcp_connector/catalog.json` | 代码 | 新增操作 `coins.pricing_parameters`，管理员范围，只读 |
-| B6 | 测试 | 代码 | 返回字段齐全；只读，不入队、不写库；价感开关文件缺失时返回 `unknown`，不能当 `off` |
+| B4 | `fs_mcp_connector/catalog.json` | 代码 | 新增操作 `coins.pricing_parameters`，管理员范围、只读。计划参数直接复用定价 v3 已有的只读 GET `plans`（以及 `weekly-ladder/<plan>`），只加映射，不改上游 |
+| B5 | FS 只读服务（fs-business-range，8931）新增一个只读路由 | 代码 | 只补 GET `plans` 里没有的两项：价感开关（只读 `/etc/fc27-cloud/v6-price-perception.json`，附 mtime）和周阶梯是否自动。若 `plans` 和 `weekly-ladder` 已经覆盖周阶梯状态，就只读开关文件。必须用到计划库时，只能以 SQLite 只读 URI（`mode=ro`）打开 `/var/lib/fc27-cloud/v3/control.sqlite3`，不加锁、不写 |
+| B6 | 测试 | 代码 | 返回字段齐全；只读（不入队、不写库、不开写连接）；开关文件缺失返回 `unknown`，不能当 `off`；上游 `plans` 报错时如实返回错误，不补默认值 |
 | B7 | `docs/agents/fc-pricing.md` 的参数卡链接 | 文档 | PR-1 先指向“FS 连接器 `coins.pricing_parameters`（施工中）”，PR-2 合并后改成正式链接 |
 
-这个 PR 要走 FC 定价的部署流程（发布到 187 的 fc27-cloud-api），属于 P0 链路上的只读改动：
-- 部署前核对完整链路不受影响；
-- 部署后跟一个 60 分钟自然轮；
-- 使用 `fc-pricing-change-review` 技能。
+部署只发布 FS 只读侧（连接器目录和 8931 的只读路由），按该模块原发布器走，不动调度、worker、采集、Order 会话、Admin 通道。施工方开工时核对：8931 的发布单元会不会顺带重启共享服务，如果会，按原发布器的空闲准入窗口执行。
 
 ### PR-3：pr-fast 易变参数检查
 
@@ -104,7 +103,7 @@
 
 ## B. 现行参数卡
 
-GET `current-parameters` 返回：
+`coins.pricing_parameters` 返回（计划参数来自定价 v3 已有的 GET `plans`，开关来自开关文件）：
 
 - `plan_id`、`revision`、`revised_at`、`revised_by`；
 - 每个平台：`t`、两段的 `p`、`u`、`p_low`，`schedule_hours`，`promotion_guard`（窗口、`max_absorb`）；
@@ -120,8 +119,8 @@ GET `current-parameters` 返回：
 
 | 条目 | 建议 | 理由和待核 |
 |---|---|---|
-| `fc.dashboard.category@fc-dashboard-category-v1-20261106` | **需拍板**：已上线且验收的话转 current，否则归档 | dashboards.md 说“代码存在不代表已部署”。施工前先读 `docs/planning/fc-dashboard-20261106/IMPLEMENTATION.md` 的验收状态，再加一次线上只读核对 |
-| `fs.candidate.layering@proposal-1` | 归档，注明“未采纳，由 CLOSEOUT 流程取代” | 10/23 的分层提议，五层结构已经按其他路径落地 |
+| `fc.dashboard.category@fc-dashboard-category-v1-20261106` | 施工方先核现场验收状态：已验收就转 current，否则归档（总司令 12/09 定） | dashboards.md 说“代码存在不代表已部署”。施工前先读 `docs/planning/fc-dashboard-20261106/IMPLEMENTATION.md` 的验收状态，再加一次线上只读核对 |
+| `fs.candidate.layering@proposal-1` | 直接归档，注明“未采纳，由 CLOSEOUT 流程取代”（总司令 12/09 定） | 10/23 的分层提议，五层结构已经按其他路径落地 |
 
 <a name="wulv-1209"></a>
 
@@ -203,13 +202,13 @@ GET `current-parameters` 返回：
 - `python tools/knowledge_directory.py --check` 通过；pr-fast 全绿。
 - `git grep -nE 'revision 10|均为 31%'`：命中只剩历史段落。
 - `git grep -nE '2%'`：在现行条目原文里不再出现熔断 2%。
-- PR-2 部署后：参数卡返回的 `revision` 与 rev13 一致，价感开关与 `/etc/fc27-cloud/v6-price-perception.json` 一致；跟一个自然轮，无异常。
+- PR-2 部署后：`coins.pricing_parameters` 返回的 `revision` 与现场计划一致，价感开关与 `/etc/fc27-cloud/v6-price-perception.json` 一致；fc27-cloud-api 和调度器的进程、哈希均未变化。
 - PR-3：在一个演示分支上改 `bounce_limit` 不改条目，pr-fast 失败；同时改了，pr-fast 通过。
 - 知识发布：8 条路由读回全部和 C 一致，管理者路由能读到新条目。
 
 ## 风险和回退
 
 - **成员路由内容变多**：只升修订不加 ID，不扩权限。飞书同事会看到熔断、mid 规则，属于已授权的业务规则。
-- **参数卡接口在 P0 服务上**：只读、无写库，部署按 P0 流程跟一个自然轮。有问题就用原发布器回退 api.py。
+- **参数卡不碰 P0**：只在连接器和 8931 只读侧加东西，fc27-cloud-api、调度器和 writer 不变；回退就用原发布器撤回只读路由和目录映射。
 - **易变参数检查误报**：可以用提交信息豁免，规则只看改动行。
 - **新 ID 授权**：管理者路由加 ID 属于授权变更，范围只限吴律本人路由，已列在清单 `grantedEntryIds` 中供拍板。

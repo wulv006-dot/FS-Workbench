@@ -36,7 +36,7 @@
 | 4 | 券、码、国家、支付、订单状态维度 | `8931/channels` 的其他 mode | 本周 | 可缺 |
 | 5 | 看板发货人民币毛利 | `business.profit_history`，`profit_basis=shipping` | 本周加 12 月累计 | 必需（毛利额目标进度） |
 | 6 | 自然搜索排名 | `seo.rank_overview` / `seo.rank_trends`，手机和电脑分开 | 截止日对上周同日 | 可缺 |
-| 7 | 定价 | 定价 v3 只读 GET `plans`、`weekly-ladder/<plan>`；参数卡上线后改用 `current-parameters` | 当前 | 可缺 |
+| 7 | 定价 | 定价 v3 只读 GET `plans`、`weekly-ladder/<plan>`；参数卡上线后改用连接器只读操作 `coins.pricing_parameters` | 当前 | 可缺 |
 | 8 | 价感开关 | `cat /etc/fc27-cloud/v6-price-perception.json` | 当前 | 可缺 |
 | 9 | 老客维护 | 维护区只读动作 `phase_mid_effects`、邮件健康和回执汇总 | 本周 | 可缺 |
 
