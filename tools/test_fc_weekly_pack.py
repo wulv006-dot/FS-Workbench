@@ -299,6 +299,36 @@ class WeeklyCLI(unittest.TestCase):
         self.assertIn('customerLifecycle', entries['review_week']['coverage'])
         self.assertIn('coverage.customerLifecycle', entries['review_previous']['coverage'])
 
+    def test_classified_orders_with_unknown_customer_count_keep_sales_and_report_gap(self):
+        def no_buyer(q):
+            body = fixture(q)
+            if 'packets' in body:
+                orders = body['packets'][0]['ordersData']
+                orders['customerLifecycle'] = [dict(lifecycle='new', orders=1, salesUsd=18, customers=None)]
+                orders['coverage']['customerLifecycle']['buyerKnownOrders'] = 0
+            return 200, body
+        self.response = no_buyer
+        self.assertEqual(self.run_cli('--redacted'), 1)
+        share = self.read('pack-redacted.json')
+        for key in ('review_week', 'review_previous'):
+            self.assertEqual(share[key]['status'], 'gap')
+            self.assertIn('customerLifecycle.customers', share[key]['coverage'])
+            row, = share[key]['data']['ordersData']['customerLifecycle']
+            self.assertEqual((row['orders'], row['salesUsd'], row['customers']), (1, 18, None))
+        def empty(q):
+            body = fixture(q)
+            packet, = body['packets']
+            packet['kpi'].update(orders=0, salesUsd=0, payingCustomers=0, profitCny=0)
+            for row in packet['daily']:
+                row.update(orders=0, salesUsd=0, profitCny=0)
+            packet['ordersData'].update(customerLifecycle=[], products=[])
+            for item in packet['ordersData']['coverage'].values():
+                item.update(totalOrders=0, coveredOrders=0)
+            return 200, body
+        self.response = empty
+        self.assertEqual(self.run_cli(), 0)
+        self.assertEqual(self.read('pack-redacted.json')['review_week']['data']['ordersData']['customerLifecycle'], [])
+
     def test_admin_keeps_period_metrics_but_lists_unverified_days_in_all_four_windows(self):
         def incomplete(q):
             body = fixture(q)
@@ -347,6 +377,8 @@ class WeeklyCLI(unittest.TestCase):
         path = self.out/'manifest.json'
         manifest = self.read('manifest.json')
         manifest['sources']['profit_week']['status'] = 'ok'
+        for key in ('same_order_week', 'same_order_previous', 'profit_week'):
+            manifest['sources'][key]['read_at'] = '2026-12-08T09:00:00+08:00'
         path.write_text(json.dumps(manifest), encoding='utf-8')
         self.calls.clear()
         self.response = lambda q: (503, {})
@@ -354,6 +386,28 @@ class WeeklyCLI(unittest.TestCase):
         retained = self.read('pack.json')['profit_week']['denominator']
         self.assertEqual((retained['profitCny'],retained['coveredOrders']), (12,1))
         self.assertIn('503', self.read('manifest.json')['sources']['profit_week']['coverage'])
+        def unavailable(q):
+            body = fixture(q)
+            body['status'] = 'unavailable'
+            is_same = bool(q.get('view'))
+            totals = body['totals' if is_same else 'denominator']
+            totals.update(coveredOrders=0, completedOrders=0)
+            totals['grossCny' if is_same else 'profitCny'] = None
+            return 200, body
+        self.response = unavailable
+        self.assertEqual(self.run_cli(), 1)
+        entries = self.read('manifest.json')['sources']
+        share = self.read('pack-redacted.json')
+        for key in ('same_order_week', 'same_order_previous', 'profit_week'):
+            entry = entries[key]
+            self.assertEqual(entry['sha256'], manifest['sources'][key]['sha256'])
+            self.assertEqual(entry['read_at'], manifest['sources'][key]['read_at'])
+            self.assertEqual(entry['last_attempt']['http_status'], 200)
+            self.assertIn('unavailable', entry['last_attempt']['error'])
+            self.assertNotEqual(entry['last_attempt']['read_at'], entry['read_at'])
+            totals = share[key]['data']['denominator' if key == 'profit_week' else 'totals']
+            self.assertEqual(totals['profitCny' if key == 'profit_week' else 'grossCny'], 12)
+            self.assertEqual((totals['coveredOrders'], totals['completedOrders']), (1, 2))
         self.calls.clear()
         self.response = lambda q: (200, fixture(q))
         self.assertEqual(self.run_cli(), 0)
@@ -399,6 +453,33 @@ class WeeklyCLI(unittest.TestCase):
                 (self.out/'manifest.json').write_bytes(before['manifest.json'])
             self.assertEqual(self.run_cli('--redacted'), 0)
             self.assertTrue((self.out/'pack-redacted.json').is_file())
+
+    def test_same_window_missing_schema_and_overflow_revoke_share_then_recover(self):
+        root = self.out.parent
+        for damaged in ('manifest.json', 'pack.json'):
+            with self.subTest(damaged=damaged):
+                self.out = root / damaged.split('.')[0]
+                self.assertEqual(self.run_cli('--redacted'), 0)
+                data = self.read(damaged)
+                if damaged == 'manifest.json':
+                    del data['schema']
+                    content = json.dumps(data)
+                else:
+                    data['profit_week']['denominator']['profitCny'] = 'overflow'
+                    content = json.dumps(data).replace('"overflow"', '1e999')
+                (self.out/damaged).write_text(content, encoding='utf-8')
+                self.calls.clear()
+                self.assertEqual(self.run_cli(), 2)
+                self.assertFalse(self.calls)
+                manifest = self.read('manifest.json')
+                self.assertEqual((manifest['status'], manifest['redaction']), ('partial', 'pending'))
+                self.assertFalse((self.out/'pack-redacted.json').exists())
+                self.assertEqual(manifest['recovery'], damaged)
+                self.assertIn('原目录重跑', (self.out/'gaps.md').read_text(encoding='utf-8'))
+                self.assertEqual(self.run_cli(), 0)
+                self.assertTrue(self.calls)
+                self.assertEqual(self.read('manifest.json')['redaction'], 'scanned')
+                self.assertTrue((self.out/'pack-redacted.json').is_file())
 
     def test_late_200_after_202_deadline_is_rejected_and_io_timeouts_are_capped(self):
         clock, limits = [0], []

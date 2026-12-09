@@ -7,6 +7,7 @@ from decimal import Decimal
 import hashlib
 import importlib.util
 import json
+import math
 import os
 from pathlib import Path
 import re
@@ -90,6 +91,15 @@ def digest(value):
                                      allow_nan=False).encode()).hexdigest()
 
 
+def load_finite_json(payload):
+    def finite_number(token):
+        value = float(token)
+        if not math.isfinite(value):
+            raise ValueError('非有限数值')
+        return value
+    return json.loads(payload, parse_float=finite_number, parse_constant=finite_number)
+
+
 class ReadError(Exception):
     """Only locally generated, non-sensitive diagnostics go into the manifest."""
 
@@ -124,10 +134,7 @@ def attempt(source, budget):
             return code, None, 'pending'
         if code not in (None,200):
             return code, None, f'HTTP {code}'
-        body = json.loads(payload)
-        # json.loads also accepts NaN, Infinity and overflowing exponents.
-        # Reject them here, before checkpointing any source.
-        json.dumps(body, allow_nan=False)
+        body = load_finite_json(payload)
         if isinstance(body,dict) and (body.get('status') == 'pending' or
                 (body.get('archive') or {}).get('nativeStatus') == 'pending'):
             return code, body, 'pending'
@@ -182,6 +189,8 @@ def admin_day_gaps(admin, window):
 
 
 def cost_coverage(body, window, *, same_order):
+    if body.get('status') == 'unavailable':
+        return '同单来源不可用（unavailable）'
     amount, field = ('grossCny','date') if same_order else ('profitCny','key')
     totals = body['totals' if same_order else 'denominator']
     rows = body['daily' if same_order else 'trend']
@@ -265,8 +274,12 @@ def coverage(source, body):
         if (not prices.get('tiers') or any(prices.get(k) != v for k,v in window.items())
                 or any(t.get('medianUsd') is None for t in prices['tiers'])):
             missing.append('prices')
-        if not isinstance(orders.get('customerLifecycle'), list) or (packet['kpi'].get('orders') and not orders['customerLifecycle']):
+        lifecycle = orders.get('customerLifecycle')
+        if not isinstance(lifecycle, list) or (packet['kpi'].get('orders') and not lifecycle):
             missing.append('ordersData.customerLifecycle')
+        elif any(row.get('lifecycle') in ('new', 'returning') and row.get('orders', 0) > 0
+                 and row.get('customers') is None for row in lifecycle):
+            missing.append('ordersData.customerLifecycle.customers')
         for field in ('totals', 'products', 'customerLifecycle'):
             item = orders.get('coverage', {}).get(field, {})
             total, covered = item.get('totalOrders'), item.get('coveredOrders')
@@ -425,7 +438,7 @@ def damaged_pack(out, filename, manifest, redacted):
     share = out/'pack-redacted.json'
     requested = redacted or share.exists() or manifest.get('redaction') in ('pending','scanned','failed')
     share.unlink(missing_ok=True)
-    action = ('原窗口可核，按原窗口原目录重跑会重新读取来源。' if filename == 'pack.json'
+    action = ('原窗口可核，按原窗口原目录重跑会重新读取来源。' if manifest.get('week')
               else '原窗口无法核实。恢复原清单后重跑，或在新目录重新取数。')
     reason = filename + ' 缺失或损坏。' + action
     review.save(out/'manifest.json', dict(schema=1, timezone='Asia/Shanghai', week=manifest.get('week'),
@@ -450,14 +463,16 @@ def collect(out, week, plan, redacted):
                 raise ValueError('窗口不完整')
         except (ValueError,OSError,KeyError,TypeError):
             return damaged_pack(out, 'manifest.json', {}, redacted)
-        if manifest['week'] != week or manifest.get('schema') != 1:
-            raise ValueError('不同窗口或不兼容的 manifest')
-        if not isinstance(manifest.get('sources'),dict):
+        if manifest['week'] != week:
+            raise ValueError('不同窗口')
+        if 'schema' in manifest and manifest['schema'] != 1:
+            raise ValueError('不兼容的 manifest')
+        if 'schema' not in manifest or not isinstance(manifest.get('sources'),dict):
             return damaged_pack(out, 'manifest.json', manifest, redacted)
         previous = manifest['sources']
         if manifest.get('recovery') != 'pack.json':
             try:
-                raw = json.loads((out/'pack.json').read_text(encoding='utf-8'))
+                raw = load_finite_json((out/'pack.json').read_bytes())
                 if not isinstance(raw,dict):
                     raise ValueError('无来源映射')
             except (ValueError,OSError):
