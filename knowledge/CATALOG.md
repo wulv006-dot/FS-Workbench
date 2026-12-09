@@ -4,9 +4,9 @@
 
 在仓库运行 `python tools/knowledge_directory.py --find "fc.pricing.constraints"`，可将关键词换成题名、业务问题、修订、方法名或审核编号。多个词用空格隔开。依次显示五层索引修订、无独立 ID 资料、审核历史和根外原件。
 
-[五层索引](index.json)登记 **33 个修订**（current 22、decision 3、experience 4、candidate 0、archive 4），指向 23 份原文，其中 9 份位于知识目录之外。另收录 11 份无独立 ID 的资料，以及 27 条审核历史。
+[五层索引](index.json)登记 **33 个修订**（current 22、decision 3、experience 4、candidate 0、archive 4），指向 23 份原文，其中 9 份位于知识目录之外。另收录 12 份无独立 ID 的资料，以及 27 条审核历史。
 
-**盘点范围。** `knowledge/` 和 `FC知识库/` 共有 181 个 Git 源文件（含索引和审核附件，生成目录另计）。五层索引另直接引用 9 份根外原文。查 Aion2、D4、PoE2、NBA、MLB、Madden、WOW 等游戏方法、公开技能和历史资料，见[各游戏与共用业务资料](CATALOG-EXTERNAL.md)。
+**盘点范围。** `knowledge/` 和 `FC知识库/` 共有 182 个 Git 源文件（含索引和审核附件，生成目录另计）。五层索引另直接引用 9 份根外原文。查 Aion2、D4、PoE2、NBA、MLB、Madden、WOW 等游戏方法、公开技能和历史资料，见[各游戏与共用业务资料](CATALOG-EXTERNAL.md)。
 
 **Git 与生产各看什么。** Git 索引发布状态为 `candidate`，索引版本为 `fc-v61-average-discount-20261113-r1`。在获授权的 Hermes 会话先用 `fs_get_knowledge_index` 查本人可见条目，再用 `fs_read_knowledge` 按模块和 ID 读固定版本的正文。历史回放还须核本人可见的历史修订。目录缺项或正文被拒时记为待核。实际问答采用情况须查同一身份的新会话、读取的正文版本、回答及其出处。业务写入另按原任务授权和操作回执核验。
 
@@ -87,6 +87,7 @@
 | 知识维护、权限与交付 · 现行、经验、候选分别是什么意思？ | 术语 | 解释目录用语 | `0771bbc4ca37` | [GLOSSARY.md](GLOSSARY.md) |
 | 知识维护、权限与交付 · 知识读取、发布与消费从哪里开始？ | 导航 | 按任务和身份查索引 | `220e6e754051` | [README.md](README.md) |
 | 知识维护、权限与交付 · 首批知识发布交付了哪些范围？ | 历史发布记录 | 只核原发布时点和范围 | `a983c36674df` | [RELEASED.json](RELEASED.json) |
+| 知识维护、权限与交付 · 改哪些代码参数要同步知识原文和修订？ | CI 配置 | 核对 pr-fast 登记的参数与目标条目 | `4454198bcf72` | [volatile-params.json](volatile-params.json) |
 | 经营看板、渠道与报告 · FC 报告与知识维护有哪些人工入口？ | 导航 | 转到对应方法或正式条目 | `5095c71840ec` | [README.md](../FC知识库/README.md) |
 | 经营看板、渠道与报告 · 经营复盘中的 SEO、广告和其他事项交给谁？ | 协作说明 | 核项目负责人和本次任务范围 | `bf822a9b4ebf` | [fc-project-owner.md](reporting/fc-project-owner.md) |
 | 经营看板、渠道与报告 · 各版报告方法如何交付，哪些入口曾实测？ | 历史交付记录 | 按记录日期和入口查验收 | `982b8b610fb5` | [DELIVERY.md](reporting/fc27-monthly/DELIVERY.md) |

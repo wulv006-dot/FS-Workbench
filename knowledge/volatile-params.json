@@ -1,0 +1,104 @@
+[
+  {
+    "id": "fc.marketing.retention-email",
+    "source": "knowledge/customer-tracking/RETENTION-EMAIL.md",
+    "before_introduction": {
+      "id": "fc.marketing.attribution",
+      "source": "docs/planning/fs-business-baseline-20261021/BUSINESS-BASELINE.md"
+    },
+    "parameters": [
+      {
+        "name": "bounce_limit",
+        "file": "releases/fs-dashboard/hermes-customer-lifecycle-20261019/source/maintenance_email.py",
+        "pattern": "^\\s*(?:bounce_limit\\s*=|if\\s+bounces\\s*.*\\bbounce_limit\\b)"
+      },
+      {
+        "name": "complaint_limit",
+        "file": "releases/fs-dashboard/hermes-customer-lifecycle-20261019/source/maintenance_email.py",
+        "pattern": "^\\s*(?:complaint_limit\\s*=|if\\s+complaints\\s*.*\\bcomplaint_limit\\b)"
+      },
+      {
+        "name": "PAUSED_MAIL_DOMAINS",
+        "file": "releases/fs-dashboard/hermes-customer-lifecycle-20261019/source/maintenance_email.py",
+        "pattern": "^\\s*PAUSED_MAIL_DOMAINS\\s*="
+      },
+      {
+        "name": "PAUSED_DOMAINS_PATH",
+        "file": "releases/fs-dashboard/hermes-customer-lifecycle-20261019/source/maintenance_email.py",
+        "pattern": "^\\s*PAUSED_DOMAINS_PATH\\s*="
+      },
+      {
+        "name": "DEFAULT_PAUSED_DOMAINS",
+        "file": "releases/fs-dashboard/hermes-customer-lifecycle-20261019/source/maintenance_email.py",
+        "pattern": "^\\s*DEFAULT_PAUSED_DOMAINS\\s*="
+      }
+    ]
+  },
+  {
+    "id": "fc.marketing.retention-email",
+    "source": "knowledge/customer-tracking/RETENTION-EMAIL.md",
+    "before_introduction": {
+      "id": "fs.customer.lifecycle",
+      "source": "knowledge/customer-tracking/BUYER-ID-CANDIDATES.md"
+    },
+    "parameters": [
+      {
+        "name": "frequency_72h",
+        "file": "releases/fs-dashboard/hermes-customer-lifecycle-20261019/source/maintenance_email.py",
+        "pattern": "^\\s*if\\s+any\\(cutoff\\s*-"
+      },
+      {
+        "name": "frequency_30d",
+        "file": "releases/fs-dashboard/hermes-customer-lifecycle-20261019/source/maintenance_email.py",
+        "pattern": "^\\s*if\\s+sum\\(cutoff\\s*-|^\\s*(?:params|floor)\\s*=\\s*\\((?:\\*AUTO_MODES,\\s*)?\\(?now\\s*-\\s*timedelta\\(days\\s*="
+      },
+      {
+        "name": "daily_limit",
+        "file": "releases/fs-dashboard/hermes-customer-lifecycle-20261019/source/maintenance_email.py",
+        "pattern": "INSERT\\s+OR\\s+IGNORE\\s+INTO\\s+maintenance_email_policy\\s+VALUES\\b"
+      }
+    ]
+  },
+  {
+    "id": "fs.customer.lifecycle",
+    "source": "knowledge/customer-tracking/BUYER-ID-CANDIDATES.md",
+    "parameters": [
+      {
+        "name": "mid_coupon_id",
+        "file": "releases/fs-dashboard/hermes-customer-lifecycle-20261019/source/maintenance_service.py",
+        "pattern": "^\\s*(?:coupon\\s*=\\s*body\\[['\"]coupon_id['\"]\\]|template\\s*=\\s*checked_template\\(self\\.bridge\\.detail\\(coupon\\))"
+      },
+      {
+        "name": "mid_coupon_days",
+        "file": "releases/fs-dashboard/hermes-customer-lifecycle-20261019/source/maintenance_mid.py",
+        "pattern": "^\\s*TERMS\\s*=|['\"]mid-(?:long-)?lost['\"]\\s*,"
+      }
+    ]
+  },
+  {
+    "id": "fc.pricing.constraints",
+    "source": "docs/planning/fs-fc-admin-es-20261112/HERMES-V61-CONTRACT.md",
+    "parameters": [
+      {
+        "name": "margin_band.schedule_hours",
+        "file": "releases/fc-coins/fc-pricing-v3-20261026/source/fc_pricing_v3/curve_strategy_v6.py",
+        "pattern": "\\bhours\\s*=\\s*value\\.get\\(['\"]schedule_hours['\"]"
+      },
+      {
+        "name": "margin_band.max_absorb",
+        "file": "releases/fc-coins/fc-pricing-v3-20261026/source/fc_pricing_v3/curve_strategy_v6.py",
+        "pattern": "^\\s*DEFAULT_PROMOTION_MAX_ABSORB\\s*="
+      },
+      {
+        "name": "margin_band.target",
+        "file": "releases/fc-coins/fc-pricing-v3-20261026/source/fc_pricing_v3/curve_strategy_v6.py",
+        "pattern": "\\btarget\\.is_finite\\(\\)|\\btarget\\s*=\\s*Decimal\\(str\\(terms\\[['\"]target['\"]"
+      },
+      {
+        "name": "weekly_ladder.target",
+        "file": "releases/fc-coins/fc-pricing-v3-20261026/source/fc_pricing_v3/weekly_ladder.py",
+        "pattern": "^\\s*bound\\s*=.*\\bbefore\\s*\\+\\s*delta\\b"
+      }
+    ]
+  }
+]
