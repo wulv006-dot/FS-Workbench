@@ -7,7 +7,7 @@
 ## 1. 187 后台订单库（`/admin/order.Order/index`）
 
 ### 常用定位参数
-- **仅允许通过 187 只读本地通道**查询 `http://127.0.0.1:8912/admin/order.Order/index`，默认加 `site_id = 266`（主站 `www.mmoexp.com`）。
+- 管理者经已授权 SSH 只读通道在服务端查询 `http://127.0.0.1:8912/admin/order.Order/index`，默认加 `site_id = 266`（主站 `www.mmoexp.com`）。成员从本人连接器目录选择可见的同口径操作；目录缺项时标明覆盖。
 - 常用 `gid`：`1327`（FC 27）、`891`（Aion 2）；时间统一用 `Asia/Shanghai`。
 - 若同时统计「已付 + 未付」并与 GA4 漏斗对齐下单日期，使用创建时间戳字段 `timestamp` 做 `RANGE`（`render=datetime`），而非仅看 `paytime`（未付单没有 `paytime`）。
 

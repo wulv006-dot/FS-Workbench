@@ -92,6 +92,8 @@ ROUTES = (
           '业务技能', '选择本次协议，保留原写入身份与核验要求。'),
     Route('报告', '正式 FC 报告如何画图并交代单位和基准？', '.agents/skills/fc-report-visuals/SKILL.md',
           '业务技能', '按比较对象和报告用途选图。'),
+    Route('报告', 'FC 周报怎样串起付款、客户、渠道与履约证据？', '.agents/skills/fc-weekly-business-review/SKILL.md',
+          '业务技能', '按可比日期核对销售变化、行动负责人及复查指标。'),
     Route('报告', 'FC 月报怎样复用现役取数和分析方法？', '.agents/skills/fc27-monthly-report/SKILL.md',
           '业务技能', '按当期窗口、客户、采购与渠道覆盖复盘。'),
 )
@@ -276,7 +278,7 @@ def guide(documents, link, current_hash):
                   '两个知识根内的 180 个源文件单独计数。首批五层索引额外引用的 9 份根外原文，已计入这里的 1,040 份。',
                   '', '运行 `python tools/knowledge_directory.py --inventory` 可查看本工作树按目录、资料性质计算的实时分母。'
                   '新入 Git 的根外 Markdown 自动可查，只有明确登记的业务入口进入上表。其他原件可按路径、资料性质或已有主题词查询。',
-                  '', '`.agents/skills/` 为项目技能入口，`.claude/skills/` 镜像、`skills/` 独立副本、'
+                  '', '`.agents/skills/` 为项目技能入口，`.claude/skills/` 镜像、'
                   '`candidates/` 候选、`releases/` 冻结交付分别计数。程序、数据映射、UI、测试材料和 MLB 工作簿沿模块、'
                   '模板或交付清单查看。例如 PoE2 计算沿 `opt/d4follow/poe2_align.py`，NBA 写入沿 '
                   '`opt/nba-reprice/backend/write_contract.py`，MLB 导入与模板沿 `mlb_admin_import_20261012/` 和 '
