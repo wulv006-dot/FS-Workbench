@@ -1619,6 +1619,21 @@
     circuit_complaint: '投诉触发熔断，请查看近 7 天回执。',
     circuit_unavailable: '回执无法读取，自动邮件已熔断。'
   };
+  const circuitStopped = config => config?.enabled === false && config.actor === 'mamba-circuit' &&
+    Object.hasOwn(circuitReasons, config.reason);
+
+  function pendingRecovery(config) {
+    const names = circuitStopped(config) ? ['券到账通知'] : [];
+    for (const [kind, [title]] of Object.entries(reminderKinds)) {
+      if (circuitStopped(config?.reminders?.[kind])) names.push(title);
+    }
+    return names.join('、');
+  }
+
+  function confirmRecovery(config, enabled, title) {
+    return !enabled || !circuitStopped(config) || window.confirm('确认恢复「' + title + '」自动发送？');
+  }
+
   const alertLabels = {configured: '已配置', unconfigured: '未配置', failed: '最近一次发送失败'};
   const alertStatus = config => config?.alerts_status ?? (config?.alerts_configured ? 'configured' : 'unconfigured');
   const mailRate = (metrics, status) => metrics?.accepted
@@ -1634,12 +1649,12 @@
       if (tone === 'alert') row.append(button(action, navigate));
       return row;
     };
-    const circuit = config && Object.hasOwn(circuitReasons, config.reason);
+    const circuit = pendingRecovery(config);
     const mailIssue = circuit || !config || !receipts?.available;
     const mail = item('自动邮件', circuit ? '熔断' : mailIssue ? '回执待核' : config.enabled ? '正常' : '未启用',
       mailIssue ? 'alert' : config.enabled ? 'ok' : 'neutral',
-      receipts?.available ? '近 7 天退信率 ' + mailRate(receipts.recent, 'bounce') +
-        ' / 投诉率 ' + mailRate(receipts.recent, 'spam_complaint') : '',
+      [circuit && '熔断待恢复：' + circuit, receipts?.available && '近 7 天退信率 ' + mailRate(receipts.recent, 'bounce') +
+        ' / 投诉率 ' + mailRate(receipts.recent, 'spam_complaint')].filter(Boolean).join('。'),
       '查看邮件回执', () => selectZone('email', 'email', true));
     const syncIssue = !sync || sync.health === 'anomaly';
     const syncState = !sync ? '读取失败' : syncIssue ? '同步异常' :
@@ -1959,9 +1974,11 @@
     card.setAttribute('aria-label', title);
     const edit = node('form', undefined, 'phase-form');
     const flag = control(edit, '启用' + title, 'enabled', 'checkbox', config.enabled);
-    formRun(edit, '保存设置', submit => write(submit, 'reminder_config', {
-      kind_name: kind, expected_revision: config.revision, enabled: flag.checked
-    }));
+    formRun(edit, '保存设置', submit => {
+      if (confirmRecovery(config, flag.checked, title)) {
+        return write(submit, 'reminder_config', {kind_name: kind, expected_revision: config.revision, enabled: flag.checked});
+      }
+    });
     const result = node('div');
     const progress = node('p', undefined, 'hint');
     progress.setAttribute('role', 'status');
@@ -1985,7 +2002,7 @@
       } finally { submit.disabled = false; }
     });
     card.append(node('p', config.enabled ? '已启用' : '未启用', 'phase-chip'));
-    if (Object.hasOwn(circuitReasons, config.reason)) card.append(node('p', circuitReasons[config.reason], 'phase-alert'));
+    if (circuitStopped(config)) card.append(node('p', circuitReasons[config.reason], 'phase-alert'));
     card.append(edit, simulate, progress, result, node('h4', '近 7 天发送回执'));
     if (receipts?.available) {
       card.append(table(['回执', '数量'], mailStatuses.map(([key, label]) =>
@@ -2104,12 +2121,14 @@
     reason.maxLength = 300;
     limit.addEventListener('input', () => { reason.required = Number(limit.value) !== config.daily_limit; });
     const flag = control(edit, '启用自动发送', 'enabled', 'checkbox', config.enabled);
-    formRun(edit, '保存设置', submit => write(submit, 'email_config', {
-      expected_revision: config.revision, enabled: flag.checked, daily_limit: Number(limit.value),
-      reason: reason.value.trim() || null
-    }));
+    formRun(edit, '保存设置', submit => {
+      if (confirmRecovery(config, flag.checked, '券到账通知')) {
+        return write(submit, 'email_config', {expected_revision: config.revision, enabled: flag.checked,
+          daily_limit: Number(limit.value), reason: reason.value.trim() || null});
+      }
+    });
     card.append(policy);
-    if (Object.hasOwn(circuitReasons, config.reason)) card.append(node('p', circuitReasons[config.reason], 'phase-alert'));
+    if (circuitStopped(config)) card.append(node('p', circuitReasons[config.reason], 'phase-alert'));
     else if (config.changed_at) card.append(node('p', shanghaiTime(config.changed_at) + ' ' +
       config.actor + (config.reason ? ' · ' + config.reason : ''), 'hint'));
     const alertState = alertStatus(config);
@@ -2167,6 +2186,8 @@
     });
     templates.append(preview, template);
     host.replaceChildren(card, simulate, templates);
+    const pending = pendingRecovery(config);
+    if (pending) host.prepend(node('p', '熔断待恢复：' + pending, 'phase-alert'));
     if (config.mid) host.append(midSettings(config.mid));
     if (config.reminders) {
       const grid = node('div', undefined, 'phase-rec-grid');
@@ -2189,7 +2210,7 @@
         sources.map(([key, title]) => [title, count(receipts.suppression_counts?.[key])]), '拉黑名单来源', true));
       const callbacks = node('details', undefined, 'phase-guide');
       callbacks.append(node('summary', '查看回调每日计数'),
-        node('p', '按北京时间和请求归类。混合请求优先计入拉黑，其次计入受理。'),
+        node('p', '只统计到达回调应用的请求，按北京时间归类。混合请求优先计入拉黑，其次计入受理。'),
         table(['日期', '受理', '忽略', '拉黑', '拒收'], (receipts.callback_daily || []).map(({day, counts}) =>
           [day, count(counts.accepted), count(counts.ignored), count(counts.blocked), count(counts.rejected)]),
           '回调每日计数', true));

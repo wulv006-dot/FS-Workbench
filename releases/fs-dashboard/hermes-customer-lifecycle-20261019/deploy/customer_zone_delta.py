@@ -123,6 +123,8 @@ SCOPES = {SCOPE: (TARGETS, NEW_FILES), EMAIL_SCOPE: (EMAIL_TARGETS, EMAIL_FILES)
           RETENTION_EFFECTS_SCOPE: (RETENTION_EFFECTS_TARGETS, {COUPON_COPY}),
           CAMPAIGN_SCOPE: (CAMPAIGN_TARGETS, CAMPAIGN_NEW),
           CAMPAIGN_ASYNC_SCOPE: (CAMPAIGN_ASYNC_TARGETS, set()),
+          'customer-zone-mail-recovery-20261209': ({name: REMINDER_TARGETS[name] for name in (
+              REMINDER_SOURCE, 'frontend/index.html', 'frontend/phase.js')}, set()),
           REMINDER_SCOPE: (REMINDER_TARGETS, {REMINDER_SOURCE}),
           MID_SCOPE: (MID_TARGETS, MID_NEW),
           EMAIL_COPY_SCOPE: (EMAIL_COPY_TARGETS, set()),

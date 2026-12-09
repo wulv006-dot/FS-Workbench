@@ -37,10 +37,10 @@ class ReminderMail:
         settings = {kind: dict(revision=0, enabled=False) for kind in REMINDERS}
         with self.maintenance.ledger.db() as db:
             if db.execute('SELECT 1 FROM sqlite_master WHERE name=?', (POLICY,)).fetchone():
-                for kind, revision, enabled, reason in db.execute(f'SELECT kind,revision,enabled,reason FROM {POLICY}'):
+                for kind, revision, enabled, reason, actor in db.execute(f'SELECT kind,revision,enabled,reason,actor FROM {POLICY}'):
                     settings[kind] = dict(revision=revision, enabled=bool(enabled))
                     if reason:
-                        settings[kind]['reason'] = reason
+                        settings[kind].update(reason=reason, actor=actor)
         return settings
 
     def save(self, actor, kind, expected, enabled, *, reason=None):

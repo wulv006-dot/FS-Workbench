@@ -1284,6 +1284,23 @@ class Integration(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'maintenance_email_circuit_open'):
             service.save('admin', service.config()['revision'], True, 20)
 
+    def test_reminder_circuit_recovery_reads_each_actor_and_checks_guard_and_revision(self):
+        mail = self.service.reminder_mail
+        recent = dict(accepted=20, bounce=3)
+        mail.outbox = SimpleNamespace(state=lambda now: dict(available=True, recent=recent))
+        for kind in ('register', 'expiry'):
+            mail.save('mamba-circuit', kind, 0, False, reason='circuit_bounce')
+        with self.assertRaisesRegex(ValueError, 'maintenance_email_circuit_open'):
+            mail.save('admin', 'register', 1, True)
+        recent['bounce'] = 0
+        with self.assertRaisesRegex(ValueError, 'maintenance_email_revision'):
+            mail.save('admin', 'register', 0, True)
+        mail.save('admin', 'register', 1, True)
+        settings = mail.config()
+        self.assertEqual(dict(revision=2, enabled=True), settings['register'])
+        self.assertEqual(dict(revision=1, enabled=False, actor='mamba-circuit', reason='circuit_bounce'),
+                         settings['expiry'])
+
     def test_coupon_circuit_keeps_count_floor_when_rates_take_over(self):
         from maintenance_email import CouponMail
 
@@ -1537,7 +1554,7 @@ class Integration(unittest.TestCase):
         def send(*args):
             with self.assertRaises(LookupError):
                 channel.callback('a' * 64, callback)
-            self.assertFalse(outbox.state(self.now)['suppressed'])
+            self.assertIn(request['email'], outbox.state(self.now)['suppressed'])
             return 200, dict(batch_id='mamba-batch', status='all_success', total_accepted_recipients=1)
         channel.sender = send
         self.assertEqual('accepted', outbox.send(request, dict(revision='fixture', subject='Coupon', html='Coupon'), self.now))
