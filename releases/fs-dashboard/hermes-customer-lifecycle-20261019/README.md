@@ -54,7 +54,7 @@
 
 ### 人工触达和手动发券
 
-- 在 187 用私有文案的原 CAS 安装步骤发布至 `/var/lib/fs-hermes-fc/maintenance-outreach-templates.json`，目录仅服务账号可访问，文件权限 0600 且服务账号可读。[示例配置](outreach-templates.example.json)用于离线测试。私有文件缺失时名单可读，文案显示「暂无文案」。
+- 在 187 用发布器的共享锁和 CAS 步骤将真实文案安装至 `/var/lib/fs-hermes-fc/maintenance-outreach-templates.json`，目录仅服务账号可访问，文件权限 0600 且服务账号可读。[示例配置](outreach-templates.example.json)用于离线测试。私有文件缺失时名单可读，文案显示「暂无文案」。
 - 已运行二期的站点，按本目录 `deploy/maintenance_release.py` 的 `TARGETS` 核对现役应用和静态路径，从合并 SHA 与 187 捕获的当前 SHA 生成仅含本次改动的增量。原 `prepare()` 用于首次切换二期路由。现站增量沿原发布器的审批、锁、CAS、备份及服务维护窗口执行，保留现役路由、导航、IAM、连接器及定时任务。
 - 增量包含 `/opt/fs-hermes-fc/maintenance_outreach.py` 和 `/opt/fs-hermes-fc/maintenance_contact_countries.json`。首次安装在基线记录两个目标不存在。验收检查运行时 IANA 时区及 Admin 8912、8911 备用路径的只读授权。国家拨号资料来自 [libphonenumber](https://github.com/google/libphonenumber/blob/master/resources/PhoneNumberMetadata.xml)，时区来自 [IANA tzdb](https://www.iana.org/time-zones)。
 - SQLite 无新增表或列。联系渠道和维护客户 ID 写入 `vip_events.payload`，手动请求关联写入 `maintenance_changes`，模板与操作者存在 `maintenance_entries.rule_body`，事件使用 `maintenance_events`。原发券及对账状态继续由同一账本记录。
@@ -77,7 +77,7 @@
 
 - 停发域文件为 `/var/lib/fs-hermes-fc/maintenance-paused-domains.json`，属主 `root:root`、模式 `0600`。格式示例为 `{"paused_domains":["example.invalid"]}`。文件内的列表取代默认列表，`[]` 恢复所有域的自动发送资格。缺文件、不可读、JSON 或域名列表无效时，整份回退为 `icloud.com`、`me.com`、`mac.com`。域名忽略大小写和两端空白，只匹配本域。每次模拟、统计及自动发送前重新读取。逐邮箱退订、退信和原频控继续生效。
 - 首次发布使用 `deploy/customer_zone_delta.py` 的 `customer-zone-mail-domains-20261209` scope，仅将 `source/maintenance_email.py`、`source/maintenance_outreach.py` 映射到 `/opt/fs-hermes-fc/` 同名文件。捕获当前 SHA，按已合并提交 prepare、inspect、apply，发布器做 CAS 备份并重启一次 `fs-business-range.service` 载入 Python。若窗口要求服务全程不重启，先安排私有文案过渡版，程序切换留待获准窗口。以后同目录写完整临时 JSON、核对属主和模式后原子替换即可热改。
-- 人工文案先从已核对活动 SHA 的私有原件准备候选。先装保持 v1 声明、已清理标题和正文的过渡版，旧进程可立即读取。再发布两个 Python 文件，最后装 v2（删除旧占位符声明）。两次私有替换均经原私有 CAS 步骤备份、核属主和 0600 权限。按 2 档 × 3 阶段 × 2 渠道 × 2 券状态用同版本 `load_templates`、`render` 核对 24 个键及出文，再从 `phase_outreach_template_preview` 读回两渠道。回退先恢复兼容 v1 过渡版，再用本次源码清单 SHA 和备份回滚 Python。停发域文件单独按改前 SHA/存在状态回退。
+- 人工文案先从已核对活动 SHA 的私有原件准备候选。先装保持 v1 声明、已清理标题和正文的过渡版，旧进程可立即读取。再发布两个 Python 文件，最后装 v2（删除旧占位符声明）。12 月 5 日的私有安装脚本只接受目标不存在。已有文案升级复用原导航发布器的 locks、no_target_link 和 atomic，在共享锁内校验改前 SHA、备份旧字节、按 0600 原子替换，再读回 SHA 和 root:root 权限。按 2 档 × 3 阶段 × 2 渠道 × 2 券状态用同版本 `load_templates`、`render` 核对 24 个键及出文，再从 `phase_outreach_template_preview` 读回两渠道。回退先恢复兼容 v1 过渡版，再用本次源码清单 SHA 和备份回滚 Python。停发域文件单独按改前 SHA/存在状态回退。
 - 热读验收记录服务 `MainPID`、启动时间和原配置 SHA，先用 `phase_email_simulate` 取基线。按批准的域名调整原子替换配置，再用同一入口核对相应候选的抑制变化。用 `MambaOutbox.state` 读回同一时段的 `recent` 与 `circuit_recent`，确认停发域的分子和分母一起变动，复核 PID 与启动时间。没有匹配样本时记录缺口，可用同版本长驻离线进程和临时账本验证热读。
 - 获准测试发信后，两个既有白名单邮箱各绑定并预记一个唯一的 `FCSM_` 加 32 位大写十六进制编号；用 `selected_message(..., 'issued', ...)` 渲染同一券到账示例，调用既有 `MambaOutbox.send(..., mode=TEST_MODE)` 各一次。按原 `sends.id` 查询状态、`provider_id`，按批次与收件人匹配 `events`；遇超时或 unknown 继续查原请求。分别核对 Mamba 受理、送达回执及收件箱折扣和到期时间。
 
