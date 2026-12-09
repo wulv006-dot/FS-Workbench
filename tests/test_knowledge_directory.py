@@ -1,8 +1,6 @@
 import json
-import os
 import posixpath
 import re
-import subprocess
 import sys
 import tempfile
 import unittest
@@ -82,12 +80,6 @@ class KnowledgeDirectoryTests(unittest.TestCase):
         with patch.object(sys, 'argv', ['knowledge_directory', *args]), redirect_stdout(output):
             directory.main()
         return output.getvalue()
-
-    def test_find_prints_utf8_even_with_cp936_stdio(self):
-        result = subprocess.run(
-            [sys.executable, str(ROOT / 'tools/knowledge_directory.py'), '--find', 'fs.customer.lifecycle'],
-            cwd=ROOT, env={**os.environ, 'PYTHONIOENCODING': 'cp936'}, capture_output=True, check=True)
-        self.assertIn('五层索引修订', result.stdout.decode('utf-8'))
 
     def test_find_prefers_revisions_and_preserves_source_sections_and_inventory_scope(self):
         self.index['entries'] = [self.old, dict(self.row, layer='candidate', status='pending', revision='draft'), self.row]

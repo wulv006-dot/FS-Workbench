@@ -856,7 +856,7 @@ def select(paths):
         if name == "releases/fs-dashboard/daily-archive-20261021/source/range_api.py":
             groups.add("user-analytics")
         if name in ('tools/knowledge_directory.py', 'tools/knowledge_directory_topics.py', 'tools/knowledge_external.py',
-                    'tests/test_knowledge_directory.py', 'tests/test_knowledge_external.py'):
+                    'tests/test_knowledge_directory.py', 'tests/test_knowledge_directory_cli.py', 'tests/test_knowledge_external.py'):
             groups.add('knowledge-directory');continue
         if name == "docs/planning/fs-query-perf-20261119/release_archive_timers.py":
             groups.add("user-analytics");continue
@@ -1160,6 +1160,8 @@ def knowledge_directory_affected(root, paths):
 
 def check_knowledge_directory():
     subprocess.run([sys.executable, '-I', '-B', '-X', 'utf8', str(ROOT / 'tools/knowledge_directory.py'), '--check'],
+                   cwd=ROOT, check=True, timeout=30)
+    subprocess.run([sys.executable, '-I', '-B', str(ROOT / 'tests/test_knowledge_directory_cli.py')],
                    cwd=ROOT, check=True, timeout=30)
     units('tests', ['test_knowledge_directory', 'test_knowledge_external'])
 
