@@ -126,6 +126,9 @@ SCOPES = {SCOPE: (TARGETS, NEW_FILES), EMAIL_SCOPE: (EMAIL_TARGETS, EMAIL_FILES)
           REMINDER_SCOPE: (REMINDER_TARGETS, {REMINDER_SOURCE}),
           MID_SCOPE: (MID_TARGETS, MID_NEW),
           EMAIL_COPY_SCOPE: (EMAIL_COPY_TARGETS, set()),
+          'customer-zone-mail-domains-20261209': ({
+              'source/maintenance_email.py': EMAIL_TARGETS['source/maintenance_email.py'],
+              'source/maintenance_outreach.py': TARGETS['source/maintenance_outreach.py']}, set()),
           CAMPAIGN_PREVIEW_HOTFIX_SCOPE: ({
               'source/maintenance_sources.py': TARGETS['source/maintenance_sources.py'],
               RANGE_CANDIDATE: RANGE_TARGET}, set()),

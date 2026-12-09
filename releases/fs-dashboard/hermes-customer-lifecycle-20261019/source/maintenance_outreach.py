@@ -19,7 +19,7 @@ from maintenance_stages import GID, SHANGHAI
 TEMPLATE_PATH = Path('/var/lib/fs-hermes-fc/maintenance-outreach-templates.json')
 SHOP = 'https://www.mmoexp.com/Fc-27/Coins.html'
 COUPONS = 'https://www.mmoexp.com/Ucenter/coupon.html'
-PLACEHOLDERS = {'coupon_percent', 'coupon_cap_usd', 'coupon_valid_days', 'shop_url', 'coupons_url'}
+PLACEHOLDERS = {'coupon_percent', 'coupon_valid_days', 'shop_url', 'coupons_url'}
 STAGES = {'silent': 'silent', 'lost': 'churn', 'long_lost': 'long_churn'}
 # Calling codes, simple trunk prefixes and lengths from libphonenumber.
 # Country zones are from IANA tzdb, with a primary zone selected for multi-zone countries.
@@ -216,7 +216,9 @@ class Outreach:
 def load_templates(path):
     try:
         body = json.loads(path.read_text('utf-8'))
-        if body['version'] != 1 or sorted(body['placeholders']) != sorted(PLACEHOLDERS):
+        # The v1 declaration lets operators install the revised copy before the code rollout.
+        versions = {1: PLACEHOLDERS | {'coupon_cap_usd'}, 2: PLACEHOLDERS}
+        if sorted(body['placeholders']) != sorted(versions[body['version']]):
             return {}
         templates = {}
         for item in body['templates']:
@@ -251,10 +253,9 @@ def render(template, coupon):
     reduce = numeric(coupon.get('reduce'))
     if str(coupon.get('mode_type')) == '2' and reduce is not None and 0 < reduce < 100:
         prices['coupon_percent'] = format((100 - reduce).normalize(), 'f')
-    for name, field in [('coupon_cap_usd', 'max_reduce'), ('coupon_valid_days', 'days')]:
-        value = numeric(coupon.get(field))
-        if value is not None and value > 0:
-            prices[name] = format(value.normalize(), 'f')
+    days = numeric(coupon.get('days'))
+    if days is not None and days > 0:
+        prices['coupon_valid_days'] = format(days.normalize(), 'f')
     try:
         result = {}
         for field in ('strategy_zh', 'subject', 'body'):
