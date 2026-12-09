@@ -434,6 +434,13 @@ class Handler(BaseHTTPRequestHandler):
    return
   if uri.path!='/range':self.reply(404,{'error':'not_found'});return
   params=parse_qs(uri.query,keep_blank_values=True)
+  if params.get('mode')==['coins-pricing-parameters']:
+   try:
+    from coins_pricing_parameters import get as pricing_parameters
+    status,data=pricing_parameters(params,self.headers.get('X-Auth-User'),hermes_authorizer)
+    self.reply(status,data)
+   except Exception:self.reply(503,{'error':'pricing_parameters_unavailable'})
+   return
   if params.get('mode')==['fc-project-review']:
    try:
     from fc_project_review.api import get as project_review
