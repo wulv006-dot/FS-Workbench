@@ -16,6 +16,7 @@ IMAGE_RELEASE = REPO / 'releases/fs-dashboard/fc-project-review/connector_releas
 CONNECTOR = HERE.parent / 'connector'
 SOURCE = 'd7b0d4d671e7ce13c806dc219bc8584f31798d54'
 BASE_IMAGE = 'sha256:cf4e5abb428ac4a15b64122e9e12b09e4e70cc5a51a2895cf55b08687f495229'
+BASE_CONFIG_IMAGE = 'sha256:351328b31f101affa0715ecc18f6904e24b0984970e85d76b77c14aede191b63'
 BASE_TAG = 'fs-data-connector:coins-pricing-base-cf4e5abb428a'
 UNIT_SHA = '85d71baf2204f8faf4dd100b5e33a88a187cbbeadd0fa37ace41da1837a9d79a'
 OPERATION = 'coins.pricing_parameters'
@@ -82,6 +83,24 @@ def image_adapter():
     adapter.BASE, adapter.BASE_TAG = BASE_IMAGE, BASE_TAG
     adapter.STAGE_BASE_TAG = True
     adapter.BACKUP_PREFIX = 'coins-pricing-'
+
+    def verify_image(image_id, source_commit):
+        base = adapter.image_inspect(BASE_IMAGE)
+        if (source_commit != SOURCE or base['Id'] != BASE_IMAGE or
+                base['Config'].get('Image') != BASE_CONFIG_IMAGE):
+            raise ValueError('pricing_card_image_baseline_drift')
+        # The 187 BuildKit result has an explicit empty Config.Image. Compare
+        # the complete configuration, including all inherited runtime fields.
+        labels = {**(base['Config']['Labels'] or {}), 'org.opencontainers.image.revision': SOURCE,
+                  'fs.previous-image': BASE_IMAGE}
+        expected = dict(base['Config'], Image='', Labels=labels)
+        image = adapter.image_inspect(image_id)
+        layers = image['RootFS']['Layers']
+        if (image['Id'] != image_id or len(layers) != len(base['RootFS']['Layers']) + 1 or
+                layers[:-1] != base['RootFS']['Layers'] or image['Config'] != expected):
+            raise ValueError('derived_image_changed_beyond_connector_payload')
+
+    adapter.verify_image = verify_image
     return adapter
 
 

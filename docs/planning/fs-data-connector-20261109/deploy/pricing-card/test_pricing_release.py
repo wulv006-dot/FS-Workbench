@@ -1,4 +1,5 @@
 import contextlib
+from copy import deepcopy
 import json
 import os
 from pathlib import Path
@@ -16,6 +17,48 @@ def cli(*args):
 
 
 class PricingRelease(unittest.TestCase):
+    def test_only_reviewed_buildkit_config_image_transition_is_accepted(self):
+        adapter = release.image_adapter()
+        source = 'd7b0d4d671e7ce13c806dc219bc8584f31798d54'
+        parent = 'sha256:cf4e5abb428ac4a15b64122e9e12b09e4e70cc5a51a2895cf55b08687f495229'
+        old_field = 'sha256:351328b31f101affa0715ecc18f6904e24b0984970e85d76b77c14aede191b63'
+        candidate_id = 'sha256:dd051c46b2a959826a5b349a292919ff5d89f88cef18fef1c9f9332687c33f17'
+        last_parent = 'sha256:563b715f7d8c65fe45c64897a35575a967fda131883a227ea3306891981b44e8'
+        added = 'sha256:c0b226282440e31bb8e60abf1af773a256120db47d2c3b78bf23ffbffdf2290d'
+        base = dict(Id=parent, Config=dict(Image=old_field, User='', Labels={'retained': 'yes'}),
+                    RootFS=dict(Layers=[last_parent]))
+        candidate = deepcopy(base)
+        candidate['Id'] = candidate_id
+        candidate['Config']['Image'] = ''
+        candidate['Config']['Labels'].update({'org.opencontainers.image.revision': source, 'fs.previous-image': parent})
+        candidate['RootFS']['Layers'].append(added)
+
+        def verify(old, new, revision=source):
+            with patch.object(adapter, 'image_inspect', side_effect={parent: old, candidate_id: new}.__getitem__):
+                adapter.verify_image(candidate_id, revision)
+
+        verify(base, candidate)
+        cases = [
+            ('old', 'Id', 'wrong-parent'), ('new', 'Id', 'wrong-candidate'),
+            ('old', 'Config.Image', ''), ('new', 'Config.Image', old_field),
+            ('new', 'Config.Image', 'sha256:1e71dfa9e9e4b86d301dbc77658490509241378ba165a4f22f82dedd464c3a10'),
+            ('new', 'Config.User', 'other'), ('new', 'Config.Labels', {}),
+            ('new', 'RootFS.Layers', [added]), ('new', 'RootFS.Layers', [last_parent, added, added]),
+        ]
+        for side, field, value in cases:
+            with self.subTest(side=side, field=field, value=value):
+                old, new = deepcopy(base), deepcopy(candidate)
+                obj = old if side == 'old' else new
+                keys = field.split('.')
+                for key in keys[:-1]:
+                    obj = obj[key]
+                obj[keys[-1]] = value
+                with self.assertRaises(ValueError):
+                    verify(old, new)
+        del candidate['Config']['Image']
+        with self.assertRaises(ValueError):
+            verify(base, candidate)
+
     def setUp(self):
         directory = tempfile.TemporaryDirectory()
         self.addCleanup(directory.cleanup)
