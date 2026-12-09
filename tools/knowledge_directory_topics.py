@@ -46,6 +46,7 @@ MANUAL = {
     'knowledge/README.md': (OPERATIONS, '知识读取、发布与消费从哪里开始？', '导航', '按任务和身份查索引'),
     'knowledge/GLOSSARY.md': (OPERATIONS, '现行、经验、候选分别是什么意思？', '术语', '解释目录用语'),
     'knowledge/RELEASED.json': (OPERATIONS, '首批知识发布交付了哪些范围？', '历史发布记录', '只核原发布时点和范围'),
+    'knowledge/volatile-params.json': (OPERATIONS, '改哪些代码参数要同步知识原文和修订？', 'CI 配置', '核对 pr-fast 登记的参数与目标条目'),
     'knowledge/scm-procurement.md': (PRICING, '如何查落选报价、供应资格和分批发货？', '取数说明', '先核本人可见操作与采购条目'),
     'knowledge/reporting/fc-project-owner.md': (REPORTS, '经营复盘中的 SEO、广告和其他事项交给谁？', '协作说明', '核项目负责人和本次任务范围'),
     'knowledge/reporting/fc27-monthly/DELIVERY.md': (REPORTS, '各版报告方法如何交付，哪些入口曾实测？', '历史交付记录', '按记录日期和入口查验收'),

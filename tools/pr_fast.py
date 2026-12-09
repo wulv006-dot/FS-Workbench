@@ -1,5 +1,5 @@
 """One offline affected-test dispatcher. Unmapped code fails explicitly."""
-import ast, hashlib, io, json, os, re, subprocess, sys, unittest
+import ast, difflib, hashlib, io, json, os, re, subprocess, sys, tokenize, unittest
 from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 AGENTS_MD_MAX_BYTES = 16_384
@@ -1103,6 +1103,93 @@ def select(paths):
     if unmapped:raise RuntimeError("UNMAPPED: add minimal affected synthetic test mapping in this PR: "+", ".join(unmapped))
     return sorted(groups)
 
+def volatile_changed_lines(git, base, head, path):
+    patch = git('diff', '--no-renames', '--no-color', '--no-ext-diff', '--no-textconv',
+                '-U0', '--inter-hunk-context=0', base, head, '--', path)
+    hunks = re.findall(r'^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@', patch, re.M)
+
+    def code_lines(ref):
+        source = git('show', f'{ref}:{path}')
+        lines = source.split('\n')
+        if path.endswith('.py'):
+            for token in tokenize.generate_tokens(io.StringIO(source).readline):
+                if token.type == tokenize.COMMENT:
+                    row, col = token.start
+                    lines[row - 1] = lines[row - 1][:col]
+        return [line.rstrip() for line in lines]
+
+    old = code_lines(base) if any(count != '0' for _, count, _, _ in hunks) else []
+    new = code_lines(head) if any(count != '0' for _, _, _, count in hunks) else []
+    changed = []
+    for old_start, old_count, new_start, new_count in hunks:
+        i, j = int(old_start) - 1, int(new_start) - 1
+        left = old[i:i + int(old_count or 1)]
+        right = new[j:j + int(new_count or 1)]
+        # A comment-only edit can share a Git hunk with a real change on the next line.
+        for tag, a, b, c, d in difflib.SequenceMatcher(None, left, right, autojunk=False).get_opcodes():
+            if tag != 'equal':
+                changed.extend(left[a:b] + right[c:d])
+    return changed
+
+
+def check_volatile_knowledge_sync(root, base, head):
+    registry = json.loads((Path(__file__).resolve().parents[1] / 'knowledge/volatile-params.json').read_bytes())
+
+    def git(*args):
+        return subprocess.check_output(['git', '-c', 'safe.directory=' + str(root),
+                                        '--literal-pathspecs', '-C', str(root), *args], timeout=30).decode('utf-8')
+
+    ancestor = git('merge-base', base, head).strip()
+    changed = set(git('diff', '--name-only', '--no-renames', '-z', ancestor, head).split('\0'))
+    hits = []
+    lines = {}
+    for target in registry:
+        for param in target['parameters']:
+            path = param['file']
+            if path not in changed:
+                continue
+            if path not in lines:
+                lines[path] = volatile_changed_lines(git, ancestor, head, path)
+            pattern = re.compile(param['pattern'])
+            if any(pattern.search(line) for line in lines[path]):
+                hits.append((param['name'], target))
+    if not hits:
+        print('volatile-knowledge-sync: no registered parameter changed')
+        return
+    messages = git('log', '--format=%B', f'{base}..{head}')
+    reasons = re.findall(r'(?<!\S)volatile-sync: n/a[ \t]+(\S[^\r\n]*)', messages)
+    if reasons:
+        parameters = ', '.join(name for name, _ in hits)
+        for reason in reasons:
+            print(f'volatile-knowledge-sync: 豁免 {parameters} | volatile-sync: n/a {reason.strip()}')
+        return
+
+    before = json.loads(git('show', f'{ancestor}:knowledge/index.json'))['entries']
+    after = json.loads(git('show', f'{head}:knowledge/index.json'))['entries']
+    known_ids = {row['id'] for row in before + after}
+    current = {row['id']: row for row in after if row['layer'] == 'current' and row['status'] == 'effective'}
+    prior_revisions = {f"{row['id']}@{row['revision']}" for row in before}
+    prior_revisions.update(old for row in before for old in row.get('supersedes', []))
+    updated = set()
+    for stat in git('diff', '--no-renames', '--diff-filter=AM', '--numstat', '-z', ancestor, head).split('\0'):
+        if stat:
+            added, removed, name = stat.split('\t', 2)
+            if (added, removed) != ('0', '0'):
+                updated.add(name)
+    errors = []
+    for parameter, target in hits:
+        if target['id'] not in known_ids and 'before_introduction' in target:
+            target = target['before_introduction']
+        identity, source = target['id'], target['source']
+        entry = current.get(identity, {})
+        if (source not in updated or entry.get('source', {}).get('path') != source
+                or not entry.get('revision') or f"{identity}@{entry['revision']}" in prior_revisions):
+            errors.append(f"改了 {parameter}，请同步 {identity} 的原文 {source} 并升修订")
+    if errors:
+        raise RuntimeError('volatile-knowledge-sync: ' + '\n'.join(errors))
+    print('volatile-knowledge-sync: 已同步 ' + ', '.join(name for name, _ in hits))
+
+
 def check_knowledge_source_hashes(root, paths):
     index = root / "knowledge/index.json"
     if not index.is_file():
@@ -1182,9 +1269,13 @@ def main():
         elif p.suffix==".sh":subprocess.run(["bash","-n",str(p)],check=True,timeout=20)
         elif p.suffix==".json":json.loads(p.read_text(encoding="utf-8-sig"))
         elif p.suffix in (".html",".css"):frontend_structure(name,p.read_text(encoding="utf-8-sig"))
+    check_volatile_knowledge_sync(ROOT, sys.argv[2], sys.argv[3])
     check_knowledge_source_hashes(ROOT, paths)
     check_order_single_session(ROOT, sys.argv[2], sys.argv[3], paths)
     groups=select(paths)
+    if 'self' in groups or 'knowledge/volatile-params.json' in paths:
+        subprocess.run([sys.executable, '-B', '-m', 'unittest', '-v', 'pr_fast_volatile_params_test'],
+                       cwd=ROOT / 'tools', check=True, timeout=90)
     if 'knowledge-directory' not in groups and knowledge_directory_affected(ROOT, paths):
         groups.append('knowledge-directory')
     # Workflow/governance-only PR still tests the stable failure gate.
