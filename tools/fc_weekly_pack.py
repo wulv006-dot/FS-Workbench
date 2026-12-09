@@ -188,32 +188,106 @@ def admin_day_gaps(admin, window):
     return ''
 
 
+def count_value(value):
+    return value if type(value) is int and value >= 0 else '未知'
+
+
+def cost_source_status(body, same_order):
+    source = (body.get('revisions', {}).get('channelCost', {}) if same_order else
+              body['sources'].get('cost', {}))
+    return source.get('status') if isinstance(source, dict) else None
+
+
+def cost_scope(body, same_order, row_count, day_count):
+    totals = body['totals' if same_order else 'denominator']
+    status = cost_source_status(body, same_order)
+    covered, completed, missing, pending = (count_value(totals.get(k)) for k in
+                                           ('coveredOrders','completedOrders','missingCostOrders','pendingOrders'))
+    detail = (f'日期行 {row_count}/{day_count}，已完成成本覆盖 {covered}/{completed}，'
+              f'缺成本 {missing}，待完成 {pending}')
+    if status in ('partial', 'unavailable', 'available', 'complete'):
+        detail += f'，成本源 {status}'
+    if status == 'partial':
+        detail += '（已完成未匹配成本保持未知）'
+    return detail
+
+
 def cost_coverage(body, window, *, same_order):
     if body.get('status') == 'unavailable':
         return '同单来源不可用（unavailable）'
-    amount, field = ('grossCny','date') if same_order else ('profitCny','key')
+    field = 'date' if same_order else 'key'
+    amounts = ('grossCny','coveredSalesCny','actualCostCny') if same_order else ('profitCny','saleCny','costCny')
     totals = body['totals' if same_order else 'denominator']
     rows = body['daily' if same_order else 'trend']
+    days = review.interval('FC27', **window)
+    labels = [row.get(field) for row in rows]
+    if any(d not in days for d in labels) or len(labels) != len(set(labels)):
+        return '同单日期重复或超出窗口'
 
-    def verified(row):
-        counts = [row.get(k) for k in ('completedOrders','coveredOrders','missingCostOrders')]
-        return (all(type(n) is int and n >= 0 for n in counts) and counts[0] == counts[1] and counts[2] == 0
-                and type(row.get(amount)) in (int,float) and not row.get('pendingOrders')
-                and not row.get('missingSalesOrders') and (same_order or row.get('coverageStatus') == 'complete'))
+    def limitation(row):
+        covered, completed, missing, pending, orders = (count_value(row.get(k)) for k in
+                ('coveredOrders','completedOrders','missingCostOrders','pendingOrders','orders'))
+        if '未知' in (covered, completed, missing, pending, orders):
+            return '订单分母未核'
+        if missing or covered != completed:
+            return '已完成订单成本未核全'
+        if count_value(row.get('missingSalesOrders' if same_order else 'missingRevenueOrders')) != 0:
+            return '收入未核全'
+        if any(type(row.get(k)) not in (int,float) for k in amounts):
+            return '收入、成本或毛利金额缺失'
+        if orders != completed + pending or (not covered and (orders or any(row[k] for k in amounts))):
+            return '订单数与已核金额不符'
+        if not same_order:
+            status = row.get('coverageStatus')
+            if (status == 'partial' and pending and body.get('completeDayOnly') is True
+                    and body.get('revenueBasis') == 'admin_order_cny'):
+                return ''  # profit_view marks pending orders partial outside its completed-order denominator.
+            if status != 'complete' or pending:
+                return '覆盖状态未核'
+        return ''
 
+    status = body.get('status')
     reasons = []
-    if body.get('status') != ('complete' if same_order else 'available') or not verified(totals):
-        reasons.append('区间未核全')
-    daily = day_coverage(rows, field, window, verified)
-    if daily:
-        reasons.append(daily)
+    if status != ('complete' if same_order else 'available'):
+        reasons.append('视图 partial' if status == 'partial' else '来源状态未核')
+    issue = limitation(totals)
+    if issue:
+        reasons.append('区间' + issue)
+    absent = [day for day in days if day not in labels]
+    if absent:
+        reasons.append('缺日期行 ' + ', '.join(absent))
+    invalid = {}
+    for row in rows:
+        issue = limitation(row)
+        if issue:
+            invalid.setdefault(issue, []).append(row[field])
+    reasons.extend(reason + '（有日行）' + ', '.join(dates) for reason, dates in invalid.items())
     if same_order:
         receipt = body.get('coverage', {})
-        days = set(review.interval('FC27', **window))
-        missing = days.intersection(receipt.get('missingDays', []) + receipt.get('missingCompletedStatusDays', []))
-        if receipt.get('adminComplete') is not True or missing:
-            reasons.append('Admin 或完成状态覆盖不足 ' + ', '.join(sorted(missing)))
-    return '同单已核子集，' + '；'.join(reasons) if reasons else ''
+        if receipt.get('adminComplete') is not True:
+            reasons.append('Admin 区间覆盖未核全')
+        for key, label in [('missingDays','Admin'), ('missingCompletedStatusDays','完成状态')]:
+            missing = [d for d in days if d in receipt.get(key, [])]
+            if missing:
+                reasons.append(label + '缺回执 ' + ', '.join(missing))
+        if totals.get('pendingOrders'):
+            reasons.append('待完成订单尚无最终毛利')
+        elif any(row.get('pendingOrders') for row in rows):
+            reasons.append('逐日待完成数与区间不符')
+    elif not reasons and (totals.get('coverageStatus') == 'partial' or any(r.get('coverageStatus') == 'partial' for r in rows)):
+        counts = ('orders','pendingOrders','completedOrders','coveredOrders')
+        if any(sum(row[k] for row in rows) != totals[k] for k in counts):
+            reasons.append('逐日订单分母与区间不符')
+        # The producer rounds each daily amount and the interval separately to cents.
+        tolerance = Decimal('.005') * (len(rows) + 1)
+        if any(abs(sum(Decimal(str(row[k])) for row in rows) - Decimal(str(totals[k]))) > tolerance
+               for k in amounts):
+            reasons.append('逐日金额与区间不符')
+        if cost_source_status(body, False) not in ('complete','available','partial'):
+            reasons.append('成本源状态未核')
+    if reasons:
+        return '同单已核子集，' + '；'.join([cost_scope(body, same_order, len(rows), len(days)), *reasons])
+    return ''
 
 
 def coverage(source, body):
@@ -268,8 +342,17 @@ def coverage(source, body):
         if not isinstance(orders.get('products'), list) or orders.get('status') == 'unavailable':
             missing.append('products')
         delivery = orders.get('delivery', {})
-        if delivery.get('status') not in ('partial', 'complete') or any(delivery.get(k) != v for k,v in window.items()):
-            missing.append('delivery')
+        if delivery.get('status') == 'unavailable':
+            detail = '上游归档 unavailable'
+            if delivery.get('rows') == []:
+                detail += '，无样本行'
+            if 'Order 交付事件抽样本次未取得，无法核验全程时长' in packet.get('coverage', []):
+                detail += '，交付事件抽样未取得'
+            if delivery.get('reason') == '完成发货时点和完整问题事件资料不在已读订单快照。':
+                detail += '，订单快照缺完成发货时点与完整问题事件'
+            missing.append(f'ordersData.delivery（{detail}，无法核验交付全程时长）')
+        elif delivery.get('status') not in ('partial','complete') or any(delivery.get(k) != v for k,v in window.items()):
+            missing.append('ordersData.delivery（交付样本状态或起止日期未核，无法比较全程时长）')
         prices = packet.get('prices', {})
         if (not prices.get('tiers') or any(prices.get(k) != v for k,v in window.items())
                 or any(t.get('medianUsd') is None for t in prices['tiers'])):
@@ -285,7 +368,13 @@ def coverage(source, body):
             total, covered = item.get('totalOrders'), item.get('coveredOrders')
             if (type(total) is not int or type(covered) is not int or total < 0 or covered != total
                     or item.get('status') not in (('complete',) if total else ('complete','unavailable'))):
-                missing.append('ordersData.coverage.' + field)
+                detail = 'ordersData.coverage.' + field
+                if field == 'products':
+                    status = item.get('status')
+                    receipt = status if status in ('partial','unavailable','complete') else '未核'
+                    detail += (f'（上游 {receipt}，球员卡／SBC 已核 {count_value(covered)}/{count_value(total)} 单；'
+                               '仅目录可核的单 PID 订单能拆分商品实收，其余商品实收未知）')
+                missing.append(detail)
         for k in ('countries', 'payments'):
             rows = packet.get('adminDimensions', {}).get(k)
             if not isinstance(rows, list) or (packet['kpi'].get('orders') and not rows):
@@ -434,6 +523,42 @@ def write_gaps(out, lines):
     os.replace(handle.name, out/'gaps.md')
 
 
+def coverage_notes(raw, entries):
+    for key in ('review_week', 'review_previous', 'profit_week'):
+        entry = entries[key]
+        if key not in raw or (entry['status'] != 'ok' and not str(entry['coverage']).startswith(PARTIAL_EVIDENCE)):
+            continue
+        window = entry['window']
+        notes = []
+        if key == 'profit_week':
+            body = raw[key]
+            if entry['status'] == 'ok' and (body['denominator'].get('coverageStatus') == 'partial'
+                    or cost_source_status(body, False) == 'partial'):
+                days = review.interval('FC27', **window)
+                scope = cost_scope(body, False, len(body['trend']), len(days))
+                status = body['denominator']['coverageStatus']
+                notes.append(f'利润接口 available，区间 coverageStatus {status}。{scope}，'
+                             '待完成订单计入覆盖状态，逐日实际毛利仅计已核完成订单')
+        else:
+            packet, = raw[key]['packets']
+            orders = packet.get('ordersData', {})
+            receipts = orders.get('coverage', {})
+            products = receipts.get('products', {})
+            if (receipts.get('totals', {}).get('status') == 'complete' and orders.get('products') == []
+                    and products.get('status') in ('unavailable','complete')
+                    and count_value(products.get('totalOrders')) == count_value(products.get('coveredOrders')) == 0):
+                notes.append('本期适用球员卡／SBC 订单 0，无商品实收可拆分')
+            delivery = orders.get('delivery', {})
+            if delivery.get('status') == 'partial' and all(delivery.get(k) == v for k,v in window.items()):
+                sample = delivery.get('coverage')
+                if isinstance(sample, dict):
+                    timed, retained = (count_value(sample.get(k)) for k in ('timed','retained'))
+                    if type(timed) is int and type(retained) is int and timed <= retained:
+                        notes.append(f'留存交付样本中可计时 {timed}/{retained}，仅用于样本时长比较')
+        if notes:
+            yield f"- {key}（{window['start']} 至 {window['end']}） " + '；'.join(notes) + '。'
+
+
 def damaged_pack(out, filename, manifest, redacted):
     share = out/'pack-redacted.json'
     requested = redacted or share.exists() or manifest.get('redaction') in ('pending','scanned','failed')
@@ -523,6 +648,9 @@ def collect(out, week, plan, redacted):
         if redaction in ('failed','pending'):
             status = 'partial'
             gaps.append('- 去标识版扫描失败，未生成可交付文件。' if redaction == 'failed' else '- 去标识版等待扫描。')
+        notes = list(coverage_notes(raw, entries))
+        if notes:
+            gaps.extend(['', '## 已核数据的适用范围', '', *notes])
         if not manifest_path.exists():
             review.save(manifest_path, dict(schema=1, timezone='Asia/Shanghai', week=week, status='partial',
                                             redaction=redaction, sources=entries))
