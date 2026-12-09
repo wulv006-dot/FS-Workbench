@@ -1002,7 +1002,7 @@
       "source": {
         "path": "knowledge/customer-tracking/RETENTION-EMAIL.md",
         "hash_basis": "utf8_lf",
-        "sha256": "a29bf5e3951707c3209542405130fff0165f65e21dbed00548acfe8c27fdd23a"
+        "sha256": "438120de7e3c19d4bc8588f63e983910a427c8b119827e8636aa281e20e66654"
       },
       "supersedes": [],
       "provenance": [
@@ -1017,6 +1017,12 @@
           "date": "2026-12-09",
           "url": "https://github.com/wulv006-dot/FS-Workbench/pull/1528",
           "decision": "健康线先判停发，再判退信与投诉，连续七天绿灯才可升一级日上限；阶段 4 同用此线。"
+        },
+        {
+          "kind": "project_contract",
+          "url": "https://github.com/wulv006-dot/FS-Workbench/pull/1527",
+          "source_commit": "2cffb1848febc2ad793a14479de97087c12728f4",
+          "decision": "热读停发域，熔断分母和回执分子均排除停发域。"
         }
       ]
     },
@@ -2207,7 +2213,7 @@
     },
     {
       "id": "fc.reporting.business",
-      "revision": "fc27-december-profit-target-20261209",
+      "revision": "fc27-december-profit-target-cny-20261209",
       "layer": "current",
       "status": "effective",
       "modules": [
@@ -2221,7 +2227,7 @@
       "source_commit": null,
       "source": {
         "path": "knowledge/reporting/fc27-monthly/BUSINESS.md",
-        "sha256": "e9f45bab2201addbda001176e9ecbf998f8979cacb39aae4677d731e165a4513",
+        "sha256": "3edd337a6bec3a8a191232c3918795baa94dd2b7e6e53a9f3dbbbbab946a2fc0",
         "hash_basis": "utf8_lf"
       },
       "supersedes": [
@@ -2340,6 +2346,11 @@
           "kind": "project_contract",
           "date": "2026-12-09",
           "path": "docs/planning/fs-ops-automation-20261209/KNOWLEDGE-CLOSEOUT.md"
+        },
+        {
+          "kind": "direct_user",
+          "date": "2026-12-09",
+          "decision": "全站 FC27 按北京时间发货日累计人民币毛利；12 月目标 235,600 美元按固定汇率 6.7 折为 1,578,520 元。"
         }
       ],
       "consumers": [
@@ -2690,7 +2701,7 @@
         "fs.customer.lifecycle": "fc27-maintenance-groups-20261209",
         "fc.marketing.attribution": "fc27-mail-effects-20261209",
         "fs.product.identity": "d4-matched-gear-20261209",
-        "fc.reporting.business": "fc27-december-profit-target-20261209",
+        "fc.reporting.business": "fc27-december-profit-target-cny-20261209",
         "fc.marketing.retention-email": "retention-email-20261209"
       },
       "knowledge_updated_at": "2026-12-09"

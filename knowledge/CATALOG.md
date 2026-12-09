@@ -40,7 +40,7 @@
 | --- | --- | --- | --- | --- |
 | FC 日报、周报和月报从哪一份方法开始？ | `current/effective` | `fc.reporting.methods@20261113-v61-reporting-entry` | FC27、reporting | [README.md](reporting/fc27-monthly/README.md) |
 | 周月报从哪里取数，怎样计算和比较？ | `current/effective` | `fc.reporting.data@fc27-seo-weekly-ranks-20261130` | FC27、reporting | [DATA.md](reporting/fc27-monthly/DATA.md) |
-| 复盘商品、客户、活动和定价要核哪些业务事实？ | `current/effective` | `fc.reporting.business@fc27-december-profit-target-20261209` | FC27、reporting | [BUSINESS.md](reporting/fc27-monthly/BUSINESS.md) |
+| 复盘商品、客户、活动和定价要核哪些业务事实？ | `current/effective` | `fc.reporting.business@fc27-december-profit-target-cny-20261209` | FC27、reporting | [BUSINESS.md](reporting/fc27-monthly/BUSINESS.md) |
 | 怎样用图表呈现经营判断和行动？ | `current/effective` | `fc.reporting.report@20261119-fc-report-default-visuals` | FC27、reporting | [REPORT.md](reporting/fc27-monthly/REPORT.md) |
 | 折扣码、订单来源和流量归因怎样核？ | `current/effective` | `fc.marketing.attribution@fc27-mail-effects-20261209` | FC27 | [7. 折扣码、订单来源与流量归因](../docs/planning/fs-business-baseline-20261021/BUSINESS-BASELINE.md#7-折扣码订单来源与流量归因) |
 | 报告方法怎样维护、审核和记录采用情况？ | `current/effective` | `fc.reporting.maintenance@20261107-time-attribution` | FC27、reporting | [MAINTENANCE.md](reporting/fc27-monthly/MAINTENANCE.md) |
