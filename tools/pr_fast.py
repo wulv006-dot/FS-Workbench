@@ -1325,6 +1325,7 @@ def main():
             python = os.environ.get('FS_CONNECTOR_PYTHON')
             if not python:raise RuntimeError('connector_python_312_required')
             units('docs/planning/fs-data-connector-20261109/deploy/connector', ['test_deployment'], python=python)
+            units('docs/planning/fs-data-connector-20261109/deploy/pricing-card', ['test_pricing_release'], python=python)
             units('docs/planning/fs-data-connector-20261109/deploy/original-services', ['test_delete_old_review'], python=python)
             continue
         if group == 'fs-mcp-connector':
