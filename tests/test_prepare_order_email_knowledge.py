@@ -488,6 +488,8 @@ class OverlayTest(unittest.TestCase):
                 commit, name = argv[2].split(':', 1)
                 self.assertEqual(commit, COMMIT)
                 self.assertIn(name, capture.PUBLIC_INPUTS)
+                if name == 'knowledge/index.json':
+                    return b'{"entries":[]}'
                 return ('public fixture ' + name).encode()
             with contextlib.redirect_stdout(receipt), mock.patch.object(capture.subprocess, 'check_output', side_effect=git_blob):
                 capture.public_source_pack(ROOT, COMMIT, package)
