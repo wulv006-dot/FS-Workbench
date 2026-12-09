@@ -50,9 +50,9 @@ SCHEMA = """CREATE TABLE IF NOT EXISTS maintenance_email_policy (
     daily_limit INTEGER NOT NULL, changed_at TEXT, actor TEXT, reason TEXT, enabled_at TEXT
 )"""
 DEFER_REASONS = {'frequency_72h', 'frequency_30d', 'quiet_hours'}
-# 12/08: Apple Mail bounced every Mamba API send (all other domains delivered). Automatic mail skips these
-# mailboxes until Mamba fixes the API route; remove a domain here to resume it.
-PAUSED_MAIL_DOMAINS = frozenset({'icloud.com', 'me.com', 'mac.com'})
+PAUSED_DOMAINS_PATH = Path('/var/lib/fs-hermes-fc/maintenance-paused-domains.json')
+DEFAULT_PAUSED_DOMAINS = frozenset({'icloud.com', 'me.com', 'mac.com'})
+DOMAIN_LABEL = re.compile(r'[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?')
 MULTI_ZONE_COUNTRIES = {
     'US': ('America/New_York', 'America/Los_Angeles'),
     'CA': ('America/Vancouver', 'America/Edmonton', 'America/Winnipeg', 'America/Toronto',
@@ -65,15 +65,35 @@ MULTI_ZONE_COUNTRIES = {
 }
 
 
-def mail_domain_paused(address):
-    return isinstance(address, str) and email_key(address).rsplit('@', 1)[-1] in PAUSED_MAIL_DOMAINS
+def paused_mail_domains():
+    try:
+        items = json.loads(PAUSED_DOMAINS_PATH.read_text('utf-8'))['paused_domains']
+        if not isinstance(items, list):
+            return DEFAULT_PAUSED_DOMAINS
+        domains = set()
+        for item in items:
+            domain = item.strip().lower() if isinstance(item, str) else ''
+            if len(domain) > 253 or not all(DOMAIN_LABEL.fullmatch(label) for label in domain.split('.')):
+                return DEFAULT_PAUSED_DOMAINS
+            domains.add(domain)
+        return frozenset(domains)
+    except (OSError, ValueError, KeyError, TypeError):
+        return DEFAULT_PAUSED_DOMAINS
+
+
+def mail_domain_paused(address, domains):
+    return isinstance(address, str) and email_key(address).rsplit('@', 1)[-1] in domains
 
 
 class AutoSuppressions(dict):
     """Callback suppressions; membership also covers mailbox domains automatic mail skips."""
 
+    def __init__(self, callbacks, domains):
+        super().__init__(callbacks)
+        self.domains = domains
+
     def __contains__(self, address):
-        return dict.__contains__(self, address) or mail_domain_paused(address)
+        return dict.__contains__(self, address) or mail_domain_paused(address, self.domains)
 
 
 def quiet_hours(now, country):
@@ -179,7 +199,7 @@ def selected_message(tier, stage, state, coupon, dispatch_at=None, *, now=None, 
             expiry = end.astimezone(timezone.utc).strftime('%Y-%m-%d %H:%M UTC')
         except (InvalidOperation, KeyError, TypeError, OverflowError):
             raise ValueError('maintenance_email_coupon_terms') from None
-        terms = dict(coupon_percent=format(percent.normalize(), 'f'), coupon_cap_usd=format(cap.normalize(), 'f'))
+        terms = dict(coupon_percent=format(percent.normalize(), 'f'))
         key = f'reminder-{reminder}' if reminder else f'{tier}-{STAGES[stage]}-{state}'
         subject, preheader, intro, instructions, cta = coupon_copy(key, dict(terms, expiry_utc=expiry))
         values.update(terms)
@@ -477,10 +497,11 @@ class MambaOutbox:
             events = db.execute(f"""SELECT s.id,e.status,s.created FROM events e JOIN sends s
                                    ON s.provider_id=e.batch_id AND s.recipient=e.recipient
                                    WHERE s.provider='mamba' AND s.mode IN ({slots})""", modes).fetchall()
-            suppressed = AutoSuppressions(_mailbox_suppressions(db))
+            domains = paused_mail_domains()
+            suppressed = AutoSuppressions(_mailbox_suppressions(db), domains)
             paused = {ident for ident, recipient in db.execute(
                 f"SELECT id,recipient FROM sends WHERE provider='mamba' AND mode IN ({slots})", modes)
-                if mail_domain_paused(recipient)}
+                if mail_domain_paused(recipient, domains)}
             callback_daily = _callback_daily(db)
             failures = _recent_failures(db, since, modes)
             history = _mail_history(db, now)
@@ -533,7 +554,7 @@ class MambaOutbox:
                                    'AND created>=?', (*AUTO_MODES, midnight)).fetchone()[0]
                 if not mail_slots(mid_limit, today, len(mid_mail_ids(db, midnight)), mid=True):
                     return 'daily_limit'
-            if mode != TEST_MODE and mail_domain_paused(recipient):
+            if mode != TEST_MODE and mail_domain_paused(recipient, paused_mail_domains()):
                 return 'suppressed'
             db.create_function('mailbox_key', 1, str.casefold)
             if db.execute("""SELECT 1 FROM external_suppressions WHERE email=?

@@ -54,7 +54,7 @@
 
 ### 人工触达和手动发券
 
-- 在 187 的私有目录安装真实文案至 `/var/lib/fs-hermes-fc/maintenance-outreach-templates.json`，目录仅服务账号可访问，文件权限 0600 且服务账号可读。[示例配置](outreach-templates.example.json)用于离线测试。私有文件缺失时名单可读，文案显示「暂无文案」。
+- 在 187 用私有文案的原 CAS 安装步骤发布至 `/var/lib/fs-hermes-fc/maintenance-outreach-templates.json`，目录仅服务账号可访问，文件权限 0600 且服务账号可读。[示例配置](outreach-templates.example.json)用于离线测试。私有文件缺失时名单可读，文案显示「暂无文案」。
 - 已运行二期的站点，按本目录 `deploy/maintenance_release.py` 的 `TARGETS` 核对现役应用和静态路径，从合并 SHA 与 187 捕获的当前 SHA 生成仅含本次改动的增量。原 `prepare()` 用于首次切换二期路由。现站增量沿原发布器的审批、锁、CAS、备份及服务维护窗口执行，保留现役路由、导航、IAM、连接器及定时任务。
 - 增量包含 `/opt/fs-hermes-fc/maintenance_outreach.py` 和 `/opt/fs-hermes-fc/maintenance_contact_countries.json`。首次安装在基线记录两个目标不存在。验收检查运行时 IANA 时区及 Admin 8912、8911 备用路径的只读授权。国家拨号资料来自 [libphonenumber](https://github.com/google/libphonenumber/blob/master/resources/PhoneNumberMetadata.xml)，时区来自 [IANA tzdb](https://www.iana.org/time-zones)。
 - SQLite 无新增表或列。联系渠道和维护客户 ID 写入 `vip_events.payload`，手动请求关联写入 `maintenance_changes`，模板与操作者存在 `maintenance_entries.rule_body`，事件使用 `maintenance_events`。原发券及对账状态继续由同一账本记录。
@@ -71,7 +71,15 @@
 
 - 初始关闭。模拟及示例预览均生成 HTML 和纯文本。版式使用 12 组提供的模板。待注册版使用明确的注册提示。
 - 发送沿现役 Mamba 通道，发信请求编号取原 `FCSM_` 批次，复用回调账本。Mamba 批量接口按单个 `content` 字段接收 HTML，双格式 MIME 需要通道支持。回调当前只区分一般退信，待分类退信与退订、投诉一起抑制。
-- 熔断使用近 7 天已受理的自动邮件及相应的去重回执。退信至少 3 封且退信率达到 5%（12/09 吴律从 2% 调高），或投诉至少 1 封且投诉率达到 0.1%，即熔断。样本较小时，比率条件自然满足，等于累计退信 3 封或投诉 1 封即熔断；受理数从 49 涨到 50 时不会出现门槛骤降。`PAUSED_MAIL_DOMAINS`（目前是 icloud.com、me.com、mac.com）里的邮箱，自动邮件一律不发，退信也不计入熔断。原因是 12/08 苹果邮箱退回了全部 Mamba API 邮件。Mamba 修好后，从这个列表里删掉对应域名即可恢复；测试邮件不受影响。恢复启用后，在上海自然日配置的总上限内补发停发期间派出、剩余有效期至少 48 小时且未处理的券到账邮件。补发前按原发券批次检查 Admin 核销记录。核销来源不可用时暂停本轮补发。
+- 熔断使用近 7 天已受理的自动邮件及相应的去重回执。退信至少 3 封且退信率达到 5%（12/09 吴律从 2% 调高），或投诉至少 1 封且投诉率达到 0.1%，即熔断。样本较小时，比率条件自然满足，等于累计退信 3 封或投诉 1 封即熔断；受理数从 49 涨到 50 时不会出现门槛骤降。自动邮件按私有配置的精确域名停发，近 7 天熔断的受理分母和回执分子排除同一组域名。完整报表保留原发送与退信。恢复启用后，在上海自然日配置的总上限内补发停发期间派出、剩余有效期至少 48 小时且未处理的券到账邮件。补发前按原发券批次检查 Admin 核销记录。核销来源不可用时暂停本轮补发。
+
+### 停发域和 1:1 文案
+
+- 停发域文件为 `/var/lib/fs-hermes-fc/maintenance-paused-domains.json`，属主 `root:root`、模式 `0600`。格式示例为 `{"paused_domains":["example.invalid"]}`。文件内的列表取代默认列表，`[]` 恢复所有域的自动发送资格。缺文件、不可读、JSON 或域名列表无效时，整份回退为 `icloud.com`、`me.com`、`mac.com`。域名忽略大小写和两端空白，只匹配本域。每次模拟、统计及自动发送前重新读取。逐邮箱退订、退信和原频控继续生效。
+- 首次发布使用 `deploy/customer_zone_delta.py` 的 `customer-zone-mail-domains-20261209` scope，仅将 `source/maintenance_email.py`、`source/maintenance_outreach.py` 映射到 `/opt/fs-hermes-fc/` 同名文件。捕获当前 SHA，按已合并提交 prepare、inspect、apply，发布器做 CAS 备份并重启一次 `fs-business-range.service` 载入 Python。若窗口要求服务全程不重启，先安排私有文案过渡版，程序切换留待获准窗口。以后同目录写完整临时 JSON、核对属主和模式后原子替换即可热改。
+- 人工文案先从已核对活动 SHA 的私有原件准备候选。先装保持 v1 声明、已清理标题和正文的过渡版，旧进程可立即读取。再发布两个 Python 文件，最后装 v2（删除旧占位符声明）。两次私有替换均经原私有 CAS 步骤备份、核属主和 0600 权限。按 2 档 × 3 阶段 × 2 渠道 × 2 券状态用同版本 `load_templates`、`render` 核对 24 个键及出文，再从 `phase_outreach_template_preview` 读回两渠道。回退先恢复兼容 v1 过渡版，再用本次源码清单 SHA 和备份回滚 Python。停发域文件单独按改前 SHA/存在状态回退。
+- 热读验收记录服务 `MainPID`、启动时间和原配置 SHA，先用 `phase_email_simulate` 取基线。按批准的域名调整原子替换配置，再用同一入口核对相应候选的抑制变化。用 `MambaOutbox.state` 读回同一时段的 `recent` 与 `circuit_recent`，确认停发域的分子和分母一起变动，复核 PID 与启动时间。没有匹配样本时记录缺口，可用同版本长驻离线进程和临时账本验证热读。
+- 获准测试发信后，两个既有白名单邮箱各绑定并预记一个唯一的 `FCSM_` 加 32 位大写十六进制编号；用 `selected_message(..., 'issued', ...)` 渲染同一券到账示例，调用既有 `MambaOutbox.send(..., mode=TEST_MODE)` 各一次。按原 `sends.id` 查询状态、`provider_id`，按批次与收件人匹配 `events`；遇超时或 unknown 继续查原请求。分别核对 Mamba 受理、送达回执及收件箱折扣和到期时间。
 
 ## 阶段 5 mid 自动维护发布
 

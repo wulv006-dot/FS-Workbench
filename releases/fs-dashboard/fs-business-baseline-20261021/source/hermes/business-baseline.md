@@ -336,7 +336,7 @@ GA4 用户/会话、GSC 点击/曝光、Ads 转化/价值与 Admin 订单/收入
 
 
 
-自动邮件用近 7 天已受理邮件和去重回执。退信至少 3 封且达到 5%，或投诉至少 1 封且达到 0.1%，即熔断。暂停自动邮件的域名以 PAUSED_MAIL_DOMAINS 为准；12 月 9 日为 icloud.com、me.com、mac.com，这些域名退信排除，原发券流程照常。按同一客户末购周期核首次触达与后续跟进，分别列 Mamba 受理、送达、打开、点击和原券批次用券付款。缺回执单列；已发满 48 小时未打开列为跟进线索。 [PR #1477](https://github.com/wulv006-dot/FS-Workbench/pull/1477) · [PR #1486](https://github.com/wulv006-dot/FS-Workbench/pull/1486) · [PR #1520](https://github.com/wulv006-dot/FS-Workbench/pull/1520)
+自动邮件用近 7 天已受理邮件和去重回执。退信至少 3 封且达到 5%，或投诉至少 1 封且达到 0.1%，即熔断。暂停自动邮件的域名由 187 私有配置 `maintenance-paused-domains.json` 热读取，缺失或无效时回退到 icloud.com、me.com、mac.com。熔断的受理数及回执数均排除停发域，原发券流程照常。按同一客户末购周期核首次触达与后续跟进，分别列 Mamba 受理、送达、打开、点击和原券批次用券付款。缺回执单列；已发满 48 小时未打开列为跟进线索。 [PR #1477](https://github.com/wulv006-dot/FS-Workbench/pull/1477) · [PR #1486](https://github.com/wulv006-dot/FS-Workbench/pull/1486) · [PR #1520](https://github.com/wulv006-dot/FS-Workbench/pull/1520)
 
 ## 8. 产品身份和查询边界
 

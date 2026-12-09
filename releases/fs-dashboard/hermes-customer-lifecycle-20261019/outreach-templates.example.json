@@ -1,6 +1,6 @@
 {
-  "version": 1,
-  "placeholders": ["coupon_percent", "coupon_cap_usd", "coupon_valid_days", "shop_url", "coupons_url"],
+  "version": 2,
+  "placeholders": ["coupon_percent", "coupon_valid_days", "shop_url", "coupons_url"],
   "templates": [
     {
       "id": "example-high-churn-whatsapp-none",
@@ -20,7 +20,7 @@
       "coupon": "granted",
       "strategy_zh": "示例：提醒查看定向券",
       "subject": "",
-      "body": "Example only. A {coupon_percent}% coupon (up to ${coupon_cap_usd}) is reserved for this email. Check {coupons_url} for your coupon and its {coupon_valid_days}-day validity. Shop at {shop_url}."
+      "body": "Example only. A {coupon_percent}% coupon is reserved for this email. Check {coupons_url} for your coupon and its {coupon_valid_days}-day validity. Shop at {shop_url}."
     },
     {
       "id": "example-high-silent-email-none",

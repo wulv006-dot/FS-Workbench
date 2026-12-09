@@ -331,7 +331,7 @@ GA4 用户/会话、GSC 点击/曝光、Ads 转化/价值与 Admin 订单/收入
 
 实施与真实看板验收见[渠道看板验收](../fs-channel-dashboard-20261021/ACCEPTANCE.md)。本次文档和看板修订不代表Hermes新规则已完成模型学习、迁移或Notion同步；现有教学回执保持对应旧版本的范围。
 
-自动邮件用近 7 天已受理邮件和去重回执。退信至少 3 封且达到 5%，或投诉至少 1 封且达到 0.1%，即熔断。暂停自动邮件的域名以 PAUSED_MAIL_DOMAINS 为准；12 月 9 日为 icloud.com、me.com、mac.com，这些域名退信排除，原发券流程照常。按同一客户末购周期核首次触达与后续跟进，分别列 Mamba 受理、送达、打开、点击和原券批次用券付款。缺回执单列；已发满 48 小时未打开列为跟进线索。[邮件合同与停发域](../../../releases/fs-dashboard/hermes-customer-lifecycle-20261019/README.md) · [触达归因](../../../releases/fs-dashboard/hermes-customer-lifecycle-20261019/source/maintenance_contact_effects.py)
+自动邮件用近 7 天已受理邮件和去重回执。退信至少 3 封且达到 5%，或投诉至少 1 封且达到 0.1%，即熔断。暂停自动邮件的域名由 187 私有配置 `maintenance-paused-domains.json` 热读取，缺失或无效时回退到 icloud.com、me.com、mac.com。熔断的受理数及回执数均排除停发域，原发券流程照常。按同一客户末购周期核首次触达与后续跟进，分别列 Mamba 受理、送达、打开、点击和原券批次用券付款。缺回执单列；已发满 48 小时未打开列为跟进线索。[邮件合同与停发域](../../../releases/fs-dashboard/hermes-customer-lifecycle-20261019/README.md) · [触达归因](../../../releases/fs-dashboard/hermes-customer-lifecycle-20261019/source/maintenance_contact_effects.py)
 
 ## 8. 产品身份和查询边界
 
