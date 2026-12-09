@@ -1,0 +1,4 @@
+interface:
+  display_name: "FC 全链路经营周报"
+  short_description: "核对销售、客户复购、广告投放、自然搜索、支付及履约，形成可验证的经营周报"
+  default_prompt: "使用 $fc-weekly-business-review 做本周的 FC 经营周报，给出证据与验证行动。"

@@ -40,9 +40,10 @@
 | FC | 如何核日、周、月及自定义经营复盘的取数范围？ | 项目取数说明。依所选游戏、期间和证据源核读回。 | [2026-11-19 · acb43e7b8bb3](../docs/planning/fc-project-review-20261119/README.md) |
 | 活动 | 活动页如何衔接商品、领取、结账和追踪？ | 业务技能。按本次活动的商品、页面与真实授权使用。 | [原文 · 7e2f610ddce6](../.agents/skills/fc-activity-wiring/SKILL.md) |
 | 活动 | 万圣节活动当时确定了什么，哪些仍是本地候选？ | 历史决定与候选并存。分段读取已确定事项、示例与待补条件。只用于当期活动回放。 | [2026-10-26 · 2269b6728142](../docs/planning/activity-center-v3/HALLOWEEN51-DECISIONS.md) |
-| 渠道与增长 | 怎样检查自然搜索、广告和落地页转化？ | 业务技能。分别查 SEO、Ads 与页面证据。 | [原文 · f422ea617a44](../.agents/skills/fc-growth-page-audit/SKILL.md) |
+| 渠道与增长 | 怎样检查自然搜索、广告和落地页转化？ | 业务技能。分别查 SEO、Ads 与页面证据。 | [原文 · 1eeab756ac56](../.agents/skills/fc-growth-page-audit/SKILL.md) |
 | 定价 | 怎样审查价格合同、逐档写入与核价？ | 业务技能。选择本次协议，保留原写入身份与核验要求。 | [原文 · ece05ed5f1a8](../.agents/skills/fc-pricing-change-review/SKILL.md) |
-| 报告 | 正式 FC 报告如何画图并交代单位和基准？ | 业务技能。按比较对象和报告用途选图。 | [原文 · bfd5c9b825eb](../.agents/skills/fc-report-visuals/SKILL.md) |
+| 报告 | 正式 FC 报告如何画图并交代单位和基准？ | 业务技能。按比较对象和报告用途选图。 | [原文 · 3ab242850fd9](../.agents/skills/fc-report-visuals/SKILL.md) |
+| 报告 | FC 周报怎样串起付款、客户、渠道与履约证据？ | 业务技能。按可比日期核对销售变化、行动负责人及复查指标。 | [原文 · 08eda0e918e7](../.agents/skills/fc-weekly-business-review/SKILL.md) |
 | 报告 | FC 月报怎样复用现役取数和分析方法？ | 业务技能。按当期窗口、客户、采购与渠道覆盖复盘。 | [原文 · 9f42b8c46175](../.agents/skills/fc27-monthly-report/SKILL.md) |
 
 ## 按原件回查
@@ -57,4 +58,4 @@ Aion2 三源跟价报告、D4 订单接线、RPG 控制台、Madden 采集隔离
 
 运行 `python tools/knowledge_directory.py --inventory` 可查看本工作树按目录、资料性质计算的实时分母。新入 Git 的根外 Markdown 自动可查，只有明确登记的业务入口进入上表。其他原件可按路径、资料性质或已有主题词查询。
 
-`.agents/skills/` 为项目技能入口，`.claude/skills/` 镜像、`skills/` 独立副本、`candidates/` 候选、`releases/` 冻结交付分别计数。程序、数据映射、UI、测试材料和 MLB 工作簿沿模块、模板或交付清单查看。例如 PoE2 计算沿 `opt/d4follow/poe2_align.py`，NBA 写入沿 `opt/nba-reprice/backend/write_contract.py`，MLB 导入与模板沿 `mlb_admin_import_20261012/` 和 `共享资源/MLB新卡上架/`。私有审批、实时订单、凭据、外部知识系统和生产会话回执保留在各自受限入口。
+`.agents/skills/` 为项目技能入口，`.claude/skills/` 镜像、`candidates/` 候选、`releases/` 冻结交付分别计数。程序、数据映射、UI、测试材料和 MLB 工作簿沿模块、模板或交付清单查看。例如 PoE2 计算沿 `opt/d4follow/poe2_align.py`，NBA 写入沿 `opt/nba-reprice/backend/write_contract.py`，MLB 导入与模板沿 `mlb_admin_import_20261012/` 和 `共享资源/MLB新卡上架/`。私有审批、实时订单、凭据、外部知识系统和生产会话回执保留在各自受限入口。

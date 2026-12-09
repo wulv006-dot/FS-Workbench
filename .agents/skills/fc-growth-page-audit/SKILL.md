@@ -18,13 +18,13 @@ description: MMOEXP FC 增长、渠道与页面转化审查：覆盖 SEO（GSC �
 
 ## 2. 四源交叉取证（按任务分支按需加载）
 
-先读 [四源取数与字段避坑](references/data-sources.md) 获取只读接口口径与已知字段陷阱，再按本次问题对应加载 [五套审查与辩论量表](references/audit-rubrics.md)：
+先按[发起人取数路径](docs/agents/backend-access.md#read-routing)选择管理者 SSH 只读通道或成员本人连接器。读 [四源取数与字段避坑](references/data-sources.md) 获取只读接口口径与已知字段陷阱，再按本次问题对应加载 [五套审查与辩论量表](references/audit-rubrics.md)：
 
 - **GA4 + 187 后台因果账（所有改版/转化复盘必走）**：
   - 拉 GA4 `Sess→ATC`、`ATC→Chk`、`Chk→Buy` 与 `/Cart.html` 人均浏览次数，抓改版当日单日断点；
   - 从 187 Admin API 拉取全量已付 + `status=0` 未付订单，按单调自增 `uid` 周水位线切片「当周新注册 / 老注册会员 / `uid=0` 游客」，算清**拉新与游客净单量总账**及高折扣让利占比、KOL 折扣码误伤。
 - **SEO + GEO 双维分支**：
-  - **SEO**：FC27 先用 FS 连接器 `seo.reino_health`、`seo.rank_overview` 和 `seo.rank_keywords` 区分手机、电脑的真实排名变化与采样缺口，再下钻 GSC 的全站、页面和核心商业词走势。按[自然搜索与页面购买](knowledge/reporting/fc27-monthly/DATA.md#自然搜索与页面购买)核能见度、竞品份额和前十变化；把有日期、国家、词和页面的待核问题交 SEO 负责人。必查改版前异常高 CTR 刷点击脉冲与站内同题材旧页互抢，并用抓取或实测比对 SSR `JSON-LD` 价格与客户端 JS 首屏展示价是否一致；
+  - **SEO**：FC27 先从本次授权入口查 FS 的 `seo.reino_health`、`seo.rank_overview` 和 `seo.rank_keywords` 区分手机、电脑的真实排名变化与采样缺口，再下钻 GSC 的全站、页面和核心商业词走势。按[自然搜索与页面购买](knowledge/reporting/fc27-monthly/DATA.md#自然搜索与页面购买)核能见度、竞品份额和前十变化；把有日期、国家、词和页面的待核问题交 SEO 负责人。必查改版前异常高 CTR 刷点击脉冲与站内同题材旧页互抢，并用抓取或实测比对 SSR `JSON-LD` 价格与客户端 JS 首屏展示价是否一致；
   - **GEO**：拆解国家 × 支付通道未付热力矩阵及多语种路由（`/uk/` `/fr/` `/de/` `/es/`），同时检查 AI 搜索引擎（ChatGPT / Perplexity / Copilot / Gemini）来源表现、事实/价格透明度与零 JS 遮挡可读性。
 - **Google Ads 分支**：
   - 只读对比 Clicks、CPC、CVR、CPA 与 ROAS，把「流量买贵/买偏」和「着陆页/购物车接不住」彻底拆开，同步对照 GA4 `Paid Search` 漏斗。

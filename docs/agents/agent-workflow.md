@@ -46,6 +46,8 @@ FS 由创建者吴律统一掌控，是以 Hermes 为智能中枢的 AI 驱动�
 | 涉及登录、凭据、writer、权限 | `security-review` |
 | 合并或 rebase 冲突 | `resolving-merge-conflicts` |
 | 术语、ADR | `domain-modeling` |
+| FC 经营周报（完整周或进行中的工作周） | [fc-weekly-business-review](../../.agents/skills/fc-weekly-business-review/SKILL.md) |
+| 正式 FC 日报、周报、月报和专项分析图解 | [fc-report-visuals](../../.agents/skills/fc-report-visuals/SKILL.md) |
 | FC27 月报 | `fc27-monthly-report` |
 | FC 增长、SEO、Google Ads、GEO、页面改版复盘或主站/Figma 支付转化页审查 | `fc-growth-page-audit`（`.agents/skills/` 供 Codex 与 Antigravity，`.claude/skills/` 供 Claude，两份同内容） |
 | 核对经营数据口径 | `data:validate-data` |
