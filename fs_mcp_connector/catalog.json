@@ -3743,6 +3743,29 @@
       }
     },
     {
+      "name": "coins.pricing_parameters",
+      "module": "coins",
+      "path": "/dashboard/fs-home/range.json",
+      "method": "GET",
+      "permission_path": "/admin/",
+      "description": "管理员只读查询 FC27 Coins 生效计划及修订、两段参数、周阶梯和价感开关。引用结果时保留 revision 与 read_at。",
+      "input_schema": {
+        "type": "object",
+        "properties": {},
+        "required": [],
+        "additionalProperties": false
+      },
+      "fixed": {"mode": "coins-pricing-parameters"},
+      "path_parameters": [],
+      "limits": {"request_bytes": 16384, "response_bytes": 65536, "timeout_seconds": 15},
+      "provenance": {
+        "source": "releases/fs-dashboard/dashboard-refresh-20261025/source/coins_pricing_parameters.py",
+        "mapping_status": "repository_mapping; live_operation_not_verified",
+        "route_config": "/etc/nginx/fs-business-range.locations.conf",
+        "route_prefix": "/dashboard/fs-home/range.json"
+      }
+    },
+    {
       "name": "coins.monitor",
       "module": "coins",
       "path": "/api/fc27/cloud/monitor",
@@ -5982,7 +6005,7 @@
     {
       "module": "coins",
       "status": "partially_mapped_not_live_verified",
-      "operations": 9,
+      "operations": 10,
       "reason": "Named candidate reads exist. Additional module reads and live/object-role acceptance remain pending.",
       "permission_path": "/dashboard/fc27-coins.html"
     },

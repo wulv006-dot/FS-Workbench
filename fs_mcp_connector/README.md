@@ -4,6 +4,39 @@
 
 当前业务操作、范围与覆盖缺项以本人 `fs_list_data_sources` 返回为准。目录不接入Hermes会话、代理和历史生成报告；客户追踪业务明细、活动统计及获准FS知识文本保留。当前AI获得数据和方法后自主分析，不要求固定报告模板。数量不证明所有数据已完整接通；部署、真实入口与客户端证据分别见 [验收记录](../docs/planning/fs-data-connector-20261109/ACCEPTANCE.md) 和 [真实验收](../docs/planning/fs-data-connector-20261109/LIVE-ACCEPTANCE.md)。本轮目录调整须单独发布后才生效。
 
+<a id="coins-pricing-parameters"></a>
+
+## FC27 Coins 现行参数卡
+
+用本人 FS 管理员会话在 `fs_list_data_sources` 选 `coins`，再调用 `fs_query_data`。
+
+```json
+{"operation":"coins.pricing_parameters","arguments":{}}
+```
+
+周报、方案和 Hermes 引用 `revision` 与 `read_at`。每个平台的 `small`、`large` 分别为低于 1000K、1000K 及以上。参数卡返回生效计划的 `t`、两段 `p/u/p_low`、北京时间决策小时、活动让利窗口和上限。修订回执缺少可核时间时，`revised_at` 为 `null`。周阶梯的 `next_evaluation_at` 是预计自然轮到期时间，实际评估还需该轮完成且昨日 ES 就绪。`last_action` 保留最近同一时刻的各平台动作，尚无记录时为空数组。
+
+价感开关附文件修改时间。缺文件或缺平台时对应值为 `unknown`，文件格式错误或计划库不可读时查询报错。发布与运维读回见下方步骤。
+
+### 发布单元与只读核验
+
+187 的 `fs-business-range.service` 以现有 root 身份运行 `/opt/python39/bin/python3 -B /opt/fs-exact-range-20261001/range_api.py`，监听 8931，并在同一进程承载 8940。该身份已有权限读取计划库和开关文件。现有 Nginx GET `/dashboard/fs-home/range.json` 经 FS 登录核验，将受信的用户名传给 8931 的 `/range`。本次新增查询模式和管理员校验复用该路径。
+
+共享进程还处理经营范围、Hermes 会话、客户跟踪及报告。2026-12-09 只读检查中，原发布器的 `inflight` 十一项计数均为零。实际发布时须在原准入锁内重新核实。准入、备份、CAS、启动读回和失败处理沿用[现役发布器的 8931 单元适配方式](../docs/planning/fc27-weekly-console-20261109/deploy/cardinality-fix/release.py)。
+
+#### 获得发布授权后执行
+
+1. 以已合并提交准备本次增量和新 release ID。现场重新取 8931 的 `range_api.py`、连接器在用镜像 ID、unit、镜像内 `/app/fs_mcp_connector/{catalog.json,backend.py}` 的 SHA256。记录 `fc27-cloud-api.service`、`fc-pricing-v3.service` 的 MainPID、启动时间、执行文件和在用定价代码哈希，供前后核对。
+2. 8931 阶段只安装同目录的 `coins_pricing_parameters.py`，并在现役 `range_api.py` 的 `fc-project-review` 分支前叠加本次 GET 分支。源码树的整份历史 handler 与现场版本不同，按发布当时的现场基线生成候选并核对唯一插入点。连接器基于在用镜像生成增量，只叠加本次 catalog 和 backend 的差异，核对其他现役操作仍在。两个产物分别固定变更前后哈希。
+3. 先发布 8931。在原发布器内为本次目标准备独立阶段清单及空闲窗口，执行 `inflight`、`inspect`，核对作用域及哈希，再 `apply <manifest_sha> <release_id>`。共用模型或任务在途时等待原窗口。发布器在持有原有准入保护期间重启共享的 `fs-business-range.service`，等 `/health` 和新查询就绪。仅使用本次目标清单，历史发布目录有各自固定的文件集合。
+4. 连接器使用[原镜像更新器](../docs/planning/fs-data-connector-20261109/deploy/connector/update_connector_image_187.py)，在独立阶段按现役基线绑定前镜像、unit 哈希及合并提交，先检查镜像，随后 `--image-id <id> --apply`。它只切换 `fs-data-connector.service` 镜像；沿用 OAuth 卷、既有共享卷和登录权限。
+5. 管理员经真实 `fs_list_data_sources` 和 `fs_query_data` 调用[正式操作](#coins-pricing-parameters)。同一修订核对三个平台的计划归属、两段参数、周阶梯控制与提案，按文件内容和 mtime 核价感开关。保存 `revision`、`read_at` 及返回状态。普通成员核目录不可见、直接调用被拒绝。记录 8931、8940 共享进程就绪及 P0 两个服务的进程、启动时间和代码哈希前后对照。
+6. 未知结果先沿原 ID 查 journal、unit 和在用镜像。需要回退时先用本次连接器更新器 `--rollback`，再以本次 8931 的备份和 manifest 哈希走原 `rollback`，核验两边原入口。回退范围为本次文件及连接器镜像。
+
+#### 数据来源
+
+主线及 187 的定价 v3 `api.read('plans')` 先构造 `runtime.ledger()`，其 `Ledger.__init__` 打开普通可写连接、建表并检查迁移。缺索引时迁移会回填。`weekly-ladder/<plan>` 只有 POST 操作。按 12 月 9 日施工裁定，8931 使用 SQLite URI `mode=ro`，在同一个读事务内读取原库的归属、计划、修订回执和阶梯记录。该路径不加载定价 Ledger。回执未记载修订时刻时保留空值，自然轮快照时间与修订时间分别解释。
+
 ## 本地验证
 
 在仓库根目录，使用独立 Python 3.12 环境：
