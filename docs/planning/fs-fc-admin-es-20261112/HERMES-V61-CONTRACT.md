@@ -134,3 +134,5 @@ UNKNOWN／PARTIAL 先沿原 ID 核已发出状态、原回执及目标，不盲�
 Hermes 继续消费既有 `pricing_review_v3` 与真实 actor/session 边界，不覆盖其他项目、周报或经营管理台配置，不恢复已暂停日报／月报。报告区分实际执行、平均优惠预测和自然经营效果；24／72 小时观察按原时点进行，不为凑验收额外改价或持续空转。
 
 正式索引、部署装载、实际预览、首次激活／写价及自然周期分别验收。具体状态以本任务 CURRENT-EXECUTION、DELTA 和原发布回执为准；本文件不声称它们已经完成。
+
+按平台查 price_perception 的 off、shadow、live 及本轮决策回执。用 100K、1000K 锚点推算 15 档舍入前价格，除以含赠量的实际到手 K 核单价。shadow 只留比较结果，非决策轮只记录；无可用解时沿原决策写价或保持。效果归因以实际价格生效时段为准。PS/XBOX 共享基价写入在提交前超时，沿原操作 ID 核已写侧原成功回执与完整前台价表，同时核另一侧无提交及 ALL、前台原价表哈希。证据齐才按 KNOWN_PARTIAL_EXITED 收尾，只计已证平台的生效时段；证据不足保留原操作待核。[双锚点与回放](../fc-price-perception-20261208/REPLAY.md) · [原操作收尾](../../../releases/fc-coins/fc-pricing-v3-20261026/source/fc_pricing_v3/ledger.py)

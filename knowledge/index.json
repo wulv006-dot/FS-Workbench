@@ -55,7 +55,7 @@
       "source_commit": null,
       "source": {
         "path": "docs/planning/fs-business-baseline-20261021/BUSINESS-BASELINE.md",
-        "sha256": "1308ad75ca1646a740fd4b50c3f582c62a30afc20d5e912c76287bc4effbe023",
+        "sha256": "b9956daf36d777cc976de5885d3b9309c0e80cc3732dd6e918e79c49446272a3",
         "hash_basis": "utf8_lf",
         "selector": {
           "start": "## 1. 取数原则与来源分工",
@@ -198,7 +198,7 @@
       "source_commit": null,
       "source": {
         "path": "docs/planning/fs-business-baseline-20261021/BUSINESS-BASELINE.md",
-        "sha256": "1308ad75ca1646a740fd4b50c3f582c62a30afc20d5e912c76287bc4effbe023",
+        "sha256": "b9956daf36d777cc976de5885d3b9309c0e80cc3732dd6e918e79c49446272a3",
         "hash_basis": "utf8_lf",
         "selector": {
           "start": "- 订单金额 USD；",
@@ -291,7 +291,7 @@
       "source_commit": null,
       "source": {
         "path": "docs/planning/fs-business-baseline-20261021/BUSINESS-BASELINE.md",
-        "sha256": "1308ad75ca1646a740fd4b50c3f582c62a30afc20d5e912c76287bc4effbe023",
+        "sha256": "b9956daf36d777cc976de5885d3b9309c0e80cc3732dd6e918e79c49446272a3",
         "hash_basis": "utf8_lf",
         "selector": {
           "start": "- UID=0 是正常游客",
@@ -386,7 +386,7 @@
       "source_commit": null,
       "source": {
         "path": "docs/planning/fs-business-baseline-20261021/BUSINESS-BASELINE.md",
-        "sha256": "1308ad75ca1646a740fd4b50c3f582c62a30afc20d5e912c76287bc4effbe023",
+        "sha256": "b9956daf36d777cc976de5885d3b9309c0e80cc3732dd6e918e79c49446272a3",
         "hash_basis": "utf8_lf",
         "selector": {
           "start": "## 采购毛利逐单核算更正",
@@ -480,7 +480,7 @@
       "source_commit": null,
       "source": {
         "path": "docs/planning/fs-fc-admin-es-20261112/HERMES-V61-CONTRACT.md",
-        "sha256": "13ab4ff3083b4ccd0c6f5e9c83461a67691263d6a72227d62a678806aeb9adfb",
+        "sha256": "8128a180899047378177c13279ec5085aa1a29fe63aa76ac1c2b149eeb780ee7",
         "hash_basis": "utf8_lf",
         "selector": {
           "start": "## 财务、竞品和地区",
@@ -803,7 +803,7 @@
     },
     {
       "id": "fc.marketing.attribution",
-      "revision": "fs-fc-admin-es-shared-20261113-r5",
+      "revision": "fc27-mail-attribution-20261209",
       "layer": "current",
       "status": "effective",
       "modules": [
@@ -815,7 +815,7 @@
       "source_commit": null,
       "source": {
         "path": "docs/planning/fs-business-baseline-20261021/BUSINESS-BASELINE.md",
-        "sha256": "1308ad75ca1646a740fd4b50c3f582c62a30afc20d5e912c76287bc4effbe023",
+        "sha256": "b9956daf36d777cc976de5885d3b9309c0e80cc3732dd6e918e79c49446272a3",
         "hash_basis": "utf8_lf",
         "selector": {
           "start": "## 7. 折扣码、订单来源与流量归因",
@@ -829,7 +829,8 @@
         "fc.marketing.attribution@fs-fc-admin-es-shared-20261113-r1",
         "fc.marketing.attribution@fs-fc-admin-es-shared-20261113-r2",
         "fc.marketing.attribution@fs-fc-admin-es-shared-20261113-r3",
-        "fc.marketing.attribution@fs-fc-admin-es-shared-20261113-r4"
+        "fc.marketing.attribution@fs-fc-admin-es-shared-20261113-r4",
+        "fc.marketing.attribution@fs-fc-admin-es-shared-20261113-r5"
       ],
       "provenance": [
         {
@@ -913,6 +914,36 @@
           "date": "2026-11-28",
           "prior_source_sha256": "fd9979f52653dd8e6fd39e0fd46d20602d73f67200b7c0ec66c73bd310f8cb56",
           "scope": "selected_section_unchanged"
+        },
+        {
+          "kind": "business_method_source",
+          "path": "releases/fs-dashboard/hermes-customer-lifecycle-20261019/README.md",
+          "pr": 1520
+        },
+        {
+          "kind": "business_method_source",
+          "path": "releases/fs-dashboard/hermes-customer-lifecycle-20261019/source/maintenance_email.py",
+          "pr": 1520
+        },
+        {
+          "kind": "business_method_source",
+          "path": "releases/fs-dashboard/hermes-customer-lifecycle-20261019/source/maintenance_contact_effects.py",
+          "pr": 1477
+        },
+        {
+          "kind": "business_method_source",
+          "path": "releases/fs-dashboard/hermes-customer-lifecycle-20261019/source/maintenance_reminders.py",
+          "pr": 1486
+        },
+        {
+          "kind": "knowledge_refresh",
+          "date": "2026-12-09",
+          "base_commit": "9f628ba8d97b9e4573b3f33c8f85459e34a26a3e"
+        },
+        {
+          "kind": "merged_contract",
+          "pr": 1516,
+          "path": "releases/fs-dashboard/hermes-customer-lifecycle-20261019/source/maintenance_email.py"
         }
       ],
       "consumers": [
@@ -923,7 +954,7 @@
       "topics": [
         "marketing"
       ],
-      "knowledge_updated_at": "2026-11-13"
+      "knowledge_updated_at": "2026-12-09"
     },
     {
       "id": "fs.procurement.inputs",
@@ -941,7 +972,7 @@
       "source_commit": null,
       "source": {
         "path": "docs/planning/fs-business-baseline-20261021/BUSINESS-BASELINE.md",
-        "sha256": "1308ad75ca1646a740fd4b50c3f582c62a30afc20d5e912c76287bc4effbe023",
+        "sha256": "b9956daf36d777cc976de5885d3b9309c0e80cc3732dd6e918e79c49446272a3",
         "hash_basis": "utf8_lf",
         "selector": {
           "start": "## 4. 履约采购、供应商与成本",
@@ -1048,7 +1079,7 @@
       "source_commit": null,
       "source": {
         "path": "docs/planning/fs-business-baseline-20261021/BUSINESS-BASELINE.md",
-        "sha256": "1308ad75ca1646a740fd4b50c3f582c62a30afc20d5e912c76287bc4effbe023",
+        "sha256": "b9956daf36d777cc976de5885d3b9309c0e80cc3732dd6e918e79c49446272a3",
         "hash_basis": "utf8_lf",
         "selector": {
           "start": "## 6. 金币价格管理：四个同名陷阱",
@@ -1180,7 +1211,7 @@
     },
     {
       "id": "fs.product.identity",
-      "revision": "fc-v3-20261026",
+      "revision": "d4-matched-gear-20261209",
       "layer": "current",
       "status": "effective",
       "modules": [
@@ -1194,7 +1225,7 @@
       "source_commit": null,
       "source": {
         "path": "docs/planning/fs-business-baseline-20261021/BUSINESS-BASELINE.md",
-        "sha256": "1308ad75ca1646a740fd4b50c3f582c62a30afc20d5e912c76287bc4effbe023",
+        "sha256": "b9956daf36d777cc976de5885d3b9309c0e80cc3732dd6e918e79c49446272a3",
         "hash_basis": "utf8_lf",
         "selector": {
           "start": "## 8. 产品身份和查询边界",
@@ -1202,7 +1233,8 @@
         }
       },
       "supersedes": [
-        "fs.product.identity@existing-contract-20261023"
+        "fs.product.identity@existing-contract-20261023",
+        "fs.product.identity@fc-v3-20261026"
       ],
       "provenance": [
         {
@@ -1253,14 +1285,25 @@
           "date": "2026-11-28",
           "prior_source_sha256": "fd9979f52653dd8e6fd39e0fd46d20602d73f67200b7c0ec66c73bd310f8cb56",
           "scope": "selected_section_unchanged"
+        },
+        {
+          "kind": "business_method_source",
+          "path": "releases/d4-build-console/reconcile.py",
+          "pr": 1521
+        },
+        {
+          "kind": "knowledge_refresh",
+          "date": "2026-12-09",
+          "base_commit": "9f628ba8d97b9e4573b3f33c8f85459e34a26a3e"
         }
       ],
       "effective_at_basis": "本知识修订截至日",
-      "original_effective_at": null
+      "original_effective_at": null,
+      "knowledge_updated_at": "2026-12-09"
     },
     {
       "id": "fs.customer.lifecycle",
-      "revision": "users-v4-maintenance-20261125-v1",
+      "revision": "fc27-mid-rpg-maintenance-20261209",
       "layer": "current",
       "status": "effective",
       "modules": [
@@ -1274,7 +1317,7 @@
       "source_commit": null,
       "source": {
         "path": "knowledge/customer-tracking/BUYER-ID-CANDIDATES.md",
-        "sha256": "d8fcdff0e349fb60c73fc923fabee971096f2d3f2da9f3e026fe896b7e5c2723",
+        "sha256": "92c2f09171ddbde655e6964c4e115d6721055ef20d18ecbd0b84660e0d004d7c",
         "hash_basis": "utf8_lf",
         "selector": {
           "start": "## 当前取数与维护",
@@ -1285,7 +1328,8 @@
         "fs.customer.lifecycle@existing-contract-20261023",
         "fs.customer.lifecycle@fc-v3-20261026",
         "fs.customer.lifecycle@users-storage-20261029-v1",
-        "fs.customer.lifecycle@buyer-candidates-20261110-v1"
+        "fs.customer.lifecycle@buyer-candidates-20261110-v1",
+        "fs.customer.lifecycle@users-v4-maintenance-20261125-v1"
       ],
       "provenance": [
         {
@@ -1328,10 +1372,41 @@
           "pr": 1352,
           "base_commit": "56b4b6b9eecbf45e4ec70ff3ddffcc50eff448bd",
           "previous_source_sha256": "cfef599ccdaaeae09d49cfe1fdab35ac5203b1a204c8c6c4fbe4679ef5036890"
+        },
+        {
+          "kind": "business_method_source",
+          "path": "docs/planning/users-cohort-maintenance-20261124/PHASE2-MAINTENANCE.md",
+          "pr": 1491
+        },
+        {
+          "kind": "business_method_source",
+          "path": "releases/fs-dashboard/hermes-customer-lifecycle-20261019/source/maintenance_mid.py",
+          "pr": 1491
+        },
+        {
+          "kind": "business_method_source",
+          "path": "releases/fs-dashboard/hermes-customer-lifecycle-20261019/source/maintenance_mid_effects.py",
+          "pr": 1491
+        },
+        {
+          "kind": "business_method_source",
+          "path": "releases/fs-dashboard/hermes-customer-lifecycle-20261019/RPG-CUSTOMERS.md",
+          "pr": 1487
+        },
+        {
+          "kind": "business_method_source",
+          "path": "releases/fs-dashboard/hermes-customer-lifecycle-20261019/source/rpg_customers.py",
+          "pr": 1487
+        },
+        {
+          "kind": "knowledge_refresh",
+          "date": "2026-12-09",
+          "base_commit": "9f628ba8d97b9e4573b3f33c8f85459e34a26a3e"
         }
       ],
       "effective_at_basis": "2026-11-25 用户确认现行口径同步",
-      "original_effective_at": null
+      "original_effective_at": null,
+      "knowledge_updated_at": "2026-12-09"
     },
     {
       "id": "fs.learning.methods",
@@ -1349,7 +1424,7 @@
       "source_commit": null,
       "source": {
         "path": "docs/planning/fs-business-baseline-20261021/BUSINESS-BASELINE.md",
-        "sha256": "1308ad75ca1646a740fd4b50c3f582c62a30afc20d5e912c76287bc4effbe023",
+        "sha256": "b9956daf36d777cc976de5885d3b9309c0e80cc3732dd6e918e79c49446272a3",
         "hash_basis": "utf8_lf",
         "selector": {
           "start": "## 10. Hermes 的学习和决策方法",
@@ -1566,7 +1641,7 @@
     },
     {
       "id": "fc.pricing.v3",
-      "revision": "fc_v61_weekly_daily_cost_20261201",
+      "revision": "fc_v61_perception_readback_20261209",
       "layer": "current",
       "status": "effective",
       "modules": [
@@ -1579,7 +1654,7 @@
       "source_commit": null,
       "source": {
         "path": "docs/planning/fs-fc-admin-es-20261112/HERMES-V61-CONTRACT.md",
-        "sha256": "13ab4ff3083b4ccd0c6f5e9c83461a67691263d6a72227d62a678806aeb9adfb",
+        "sha256": "8128a180899047378177c13279ec5085aa1a29fe63aa76ac1c2b149eeb780ee7",
         "hash_basis": "utf8_lf",
         "selector": {
           "start": "### 每周定位溢价修复（2026-11-17）"
@@ -1614,7 +1689,8 @@
         "fc.pricing.v3@fc_v61_quarter_past_20261120",
         "fc.pricing.v3@fc_v61_market_packages_observers_20261124",
         "fc.pricing.v3@fc_v61_market_observation_receipts_20261124",
-        "fc.pricing.v3@fc_v61_u4gm_only_observation_20261125"
+        "fc.pricing.v3@fc_v61_u4gm_only_observation_20261125",
+        "fc.pricing.v3@fc_v61_weekly_daily_cost_20261201"
       ],
       "provenance": [
         {
@@ -1778,6 +1854,31 @@
           "date": "2026-12-01",
           "decision": "docs/planning/fc-pricing-market-anchor-20261117/MARGIN-BAND-CONSTRUCTION.md",
           "scope": "Weekly paid-cohort aggregation and decision-sensitive cost verification."
+        },
+        {
+          "kind": "business_method_source",
+          "path": "docs/planning/fc-price-perception-20261208/REPLAY.md",
+          "pr": 1511
+        },
+        {
+          "kind": "business_method_source",
+          "path": "releases/fc-coins/fc-pricing-v3-20261026/source/fc_pricing_v3/price_perception_v6.py",
+          "pr": 1511
+        },
+        {
+          "kind": "business_method_source",
+          "path": "releases/fc-coins/fc-pricing-v3-20261026/source/fc_pricing_v3/ledger.py",
+          "pr": 1448
+        },
+        {
+          "kind": "business_method_source",
+          "path": "releases/fc-coins/fc-pricing-v3-20261026/source/fc_pricing_v3/runtime.py",
+          "pr": 1448
+        },
+        {
+          "kind": "knowledge_refresh",
+          "date": "2026-12-09",
+          "base_commit": "9f628ba8d97b9e4573b3f33c8f85459e34a26a3e"
         }
       ],
       "consumers": [
@@ -1785,7 +1886,7 @@
         "Hermes selected knowledge candidate"
       ],
       "pricing_scope": "native_curve_average_discount",
-      "knowledge_updated_at": "2026-12-01"
+      "knowledge_updated_at": "2026-12-09"
     },
     {
       "id": "fc.reporting.methods",
@@ -2036,7 +2137,7 @@
     },
     {
       "id": "fc.reporting.business",
-      "revision": "fc_v61_u4gm_only_observation_20261125",
+      "revision": "fc27-cohort-price-review-20261209",
       "layer": "current",
       "status": "effective",
       "modules": [
@@ -2050,7 +2151,7 @@
       "source_commit": null,
       "source": {
         "path": "knowledge/reporting/fc27-monthly/BUSINESS.md",
-        "sha256": "c38db901acb8b4c649670c30bcde7a51bc5c17f2c785bc7058f9564a25625d49",
+        "sha256": "1287b7555c55f3b0a463e4380708a2cebc2a4516d95f847a7c5063b6add40e2b",
         "hash_basis": "utf8_lf"
       },
       "supersedes": [
@@ -2064,7 +2165,8 @@
         "fc.reporting.business@fc_v61_market_anchor_review_business_20261117",
         "fc.reporting.business@fc_v61_margin_band_20261118",
         "fc.reporting.business@fc_v61_market_packages_observers_20261124",
-        "fc.reporting.business@fc_v61_market_observation_receipts_20261124"
+        "fc.reporting.business@fc_v61_market_observation_receipts_20261124",
+        "fc.reporting.business@fc_v61_u4gm_only_observation_20261125"
       ],
       "provenance": [
         {
@@ -2132,13 +2234,43 @@
         },
         {
           "decision": "docs/planning/fc27-market-quotes-20261124/CONTRACT.md"
+        },
+        {
+          "kind": "business_method_source",
+          "path": "docs/planning/users-cohort-maintenance-20261124/PHASE2-MAINTENANCE.md",
+          "pr": 1491
+        },
+        {
+          "kind": "business_method_source",
+          "path": "releases/fs-dashboard/hermes-customer-lifecycle-20261019/source/maintenance_contact_effects.py",
+          "pr": 1477
+        },
+        {
+          "kind": "business_method_source",
+          "path": "docs/planning/fc-price-perception-20261208/REPLAY.md",
+          "pr": 1511
+        },
+        {
+          "kind": "business_method_source",
+          "path": "releases/fc-coins/fc-pricing-v3-20261026/source/fc_pricing_v3/ledger.py",
+          "pr": 1448
+        },
+        {
+          "kind": "business_method_source",
+          "path": "releases/d4-build-console/reconcile.py",
+          "pr": 1521
+        },
+        {
+          "kind": "knowledge_refresh",
+          "date": "2026-12-09",
+          "base_commit": "9f628ba8d97b9e4573b3f33c8f85459e34a26a3e"
         }
       ],
       "consumers": [
         "Codex",
         "Hermes after original review and target-profile readback"
       ],
-      "knowledge_updated_at": "2026-11-24"
+      "knowledge_updated_at": "2026-12-09"
     },
     {
       "id": "fc.reporting.maintenance",
@@ -2384,7 +2516,7 @@
       "source_commit": null,
       "source": {
         "path": "docs/planning/fs-fc-admin-es-20261112/HERMES-V61-CONTRACT.md",
-        "sha256": "13ab4ff3083b4ccd0c6f5e9c83461a67691263d6a72227d62a678806aeb9adfb",
+        "sha256": "8128a180899047378177c13279ec5085aa1a29fe63aa76ac1c2b149eeb780ee7",
         "hash_basis": "utf8_lf",
         "selector": {
           "start": "### 历史回放：三站与试价",
@@ -2402,7 +2534,7 @@
     },
     {
       "id": "mmoexp.knowledge.navigation",
-      "revision": "mmoexp-navigation-business-v1",
+      "revision": "mmoexp-navigation-business-v2",
       "layer": "current",
       "status": "effective",
       "modules": [
@@ -2414,14 +2546,15 @@
       "source_commit": null,
       "source": {
         "path": "knowledge/navigation.md",
-        "sha256": "2c6405fa4435f0f5d469b4e3fba74dcf74e9e4aac5ec8dc28e3bc3bfdcb1f495",
+        "sha256": "dcbed96eda7c6dbfef6af37267e55e8dd4c3a75a8ae039cab9ad2660f69516b2",
         "hash_basis": "utf8_lf"
       },
       "supersedes": [
         "mmoexp.knowledge.navigation@mmoexp-navigation-fc-pricing-v1",
         "mmoexp.knowledge.navigation@mmoexp-navigation-fc-pricing-v2",
         "mmoexp.knowledge.navigation@mmoexp-navigation-fc-pricing-v3",
-        "mmoexp.knowledge.navigation@mmoexp-navigation-fc-reporting-v1"
+        "mmoexp.knowledge.navigation@mmoexp-navigation-fc-reporting-v1",
+        "mmoexp.knowledge.navigation@mmoexp-navigation-business-v1"
       ],
       "provenance": [
         {
@@ -2448,21 +2581,30 @@
           "kind": "project_contract",
           "path": "knowledge/navigation.md",
           "decision": "按本人目录和实际游戏选择采购、客户、订单、渠道、看板、方法、归档与交付的原文。"
+        },
+        {
+          "kind": "knowledge_refresh",
+          "date": "2026-12-09",
+          "base_commit": "9f628ba8d97b9e4573b3f33c8f85459e34a26a3e"
         }
       ],
       "time_precision": "date_only",
       "context_mode": "on_demand",
       "source_references": {
         "fc.pricing.constraints": "fc_v61_finance_sources_20261202",
-        "fc.pricing.v3": "fc_v61_weekly_daily_cost_20261201",
+        "fc.pricing.v3": "fc_v61_perception_readback_20261209",
         "fs.pricing.parameter-identity": "fc_v61_cost_roles_receipts_20261202",
         "fc.reporting.data": "fc27-seo-weekly-ranks-20261130",
         "fs.data.sources": "fs-report-cost-sources-20261202",
         "fs.procurement.inputs": "fc27-procurement-cost-20261202",
         "fs.learning.methods": "fs-learning-protocols-20261202",
-        "fs.project.execution": "fs-public-project-20261202"
+        "fs.project.execution": "fs-public-project-20261202",
+        "fs.customer.lifecycle": "fc27-mid-rpg-maintenance-20261209",
+        "fc.marketing.attribution": "fc27-mail-attribution-20261209",
+        "fs.product.identity": "d4-matched-gear-20261209",
+        "fc.reporting.business": "fc27-cohort-price-review-20261209"
       },
-      "knowledge_updated_at": "2026-12-02"
+      "knowledge_updated_at": "2026-12-09"
     }
   ],
   "base_commit": "b375b7835b7f3fdd2bbbea8470c228f4c555de79"

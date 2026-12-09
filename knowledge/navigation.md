@@ -98,6 +98,8 @@
 
 [汇总毛利率原文](reporting/fc27-monthly/DATA.md#销售采购毛利与优惠)
 
+近期经营问题按原条目查询。邮件熔断、48 小时未开与首触归因读 `fc.marketing.attribution`；FC27 mid 对照和 D4、PoE2 跟进读 `fs.customer.lifecycle`；D4 已完成装备成交额读 `fs.product.identity`；影子价、PS/XBOX 部分写入和报告归因读 `fc.pricing.v3`、`fc.reporting.business`。[邮件回执](../releases/fs-dashboard/hermes-customer-lifecycle-20261019/README.md) · [维护实验](../docs/planning/users-cohort-maintenance-20261124/PHASE2-MAINTENANCE.md) · [RPG 客户](../releases/fs-dashboard/hermes-customer-lifecycle-20261019/RPG-CUSTOMERS.md) · [D4 装备金额](../releases/d4-build-console/reconcile.py) · [价格回放](../docs/planning/fc-price-perception-20261208/REPLAY.md) · [原操作读回](../releases/fc-coins/fc-pricing-v3-20261026/source/fc_pricing_v3/ledger.py)
+
 ## 采购与履约
 
 **本周选标有没有买贵？** `fs.procurement.inputs` 指向 MMOEXP 整单均为 FC27 Coins 的 SCM 比价。按北京比价创建日查 `scm.comparisons`，持数值型比价 ID 查 `scm.candidates`。比较同单、同规格、同币种且有资格的报价，分列并列最低、资格缺失与未参报价。先读完当前数组的 `next_offset`，再沿业务 `next_page` 翻页；过滤后即使本页为空也查下一页。[比价与两层分页](scm-procurement.md#跟一张比价单)

@@ -40,6 +40,10 @@ NAVIGATION_SOURCE = 'knowledge/navigation.md'
 PRICING_REFERENCE_SOURCE = 'docs/planning/fs-fc-admin-es-20261112/HERMES-V61-CONTRACT.md'
 BASELINE_REFERENCE_SOURCE = 'docs/planning/fs-business-baseline-20261021/BUSINESS-BASELINE.md'
 NAVIGATION_REFERENCE_SOURCES = {
+    'fs.customer.lifecycle': 'knowledge/customer-tracking/BUYER-ID-CANDIDATES.md',
+    'fc.marketing.attribution': BASELINE_REFERENCE_SOURCE,
+    'fs.product.identity': BASELINE_REFERENCE_SOURCE,
+    'fc.reporting.business': 'knowledge/reporting/fc27-monthly/BUSINESS.md',
     'fs.project.execution': 'docs/ops/HOTFIX.md',
     'fs.learning.methods': BASELINE_REFERENCE_SOURCE,
     'fs.procurement.inputs': BASELINE_REFERENCE_SOURCE,
@@ -51,6 +55,10 @@ NAVIGATION_REFERENCE_SOURCES = {
 }
 WEEKLY_PRICING_SECTION = '### 每周定位溢价修复（2026-11-17）'
 NAVIGATION_REFERENCE_SECTIONS = {
+    'fs.customer.lifecycle': {'start': '## 当前取数与维护', 'end': '## 用户分析 v4'},
+    'fc.marketing.attribution': {'start': '## 7. 折扣码、订单来源与流量归因', 'end': '## 8. 产品身份和查询边界'},
+    'fs.product.identity': {'start': '## 8. 产品身份和查询边界', 'end': '## 9. 客户追踪与按需查证'},
+    'fc.reporting.business': None,
     'fs.project.execution': None,
     'fs.learning.methods': {'start': '## 10. Hermes 的学习和决策方法', 'end': '## 11. 废弃规则清单'},
     'fs.procurement.inputs': {'start': '## 4. 履约采购、供应商与成本', 'end': '## 5. Order 统计的用途'},
