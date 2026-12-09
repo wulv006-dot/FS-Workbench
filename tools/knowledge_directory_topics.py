@@ -24,7 +24,8 @@ QUESTIONS = {
     'fs.orders.email_export': (CUSTOMERS, '怎样筛选跨月、多游戏订单并导出邮箱？'),
     'fc.evolutions.experience.current-state-cutover': (CUSTOMERS, 'Evolutions 等商品切换时怎样核现场状态？'),
     'fs.dashboard.shipping-profit': (REPORTS, '看板按什么期间统计发货和人民币毛利？'),
-    'fc.dashboard.category': (REPORTS, 'FC 看板的商品分类与订单利润候选如何核对？'),
+    'fc.dashboard.category': (REPORTS, 'FC 看板商品分类与订单利润候选为何归档？'),
+    'fc.marketing.retention-email': (CUSTOMERS, '老客邮件发什么、何时停发？'),
     'fc.marketing.attribution': (REPORTS, '折扣码、订单来源和流量归因怎样核？'),
     'fs.decision.pmax-authority-20261023': (REPORTS, 'PMax 渠道归因当时依据什么决定？'),
     'fc.reporting.business': (REPORTS, '复盘商品、客户、活动和定价要核哪些业务事实？'),
@@ -37,7 +38,7 @@ QUESTIONS = {
     'fs.project.execution': (OPERATIONS, '任务、授权、发布和真实验收按什么约定执行？'),
     'fs.experience.archive-cycle': (OPERATIONS, '怎样复查日报归档周期的验证范围？'),
     'fs.decision.aion2-distribution-20261023': (REPORTS, 'Aion2 优惠码何时更正为分销分类？'),
-    'fs.candidate.layering': (OPERATIONS, '哪些知识分层提议还在等审核？'),
+    'fs.candidate.layering': (OPERATIONS, '原知识分层提议如何归档？'),
 }
 
 # These Git documents have no independent knowledge ID. Keep their actual role visible.

@@ -69,7 +69,7 @@ FC26／FC27 最多七个已结束的北京自然日用 FC 项目看板「同单�
 
 兼容边界：既有summary调用未传profit_site时，Admin仍是原全站统计，原Order/Shipping和归档身份保持；不能从旧query.site文字推断主站，应核来源normalisedScope和filters。新显式网站范围增加内部admin_site缓存身份，拒绝复用旧全站“主站参考”快照。后台管理台、负责人日报、AI解读、Hermes fs_evidence、夜间归档不继承浏览器b_site；Hermes原生统计工具仍走独立native范围接口，渠道效果、客户分析、商品/优惠/订单工具保留各自合同。不得把本次控件迁移解释为全FS默认网站或利润口径变更。
 
-当前Admin读取复用现有HMAC主线8912、备用8911、容器桥8913；Order沿原8768身份及原线程池/互斥/冷却与按需缓存。8767已退役，不恢复旧登录；不新增登录、后台任务或定时写入。规则、Git、生产发布、实际工具与模型运用分别验收，见docs/planning/business-filter-layout-20261025/。
+当前Admin读取复用现有HMAC主线8912、备用8911、容器桥8913；Order 只经 `fs-order-session` 共享会话（本机 8768），调用方用 `fs_order_client` / `order_http`，沿用原线程池/互斥/冷却与按需缓存。8767已退役，不恢复旧登录；不新增登录、后台任务或定时写入。规则、Git、生产发布、实际工具与模型运用分别验收，见docs/planning/business-filter-layout-20261025/。
 
 <!-- dashboard-refresh-current-20261025 -->
 ### 经营看板主卡与历史刷新（2026-10-25用户确认）
@@ -331,7 +331,7 @@ GA4 用户/会话、GSC 点击/曝光、Ads 转化/价值与 Admin 订单/收入
 
 实施与真实看板验收见[渠道看板验收](../fs-channel-dashboard-20261021/ACCEPTANCE.md)。本次文档和看板修订不代表Hermes新规则已完成模型学习、迁移或Notion同步；现有教学回执保持对应旧版本的范围。
 
-自动邮件用近 7 天已受理邮件和去重回执。退信至少 3 封且达到 5%，或投诉至少 1 封且达到 0.1%，即熔断。暂停自动邮件的域名以 PAUSED_MAIL_DOMAINS 为准；12 月 9 日为 icloud.com、me.com、mac.com，这些域名退信排除，原发券流程照常。按同一客户末购周期核首次触达与后续跟进，分别列 Mamba 受理、送达、打开、点击和原券批次用券付款。缺回执单列；已发满 48 小时未打开列为跟进线索。[邮件合同与停发域](../../../releases/fs-dashboard/hermes-customer-lifecycle-20261019/README.md) · [触达归因](../../../releases/fs-dashboard/hermes-customer-lifecycle-20261019/source/maintenance_contact_effects.py)
+自动邮件熔断和停发域见 [`fc.marketing.retention-email`](../../../knowledge/customer-tracking/RETENTION-EMAIL.md)。按同一客户末购周期核首次触达与后续跟进，分别列 Mamba 受理、送达、打开、点击和原券批次用券付款。缺回执单列；已发满 48 小时未打开列为跟进线索。[触达归因](../../../releases/fs-dashboard/hermes-customer-lifecycle-20261019/source/maintenance_contact_effects.py)
 
 ## 8. 产品身份和查询边界
 

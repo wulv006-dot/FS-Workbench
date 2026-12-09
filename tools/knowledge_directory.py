@@ -97,8 +97,8 @@ def indexed_rows(root, index, files):
             raise ValueError('缺少业务问题: ' + identity)
         if status not in allowed[layer] and status != 'conflict':
             raise ValueError(f'未识别的状态组合: {identity} {layer}/{status}')
-        if row['source']['path'] == 'knowledge/CANDIDATES.md' and layer != 'candidate':
-            raise ValueError('候选登记页只供审核: ' + identity)
+        if row['source']['path'] == 'knowledge/CANDIDATES.md' and layer not in ('candidate', 'archive'):
+            raise ValueError('候选登记页只供审核和归档: ' + identity)
         if row['source']['path'] not in files:
             raise ValueError('Git 缺少条目原文: ' + row['source']['path'])
         if layer == 'current' and status == 'effective':
@@ -375,4 +375,6 @@ def main():
 
 
 if __name__ == '__main__':
+    sys.stdout.reconfigure(encoding='utf-8')
+    sys.stderr.reconfigure(encoding='utf-8')
     main()

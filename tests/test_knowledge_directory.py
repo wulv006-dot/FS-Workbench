@@ -1,6 +1,8 @@
 import json
+import os
 import posixpath
 import re
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -81,6 +83,12 @@ class KnowledgeDirectoryTests(unittest.TestCase):
             directory.main()
         return output.getvalue()
 
+    def test_find_prints_utf8_even_with_cp936_stdio(self):
+        result = subprocess.run(
+            [sys.executable, str(ROOT / 'tools/knowledge_directory.py'), '--find', 'fs.customer.lifecycle'],
+            cwd=ROOT, env={**os.environ, 'PYTHONIOENCODING': 'cp936'}, capture_output=True, check=True)
+        self.assertIn('五层索引修订', result.stdout.decode('utf-8'))
+
     def test_find_prefers_revisions_and_preserves_source_sections_and_inventory_scope(self):
         self.index['entries'] = [self.old, dict(self.row, layer='candidate', status='pending', revision='draft'), self.row]
         self.put(directory.INDEX, json.dumps(self.index).encode())
@@ -132,6 +140,12 @@ class KnowledgeDirectoryTests(unittest.TestCase):
                 with patch.dict(self.files, {name: []}), patch.dict(self.row['source'], path=name):
                     with self.assertRaisesRegex(ValueError, '不能作为|只供审核'):
                         directory.indexed_rows(self.root, self.index, self.files)
+
+    def test_archived_proposal_can_link_back_to_its_candidate_register(self):
+        name = 'knowledge/CANDIDATES.md'
+        self.put(name, b'# Register\n## Old\nArchived proposal\n')
+        self.old['source'].update(path=name, sha256=directory.digest((self.root / name).read_bytes()))
+        self.assertIn('CANDIDATES.md#old', self.render()[directory.MAIN].split('## 归档 ·')[1])
 
     def test_new_manual_entry_or_missing_link_fails(self):
         for name in ('FC知识库/new.md', 'knowledge/new.md'):

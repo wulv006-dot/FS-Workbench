@@ -29,7 +29,7 @@ BASE = 'b375b7835b7f3fdd2bbbea8470c228f4c555de79'
 SHARED_REVISION = 'fs-fc-admin-es-shared-20261113-r1'
 BASELINE = 'docs/planning/fs-business-baseline-20261021/BUSINESS-BASELINE.md'
 HISTORY = 'knowledge/history/fc-business-baseline-before-aion2-20261023.md'
-CURRENT_IDS = {'fs.orders.email_export', 'fs.data.sources', 'fs.data.currency', 'fs.customer.identity', 'fc.marketing.attribution',
+CURRENT_IDS = {'fc.marketing.retention-email', 'fs.orders.email_export', 'fs.data.sources', 'fs.data.currency', 'fs.customer.identity', 'fc.marketing.attribution',
                'fs.finance.procurement', 'fc.pricing.constraints', 'fs.procurement.inputs',
                'fs.pricing.parameter-identity', 'fs.product.identity', 'fs.customer.lifecycle',
                'fs.learning.methods', 'fs.project.execution', 'fc.pricing.v3',
@@ -254,7 +254,7 @@ class LearningCatalog(unittest.TestCase):
 
     def test_current_entries_cover_rules_and_reporting_and_preserve_history(self):
         entries = catalog()['entries']
-        self.assertEqual(len(entries), 32)
+        self.assertEqual(len(entries), 33)
         self.assertEqual({r['id'] for r in entries if r['layer']=='current' and r['status']=='effective'}, CURRENT_IDS)
         self.assertEqual(len({(r['id'], r['revision']) for r in entries}), len(entries))
         experience = next(r for r in entries if r['id'] == 'fc.evolutions.experience.current-state-cutover')
@@ -275,7 +275,7 @@ class LearningCatalog(unittest.TestCase):
         self.assertFalse(any(row['id']=='fc.pricing.reference-weighting' for row in entries))
         self.assertEqual(len([r for r in entries if r['id']=='fc.pricing.v3' and r['layer']=='current' and r['status']=='effective']), 1)
         margin = next(r for r in entries if r['id']=='fc.pricing.constraints')
-        self.assertEqual(margin['revision'], 'fc_v61_finance_sources_20261202')
+        self.assertEqual(margin['revision'], 'fc_v61_parameter_card_20261209')
         self.assertIn('fc.pricing.constraints@fc_v61_single_goods_unit_20261128', margin['supersedes'])
         self.assertIn('fc.pricing.constraints@fc_v61_insurance_15_40_20261117', margin['supersedes'])
         self.assertEqual(margin['source']['path'],'docs/planning/fs-fc-admin-es-20261112/HERMES-V61-CONTRACT.md')
@@ -333,7 +333,7 @@ class LearningCatalog(unittest.TestCase):
         for row in rows:
             if row['id']=='fs.customer.lifecycle':
                 self.assertEqual(row['effective_at'], '2026-11-25')
-                self.assertEqual(row['revision'], 'fc27-mid-rpg-maintenance-20261209')
+                self.assertEqual(row['revision'], 'fc27-maintenance-groups-20261209')
                 self.assertIn('fs.customer.lifecycle@buyer-candidates-20261110-v1', row['supersedes'])
             elif row['id'] == 'fs.procurement.inputs':
                 self.assertEqual(row['effective_at'],'2026-11-30')
@@ -366,7 +366,7 @@ class LearningCatalog(unittest.TestCase):
         path = ROOT / 'knowledge/index.json'
         sha = hashlib.sha256(lf(path)).hexdigest()
         current = kc.select(ROOT, 'knowledge/index.json', sha, ['FC27'], ['fc.marketing.attribution'], preview=True)
-        self.assertEqual(current['entries'][0]['revision'], 'fc27-mail-attribution-20261209')
+        self.assertEqual(current['entries'][0]['revision'], 'fc27-mail-effects-20261209')
         self.assertIn('fc.marketing.attribution@fs-fc-admin-es-shared-20261113-r4', current['entries'][0]['supersedes'])
         self.assertIn('fc.marketing.attribution@fs-fc-admin-es-shared-20261113-r2', current['entries'][0]['supersedes'])
         self.assertIn('fc.marketing.attribution@fc-v3-20261026', current['entries'][0]['supersedes'])
@@ -383,7 +383,7 @@ class LearningCatalog(unittest.TestCase):
         rows = {r['id']:r for r in value['entries']}
         updated = {'fs.data.sources'}
         new = {'fc.marketing.attribution','fc.reporting.data'}
-        self.assertEqual(rows['fs.data.sources']['revision'], 'fs-report-cost-sources-20261202')
+        self.assertEqual(rows['fs.data.sources']['revision'], 'fs-report-order-session-20261209')
         self.assertIn('fs.data.sources@shared-order-cost-tools-20261120', rows['fs.data.sources']['supersedes'])
         self.assertEqual(rows['fs.data.sources']['effective_at'], '2026-11-20')
         self.assertIn('fs.data.sources@20261113-v61-reporting-sources',
@@ -394,11 +394,11 @@ class LearningCatalog(unittest.TestCase):
         self.assertIn('fc.reporting.data@fc_v61_same_order_query_20261120', rows['fc.reporting.data']['supersedes'])
         self.assertIn('fc.reporting.data@fs-fc-admin-es-shared-20261113-r4',
                       rows['fc.reporting.data']['supersedes'])
-        self.assertEqual({r['id'] for r in value['entries'] if r['revision']=='fc27-mail-attribution-20261209'},
+        self.assertEqual({r['id'] for r in value['entries'] if r['revision']=='fc27-mail-effects-20261209'},
                          {'fc.marketing.attribution'})
         self.assertEqual({r['id'] for r in value['entries'] if r['revision']==SHARED_REVISION},expected-updated-new-{'fs.learning.methods'})
         for ident in expected:
-            expected_date = {'fs.data.sources': '2026-12-02', 'fc.reporting.data': '2026-11-30',
+            expected_date = {'fs.data.sources': '2026-12-09', 'fc.reporting.data': '2026-11-30',
                              'fs.learning.methods': '2026-12-02', 'fc.marketing.attribution': '2026-12-09'}.get(ident, '2026-11-13')
             self.assertEqual(rows[ident]['knowledge_updated_at'],expected_date)
             self.assertTrue(rows[ident]['supersedes'])
