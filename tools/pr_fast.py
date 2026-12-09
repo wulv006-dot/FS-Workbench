@@ -1037,6 +1037,8 @@ def select(paths):
         # 由 pr_fast_tests.BotModuleContracts 做离线契约检查（纯 AST / 文本，
         # 不 exec、不联网）。.mjs 一并归组：它不在下面的按后缀分流表里，
         # 不入组就只有 selfcheck 会跑，改了也没人看。
+        if name.startswith("opt/gridiron-alerts/discord-qa/") and suffix == ".mjs":
+            groups.add("bots");continue
         if name.startswith("opt/wowforever-bot/") and suffix in (".py", ".service", ".timer"):
             groups.add("bots");continue
         if name.startswith(("opt/mmoexp-guardbot/","opt/shugo-bot/","opt/bot-console/")) \
@@ -1495,6 +1497,8 @@ def main():
         elif group=="g2g":units("tools",["pr_fast_tests.G2GModuleContracts"])
         elif group=="bots":
             units("tools",["pr_fast_tests.BotModuleContracts"])
+            if any(path.startswith("opt/gridiron-alerts/discord-qa/") for path in paths):
+                node("opt/gridiron-alerts/discord-qa/member-growth.test.mjs")
             if any(path.startswith("opt/wowforever-bot/") and path.endswith(".py") for path in paths):
                 units("opt/wowforever-bot",["test_giveaway", "test_news", "test_priceboard"])
             if any(path.startswith("opt/mmoexp-guardbot/") and path.endswith((".js", ".cjs", ".mjs"))
