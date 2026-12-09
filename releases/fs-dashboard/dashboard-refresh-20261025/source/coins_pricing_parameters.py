@@ -18,7 +18,7 @@ class PricingSourceError(ValueError):
     """A safe error code for a missing or inconsistent source."""
 
 
-def current_plan(db):
+def current_plan(db, now):
     owners = {r: (ident, revision, generation) for r, ident, revision, generation in
               db.execute('SELECT resource, plan_id, revision, generation FROM plan_ownership')}
     owner = owners.get('base:PS')
@@ -28,6 +28,15 @@ def current_plan(db):
     if not row:
         raise PricingSourceError('owned_plan_missing')
     plan = json.loads(row[0])
+    generation = metadata(db, 'generation').get('id')
+    if not isinstance(generation, str) or not generation:
+        raise PricingSourceError('pricing_generation_unavailable')
+    if plan['generation'] != generation:
+        raise PricingSourceError('pricing_generation_retired')
+    if datetime.fromisoformat(plan['starts_at']) > now:
+        raise PricingSourceError('pricing_plan_not_started')
+    if plan['ends_at'] is not None and datetime.fromisoformat(plan['ends_at']) <= now:
+        raise PricingSourceError('pricing_plan_expired')
     resources = set(plan['resources'])
     if ((plan['plan_id'], plan['revision'], plan['generation']) != owner or
             plan['state'] != 'ACTIVE' or plan['write_protocol'] != 'fc27_curve_v6' or
@@ -117,7 +126,7 @@ def price_perception(path):
 def read_plan(database, now):
     with closing(sqlite3.connect(database.as_uri() + '?mode=ro', uri=True, timeout=0)) as db:
         db.execute('BEGIN')  # One deferred read snapshot for ownership, receipt and ladder.
-        plan = current_plan(db)
+        plan = current_plan(db, now)
         ident, revision = plan['plan_id'], plan['revision']
         receipt = metadata(db, f'curve-strategy-revision:{ident}:{revision - 1}')
         if receipt and (receipt['after']['plan_id'], receipt['after']['revision']) != (ident, revision):
