@@ -877,6 +877,8 @@ def select(paths):
             groups.add('rpg-console')
         if name in ('tools/release_channel.py', 'tools/test_release_channel.py'):
             groups.add('release-channel');continue
+        if name in ('tools/fc_weekly_pack.py', 'tools/test_fc_weekly_pack.py'):
+            groups.add('fc-weekly-pack');continue
         if name.startswith('docs/planning/fc27-weekly-console-20261109/deploy/') or name in ('tools/campaign_weekly_readonly_acceptance.mjs', 'tools/campaign_weekly_model_receipt_readonly.py', 'tools/test_campaign_weekly_acceptance.py'):
             groups.add('fc27-weekly-acceptance');continue
         if name.startswith('docs/planning/fs-data-connector-20261109/deploy/'):
@@ -1309,6 +1311,9 @@ def main():
             continue
         if group == 'release-channel':
             units('tools', ['test_release_channel'])
+            continue
+        if group == 'fc-weekly-pack':
+            units('tools', ['test_fc_weekly_pack'])
             continue
         if group == 'fc27-weekly-acceptance':
             # CLI fixtures spawn only the local Node/Python read-only helpers.
