@@ -194,7 +194,14 @@ def install(page, *, admin=True, bulk=False, weekly=True, late_phase=False, heal
                 assert body['kind_name'] in ('register', 'expiry')
                 return campaign_task(dict(available=True, counts=dict(candidates=2, frequency_72h=1),
                                           preview=None), pending=True)
+            if body['action'] == 'phase_email_config':
+                assert body['expected_revision'] == state['coupon']['revision']
+                state['phase_posts'].append(body)
+                state['coupon'] = dict(enabled=body['enabled'], revision=body['expected_revision'] + 1,
+                                       daily_limit=body['daily_limit'], reason=body['reason'], actor='admin')
+                return request.fulfill(json=state['coupon'])
             if body['action'] == 'phase_reminder_config':
+                state['phase_posts'].append(body)
                 kind = body['kind_name']
                 previous = state['reminders'][kind]
                 assert body['expected_revision'] == previous['revision']
@@ -360,8 +367,10 @@ def install(page, *, admin=True, bulk=False, weekly=True, late_phase=False, heal
         elif view == 'phase_email_config':
             anomaly = state.get('health_anomaly', False)
             value = dict(enabled=health and not anomaly, daily_limit=20, revision=0,
-                         reason='circuit_bounce' if anomaly else None, alerts_configured=health,
+                         reason='circuit_bounce' if anomaly else None, actor='mamba-circuit' if anomaly else 'admin',
+                         alerts_configured=health,
                          alerts_status='failed' if anomaly else 'configured' if health else 'unconfigured')
+            value.update(state.get('coupon', {}))
             value['reminders'] = state.setdefault('reminders', {
                 kind: dict(enabled=False, revision=0) for kind in ('register', 'expiry')})
             value['mid'] = dict(enabled=False, revision=0)
@@ -1227,6 +1236,47 @@ def check_retention_email(browser):
             page.close()
 
 
+def check_circuit_recovery(browser):
+    page = browser.new_page(viewport=dict(width=390, height=880))
+    state = install(page, weekly=False, health=True)
+    state['reminders'] = {kind: dict(enabled=False, actor='mamba-circuit', reason='circuit_bounce', revision=4)
+                          for kind in ('register', 'expiry')}
+    page.get_by_role('button', name='刷新', exact=True).click()
+    health = page.get_by_role('list', name='自动维护健康状态')
+    expect(health).to_contain_text('待注册提醒、券到期提醒')
+    page.get_by_role('tab', name='自动邮件').click()
+    pending = page.locator('#zone-email-settings').get_by_text('熔断待恢复', exact=False)
+    expect(pending).to_have_text('熔断待恢复：待注册提醒、券到期提醒')
+    card = page.get_by_role('region', name='待注册提醒', exact=True)
+    card.get_by_role('checkbox').check()
+    save = card.get_by_role('button', name='保存设置')
+    page.once('dialog', lambda dialog: dialog.dismiss())
+    save.click()
+    assert not state['phase_posts']
+    def confirm(dialog):
+        assert '待注册提醒' in dialog.message
+        dialog.accept()
+    page.once('dialog', confirm)
+    save.click()
+    expect(pending).to_have_text('熔断待恢复：券到期提醒')
+    assert state['reminders']['register'] == dict(enabled=True, revision=5)
+    assert state['reminders']['expiry']['revision'] == 4
+    state['reminders']['expiry']['actor'] = 'admin'
+    state['coupon'] = dict(enabled=False, actor='mamba-circuit', reason='circuit_bounce', revision=9, daily_limit=27)
+    page.get_by_role('tab', name='总览').click()
+    page.get_by_role('tab', name='自动邮件').click()
+    expect(pending).to_have_text('熔断待恢复：券到账通知')
+    coupon = page.get_by_label('启用自动发送', exact=True)
+    coupon.check()
+    page.once('dialog', lambda dialog: dialog.accept() if '券到账通知' in dialog.message else dialog.dismiss())
+    coupon.locator('xpath=ancestor::form').get_by_role('button', name='保存设置').click()
+    expect(pending).to_have_count(0)
+    expect(coupon).to_be_checked()
+    assert state['coupon']['revision'] == 10 and state['coupon']['daily_limit'] == 27
+    assert len(state['phase_posts']) == 2 and not state['errors']
+    page.close()
+
+
 def check_reminders(browser):
     for width, theme in ((1366, 'light'), (1366, 'dark'), (390, 'light'), (390, 'dark')):
         page = browser.new_page(viewport=dict(width=width, height=880), color_scheme=theme)
@@ -1420,6 +1470,7 @@ if __name__ == "__main__":
         check_maintenance_health(browser)
         check_retention_email(browser)
         check_reminders(browser)
+        check_circuit_recovery(browser)
         check_blacklist_encoding(browser)
         check_campaigns(browser)
         check_campaign_void(browser)

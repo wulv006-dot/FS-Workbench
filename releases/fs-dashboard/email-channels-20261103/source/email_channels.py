@@ -23,9 +23,15 @@ REGIONS = {"sg": "https://api.aurorasendcloud.com", "us": "https://api-us.aurora
 PROVIDERS = ("aurora", "mamba")
 LOCK = threading.RLock()
 SHANGHAI = timezone(timedelta(hours=8))
-SUPPRESSED = ('bounce', 'spam_complaint', 'list_unsubscribe', 'link_unsubscribe')
+SUPPRESSION_METRIC = {'bounce': 'has_bounce', 'spam_complaint': 'has_complaint',
+                      'list_unsubscribe': 'has_unsubscribe', 'link_unsubscribe': 'has_unsubscribe'}
+
+SUPPRESSED = tuple(SUPPRESSION_METRIC)
 
 class Invalid(ValueError):
+    pass
+
+class CallbackConflict(LookupError):
     pass
 
 def mailbox(value):
@@ -95,6 +101,8 @@ class Channels:
                 PRIMARY KEY(email, reason, source))""")
             db.execute("""CREATE TABLE IF NOT EXISTS mamba_callback_daily (
                 day TEXT NOT NULL, outcome TEXT NOT NULL, requests INTEGER NOT NULL, PRIMARY KEY(day, outcome))""")
+            db.execute('''CREATE TABLE IF NOT EXISTS mamba_callback_detail_daily (
+                day TEXT NOT NULL, code TEXT NOT NULL, requests INTEGER NOT NULL, PRIMARY KEY(day, code))''')
         os.chmod(self.db, 0o600)
 
     @contextmanager
@@ -253,25 +261,61 @@ class Channels:
         return {"ok":True,"records":result,"callback_daily":daily}
 
     @staticmethod
-    def _count_callback(db, outcome):
-        day = datetime.now(SHANGHAI).date().isoformat()
+    def _count_callback(db, outcome, day):
         db.execute('INSERT OR IGNORE INTO mamba_callback_daily VALUES(?,?,0)', (day, outcome))
         db.execute('UPDATE mamba_callback_daily SET requests=requests+1 WHERE day=? AND outcome=?', (day, outcome))
 
-    def reject_callback(self):
+    @staticmethod
+    def _count_detail(db, codes, day):
+        keys = [(day, code) for code in codes]
+        db.executemany('INSERT OR IGNORE INTO mamba_callback_detail_daily VALUES(?,?,0)', keys)
+        db.executemany('UPDATE mamba_callback_detail_daily SET requests=requests+1 WHERE day=? AND code=?', keys)
+
+    def reject_callback(self, code, day):
         with self.connect() as db:
-            self._count_callback(db, 'rejected')
+            self._count_callback(db, 'rejected', day)
+            self._count_detail(db, [code], day)
 
     @staticmethod
     def callback_daily(db):
         days = {}
         for day, outcome, requests in db.execute(
                 'SELECT day,outcome,requests FROM mamba_callback_daily ORDER BY day DESC LIMIT 120'):
-            counts = days.setdefault(day, dict(accepted=0, ignored=0, blocked=0, rejected=0))
-            counts[outcome] = requests
-        return [dict(day=day, counts=days[day]) for day in list(days)[:30]]
+            row = days.setdefault(day, dict(day=day, counts=dict(accepted=0, ignored=0, blocked=0, rejected=0), details={}))
+            row['counts'][outcome] = requests
+        if days:
+            for day, code, requests in db.execute(
+                    'SELECT day,code,requests FROM mamba_callback_detail_daily WHERE day>=?', (min(days),)):
+                if day in days:
+                    days[day]['details'][code] = requests
+        return list(days.values())[:30]
 
-    def callback(self, token, body):
+    @staticmethod
+    def _callback_event(event):
+        if not isinstance(event, dict):
+            raise Invalid('400_event')
+        try:
+            if not isinstance(event.get('email'), str):
+                raise Invalid()
+            recipient = mailbox(event['email'])
+            recipient.encode('utf-8')
+        except (Invalid, UnicodeError):
+            raise Invalid('400_mailbox') from None
+        batch, status = event.get('batch_id'), event.get('deliver_status')
+        if not isinstance(batch, str) or not 1 <= len(batch) <= 256:
+            raise Invalid('400_batch')
+        try:
+            batch.encode('utf-8')
+        except UnicodeError:
+            raise Invalid('400_batch') from None
+        if not isinstance(status, str) or not status:
+            raise Invalid('400_status')
+        stamp = str(event.get('timestamp', ''))
+        if not stamp.isdecimal() or not 1 <= len(stamp) <= 10:
+            raise Invalid('400_timestamp')
+        return batch, recipient, status, stamp
+
+    def callback(self, token, body, *, day=None):
         token_file = os.path.join(self.directory, 'mamba_callback_token')
         if not os.path.isfile(token_file):
             raise PermissionError('callback disabled')
@@ -280,45 +324,56 @@ class Channels:
         if len(expected) != 64 or not hmac.compare_digest(expected, token):
             raise PermissionError('invalid callback token')
         results = body.get('results') if isinstance(body, dict) else None
+        day = day or datetime.now(SHANGHAI).date().isoformat()
         if not isinstance(results, list) or not 1 <= len(results) <= 100:
-            raise Invalid('invalid callback results')
-        allowed = {'delivery', 'open', 'click', 'delay', *SUPPRESSED}
+            with self.connect() as db:
+                self._count_detail(db, ['unclassified_results'], day)
+            raise Invalid('400_results')
+        now = time.time()
+        signals = set()
+        # Suppression is independent of the atomic send-receipt reconciliation below.
+        with self.connect() as db:
+            for event in results:
+                status = event.get('deliver_status') if isinstance(event, dict) else None
+                if not isinstance(status, str) or status not in SUPPRESSION_METRIC:
+                    continue
+                signals.add(SUPPRESSION_METRIC[status])
+                try:
+                    _, recipient, _, _ = self._callback_event(event)
+                except Invalid:
+                    # The reconciliation pass reports the first error in original row order.
+                    continue
+                db.execute('INSERT OR IGNORE INTO external_suppressions VALUES(?,?,?,?)',
+                           (recipient.casefold(), status, 'mamba_callback', now))
+            signals.add('has_suppression_event' if signals else 'no_suppression_event')
+            self._count_detail(db, signals, day)
+        allowed = {'delivery', 'open', 'click', 'delay', *SUPPRESSION_METRIC}
         outcome = 'ignored'
         with self.connect() as db:
             db.execute('BEGIN IMMEDIATE')
             db.create_function('mailbox_key', 1, str.casefold)
-            now = time.time()
             for event in results:
-                if not isinstance(event, dict):
-                    raise Invalid('invalid callback event')
-                batch, recipient, status = event.get('batch_id'), mailbox(event.get('email')), event.get('deliver_status')
-                if not isinstance(batch, str) or not 1 <= len(batch) <= 256 or not isinstance(status, str) or not status:
-                    raise Invalid('invalid callback fields')
-                stamp = str(event.get('timestamp', ''))
-                if not stamp.isdigit() or not 1 <= len(stamp) <= 10:
-                    raise Invalid('invalid callback timestamp')
+                batch, recipient, status, stamp = self._callback_event(event)
                 registered = db.execute("SELECT recipient FROM sends WHERE provider='mamba' AND provider_id=?",
                                         (batch,)).fetchall()
                 if (recipient,) not in registered:
                     if registered:
-                        raise LookupError('recipient not recorded for batch')
+                        raise CallbackConflict('503_recipient_mismatch')
                     if db.execute("""SELECT 1 FROM sends WHERE provider='mamba' AND state='sending'
                                      AND (provider_id IS NULL OR provider_id='') AND created BETWEEN ? AND ?
                                      AND mailbox_key(recipient)=? LIMIT 1""",
                                   (now - 900, now, recipient.casefold())).fetchone():
-                        raise LookupError('send receipt pending')
-                    if status in SUPPRESSED:
-                        db.execute('INSERT OR IGNORE INTO external_suppressions VALUES(?,?,?,?)',
-                                   (recipient.casefold(), status, 'mamba_callback', now))
+                        raise CallbackConflict('503_receipt_pending')
+                    if status in SUPPRESSION_METRIC:
                         outcome = 'blocked'
                     continue
                 if status not in allowed:
-                    raise Invalid('invalid callback fields')
+                    raise Invalid('400_status')
                 key = hashlib.sha256(json.dumps([batch,recipient,status,stamp]).encode()).hexdigest()
                 db.execute('INSERT OR IGNORE INTO events VALUES (?,?,?,?,?)', (key,batch,recipient,status,int(stamp)))
                 if outcome == 'ignored':
                     outcome = 'accepted'
-            self._count_callback(db, outcome)
+            self._count_callback(db, outcome, day)
         return {'success': True}
 
 def handle(handler):
@@ -336,26 +391,36 @@ def handle(handler):
         handler.wfile.write(data)
     if path.startswith('/api/email/callback/mamba/'):
         service = Channels(os.path.join(os.path.dirname(__file__), '_email_private'))
+        day = datetime.now(SHANGHAI).date().isoformat()
         try:
             if handler.command != 'POST':
-                service.reject_callback()
+                service.reject_callback('405_method', day)
                 reply({'success':False},405)
                 return True
-            size = int(handler.headers.get('Content-Length','0'))
-            if not 0 < size <= 65536 or not handler.headers.get('Content-Type','').startswith('application/json'):
-                raise Invalid('invalid callback body')
+            try:
+                size = int(handler.headers.get('Content-Length', '0'))
+            except ValueError:
+                raise Invalid('400_length') from None
+            if not 0 < size <= 65536:
+                raise Invalid('400_length')
+            if not handler.headers.get('Content-Type','').startswith('application/json'):
+                raise Invalid('400_content_type')
             token = path.removeprefix('/api/email/callback/mamba/')
             if not re.fullmatch('[a-f0-9]{64}',token):
                 raise PermissionError('invalid callback token')
-            reply(service.callback(token,json.loads(handler.rfile.read(size))))
+            try:
+                body = json.loads(handler.rfile.read(size))
+            except (ValueError, RecursionError):
+                raise Invalid('400_json') from None
+            reply(service.callback(token, body, day=day))
         except PermissionError:
-            service.reject_callback()
+            service.reject_callback('403_token', day)
             reply({'success':False},403)
-        except LookupError:
-            service.reject_callback()
+        except CallbackConflict as exc:
+            service.reject_callback(str(exc), day)
             reply({'success':False},503)
-        except (ValueError,KeyError,TypeError):
-            service.reject_callback()
+        except Invalid as exc:
+            service.reject_callback(str(exc), day)
             reply({'success':False},400)
         return True
     actor = authorize(handler.headers, handler.command, path)
