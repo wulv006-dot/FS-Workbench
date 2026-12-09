@@ -1,0 +1,202 @@
+<!doctype html>
+<html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="robots" content="noindex,nofollow"><title>D4 S16 配装经营看板 · RPG 工作区</title>
+<style>
+#d4-console{color-scheme:light;--paper:#f3f3ef;--ink:#192f2b;--sub:#53655e;--line:#d9dfd8;--teal:#136653;--soft:#e2ede7;--warn:#854119;font:15px/1.6 "Segoe UI","Microsoft YaHei",system-ui,sans-serif;font-variant-numeric:tabular-nums;color:var(--ink);background:var(--paper)}
+:where(#d4-console) *{box-sizing:border-box}
+#d4-console{margin:0}
+:where(#d4-console) nav,:where(#d4-console) .wrap{width:min(1280px,100%);margin:auto;padding-inline:clamp(16px,4vw,60px)}
+:where(#d4-console) nav{height:55px;display:flex;align-items:center;justify-content:space-between}
+:where(#d4-console) a{color:inherit;text-underline-offset:.25em}
+:where(#d4-console) .top{border-bottom:1px solid var(--line);color:var(--sub)}
+:where(#d4-console) .top a{font-size:.88rem;text-decoration:none}
+:where(#d4-console) .top a:hover{text-decoration:underline}
+:where(#d4-console) .wrap{padding-block:34px 60px}
+:where(#d4-console) .heading,:where(#d4-console) .sectionhead,:where(#d4-console) .actions{display:flex;align-items:center;justify-content:space-between;gap:14px;flex-wrap:wrap}
+:where(#d4-console) h1,:where(#d4-console) h2,:where(#d4-console) p{margin:0}
+:where(#d4-console) h1{font-size:clamp(1.9rem,4vw,3.25rem);font-weight:680;line-height:1.2;letter-spacing:-.035em}
+:where(#d4-console) h2{font-size:1.27rem;line-height:1.35}
+:where(#d4-console) small,:where(#d4-console) .note,:where(#d4-console) .meta{color:var(--sub);font-size:.86rem}
+:where(#d4-console) .meta{margin:10px 0 22px}
+:where(#d4-console) .warn{color:var(--warn)}
+:where(#d4-console) button{font:inherit;font-size:.9rem;background:white;color:inherit;border:1px solid var(--line);border-radius:5px;min-height:40px;padding:6px 14px;cursor:pointer}
+:where(#d4-console) button:hover{background:var(--soft)}
+:where(#d4-console) button:disabled{opacity:.56;cursor:wait}
+:where(#d4-console) .actions{gap:8px}
+:where(#d4-console) .ranges{display:inline-flex;padding:3px;gap:2px;border:1px solid var(--line);border-radius:6px;background:#fff}
+:where(#d4-console) .ranges button{border:0;min-height:33px;background:transparent}
+:where(#d4-console) .ranges button[aria-pressed=true]{background:var(--ink);color:#fff}
+:where(#d4-console) button:focus-visible,:where(#d4-console) a:focus-visible,:where(#d4-console) summary:focus-visible,:where(#d4-console) .scroll:focus-visible{outline:3px solid #b76e1c;outline-offset:3px}
+:where(#d4-console) .overview{background:#143b34;color:#f3faf5;padding:clamp(20px,3.5vw,38px);border-radius:10px}
+:where(#d4-console) .overview h2{color:#e1eee8}
+:where(#d4-console) .stats{display:grid;grid-template-columns:repeat(4,minmax(0,1fr)) minmax(12rem,1.3fr);margin:23px 0 0}
+:where(#d4-console) .stats>div{padding-inline:clamp(12px,2vw,29px);border-inline-start:1px solid #46675e}
+:where(#d4-console) .stats>div:first-child{border:0;padding-left:0}
+:where(#d4-console) .stats dt{font-size:.92rem;color:#d5e7de}
+:where(#d4-console) .stats dd{margin:6px 0 0;font-size:clamp(2rem,3.9vw,3.65rem);line-height:1.14;font-weight:600;letter-spacing:-.035em}
+:where(#d4-console) .stats small{display:block;color:#c0d7cc;margin-top:8px}
+:where(#d4-console) .overview .note{margin-top:22px;color:#cee2d6}
+:where(#d4-console) .panels{display:grid;grid-template-columns:1fr 1fr;gap:16px;margin-block:16px}
+:where(#d4-console) .panel,:where(#d4-console) .sheet{background:#fff;border:1px solid var(--line);border-radius:9px;min-width:0}
+:where(#d4-console) .panel{padding:22px 24px}
+:where(#d4-console) .sectionhead{margin-bottom:14px}
+:where(#d4-console) .chart{display:grid;grid-template-columns:repeat(7,minmax(0,1fr));gap:8px;margin-top:18px}
+:where(#d4-console) .chart div{text-align:center;min-width:0}
+:where(#d4-console) .chart b,:where(#d4-console) .chart span{display:block;font-size:.8rem;font-weight:500}
+:where(#d4-console) .chart i{height:61px;display:flex;align-items:flex-end;justify-content:center;border-bottom:1px solid var(--line);margin-block:4px}
+:where(#d4-console) .chart i::after{content:"";width:65%;height:var(--h);background:#76aa98;border-radius:3px 3px 0 0}
+:where(#d4-console) .chart div:last-child i::after{background:var(--teal)}
+:where(#d4-console) .steps{margin:10px 0 0}
+:where(#d4-console) .steps div{display:flex;justify-content:space-between;align-items:baseline;gap:15px;border-top:1px solid var(--line);padding:9px 0}
+:where(#d4-console) .steps dd{margin:0;font-size:1.25rem;font-weight:650}
+:where(#d4-console) .sheet{padding:22px 24px;margin-top:16px}
+:where(#d4-console) .scroll{overflow:auto;max-height:24rem;scrollbar-color:#aebdb3 transparent}
+:where(#d4-console) .scroll table{font-size:.91rem;width:100%;border-collapse:separate;border-spacing:0;white-space:nowrap}
+:where(#d4-console) th,:where(#d4-console) td{text-align:left;padding:9px 12px;border-bottom:1px solid #e6ebe6}
+:where(#d4-console) thead{position:sticky;top:0;z-index:2}
+:where(#d4-console) thead th{background:#edf3ef;color:#354f46;font-weight:600}
+:where(#d4-console) tbody th{position:sticky;left:0;background:white;font-weight:500}
+:where(#d4-console) tbody tr:hover>*{background:#f5f8f5}
+:where(#d4-console) .sheet .note{margin-top:12px}
+:where(#d4-console) summary{cursor:pointer;font-weight:600;padding:5px 0}
+:where(#d4-console) details .scroll{margin-top:10px}
+:where(#d4-console) .badge{font-size:.82rem;color:var(--sub)}
+:where(#d4-console) .inventory{margin:10px 0 14px}
+:where(#d4-console) .invnum{font-weight:650}
+:where(#d4-console) .more{margin-top:15px}
+:where(#d4-console) ::selection{background:#c1e8d3}
+:where(#d4-console) .revenue dd{font-size:clamp(1.6rem,2.8vw,2.8rem);font-variant-numeric:tabular-nums;overflow-wrap:anywhere}
+@media(min-width:761px) and (max-width:975px){
+:where(#d4-console) .stats{grid-template-columns:repeat(3,minmax(0,1fr));row-gap:20px}
+:where(#d4-console) .stats>div:nth-child(4){border:0;padding-left:0}
+}
+@media(max-width:760px){
+:where(#d4-console) .stats .revenue{grid-column:1/-1}
+:where(#d4-console) .wrap{padding-block:20px 38px}
+:where(#d4-console) .panels{grid-template-columns:1fr}
+:where(#d4-console) .stats{grid-template-columns:repeat(2,1fr);gap:20px 0}
+:where(#d4-console) .stats>div:nth-child(odd){border:0;padding-left:0}
+:where(#d4-console) .sheet,:where(#d4-console) .panel{padding:18px}
+:where(#d4-console) .meta{margin:9px 0 16px}
+:where(#d4-console) .top nav{height:46px}
+:where(#d4-console) .actions button{min-height:40px}
+:where(#d4-console) .chart{gap:4px}}
+@media(max-width:390px){
+:where(#d4-console) .ranges button{padding-inline:9px}
+:where(#d4-console) .actions{gap:5px}
+:where(#d4-console) .panel,:where(#d4-console) .sheet{padding:15px}}
+</style></head><body><div id="d4-console">
+<div class="top"><nav aria-label="工作区导航"><a href="/dashboard/modules/arpg/">← RPG 工作区</a><a href="https://www.mmoexp.com/events/D4-Build-Shop.html">打开配装商城 ↗</a></nav></div>
+<main class="wrap"><header class="heading"><h1>D4 S16 配装经营看板</h1><div class="actions"><div class="ranges" role="group" aria-label="统计周期"><button data-range="1" aria-pressed="true">今天</button><button data-range="7" aria-pressed="false">近 7 天</button><button data-range="30" aria-pressed="false">近 30 天</button></div><button id="refresh">刷新</button></div></header>
+<p class="meta" id="status" role="status">正在读取汇总…</p>
+<section class="overview"><h2>加购与成交</h2><dl class="stats"><div><dt>配装页访问</dt><dd id="pv">—</dd></div><div><dt>点击加入购物车</dt><dd id="checkout">—</dd></div><div><dt>跳转到付款</dt><dd id="handoff">—</dd></div><div><dt>同装备已付款</dt><dd id="paid">—</dd><small>其中已完成 <strong id="complete">—</strong> 单</small></div><div class="revenue"><dt>已完成装备销售额</dt><dd id="gearRevenue" aria-describedby="revenueBasis">—</dd><small>美元 · 匹配装备行小计</small></div></dl><p class="note" id="revenueBasis">仅统计加购后 3 小时内付款且已完成的同刊登号装备，按付款日汇总。外币按订单汇率折算，整单优惠和积分未分摊。</p></section>
+<div class="panels"><section class="panel"><div class="sectionhead"><h2>访问趋势</h2><span class="badge">最近 7 天 · 次</span></div><div class="chart" id="chart" aria-label="每日访问次数"></div></section><section class="panel"><div class="sectionhead"><h2>配装操作</h2><span class="badge period">今天</span></div><dl class="steps"><div><dt>全部功能点击</dt><dd id="clicks">—</dd></div><div><dt>查看装备详情</dt><dd id="detail">—</dd></div><div><dt>选择装备</dt><dd id="select">—</dd></div><div><dt>请求整套推荐</dt><dd id="recommend">—</dd></div></dl></section></div>
+<section class="sheet"><div class="sectionhead"><h2>每日明细</h2><span class="badge period">今天</span></div><div class="scroll" tabindex="0" role="region" aria-label="每日行为及订单明细"><table><thead><tr><th>日期</th><th>访问</th><th>加购点击</th><th>跳转到付款</th><th>同装备付款单</th><th>其中完成单</th><th scope="col">装备销售额（USD）</th><th>选部位</th><th>看详情</th><th>选装备</th><th>整套推荐</th><th>查库成功</th><th>查库失败</th><th>不可售移除</th></tr></thead><tbody id="days"></tbody></table></div></section>
+<section class="sheet"><div class="sectionhead"><h2>库存对账</h2><span class="badge">最新快照</span></div><p id="inventoryStatus" role="status"></p><p class="note inventory" id="coverage"></p><div class="scroll" tabindex="0" role="region" aria-label="按刊登号查看库存差异"><table><thead><tr><th>刊登号</th><th>差异</th><th>核对状态</th><th>首次发现</th><th>最近核对</th></tr></thead><tbody id="differences"></tbody></table></div><p class="note" id="delay"></p><details class="more"><summary>最近核实一致的变动</summary><div class="scroll" tabindex="0" role="region" aria-label="已核实的变动"><table><thead><tr><th>刊登号</th><th>变动</th><th>后台事件</th><th>首次核实商城</th></tr></thead><tbody id="matches"></tbody></table></div></details></section>
+<details class="sheet"><summary>最近运行日志</summary><div class="scroll" tabindex="0" role="region" aria-label="最近六十条访问日志"><table><thead><tr><th>北京时间</th><th>事件</th></tr></thead><tbody id="logs"></tbody></table></div></details></main></div>
+<script>
+
+const el=id=>document.getElementById(id);
+const number=n=>Number(n).toLocaleString("zh-CN");
+const dollars=new Intl.NumberFormat("en-US",{style:"currency",currency:"USD"});
+const clock=ts=>new Intl.DateTimeFormat("zh-CN",{timeZone:"Asia/Shanghai",month:"2-digit",day:"2-digit",hour:"2-digit",minute:"2-digit",hour12:false}).format(ts*1000);
+const dayAt=(date,offset)=>new Date(Date.parse(date+"T00:00:00Z")+offset*86400000).toISOString().slice(0,10);
+const names={pv:"页面访问",slot:"选部位",detail:"看详情",select:"选装备",recommend:"整套推荐",checkout:"点击加购",cart:"确认加购行",handoff:"跳转到付款",page:"查库成功",error:"查询失败",removed:"不可售移除"};
+let traffic=null,inventory=null,range=1;
+let trafficFailed=false,inventoryFailed=false;
+function row(parent,values){
+  const tr=parent.insertRow();
+  values.forEach((v,i)=>{const cell=document.createElement(i===0?"th":"td");if(i===0)cell.scope="row";cell.textContent=v??"—";tr.append(cell)});
+}
+function empty(parent,message,span){const c=parent.insertRow().insertCell();c.colSpan=span;c.textContent=message}
+function render(){
+  const inv=inventory, report=traffic;
+  const end=new Intl.DateTimeFormat("sv-SE",{timeZone:"Asia/Shanghai",year:"numeric",month:"2-digit",day:"2-digit"}).format(new Date());
+  const start=dayAt(end,1-range);
+  const dates=Array.from({length:range},(_,i)=>dayAt(end,-i)).filter(d=>d>="2026-12-02");
+  const hasGap=report?.gaps.some(s=>s.slice(0,10)>=start&&s.slice(0,10)<=end);
+  const updated=report?.updated.slice(0,19).replace("T"," ");
+  const delay=report&&Date.now()-Date.parse(report.updated)>720000;
+  el("status").textContent=[updated?"行为汇总至 "+updated+"（北京时间）":"行为汇总暂不可用",trafficFailed&&report?"读取失败，保留上次读数":"",delay?"汇总延迟":"",report?.behind?"正在追赶日志":"",hasGap?"所选期间有日志缺口，读数可能偏低":""].filter(Boolean).join(" · ");
+  el("status").classList.toggle("warn",Boolean(trafficFailed||delay||hasGap||report?.behind));
+  const sales=inv?.sales;
+  const handoffDay=report?.handoffStarted?.slice(0,10);
+  const orderDay=sales?.started.slice(0,10);
+  const orderEnd=sales?.through?new Date(sales.through*1000+28800000).toISOString().slice(0,10):null;
+  const salesFresh=sales?.windowHours===3&&sales.through*1000>=Date.parse(sales?.started)&&sales?.healthy&&!inventoryFailed&&Date.now()/1000-inv.updated<720;
+  const orderAvailable=d=>salesFresh&&d>=orderDay&&d<=orderEnd;
+  const hasEvents=d=>Boolean(report?.days[d]);
+  const trafficVal=(d,k)=>hasEvents(d)&& (k==="pv"||d>=report.started.slice(0,10)) ? report.days[d][k]||0 : null;
+  const handoffVal=d=>handoffDay&&d>=handoffDay&&d<=report.updated.slice(0,10) ? report.days[d]?.handoff||0 : null;
+  const saleVal=(d,k)=>orderAvailable(d)?sales.days[d]?.[k]||0:null;
+  const moneyDays=dates.filter(orderAvailable);
+  function gearCents(d){
+    const record=sales.days[d];
+    if(!record)return 0;
+    return record.amountPending===0 && Number.isSafeInteger(record.gearUsdCents)?record.gearUsdCents:null;
+  }
+  function dailyRevenue(d){
+    if(!orderAvailable(d)||sales.gearAmountUnit!=="usd_cents")return "—";
+    const cents=gearCents(d);
+    return cents===null?"待核":dollars.format(cents/100);
+  }
+  const amounts=moneyDays.map(gearCents);
+  el("gearRevenue").textContent=!moneyDays.length||sales?.gearAmountUnit!=="usd_cents"?"—":
+    amounts.includes(null)?"待核":dollars.format(amounts.reduce((a,b)=>a+b,0)/100);
+  const total=(fn)=>{const vs=dates.map(fn).filter(v=>v!=null);return vs.length?number(vs.reduce((a,b)=>a+b,0)):"—"};
+  for(const k of ["pv","checkout","detail","select","recommend"])el(k).textContent=total(d=>trafficVal(d,k));
+  el("clicks").textContent=total(d=>trafficVal(d,"slot")==null?null:["slot","detail","select","recommend","checkout"].reduce((sum,k)=>sum+trafficVal(d,k),0));
+  el("handoff").textContent=total(handoffVal);
+  for(const k of ["paid","complete"])el(k).textContent=total(d=>saleVal(d,k));
+  if(!salesFresh){
+    el("status").textContent+=" · 付款数据暂不可用";
+    el("status").classList.add("warn");
+  }
+  document.querySelectorAll(".period").forEach(x=>x.textContent=range===1?"今天":"近 "+range+" 天");
+  const days=el("days");days.replaceChildren();
+  for(const d of dates)row(days,[d,trafficVal(d,"pv"),trafficVal(d,"checkout"),handoffVal(d),saleVal(d,"paid"),saleVal(d,"complete"),dailyRevenue(d),...["slot","detail","select","recommend","page","error","removed"].map(k=>trafficVal(d,k))]);
+  const week=Array.from({length:7},(_,i)=>dayAt(end,i-6)).filter(d=>d>="2026-12-02");
+  const max=Math.max(1,...week.map(d=>trafficVal(d,"pv")||0));
+  const chart=el("chart");chart.replaceChildren();
+  for(const d of week){
+    const n=trafficVal(d,"pv"),group=document.createElement("div"),value=document.createElement("b"),bar=document.createElement("i"),date=document.createElement("span");
+    value.textContent=n==null?"—":number(n);date.textContent=d.slice(5);
+    bar.style.setProperty("--h",((n||0)/max)*100+"%");bar.setAttribute("aria-hidden","true");
+    group.setAttribute("aria-label",d+" "+(n==null?"无采集记录":n+" 次访问"));
+    group.append(value,bar,date);chart.append(group);
+  }
+  const logs=el("logs");logs.replaceChildren();
+  for(const [when,values] of [...report?.recent||[]].reverse())row(logs,[when,Object.entries(values).map(([k,v])=>(names[k]||k)+" × "+v).join(" · ")]);
+  if(!logs.rows.length)empty(logs,"暂无可展示的日志。",2);
+  renderInventory(inv);
+}
+function renderInventory(v){
+  const dif=el("differences"),matches=el("matches");
+  dif.replaceChildren();matches.replaceChildren();
+  if(!v){el("inventoryStatus").textContent="暂时无法读取库存对账，请稍后刷新。";return}
+  const trouble={orders:"订单读取失败",goods:"上架记录读取失败",watch:"在售巡检失败",compare:"核对未完成",admin:"后台连接失败",sales:"成交核对暂不可用","S16 eligibility":"S16 清单更新延迟"};
+  const labels={sold_visible:"已完成订单仍可购买",off_visible:"后台下架或无库存，商城仍可买",on_missing:"后台在售，商城未找到或不可买"};
+  const delayed=Date.now()/1000-v.updated>720;
+  el("inventoryStatus").textContent=[clock(v.updated)+" 更新",inventoryFailed?"读取失败，保留上次读数":"",delayed?"对账延迟":"",...v.status.map(k=>trouble[k]||k),"已复核差异 "+number(v.alerts)+" 件","待二次核对 "+number(v.suspect)+" 件","未能确认 "+number(v.unknown)+" 件"].filter(Boolean).join(" · ");
+  el("coverage").textContent="跟踪 "+number(v.tracked)+" 件 · 待核对 "+number(v.pending)+" 件 · 已付款待完成 "+number(v.openOrders)+" 单。"+v.feeds.map(f=>(f.name==="orders"?"付款记录":"上架记录")+"读至 "+clock(f.through)).join("，")+"。";
+  for(const r of v.differences)row(dif,["#"+r.mid,labels[r.result]||r.result,(r.hits>=2?"已复核":"待二次核对")+(r.retries?" · 最近查询失败":""),clock(r.first_diff),clock(r.evidence)]);
+  if(!dif.rows.length)empty(dif,"本轮已核对的刊登暂无差异。",5);
+  el("delay").textContent="近 24 小时变动核实耗时："+(v.latency.map(l=>l.source+" "+l.n+" 件，平均 "+(l.avg/60).toFixed(1)+" 分钟，最长 "+(l.maximum/60).toFixed(1)+" 分钟").join("；")||"暂无样本");
+  for(const r of v.recent)row(matches,["#"+r.mid,r.source+(r.event<v.started?" · 启动前补查":""),clock(r.event),clock(r.observed)]);
+  if(!matches.rows.length)empty(matches,"近期暂无已核实变动。",4);
+}
+async function read(file){const r=await fetch(file,{cache:"no-store"});if(!r.ok)throw Error("读取失败");return r.json()}
+async function refresh(){
+  el("refresh").disabled=true;
+  try{
+    const [a,b]=await Promise.allSettled([read("./data.json"),read("./inventory.json")]);
+    trafficFailed=a.status!=="fulfilled";inventoryFailed=b.status!=="fulfilled";
+    if(!trafficFailed)traffic=a.value;if(!inventoryFailed)inventory=b.value;
+    render();
+  }finally{el("refresh").disabled=false}
+}
+for(const button of document.querySelectorAll("[data-range]"))button.onclick=()=>{
+  range=Number(button.dataset.range);
+  document.querySelectorAll("[data-range]").forEach(b=>b.setAttribute("aria-pressed",String(b===button)));render();
+};
+el("refresh").onclick=refresh;refresh();
+</script></body></html>
