@@ -98,7 +98,7 @@
 
 [汇总毛利率原文](reporting/fc27-monthly/DATA.md#销售采购毛利与优惠)
 
-近期经营问题按原条目查询。邮件熔断、48 小时未开与首触归因读 `fc.marketing.attribution`；FC27 mid 对照和 D4、PoE2 跟进读 `fs.customer.lifecycle`；D4 已完成装备成交额读 `fs.product.identity`；影子价、PS/XBOX 部分写入和报告归因读 `fc.pricing.v3`、`fc.reporting.business`。[邮件回执](../releases/fs-dashboard/hermes-customer-lifecycle-20261019/README.md) · [维护实验](../docs/planning/users-cohort-maintenance-20261124/PHASE2-MAINTENANCE.md) · [RPG 客户](../releases/fs-dashboard/hermes-customer-lifecycle-20261019/RPG-CUSTOMERS.md) · [D4 装备金额](../releases/d4-build-console/reconcile.py) · [价格回放](../docs/planning/fc-price-perception-20261208/REPLAY.md) · [原操作读回](../releases/fc-coins/fc-pricing-v3-20261026/source/fc_pricing_v3/ledger.py)
+近期经营问题按原条目查询。邮件停发条件读 `fc.marketing.retention-email`，48 小时未开与首触归因读 `fc.marketing.attribution`；FC27 mid 对照和 D4、PoE2 跟进读 `fs.customer.lifecycle`；D4 已完成装备成交额读 `fs.product.identity`；影子价、PS/XBOX 部分写入和报告归因读 `fc.pricing.v3`、`fc.reporting.business`。[邮件回执](../releases/fs-dashboard/hermes-customer-lifecycle-20261019/README.md) · [维护实验](../docs/planning/users-cohort-maintenance-20261124/PHASE2-MAINTENANCE.md) · [RPG 客户](../releases/fs-dashboard/hermes-customer-lifecycle-20261019/RPG-CUSTOMERS.md) · [D4 装备金额](../releases/d4-build-console/reconcile.py) · [价格回放](../docs/planning/fc-price-perception-20261208/REPLAY.md) · [原操作读回](../releases/fc-coins/fc-pricing-v3-20261026/source/fc_pricing_v3/ledger.py)
 
 ## 采购与履约
 
@@ -118,6 +118,7 @@
 |---|---|
 | 新客、游客和复购人数怎么数？ | 先读 `fs.customer.identity`。UID=0 的游客各自保留，按已核客户邮箱关联，订单的新老客看下单时 ES 标记，缺失或冲突单列。再读 `fs.customer.lifecycle`，主站 266 可选全部游戏、FC 系列（FC26、FC27）或单款。按覆盖期站内首单归批，同范围不同订单相隔至少 24 小时才计复购。各期列已成熟、观察中和覆盖缺口人数。复算沿同一 `snapshot_id` 读 `users.summary` 或 `analytics.user_section`。[订单身份](../docs/planning/fs-business-baseline-20261021/BUSINESS-BASELINE.md#3-admin-全站订单下载优惠和客户) · [批次与成熟分母](customer-tracking/BUYER-ID-CANDIDATES.md#用户分析-v4) |
 | 今天要跟进哪些客户？上次实际发给谁？ | FC27 单款的阶段维护按价值档、阶段、新老客在原管理员入口 `customer_tracking.stage_groups` 读组及名单，沿 `next_offset` 续查。推荐名单只回答本次建议，实际联系或派发回原案件时间线、发送记录和回执核对。未取得回执就保留待核。[阶段维护](customer-tracking/BUYER-ID-CANDIDATES.md#当前取数与维护) · [阶段与案件查询](../fs_mcp_connector/catalog.json) |
+| 老客邮件发什么、何时停发？ | 读 `fc.marketing.retention-email` 核三类自动邮件、频控、熔断、停发域及 Mamba 大促群发授权。[老客邮件发送规则](customer-tracking/RETENTION-EMAIL.md) |
 | 上月全部游戏订单覆盖多少邮箱？ | `fs.orders.email_export` 按原站点、付款时间及筛选查询。全部游戏单选 `gid=0`，选具体游戏时分别取各自区服。沿各窗口原游标读完，只取 `user_email`，去首尾空白、忽略大小写去重。实时分页要记录截止与完整性；完成全部窗口后页面才导出 XLSX。实际发送人数和营销同意要另查相应记录。[订单邮箱口径与导出](order-email-export.md#业务口径) |
 | 两站同名商品能直接比价吗？客户付欧元时怎样算利润？ | `fs.product.identity` 按游戏、类目、模型、站点、平台和实际产品 ID 对齐；分别核实 Admin 与 Order 映射及数量规格。`fs.data.currency` 区分订单及优惠 USD、实付原币和 Order 发货人民币。算毛利先选同批收入、完整采购、同一币种；需要折算时要有对应时点汇率。[产品身份](../docs/planning/fs-business-baseline-20261021/BUSINESS-BASELINE.md#8-产品身份和查询边界) · [金额与币种](../docs/planning/fs-business-baseline-20261021/BUSINESS-BASELINE.md#3-admin-全站订单下载优惠和客户) |
 

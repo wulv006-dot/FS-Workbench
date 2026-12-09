@@ -46,7 +46,7 @@ class Knowledge(unittest.TestCase):
         path = ROOT / 'knowledge/index.json'
         sha = hashlib.sha256(path.read_bytes().replace(b'\r\n', b'\n')).hexdigest()
         v = kc.select(ROOT, 'knowledge/index.json', sha, ['FC27'], ['fc.pricing.constraints'], preview=True)
-        self.assertEqual(v['entries'][0]['revision'], 'fc_v61_finance_sources_20261202')
+        self.assertEqual(v['entries'][0]['revision'], 'fc_v61_parameter_card_20261209')
         self.assertIn('保本、18% 底线及保险仍用真实三日优惠与分段成本。', v['entries'][0]['content'])
         self.assertIn('verification=list_fast_path', v['entries'][0]['content'])
         self.assertIn('verification=order_detail', v['entries'][0]['content'])

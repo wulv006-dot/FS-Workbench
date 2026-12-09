@@ -18,7 +18,7 @@
 
 <a name="revision-10"></a>
 
-北京时间 2026-11-28 约 11:00，计划 `5cecacfd-19f7-584a-8845-16adbef9b13d` 从 revision 9 升到 10。三平台目标均为 31%，p=.15、p_low=−.10。PS、PC 大额段 u 从 0 调到 +.03，其余 u=0。当日上午上沿由 U7Buy 封顶。`carnival_202611` 核销期为 11/19–12/03，`max_absorb` 用默认 .045。优惠券实际封顶见[活动券清单](../carnival-landing-20261117/COUPONS.md#coupon-caps)。
+北京时间 2026-11-28 约 11:00，计划 `5cecacfd-19f7-584a-8845-16adbef9b13d` 从 revision 9 升到 revision 10。三平台目标均为 31%，p=.15、p_low=−.10。PS、PC 大额段 u 从 0 调到 +.03，其余 u=0。当日上午上沿由 U7Buy 封顶。`carnival_202611` 核销期为 11/19–12/03，`max_absorb` 用默认 .045。优惠券实际封顶见[活动券清单](../carnival-landing-20261117/COUPONS.md#coupon-caps)。
 
 <a name="legacy-market"></a>
 
@@ -94,7 +94,7 @@ Carnival（2026-11-27 用户确认）：按计划原 CAS 管理 `margin_band.pro
 
 两段共用平台目标 `t`，起点 PS/Xbox 31%、PC 34%。每段按主篮加权预测毛利率判断方向，保持区间为 `t±1` 个百分点。走廊内取达到目标的最低分值价，记录边沿截断。上沿用市场锚，下沿用 Lootbar×(1+p_low)。两段初始 p=.15、u=0、p_low=−.10。触发 `cost_drop_unconfirmed` 时用两轮较高成本判断方向和算价，降价候选最高取夹回走廊后的当前价。
 
-2026-11-28 revision 10 生效，PS、PC 大额段 u=+.03，其余 u=0。三平台 t=.31、p=.15、p_low=−.10。[修订记录](#revision-10)
+周阶梯每周自动调整平台目标 `t`。当前修订、两段参数、决策小时和价感开关见[现行参数卡（施工中）](../fs-ops-automation-20261209/KNOWLEDGE-CLOSEOUT.md#b-card)，历史数值见[修订记录](#revision-10)。
 
 逐轮证明见 `strategy_decisions.curve_selection.<平台>.margin_band`，生效证据见原回执和主站 266 全表。规则和验收见[阶段 5 施工](../fc-pricing-market-anchor-20261117/MARGIN-BAND-CONSTRUCTION.md)及[验收记录](../fc-pricing-market-anchor-20261117/STAGE-5-ACCEPTANCE.md)。
 

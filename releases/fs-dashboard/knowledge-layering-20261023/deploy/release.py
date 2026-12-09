@@ -40,6 +40,7 @@ NAVIGATION_SOURCE = 'knowledge/navigation.md'
 PRICING_REFERENCE_SOURCE = 'docs/planning/fs-fc-admin-es-20261112/HERMES-V61-CONTRACT.md'
 BASELINE_REFERENCE_SOURCE = 'docs/planning/fs-business-baseline-20261021/BUSINESS-BASELINE.md'
 NAVIGATION_REFERENCE_SOURCES = {
+    'fc.marketing.retention-email': 'knowledge/customer-tracking/RETENTION-EMAIL.md',
     'fs.customer.lifecycle': 'knowledge/customer-tracking/BUYER-ID-CANDIDATES.md',
     'fc.marketing.attribution': BASELINE_REFERENCE_SOURCE,
     'fs.product.identity': BASELINE_REFERENCE_SOURCE,
@@ -55,6 +56,7 @@ NAVIGATION_REFERENCE_SOURCES = {
 }
 WEEKLY_PRICING_SECTION = '### 每周定位溢价修复（2026-11-17）'
 NAVIGATION_REFERENCE_SECTIONS = {
+    'fc.marketing.retention-email': None,
     'fs.customer.lifecycle': {'start': '## 当前取数与维护', 'end': '## 用户分析 v4'},
     'fc.marketing.attribution': {'start': '## 7. 折扣码、订单来源与流量归因', 'end': '## 8. 产品身份和查询边界'},
     'fs.product.identity': {'start': '## 8. 产品身份和查询边界', 'end': '## 9. 客户追踪与按需查证'},

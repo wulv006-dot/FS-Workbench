@@ -5,7 +5,7 @@
   "source_state": "authorized_worktree_exact_sha",
   "canonical_path": "docs/planning/fs-business-baseline-20261021/BUSINESS-BASELINE.md",
   "canonical_base_commit": "8f4f1fd1c73efb3df61ae3a5c809224d5ae46494",
-  "canonical_sha256": "e2b5d1c3b3511b8d93ed8358e51c06a9d39216f9e2556eac970406d7cef9a29b",
+  "canonical_sha256": "25948909004d974d8ce690e3f1fea7cb97275e733c5938847920cc88d525d055",
   "target": "/opt/fs-hermes-fc/business-baseline.md",
   "before_sha256": "990186448b387e39315b9dc8adc6e6feeceea6a6e4991c747fdc3472502e0877",
   "after_sha256": "ded840e41133f647d9108af06594e0ee561dc154454b2ee96be5012882199327",
