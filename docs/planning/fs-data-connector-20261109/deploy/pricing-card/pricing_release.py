@@ -157,6 +157,36 @@ def prepare(stage, capture, binding_commit):
     return digest(encode(manifest()))
 
 
+class CompletedRangeRollback(Exception):
+    """The original publisher verified this journal under its release lock."""
+
+
+def track_range_rollback(base):
+    original_restore, original_restart = base.rollback_journal, base.restart_for
+    pending = None
+
+    def restore(backup, journal, root):
+        nonlocal pending
+        if journal['status'] == 'rolled-back':
+            if journal.get('pricingRangeRollbackActivated'):
+                raise CompletedRangeRollback()
+            # A crash can leave files restored but restart unconfirmed. Only
+            # resume that restart while every restored baseline is still live.
+            if any(base.digest(base.rooted(root, r['target'])) != r['beforeSha256'] for r in journal['files']):
+                raise ValueError('unconfirmed_rollback_baseline_drift')
+        original_restore(backup, journal, root)
+        pending = backup, journal
+
+    def restart(manifest, fence=None):
+        original_restart(manifest, fence)
+        if pending is not None:
+            backup, journal = pending
+            journal['pricingRangeRollbackActivated'] = True
+            base.journal_write(backup, journal)
+
+    base.rollback_journal, base.restart_for = restore, restart
+
+
 def range_action(action, stage, approval=None, release_id=None):
     adapter = range_adapter()
     if action == 'inflight':
@@ -169,9 +199,14 @@ def range_action(action, stage, approval=None, release_id=None):
         return dict(publisher=base.inspect(json.loads(raw), stage), inflight=adapter.observations())
     if digest(raw) != approval or not re.fullmatch(r'nav-[0-9]{8}T[0-9]{6}Z', release_id or ''):
         raise ValueError('exact manifest SHA and release ID required')
+    track_range_rollback(base)
     if action == 'range-apply':
         return base.apply(json.loads(raw), stage, approval, raw, release_id)
-    return base.rollback(Path('/var/backups/fs-navigation-20261006') / release_id, approval)
+    backup = Path('/var/backups/fs-navigation-20261006') / release_id
+    try:
+        return base.rollback(backup, approval)
+    except CompletedRangeRollback:
+        return dict(status='already-rolled-back', backup=str(backup))
 
 
 def connector(stage):
@@ -196,6 +231,62 @@ def image_payload(image_id, pins):
         raise ValueError('connector image files drift')
 
 
+def connector_container(base):
+    ids = base.run(['docker', 'ps', '-aq', '--filter', 'name=^/fs-data-connector$']).splitlines()
+    if len(ids) > 1:
+        raise ValueError('connector_container_ambiguous')
+    if ids:
+        running, = json.loads(base.run(['docker', 'inspect', ids[0]]))
+        return running['Image'], running['State']['Running']
+    unit = base.run(['systemctl', 'show', 'fs-data-connector.service', '--no-pager', '-p', 'ActiveState'])
+    if unit.strip() not in ('ActiveState=failed', 'ActiveState=inactive'):
+        raise ValueError('missing_container_requires_stopped_or_failed_unit')
+    return None, False
+
+
+def rollback_image(updater, image_id):
+    base = updater.base
+    with base.locks():
+        receipt = json.loads((updater.BACKUP / 'receipt.json').read_bytes())
+        before = (updater.BACKUP / 'unit.before').read_bytes()
+        unit_template(before)
+        after = updater.image_unit(before, image_id)
+        identity = dict(image_before=BASE_IMAGE, image_after=image_id,
+                        source_commit=updater.REVISION, merged_commit=updater.MERGED_COMMIT,
+                        unit_before_sha256=digest(before), unit_after_sha256=digest(after))
+        if any(receipt.get(k) != v for k, v in identity.items()):
+            raise ValueError('connector rollback receipt drift')
+        live = base.UNIT.read_bytes()
+        if live not in (before, after):
+            raise ValueError('connector unit drift')
+        image, running = connector_container(base)
+        if image not in (None, BASE_IMAGE, image_id):
+            raise ValueError('running_image_drift')
+        if receipt['status'] == 'rolled_back_oauth_preserved':
+            if live != before or (image, running) != (BASE_IMAGE, True):
+                raise ValueError('completed_rollback_drift')
+            return 'already_rolled_back'
+        if receipt['status'] not in ('prepared', 'updated_anonymous_entry_verified',
+                                     'failed_reconcile_same_update', 'rolling_back'):
+            raise ValueError('unexpected_rollback_receipt_state')
+        if receipt['status'] == 'updated_anonymous_entry_verified' and (live != after or image == BASE_IMAGE):
+            raise ValueError('verified_connector_update_drift')
+        if live == before and image == image_id and receipt['status'] != 'rolling_back':
+            raise ValueError('rollback_intent_required_for_restored_unit')
+        receipt['status'] = 'rolling_back'
+        updater.write_receipt(receipt)
+        if live != before:
+            base.atomic(base.UNIT, before, 0o644)
+        base.run(['systemctl', 'daemon-reload'])
+        base.run(['systemctl', 'restart', 'fs-data-connector.service'])
+        receipt['rollback_smoke'] = updater.verify_public()
+        if base.UNIT.read_bytes() != before or connector_container(base) != (BASE_IMAGE, True):
+            raise ValueError('restored_connector_readback_failed')
+        receipt['status'] = 'rolled_back_oauth_preserved'
+        updater.write_receipt(receipt)
+        return 'rolled_back'
+
+
 def image_action(action, stage):
     adapter, updater = connector(stage)
     record = stage / 'built-image'
@@ -218,14 +309,7 @@ def image_action(action, stage):
     image_payload(BASE_IMAGE, BEFORE)
     image_payload(image_id, AFTER)
     if action == 'image-rollback':
-        receipt = json.loads((updater.BACKUP / 'receipt.json').read_bytes())
-        previous = (updater.BACKUP / 'unit.before').read_bytes()
-        unit_template(previous)
-        if (receipt['image_after'] != image_id or receipt['image_before'] != BASE_IMAGE or
-                receipt['unit_after_sha256'] != digest(updater.image_unit(previous, image_id))):
-            raise ValueError('connector rollback release differs')
-        updater.rollback()
-        return 'rolled_back'
+        return rollback_image(updater, image_id)
     if action == 'image-check':
         before, after = updater.check(image_id)
         return dict(unit_before=digest(before), unit_after=digest(after), image=image_id)
