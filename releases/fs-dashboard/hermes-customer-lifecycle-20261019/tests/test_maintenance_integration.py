@@ -1178,7 +1178,7 @@ class Integration(unittest.TestCase):
                         copy = table[f'{tier}-{template_stage}-{state}']
                         message = selected_message(tier, stage, state, SAMPLE, now=INIT)
                         subjects.add(message['subject'])
-                        terms = dict(coupon_percent='10', coupon_cap_usd='30', expiry_utc='2026-10-21 00:00 UTC')
+                        terms = dict(coupon_percent='10', expiry_utc='2026-10-21 00:00 UTC')
                         self.assertEqual(copy['subject'].format(**terms), message['subject'])
                         link = next(line.split(': ', 1)[1] for line in message['text'].splitlines()
                                     if line.startswith(copy['cta'] + ': '))
@@ -1214,7 +1214,7 @@ class Integration(unittest.TestCase):
         copy = self.path.with_name('coupon-copy.json')
         copy.write_text(json.dumps({'ultra-churn-issued': dict(
             subject='{coupon_percent}% for your return', preheader='A different preview',
-            intro='Save up to ${coupon_cap_usd} until {expiry_utc}.',
+            intro='Save {coupon_percent}% until {expiry_utc}.',
             instructions='Use the coupon at checkout.', cta='Open & Use Coupon')}), 'utf-8')
         with patch.object(email, 'COPY_TABLE', copy, create=True):
             message = email.selected_message('ultra', 'lost', 'issued', dict(email.SAMPLE, time_effect=2),
@@ -1222,7 +1222,7 @@ class Integration(unittest.TestCase):
         self.assertEqual('10% for your return', message['subject'])
         self.assertIn('A different preview', message['html'])
         for body in (unescape(message['html']), message['text']):
-            self.assertIn('Save up to $30 until 2026-12-08 04:00 UTC.', body)
+            self.assertIn('Save 10% until 2026-12-08 04:00 UTC.', body)
             self.assertIn('Use the coupon at checkout.', body)
             self.assertIn('Open & Use Coupon', body)
 
@@ -1240,6 +1240,7 @@ class Integration(unittest.TestCase):
         with patch.object(email, 'COPY_TABLE', copy, create=True):
             for invalid in ({}, {'high-silent-issued': {key: value for key, value in base.items() if key != 'cta'}},
                             {'high-silent-issued': dict(base, intro='{unknown}')},
+                            {'high-silent-issued': dict(base, intro='Up to ${coupon_cap_usd}')},
                             {'high-silent-issued': dict(base, cta='{{coupon_percent}}')}):
                 with self.subTest(copy=invalid):
                     copy.write_text(json.dumps(invalid), 'utf-8')
@@ -1576,6 +1577,10 @@ class Integration(unittest.TestCase):
     def test_automatic_mail_skips_paused_apple_domains_and_their_bounces(self):
         import maintenance_email as email
 
+        policy = self.path.with_name('paused-domains.json')
+        config_path = patch.object(email, 'PAUSED_DOMAINS_PATH', policy)
+        config_path.start()
+        self.addCleanup(config_path.stop)
         module = ROOT.parent / 'email-channels-20261103' / 'source' / 'email_channels.py'
         with patch.object(email, 'CHANNEL_SOURCE', module):
             channel = email.channel(self.path.with_name('mail-apple'))
@@ -1614,6 +1619,35 @@ class Integration(unittest.TestCase):
         self.assertEqual('accepted', outbox.send(dict(batch='FCSM_' + 'B' * 32, email='buyer@gmail.com'),
                                                  message, self.now))
         self.assertEqual(1, len(calls))
+
+        # Reuse the same outbox and ledger across config edits. Individual callback
+        # suppressions still apply even when their domain is resumed.
+        for value, skip_apple, skip_other, accepted, bounces in (
+            ('{"paused_domains":[" Example.Invalid "]}', False, True, 7, 6),
+            ('{"paused_domains":[]}', False, False, 67, 6),
+            ('{', True, False, 61, 0),
+            ('{"paused_domains":"icloud.com"}', True, False, 61, 0),
+            ('{"paused_domains":[""]}', True, False, 61, 0),
+        ):
+            with self.subTest(config=value):
+                policy.write_text(value, 'utf-8')
+                state = outbox.state(self.now)
+                self.assertEqual(skip_apple, 'fresh@iCloud.com' in state['suppressed'])
+                self.assertEqual(skip_other, 'fresh@example.invalid' in state['suppressed'])
+                self.assertNotIn('fresh@sub.example.invalid', state['suppressed'])
+                self.assertIn('fixture-0@icloud.com', state['suppressed'])
+                self.assertEqual((accepted, bounces), (state['circuit_recent']['accepted'],
+                                                       state['circuit_recent'].get('bounce', 0)))
+                self.assertEqual('circuit_bounce' if bounces else None, mail.circuit_reason(state))
+                blocked = 'fresh@Example.Invalid' if skip_other else 'fresh@me.com'
+                if skip_other or skip_apple:
+                    for mode in email.AUTO_MODES:
+                        self.assertEqual('suppressed', outbox.send(
+                            dict(batch='FCSM_' + 'D' * 32, email=blocked), message, self.now, mode=mode))
+        policy.write_text('{"paused_domains":[]}', 'utf-8')
+        self.assertEqual('accepted', outbox.send(dict(batch='FCSM_' + 'D' * 32, email='fresh@me.com'),
+                                                 message, self.now))
+        self.assertEqual(2, len(calls))
 
     def test_rejected_coupon_mail_keeps_masked_mamba_reason_for_the_zone(self):
         import maintenance_email as email
@@ -2942,7 +2976,8 @@ class Integration(unittest.TestCase):
         self.assertEqual(('confirmed', 'pending_register'), (issued['coupon_status'], pending['coupon_status']))
         self.assertFalse(issued['wait_for_coupon'] or pending['wait_for_coupon'])
         self.assertEqual(issued['body'], pending['body'])
-        for part in ('15%', '$80', '7-day', 'https://www.mmoexp.com/Ucenter/coupon.html',
+        self.assertNotIn('$80', issued['body'])
+        for part in ('15%', '7-day', 'https://www.mmoexp.com/Ucenter/coupon.html',
                      'https://www.mmoexp.com/Fc-27/Coins.html'):
             self.assertIn(part, issued['body'])
         self.tick(7, run=False)
@@ -4144,6 +4179,18 @@ class Integration(unittest.TestCase):
         self.assertNotIn('start_time', request[0][1].values())
 
 class OutreachTemplateFile(unittest.TestCase):
+    def test_manual_coupon_copy_shows_percent_and_validity_and_cannot_render_a_cap(self):
+        from maintenance_outreach import load_templates, render
+
+        templates = load_templates(ROOT / 'outreach-templates.example.json')
+        coupon = dict(mode_type=2, reduce='90', days=7, max_reduce='30')
+        template = templates[('high', 'churn', 'whatsapp', 'granted')]
+        copy = render(template, coupon)['body']
+        self.assertIn('10%', copy)
+        self.assertIn('7-day', copy)
+        self.assertNotIn('$', copy)
+        self.assertEqual('暂无文案', render(dict(template, body='Up to ${coupon_cap_usd}'), coupon)['body'])
+
     def test_whatsapp_templates_with_null_subject_load(self):
         from maintenance_outreach import load_templates
         with TemporaryDirectory() as tmp:
