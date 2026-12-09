@@ -290,6 +290,22 @@ def cost_coverage(body, window, *, same_order):
     return ''
 
 
+def product_category_gap(receipts):
+    products = receipts.get('products', {})
+    if count_value(products.get('totalOrders')) != 0 or count_value(products.get('coveredOrders')) != 0:
+        return ''
+    totals = receipts.get('totals', {})
+    categories = receipts.get('categories', {})
+    covered, total = (categories.get(k) for k in ('coveredOrders','totalOrders'))
+    if type(total) is int and type(covered) is int and 0 <= covered < total:
+        return f'已识别适用 0 单，尚有 {total-covered} 单类别未知（类别已核 {covered}/{total}）'
+    if (categories.get('status') != 'complete' or totals.get('status') != 'complete'
+            or count_value(total) == '未知' or count_value(covered) != total
+            or count_value(totals.get('coveredOrders')) != total or count_value(totals.get('totalOrders')) != total):
+        return '类别分母未核全，适用球员卡／SBC 订单数未知'
+    return ''
+
+
 def coverage(source, body):
     """Check the reporting window and actual business fields even on HTTP 200."""
     if not isinstance(body, dict) or body.get('error'):
@@ -339,6 +355,9 @@ def coverage(source, body):
             return '复盘包游戏、站点或日期不符'
         missing = [k for k in ('salesUsd','orders','payingCustomers','newCustomers','profitCny') if packet['kpi'].get(k) is None]
         orders = packet.get('ordersData', {})
+        category_gap = product_category_gap(orders.get('coverage', {}))
+        if category_gap:
+            missing.append('ordersData.coverage.categories（' + category_gap + '）')
         if not isinstance(orders.get('products'), list) or orders.get('status') == 'unavailable':
             missing.append('products')
         delivery = orders.get('delivery', {})
@@ -544,7 +563,7 @@ def coverage_notes(raw, entries):
             orders = packet.get('ordersData', {})
             receipts = orders.get('coverage', {})
             products = receipts.get('products', {})
-            if (receipts.get('totals', {}).get('status') == 'complete' and orders.get('products') == []
+            if (not product_category_gap(receipts) and orders.get('products') == []
                     and products.get('status') in ('unavailable','complete')
                     and count_value(products.get('totalOrders')) == count_value(products.get('coveredOrders')) == 0):
                 notes.append('本期适用球员卡／SBC 订单 0，无商品实收可拆分')
@@ -620,6 +639,11 @@ def collect(out, week, plan, redacted):
                 gap = coverage(source, raw[source.key])
                 if not gap and old.get('status') == 'ok':
                     entries[source.key] = old
+                    continue
+                if (not gap and source.key == 'profit_week' and old.get('status') == 'gap'
+                        and old.get('http_status') == 200 and old.get('read_at')):
+                    entries[source.key] = dict(old, status='ok', coverage=source.window)
+                    queue.append(source)
                     continue
                 if gap.startswith(PARTIAL_EVIDENCE):
                     entries[source.key] = dict(old, status='gap', coverage=gap)
@@ -702,15 +726,17 @@ def collect(out, week, plan, redacted):
         if error and source.key in raw and not error.startswith(PARTIAL_EVIDENCE):
             # The new request supplied no verified replacement. Keep the prior
             # response, its hash and read time, separately from this attempt.
-            old_gap = coverage(source, raw[source.key])
-            entry['coverage'] = (old_gap + '；本次续查 ' + error) if not denied else error
+            if entry['status'] != 'ok':
+                old_gap = coverage(source, raw[source.key])
+                entry['coverage'] = (old_gap + '；本次续查 ' + error) if not denied else error
             entry['last_attempt'] = dict(http_status=code, read_at=datetime.now(review.TZ).isoformat(), error=error)
         else:
             record_response(entry, raw, source, code, body, error)
         checkpoint()
         if denied:
             for remaining in queue:
-                entries[remaining.key]['coverage'] = f'{source.key} 授权失败，已停止后续读取'
+                if entries[remaining.key]['status'] != 'ok':
+                    entries[remaining.key]['coverage'] = f'{source.key} 授权失败，已停止后续读取'
             checkpoint()
             break
     if redacted:

@@ -32,7 +32,7 @@ def fixture(query):
                     adminDimensions=dict(countries=[dict(name='US')], payments=[dict(name='PayPal')]),
                     ordersData=dict(products=[dict(name='Coins')], customerLifecycle=[dict(lifecycle='new', customers=1)],
                     coverage={k:dict(status='complete', coveredOrders=1, totalOrders=1)
-                              for k in ('totals','products','customerLifecycle')},
+                              for k in ('totals','categories','products','customerLifecycle')},
                     delivery=dict(start=str(start), end=str(end), status='partial')),
                     prices=dict(start=str(start), end=str(end), tiers=[dict(platform='PS',medianUsd=18)]), coverage=[])])
     if mode == 'summary':
@@ -206,6 +206,24 @@ class WeeklyCLI(unittest.TestCase):
         gaps = (self.out/'gaps.md').read_text(encoding='utf-8')
         self.assertIn('SSH', gaps)
         self.assertNotIn('private stderr', gaps)
+
+    def test_first_resume_keeps_reverified_profit_on_ssh_255(self):
+        self.assertEqual(self.run_cli('--redacted'), 0)
+        manifest = self.read('manifest.json')
+        old = manifest['sources']['profit_week']
+        old.update(status='gap', coverage='同单已核子集，旧判定', read_at='2026-12-08T10:00:00+08:00')
+        (self.out/'manifest.json').write_text(json.dumps(manifest), encoding='utf-8')
+        original = self.read('pack.json')['profit_week']
+        share = self.read('pack-redacted.json')['profit_week']['data']
+        with patch('subprocess.run', return_value=subprocess.CompletedProcess([], 255, b'', b'')) as ssh:
+            self.assertEqual(weekly.main(['--week-start','2026-12-01','--out',str(self.out)]), 0)
+        self.assertEqual(ssh.call_count, 2)
+        entry = self.read('manifest.json')['sources']['profit_week']
+        self.assertEqual((entry['sha256'], entry['read_at'], entry['coverage'], entry['status']),
+                         (old['sha256'], old['read_at'], old['window'], 'ok'))
+        self.assertIn('255', entry['last_attempt']['error'])
+        self.assertEqual(self.read('pack.json')['profit_week'], original)
+        self.assertEqual(self.read('pack-redacted.json')['profit_week']['data'], share)
 
     def test_authorization_failure_stops_immediately_without_retry(self):
         for code in (401,403):
@@ -465,6 +483,22 @@ class WeeklyCLI(unittest.TestCase):
         previous = next(line for line in gaps.splitlines() if 'review_previous' in line)
         for detail in ('2026-11-24 至 2026-11-30', '适用球员卡／SBC 订单 0', '可计时 2/3', '样本'):
             self.assertIn(detail, previous)
+
+    def test_unknown_category_prevents_zero_eligible_products_claim(self):
+        def unknown(q):
+            body = fixture(q)
+            if 'packets' in body:
+                orders = body['packets'][0]['ordersData']
+                orders['products'] = []
+                orders['coverage']['products'].update(status='unavailable', coveredOrders=0, totalOrders=0)
+                orders['coverage']['categories'].update(status='unavailable', coveredOrders=0, totalOrders=1)
+            return 200, body
+        self.response = unknown
+        self.assertEqual(self.run_cli(), 1)
+        entries = self.read('manifest.json')['sources']
+        for key in ('review_week','review_previous'):
+            self.assertIn('已识别适用 0 单，尚有 1 单类别未知（类别已核 0/1）', entries[key]['coverage'])
+        self.assertNotIn('本期适用球员卡／SBC 订单 0', (self.out/'gaps.md').read_text(encoding='utf-8'))
 
     def test_weekly_view_does_not_drop_pending_orders_in_a_daily_row(self):
         def inconsistent(q):
