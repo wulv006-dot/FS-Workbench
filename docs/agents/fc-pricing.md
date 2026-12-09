@@ -36,7 +36,7 @@ FC 自动改价及必要依赖属于 P0 核心常驻链路，豁免全局节省�
 
 - 每个平台商品共用一个 `unit_price`，取两个固定档锚点折算的每 K 单价较低者。[单价合同](../planning/fs-fc-admin-es-20261112/HERMES-V61-CONTRACT.md#two-band-unit)
 - 外部改价触发平台告警，已确认的越界段每轮向参考区间回调最多 15%。[回调规则](../planning/fs-fc-admin-es-20261112/HERMES-V61-CONTRACT.md#external-recovery)
-- revision 10 已将 PS、PC 大额段 u 调到 +3%，三平台目标均为 31%。[计划参数](../planning/fs-fc-admin-es-20261112/HERMES-V61-CONTRACT.md#revision-10)
+- 当前计划修订、各平台 `t/p/u/p_low`、决策小时和价感开关从现行参数卡读取（[FS 连接器 `coins.pricing_parameters`，施工中](../planning/fs-ops-automation-20261209/KNOWLEDGE-CLOSEOUT.md#b-card)）。`t` 由周阶梯每周自动调整，引用时记录参数卡的 `revision` 和 `read_at`。
 - Admin 改模型或档位后通知值班 Agent，按最近确认价补写并读回。[标准 15 档与核验](../planning/fs-fc-admin-es-20261112/HERMES-V61-CONTRACT.md#admin-model)
 - 四张原无封顶的 15% 券现封顶 $80，原 $50 券保持原封顶。[券号与适用范围](../planning/carnival-landing-20261117/COUPONS.md#coupon-caps)
 

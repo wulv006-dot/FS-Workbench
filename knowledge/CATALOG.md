@@ -4,9 +4,9 @@
 
 在仓库运行 `python tools/knowledge_directory.py --find "fc.pricing.constraints"`，可将关键词换成题名、业务问题、修订、方法名或审核编号。多个词用空格隔开。依次显示五层索引修订、无独立 ID 资料、审核历史和根外原件。
 
-[五层索引](index.json)登记 **32 个修订**（current 21、decision 3、experience 4、candidate 2、archive 2），指向 22 份原文，其中 9 份位于知识目录之外。另收录 11 份无独立 ID 的资料，以及 27 条审核历史。
+[五层索引](index.json)登记 **33 个修订**（current 22、decision 3、experience 4、candidate 0、archive 4），指向 23 份原文，其中 9 份位于知识目录之外。另收录 11 份无独立 ID 的资料，以及 27 条审核历史。
 
-**盘点范围。** `knowledge/` 和 `FC知识库/` 共有 180 个 Git 源文件（含索引和审核附件，生成目录另计）。五层索引另直接引用 9 份根外原文。查 Aion2、D4、PoE2、NBA、MLB、Madden、WOW 等游戏方法、公开技能和历史资料，见[各游戏与共用业务资料](CATALOG-EXTERNAL.md)。
+**盘点范围。** `knowledge/` 和 `FC知识库/` 共有 181 个 Git 源文件（含索引和审核附件，生成目录另计）。五层索引另直接引用 9 份根外原文。查 Aion2、D4、PoE2、NBA、MLB、Madden、WOW 等游戏方法、公开技能和历史资料，见[各游戏与共用业务资料](CATALOG-EXTERNAL.md)。
 
 **Git 与生产各看什么。** Git 索引发布状态为 `candidate`，索引版本为 `fc-v61-average-discount-20261113-r1`。在获授权的 Hermes 会话先用 `fs_get_knowledge_index` 查本人可见条目，再用 `fs_read_knowledge` 按模块和 ID 读固定版本的正文。历史回放还须核本人可见的历史修订。目录缺项或正文被拒时记为待核。实际问答采用情况须查同一身份的新会话、读取的正文版本、回答及其出处。业务写入另按原任务授权和操作回执核验。
 
@@ -19,18 +19,19 @@
 | V6.1 如何确定市场定位、分段目标和调价阶段？ | `current/effective` | `fc.pricing.v3@fc_v61_perception_readback_20261209` | FC27 | [每周定位溢价修复（2026-11-17）](../docs/planning/fs-fc-admin-es-20261112/HERMES-V61-CONTRACT.md#每周定位溢价修复2026-11-17) |
 | 同单采购毛利怎样算，缺成本怎样处理？ | `current/effective` | `fs.finance.procurement@fs-fc-admin-es-shared-20261113-r1` | FS、FC27 | [采购毛利逐单核算更正](../docs/planning/fs-business-baseline-20261021/BUSINESS-BASELINE.md#采购毛利逐单核算更正v102026-10-22) |
 | 同名价格参数和成本分别用于哪一步？ | `current/effective` | `fs.pricing.parameter-identity@fc_v61_cost_roles_receipts_20261202` | FS、FC27 | [6. 金币价格管理：四个同名陷阱](../docs/planning/fs-business-baseline-20261021/BUSINESS-BASELINE.md#6-金币价格管理四个同名陷阱) |
-| 这笔金币操作适用哪一版财务和竞品约束？ | `current/effective` | `fc.pricing.constraints@fc_v61_finance_sources_20261202` | FC27 | [财务、竞品和地区](../docs/planning/fs-fc-admin-es-20261112/HERMES-V61-CONTRACT.md#财务竞品和地区) |
+| 这笔金币操作适用哪一版财务和竞品约束？ | `current/effective` | `fc.pricing.constraints@fc_v61_parameter_card_20261209` | FC27 | [财务、竞品和地区](../docs/planning/fs-fc-admin-es-20261112/HERMES-V61-CONTRACT.md#财务竞品和地区) |
 | 采购成本、供应商报价和发货从哪里核？ | `current/effective` | `fs.procurement.inputs@fc27-procurement-cost-20261202` | FS、FC27 | [4. 履约采购、供应商与成本](../docs/planning/fs-business-baseline-20261021/BUSINESS-BASELINE.md#4-履约采购供应商与成本) |
 
 ## 订单、商品与客户
 
 | 业务问题 | 层 / 状态 | ID@修订 | 模块 | 原文 |
 | --- | --- | --- | --- | --- |
-| Admin、Order 与其他数据源分别回答什么？ | `current/effective` | `fs.data.sources@fs-report-cost-sources-20261202` | FS、FC27 | [1. 取数原则与来源分工](../docs/planning/fs-business-baseline-20261021/BUSINESS-BASELINE.md#1-取数原则与来源分工) |
-| 怎样查复购、生命周期和客户维护名单？ | `current/effective` | `fs.customer.lifecycle@fc27-mid-rpg-maintenance-20261209` | FS、FC27 | [当前取数与维护](customer-tracking/BUYER-ID-CANDIDATES.md#当前取数与维护) |
+| Admin、Order 与其他数据源分别回答什么？ | `current/effective` | `fs.data.sources@fs-report-order-session-20261209` | FS、FC27 | [1. 取数原则与来源分工](../docs/planning/fs-business-baseline-20261021/BUSINESS-BASELINE.md#1-取数原则与来源分工) |
+| 怎样查复购、生命周期和客户维护名单？ | `current/effective` | `fs.customer.lifecycle@fc27-maintenance-groups-20261209` | FS、FC27 | [当前取数与维护](customer-tracking/BUYER-ID-CANDIDATES.md#当前取数与维护) |
 | 怎样确认游戏、商品、平台和查询范围？ | `current/effective` | `fs.product.identity@d4-matched-gear-20261209` | FS、FC27 | [8. 产品身份和查询边界](../docs/planning/fs-business-baseline-20261021/BUSINESS-BASELINE.md#8-产品身份和查询边界) |
 | 怎样筛选跨月、多游戏订单并导出邮箱？ | `current/effective` | `fs.orders.email_export@order-email-all-games-20261118` | FS、marketing | [order-email-export.md](order-email-export.md) |
 | 游客、注册用户和去重买家怎样区分？ | `current/effective` | `fs.customer.identity@fs-fc-admin-es-shared-20261113-r1` | FS、FC27 | [UID=0 是正常游客](../docs/planning/fs-business-baseline-20261021/BUSINESS-BASELINE.md#3-admin-全站订单下载优惠和客户) |
+| 老客邮件发什么、何时停发？ | `current/effective` | `fc.marketing.retention-email@retention-email-20261209` | FS、FC27、marketing | [RETENTION-EMAIL.md](customer-tracking/RETENTION-EMAIL.md) |
 | 订单收入、成本和数量用什么单位？ | `current/effective` | `fs.data.currency@fc-v3-20261026` | FS、FC27 | [订单金额 USD；](../docs/planning/fs-business-baseline-20261021/BUSINESS-BASELINE.md#3-admin-全站订单下载优惠和客户) |
 
 ## 经营看板、渠道与报告
@@ -39,9 +40,9 @@
 | --- | --- | --- | --- | --- |
 | FC 日报、周报和月报从哪一份方法开始？ | `current/effective` | `fc.reporting.methods@20261113-v61-reporting-entry` | FC27、reporting | [README.md](reporting/fc27-monthly/README.md) |
 | 周月报从哪里取数，怎样计算和比较？ | `current/effective` | `fc.reporting.data@fc27-seo-weekly-ranks-20261130` | FC27、reporting | [DATA.md](reporting/fc27-monthly/DATA.md) |
-| 复盘商品、客户、活动和定价要核哪些业务事实？ | `current/effective` | `fc.reporting.business@fc27-cohort-price-review-20261209` | FC27、reporting | [BUSINESS.md](reporting/fc27-monthly/BUSINESS.md) |
+| 复盘商品、客户、活动和定价要核哪些业务事实？ | `current/effective` | `fc.reporting.business@fc27-december-profit-target-cny-20261209` | FC27、reporting | [BUSINESS.md](reporting/fc27-monthly/BUSINESS.md) |
 | 怎样用图表呈现经营判断和行动？ | `current/effective` | `fc.reporting.report@20261119-fc-report-default-visuals` | FC27、reporting | [REPORT.md](reporting/fc27-monthly/REPORT.md) |
-| 折扣码、订单来源和流量归因怎样核？ | `current/effective` | `fc.marketing.attribution@fc27-mail-attribution-20261209` | FC27 | [7. 折扣码、订单来源与流量归因](../docs/planning/fs-business-baseline-20261021/BUSINESS-BASELINE.md#7-折扣码订单来源与流量归因) |
+| 折扣码、订单来源和流量归因怎样核？ | `current/effective` | `fc.marketing.attribution@fc27-mail-effects-20261209` | FC27 | [7. 折扣码、订单来源与流量归因](../docs/planning/fs-business-baseline-20261021/BUSINESS-BASELINE.md#7-折扣码订单来源与流量归因) |
 | 报告方法怎样维护、审核和记录采用情况？ | `current/effective` | `fc.reporting.maintenance@20261107-time-attribution` | FC27、reporting | [MAINTENANCE.md](reporting/fc27-monthly/MAINTENANCE.md) |
 | 看板按什么期间统计发货和人民币毛利？ | `current/effective` | `fs.dashboard.shipping-profit@native-summary-shipping-period-repeat-20261124` | FS、FC27、reporting | [首页与主展示](../docs/planning/business-dashboard-refresh-20261025/CONTRACT.md#首页与主展示) |
 
@@ -51,7 +52,7 @@
 | --- | --- | --- | --- | --- |
 | Hermes 如何学习并复核业务判断？ | `current/effective` | `fs.learning.methods@fs-learning-protocols-20261202` | FS、FC27 | [10. Hermes 的学习和决策方法](../docs/planning/fs-business-baseline-20261021/BUSINESS-BASELINE.md#10-hermes-的学习和决策方法) |
 | 任务、授权、发布和真实验收按什么约定执行？ | `current/effective` | `fs.project.execution@fs-public-project-20261202` | FS、FC27 | [HOTFIX.md](../docs/ops/HOTFIX.md) |
-| 按业务问题怎样选合同和证据？ | `current/effective` | `mmoexp.knowledge.navigation@mmoexp-navigation-business-v2` | FS（按需读取） | [navigation.md](navigation.md) |
+| 按业务问题怎样选合同和证据？ | `current/effective` | `mmoexp.knowledge.navigation@mmoexp-navigation-retention-20261209` | FS（按需读取） | [navigation.md](navigation.md) |
 
 ## 已确认决定 · 按决定时点解释
 
@@ -70,17 +71,12 @@
 | 怎样复查日报归档周期的验证范围？ | `experience/verified` | `fs.experience.archive-cycle@2026-10-22` | FS | [DELIVERY.md](../docs/planning/fs-daily-archive-20261021/DELIVERY.md) |
 | 旧标量案例怎样核平台和折扣？ | `experience/verified` | `fc.pricing.experience.platform-discount@20261110-1` | FC27 | [EXPERIENCE.md](../docs/planning/fc-three-platform-20261110/EXPERIENCE.md) |
 
-## 候选 · 仅供审核
-
-| 业务问题 | 层 / 状态 | ID@修订 | 模块 | 原文 |
-| --- | --- | --- | --- | --- |
-| FC 看板的商品分类与订单利润候选如何核对？ | `candidate/candidate` | `fc.dashboard.category@fc-dashboard-category-v1-20261106` | FC27、reporting | [FC 经营看板商品分类与订单利润规则](../docs/planning/fc-dashboard-category-20261106/CONTRACT.md#fc-经营看板商品分类与订单利润规则) |
-| 哪些知识分层提议还在等审核？ | `candidate/pending` | `fs.candidate.layering@proposal-1` | FS | [CANDIDATES.md](CANDIDATES.md) |
-
 ## 归档 · 仅供指定版本回放
 
 | 业务问题 | 层 / 状态 | ID@修订 | 模块 | 原文 |
 | --- | --- | --- | --- | --- |
+| FC 看板商品分类与订单利润候选为何归档？ | `archive/archived` | `fc.dashboard.category@fc-dashboard-category-v1-20261106` | FC27、reporting | [FC 经营看板商品分类与订单利润规则](../docs/planning/fc-dashboard-category-20261106/CONTRACT.md#fc-经营看板商品分类与订单利润规则) |
+| 原知识分层提议如何归档？ | `archive/archived` | `fs.candidate.layering@proposal-1` | FS | [原知识分层提议](CANDIDATES.md#原知识分层提议) |
 | 早期定价的 18:21 自然轮验证了什么？ | `archive/archived` | `fc.history.natural-1821@2026-10-22` | FC27 | [NATURAL-1821-REPORT.md](../docs/planning/fc-pricing-v2-20261022/NATURAL-1821-REPORT.md) |
 | 这笔金币操作适用哪一版财务和竞品约束？ | `archive/archived` | `fc.pricing.constraints@legacy-market-replay-20261128` | FC27 | [历史回放：三站与试价](../docs/planning/fs-fc-admin-es-20261112/HERMES-V61-CONTRACT.md#legacy-market) |
 
