@@ -20,29 +20,33 @@ def fixture(query):
     mode = query['mode']
     if mode == 'fc-project-review':
         if query.get('view'):
+            counts = dict(grossCny=12, coveredOrders=1, completedOrders=1, missingCostOrders=0)
             return dict(profile='FC27', scope='all', period=period, status='complete',
-                        totals=dict(grossCny=12, coveredOrders=1), revision='fixture-same',
+                        totals=counts, revision='fixture-same',
                         coverage=dict(adminComplete=True, missingDays=[]),
-                        daily=[dict(date=d) for d in days])
+                        daily=[dict(date=d, **counts) for d in days])
         return dict(revision='fixture-review', packets=[dict(game='FC27', scope='all', **period,
-                    kpi=dict(salesUsd=18, orders=1, payingCustomers=1, newCustomers=0),
-                    daily=[dict(date=d, salesUsd=18, orders=1) for d in days],
-                    adminDimensions=dict(countries=[], payments=[]),
+                    kpi=dict(salesUsd=18, orders=1, payingCustomers=1, newCustomers=0, profitCny=12),
+                    daily=[dict(date=d, salesUsd=18, orders=1, profitCny=12) for d in days],
+                    adminDimensions=dict(countries=[dict(name='US')], payments=[dict(name='PayPal')]),
                     ordersData=dict(products=[dict(name='Coins')], customerLifecycle=[dict(lifecycle='new', customers=1)],
+                    coverage={k:dict(status='complete', coveredOrders=1, totalOrders=1)
+                              for k in ('totals','products','customerLifecycle')},
                     delivery=dict(start=str(start), end=str(end), status='partial')),
-                    prices=dict(start=str(start), end=str(end), tiers=[dict(platform='PS')]), coverage=[])])
+                    prices=dict(start=str(start), end=str(end), tiers=[dict(platform='PS',medianUsd=18)]), coverage=[])])
     if mode == 'summary':
         bounds = [f'{start} 00:00', f'{end + timedelta(days=1)} 00:00']
         country = query.get('country_code', '')
         metrics = {k: dict(status='available', value=v) for k, v in dict(
-            revenueUsd=18, orders=1, refundAmountUsd=0, refundOrders=0,
+            revenueUsd=18*len(days), orders=len(days), refundAmountUsd=0, refundOrders=0,
             paymentSuccessRatePct=95, fulfillmentRatePct=90, payingCustomers=1,
             newCustomers=0).items()}
         admin = dict(status='available', normalisedScope='all-websites', filters=dict(
             game='1327', site='', country_code=country, pay_status=1, date=bounds),
             effective_scope=dict(game='1327', site='all', country_code=country or 'all',
                                  period=dict(zip(('start', 'end'), bounds))),
-            metrics=metrics, dimensions=dict(payments=[dict(name='PayPal', orders=1)]))
+            metrics=metrics, dimensions=dict(payments=[dict(name='PayPal', orders=1)]),
+            labelsVerified=True, rows=[dict(date=d+' 00:00', amount=18, orders=1) for d in days])
         return dict(profile=dict(key='FC27', supplement=admin))
     if mode == 'profit-history':
         return dict(history=dict(daily=[dict(date=d, currency='CNY', profileKey='FC27', status='available',
@@ -50,9 +54,10 @@ def fixture(query):
                     orderGameId='1322', orderProductType='-1', orderStatus='-1', orderAreaId='0'), salesCny=30, costCny=18,
                     profitCny=12) for d in days]))
     if mode == 'profit':
-        return dict(actualContract='same-order-actual-profit-v1', currency='CNY', period=period,
-                    sources=dict(orders=dict(status='complete')), denominator=dict(profitCny=12,
-                    coveredOrders=1, completedOrders=1), trend=[dict(key=d, profitCny=12) for d in days])
+        counts = dict(profitCny=12, coveredOrders=1, completedOrders=1, missingCostOrders=0, coverageStatus='complete')
+        return dict(actualContract='same-order-actual-profit-v1', currency='CNY', period=period, status='available',
+                    sources=dict(orders=dict(status='complete')), denominator=counts,
+                    trend=[dict(key=d, **counts) for d in days])
     if mode in ('coupon', 'code'):
         return dict(period=period, summary=dict(orders=1), breakdowns=dict(country=[], payment=[],
                     status=[]), orders=[dict(orderNo='TEST-1234567890')], page=1, pages=1, total=1)
@@ -223,7 +228,8 @@ class WeeklyCLI(unittest.TestCase):
         self.response = pending
         with patch('time.monotonic', side_effect=lambda: clock[0]), patch('time.sleep', side_effect=wait):
             self.assertNotEqual(self.run_cli(), 0)
-        self.assertEqual([stamp for _,stamp in seen], list(range(0,1201,60)))
+        self.assertEqual([stamp for _,stamp in seen], list(range(0,1200,60)))
+        self.assertEqual(clock[0], 1200)
         self.assertTrue(all(q == seen[0][0] for q,_ in seen))
         self.assertIn('20 分钟', self.read('manifest.json')['sources']['profit_week']['coverage'])
 
@@ -276,6 +282,151 @@ class WeeklyCLI(unittest.TestCase):
             self.assertNotEqual(weekly.main(['--week-start','2026-12-01','--out',str(self.out)]),0)
         self.assertEqual(sum(q['mode']=='profit' for q in self.calls), 2)
         self.assertEqual(self.read('manifest.json')['sources']['profit_week']['http_status'], 200)
+
+    def test_review_requires_both_customer_table_and_coverage_receipts(self):
+        def incomplete(q):
+            body = fixture(q)
+            if 'packets' in body:
+                orders = body['packets'][0]['ordersData']
+                if q['start'] == '2026-12-01':
+                    del orders['customerLifecycle']
+                else:
+                    del orders['coverage']['customerLifecycle']
+            return 200, body
+        self.response = incomplete
+        self.assertEqual(self.run_cli(), 1)
+        entries = self.read('manifest.json')['sources']
+        self.assertIn('customerLifecycle', entries['review_week']['coverage'])
+        self.assertIn('coverage.customerLifecycle', entries['review_previous']['coverage'])
+
+    def test_admin_keeps_period_metrics_but_lists_unverified_days_in_all_four_windows(self):
+        def incomplete(q):
+            body = fixture(q)
+            if q['mode'] == 'summary':
+                admin = body['profile']['supplement']
+                if q.get('country_code'):
+                    admin.update(labelsVerified=False, rows=[])
+                else:
+                    admin['rows'].pop(2)
+            return 200, body
+        self.response = incomplete
+        self.assertEqual(self.run_cli('--redacted'), 1)
+        entries = self.read('manifest.json')['sources']
+        for key, missing in [('week','2026-12-03'), ('previous','2026-11-26')]:
+            self.assertIn(missing, entries['admin_'+key]['coverage'])
+            self.assertIn('labelsVerified', entries['admin_us_'+key]['coverage'])
+            self.assertIn(missing, entries['admin_us_'+key]['coverage'])
+            admin = self.read('pack-redacted.json')['admin_us_'+key]
+            self.assertEqual(admin['status'], 'gap')
+            self.assertEqual(admin['data']['metrics']['orders'], 7)
+
+    def test_partial_costs_keep_covered_denominator_and_only_retry_three_sources(self):
+        def incomplete(q):
+            body = fixture(q)
+            if q.get('view') or q['mode'] == 'profit':
+                is_same = bool(q.get('view'))
+                body['status'] = 'partial'
+                row = body['daily' if is_same else 'trend'][2]
+                totals = body['totals' if is_same else 'denominator']
+                for bucket in (row,totals):
+                    bucket.update(missingCostOrders=1, completedOrders=2, coveredOrders=1)
+                if is_same:
+                    row['grossCny'] = None
+                else:
+                    row['coverageStatus'] = 'partial'
+            return 200, body
+        self.response = incomplete
+        self.assertEqual(self.run_cli('--redacted'), 1)
+        share = self.read('pack-redacted.json')
+        for key, day in [('same_order_week','2026-12-03'),('same_order_previous','2026-11-26'),('profit_week','2026-12-03')]:
+            self.assertIn(day, share[key]['coverage'])
+            totals = share[key]['data']['denominator' if key == 'profit_week' else 'totals']
+            self.assertEqual((totals['coveredOrders'], totals['completedOrders'], totals['missingCostOrders']), (1,2,1))
+            self.assertEqual(totals['profitCny' if key == 'profit_week' else 'grossCny'], 12)
+        # A pack created by the older CLI may even say "ok" with the correct SHA.
+        path = self.out/'manifest.json'
+        manifest = self.read('manifest.json')
+        manifest['sources']['profit_week']['status'] = 'ok'
+        path.write_text(json.dumps(manifest), encoding='utf-8')
+        self.calls.clear()
+        self.response = lambda q: (503, {})
+        self.assertEqual(self.run_cli(), 1)
+        retained = self.read('pack.json')['profit_week']['denominator']
+        self.assertEqual((retained['profitCny'],retained['coveredOrders']), (12,1))
+        self.assertIn('503', self.read('manifest.json')['sources']['profit_week']['coverage'])
+        self.calls.clear()
+        self.response = lambda q: (200, fixture(q))
+        self.assertEqual(self.run_cli(), 0)
+        self.assertEqual([q.get('view') or q['mode'] for q in self.calls], ['same-order','same-order','profit'])
+
+    def test_redaction_uses_the_dimension_contract_of_each_table(self):
+        def extra_labels(q):
+            body = fixture(q)
+            if 'packets' in body:
+                body['packets'][0]['daily'][0]['name'] = 'Synthetic Buyer Alias'
+            if q['mode'] == 'summary':
+                body['profile']['supplement']['dimensions']['payments'][0]['code'] = 'SYNTH-ROW-REF'
+            return 200, body
+        self.response = extra_labels
+        self.assertEqual(self.run_cli('--redacted'), 0)
+        private = self.read('pack.json')
+        self.assertEqual(private['review_week']['packets'][0]['daily'][0]['name'], 'Synthetic Buyer Alias')
+        share = self.read('pack-redacted.json')
+        self.assertNotIn('name', share['review_week']['data']['daily'][0])
+        self.assertEqual(share['admin_week']['data']['dimensions']['payments'][0], dict(name='PayPal',orders=1))
+
+    def test_corruption_revokes_share_records_recovery_and_protects_valid_foreign_window(self):
+        root = self.out.parent
+        for damaged in ('pack.json','manifest.json'):
+            self.out = root/damaged.split('.')[0]
+            self.assertEqual(self.run_cli('--redacted'), 0)
+            files = ('manifest.json','pack.json','pack-redacted.json','gaps.md')
+            before = {name:(self.out/name).read_bytes() for name in files}
+            self.assertEqual(self.run_cli(start='2026-11-30'), 2)
+            self.assertTrue(all((self.out/name).read_bytes() == data for name,data in before.items()))
+            (self.out/damaged).write_text('{', encoding='utf-8')
+            self.calls.clear()
+            self.assertEqual(self.run_cli('--redacted'), 2)
+            self.assertFalse(self.calls)
+            self.assertFalse((self.out/'pack-redacted.json').exists())
+            manifest = self.read('manifest.json')
+            self.assertEqual(manifest['status'], 'partial')
+            self.assertNotEqual(manifest['redaction'], 'scanned')
+            self.assertIn(damaged, (self.out/'gaps.md').read_text(encoding='utf-8'))
+            if damaged == 'manifest.json':
+                self.assertIsNone(manifest['week'])
+                self.assertEqual((self.out/'pack.json').read_bytes(),before['pack.json'])
+                (self.out/'manifest.json').write_bytes(before['manifest.json'])
+            self.assertEqual(self.run_cli('--redacted'), 0)
+            self.assertTrue((self.out/'pack-redacted.json').is_file())
+
+    def test_late_200_after_202_deadline_is_rejected_and_io_timeouts_are_capped(self):
+        clock, limits = [0], []
+        def wait(seconds):
+            clock[0] += seconds
+            if clock[0] == 1140:  # The process resumes late, with one second left.
+                clock[0] = 1199
+        def slow(q):
+            if q['mode'] == 'profit':
+                if clock[0] < 1199:
+                    return 202, {}
+                clock[0] += 120  # The boundary returns despite its supplied timeout.
+            return 200, fixture(q)
+        def transport(argv, **kwargs):
+            command = shlex.split(argv[-1])
+            if clock[0] == 1199:
+                self.assertIn('ConnectTimeout=1', argv)
+                limits.append((float(command[command.index('-m')+1]), kwargs['timeout']))
+            return self.ssh(argv, **kwargs)
+        self.response = slow
+        with patch('time.monotonic', side_effect=lambda: clock[0]), patch('time.sleep', side_effect=wait), patch('subprocess.run',side_effect=transport):
+            self.assertEqual(weekly.main(['--week-start','2026-12-01','--out',str(self.out)]),1)
+        self.assertEqual(clock[0],1319)
+        self.assertEqual(limits, [(1,1)])
+        entry = self.read('manifest.json')['sources']['profit_week']
+        self.assertEqual(entry['http_status'], 200)
+        self.assertIn('20 分钟', entry['coverage'])
+        self.assertNotIn('profit_week', self.read('pack.json'))
 
 
 if __name__ == '__main__':

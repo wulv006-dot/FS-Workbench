@@ -3,6 +3,7 @@ import argparse
 from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import date, datetime, timedelta
+from decimal import Decimal
 import hashlib
 import importlib.util
 import json
@@ -25,6 +26,7 @@ SPEC.loader.exec_module(review)
 SWITCHES = '/etc/fc27-cloud/v6-price-perception.json'
 BASE = 'http://127.0.0.1:8931'
 WEEK = timedelta(days=7)
+PARTIAL_EVIDENCE = ('缺少复盘子来源', 'Admin 区间指标保留', '同单已核子集')
 
 
 @dataclass
@@ -92,14 +94,17 @@ class ReadError(Exception):
     """Only locally generated, non-sensitive diagnostics go into the manifest."""
 
 
-def read(source):
+def read(source, budget):
     if source.endpoint == SWITCHES:
         command = ['cat', SWITCHES]
     else:
         url = BASE + source.endpoint + '?' + urlencode(source.params)
-        command = ['curl', '-sS', '-m', '120', '-w', '\\n%{http_code}', '-H', 'X-Auth-User: wulv', url]
-    result = subprocess.run(['ssh', '-T', '-o', 'BatchMode=yes', '-o', 'ConnectTimeout=10', 'fs-187',
-                             shlex.join(command)], capture_output=True, timeout=135)
+        seconds = int(min(120, budget) * 1000) / 1000
+        command = ['curl', '-sS', '-m', f'{seconds:.3f}'.rstrip('0').rstrip('.'), '-w', '\\n%{http_code}',
+                   '-H', 'X-Auth-User: wulv', url]
+    connect_timeout = max(1, min(10, int(budget)))
+    result = subprocess.run(['ssh', '-T', '-o', 'BatchMode=yes', '-o', f'ConnectTimeout={connect_timeout}', 'fs-187',
+                             shlex.join(command)], capture_output=True, timeout=min(135, budget))
     if result.returncode:
         raise ReadError(f'SSH/远端读取失败（退出码 {result.returncode}）')
     if source.endpoint == SWITCHES:
@@ -109,10 +114,10 @@ def read(source):
     return status, body
 
 
-def attempt(source):
+def attempt(source, budget):
     code, body = None, None
     try:
-        code, payload = read(source)
+        code, payload = read(source, budget)
         if code in (401,403):
             return code, None, '授权失败'
         if code == 202:
@@ -146,6 +151,62 @@ def day_coverage(rows, field, window, valid):
     return '缺少有效日 ' + ', '.join(d for d in days if d not in covered) if covered != set(days) else ''
 
 
+def admin_day_gaps(admin, window):
+    days = review.interval('FC27', **window)
+    rows = admin.get('rows')
+    if admin.get('labelsVerified') is not True or not isinstance(rows,list):
+        return 'labelsVerified 或 rows 未核，缺少有效日 ' + ', '.join(days)
+    seen, covered, invalid = set(), set(), set()
+    amounts, orders = Decimal(0), 0
+    for row in rows:
+        label = row.get('date', '') if isinstance(row,dict) else ''
+        if not isinstance(label,str) or not re.fullmatch(r'\d{4}-\d{2}-\d{2}(?: (?:[01]\d|2[0-3]):00)?', label):
+            return '逐日标签无效'
+        day = label[:10]
+        if (label in seen or day not in days or type(row.get('orders')) is not int
+                or type(row.get('amount')) not in (int,float)):
+            invalid.add(day)
+            continue
+        seen.add(label)
+        covered.add(day)
+        amounts += Decimal(str(row['amount']))
+        orders += row['orders']
+    missing = sorted((set(days) - covered) | invalid)
+    if missing:
+        return '缺少有效日 ' + ', '.join(missing)
+    totals = admin['metrics']
+    revenue = totals.get('revenueUsd', {}).get('value')
+    if orders != totals.get('orders', {}).get('value') or type(revenue) not in (int,float) or abs(amounts-Decimal(str(revenue))) > Decimal('.02'):
+        return '逐日销售额或订单数与区间未核平'
+    return ''
+
+
+def cost_coverage(body, window, *, same_order):
+    amount, field = ('grossCny','date') if same_order else ('profitCny','key')
+    totals = body['totals' if same_order else 'denominator']
+    rows = body['daily' if same_order else 'trend']
+
+    def verified(row):
+        counts = [row.get(k) for k in ('completedOrders','coveredOrders','missingCostOrders')]
+        return (all(type(n) is int and n >= 0 for n in counts) and counts[0] == counts[1] and counts[2] == 0
+                and type(row.get(amount)) in (int,float) and not row.get('pendingOrders')
+                and not row.get('missingSalesOrders') and (same_order or row.get('coverageStatus') == 'complete'))
+
+    reasons = []
+    if body.get('status') != ('complete' if same_order else 'available') or not verified(totals):
+        reasons.append('区间未核全')
+    daily = day_coverage(rows, field, window, verified)
+    if daily:
+        reasons.append(daily)
+    if same_order:
+        receipt = body.get('coverage', {})
+        days = set(review.interval('FC27', **window))
+        missing = days.intersection(receipt.get('missingDays', []) + receipt.get('missingCompletedStatusDays', []))
+        if receipt.get('adminComplete') is not True or missing:
+            reasons.append('Admin 或完成状态覆盖不足 ' + ', '.join(sorted(missing)))
+    return '同单已核子集，' + '；'.join(reasons) if reasons else ''
+
+
 def coverage(source, body):
     """Check the reporting window and actual business fields even on HTTP 200."""
     if not isinstance(body, dict) or body.get('error'):
@@ -170,7 +231,9 @@ def coverage(source, body):
         metrics = admin['metrics']
         absent = [k for k in required if metrics.get(k, {}).get('status') != 'available'
                   or metrics[k].get('value') is None]
-        return '缺少指标 ' + ', '.join(absent) if absent else ''
+        issues = [issue for issue in ('缺少指标 ' + ', '.join(absent) if absent else '',
+                                      admin_day_gaps(admin, window)) if issue]
+        return 'Admin 区间指标保留，' + '；'.join(issues) if issues else ''
     if mode == 'profit-history':
         def valid(row):
             scope = row.get('scope', {})
@@ -184,16 +247,14 @@ def coverage(source, body):
         return day_coverage(body['history']['daily'], 'date', window, valid)
     if mode == 'fc-project-review':
         if source.params.get('view') == 'same-order':
-            if (body.get('profile') != 'FC27' or body.get('scope') != 'all' or body.get('period') != window
-                    or body.get('status') == 'unavailable' or not body['coverage'].get('adminComplete')
-                    or body['totals'].get('grossCny') is None):
-                return '同单视图的范围、收入或成本覆盖缺失'
-            return day_coverage(body['daily'], 'date', window, lambda row: True)
+            if body.get('profile') != 'FC27' or body.get('scope') != 'all' or body.get('period') != window:
+                return '同单视图范围不符'
+            return cost_coverage(body, window, same_order=True)
         packet, = body['packets']
         if (packet.get('game') != 'FC27' or packet.get('scope') != 'all' or
                 any(packet.get(k) != v for k,v in window.items())):
             return '复盘包游戏、站点或日期不符'
-        missing = [k for k in ('salesUsd','orders','payingCustomers','newCustomers') if packet['kpi'].get(k) is None]
+        missing = [k for k in ('salesUsd','orders','payingCustomers','newCustomers','profitCny') if packet['kpi'].get(k) is None]
         orders = packet.get('ordersData', {})
         if not isinstance(orders.get('products'), list) or orders.get('status') == 'unavailable':
             missing.append('products')
@@ -201,26 +262,36 @@ def coverage(source, body):
         if delivery.get('status') not in ('partial', 'complete') or any(delivery.get(k) != v for k,v in window.items()):
             missing.append('delivery')
         prices = packet.get('prices', {})
-        if not prices.get('tiers') or any(prices.get(k) != v for k,v in window.items()):
+        if (not prices.get('tiers') or any(prices.get(k) != v for k,v in window.items())
+                or any(t.get('medianUsd') is None for t in prices['tiers'])):
             missing.append('prices')
+        if not isinstance(orders.get('customerLifecycle'), list) or (packet['kpi'].get('orders') and not orders['customerLifecycle']):
+            missing.append('ordersData.customerLifecycle')
         for field in ('totals', 'products', 'customerLifecycle'):
             item = orders.get('coverage', {}).get(field, {})
-            if item.get('status') in ('partial', 'unavailable') and item.get('totalOrders') != 0:
-                missing.append('ordersData.' + field)
+            total, covered = item.get('totalOrders'), item.get('coveredOrders')
+            if (type(total) is not int or type(covered) is not int or total < 0 or covered != total
+                    or item.get('status') not in (('complete',) if total else ('complete','unavailable'))):
+                missing.append('ordersData.coverage.' + field)
         for k in ('countries', 'payments'):
-            if not isinstance(packet.get('adminDimensions', {}).get(k), list):
+            rows = packet.get('adminDimensions', {}).get(k)
+            if not isinstance(rows, list) or (packet['kpi'].get('orders') and not rows):
                 missing.append(k)
+        daily = day_coverage(packet['daily'], 'date', window,
+                             lambda r: all(r.get(k) is not None for k in ('salesUsd','orders','profitCny')))
+        if daily:
+            missing.append(daily)
         if missing:
             return '缺少复盘子来源 ' + ', '.join(missing)
-        return day_coverage(packet['daily'], 'date', window, lambda r: r.get('salesUsd') is not None and r.get('orders') is not None)
+        return ''
     if body.get('period') != window:
         return '返回日期与请求不符'
     if mode == 'profit':
         if (body.get('actualContract') != 'same-order-actual-profit-v1' or body.get('currency') != 'CNY'
                 or body.get('costError') or body.get('stale')
-                or body['sources']['orders'].get('status') != 'complete' or body['denominator'].get('profitCny') is None):
+                or body['sources']['orders'].get('status') != 'complete'):
             return '同单利润合同或有效订单覆盖不足'
-        return day_coverage(body['trend'], 'key', window, lambda r: r.get('profitCny') is not None)
+        return cost_coverage(body, window, same_order=False)
     if body.get('status') in ('partial', 'unavailable') or body.get('stale') or not isinstance(body.get('summary'),dict):
         return '渠道汇总或归档覆盖缺失'
     if body.get('page') != 1 or any(type(body.get(field)) != int for field in ('total','pages')):
@@ -240,23 +311,25 @@ MEASURES = set("""
     missingCostObservedSalesUsd missingCostObservedSalesCny missingSalesOrders
     shareSite shareAllCodes codedOrders observations purchaseK minUsd maxUsd medianUsd
 """.split())
-DIMENSIONS = ('countries', 'payments', 'platforms', 'categories', 'customerLifecycle', 'categoryDaily', 'lifecycleDaily')
-LABELS = set('date key code name label country payment platform category lifecycle status game website'.split())
+ADMIN_DIMENSIONS = {'countries': ('code','name'), 'payments': ('name',)}
+ORDER_DIMENSIONS = {'countries': ('game','country'), 'payments': ('game','payment'),
+                    'platforms': ('game','platform'), 'categories': ('game','category'),
+                    'customerLifecycle': ('game','lifecycle'), 'categoryDaily': ('date','game','category'),
+                    'lifecycleDaily': ('date','game','lifecycle')}
 IDENTIFIER = re.compile(r'[\w.%+\-]+@[\w.\-]+|\d{8,}|(?:\d{1,3}\.){3}\d{1,3}|(?:[0-9a-f]{0,4}:){2,}[0-9a-f:]+', re.I)
 
 
 def aggregate(row, labels=()):
-    allowed = LABELS.intersection(labels)
     return {k:v for k,v in row.items() if (k in MEASURES and (v is None or type(v) in (int,float))) or
-            (k in allowed and isinstance(v,str))}
+            (k in labels and isinstance(v,str))}
 
 
-def aggregate_rows(rows):
-    return [aggregate(row, LABELS) for row in rows if isinstance(row,dict)]
+def aggregate_rows(rows, *labels):
+    return [aggregate(row, labels) for row in rows if isinstance(row,dict)]
 
 
-def dimensions(data):
-    return {k:aggregate_rows(data[k]) for k in DIMENSIONS if isinstance(data.get(k),list)}
+def dimensions(data, tables):
+    return {k:aggregate_rows(data[k], *labels) for k,labels in tables.items() if isinstance(data.get(k),list)}
 
 
 def anonymous(source, body):
@@ -264,21 +337,22 @@ def anonymous(source, body):
     if mode == 'summary':
         admin = body['profile']['supplement']
         metrics = {k:v['value'] for k,v in admin['metrics'].items() if k in MEASURES and v.get('status') == 'available'}
-        return dict(metrics=aggregate(metrics), dimensions=dimensions(admin.get('dimensions',{})))
+        return dict(metrics=aggregate(metrics), dimensions=dimensions(admin.get('dimensions',{}), ADMIN_DIMENSIONS))
     if mode == 'profit-history':
-        return dict(currency='CNY', daily=aggregate_rows(body['history']['daily']))
+        return dict(currency='CNY', daily=aggregate_rows(body['history']['daily'], 'date'))
     if mode == 'fc-project-review' and not source.params.get('view'):
         packet, = body['packets']
-        return dict(kpi=aggregate(packet['kpi']), daily=aggregate_rows(packet['daily']),
-                    adminDimensions=dimensions(packet.get('adminDimensions',{})), ordersData=dimensions(packet.get('ordersData',{})),
-                    prices=aggregate_rows(packet.get('prices',{}).get('tiers',[])))
+        return dict(kpi=aggregate(packet['kpi']), daily=aggregate_rows(packet['daily'], 'date'),
+                    adminDimensions=dimensions(packet.get('adminDimensions',{}), ADMIN_DIMENSIONS),
+                    ordersData=dimensions(packet.get('ordersData',{}), ORDER_DIMENSIONS),
+                    prices=aggregate_rows(packet.get('prices',{}).get('tiers',[]), 'platform'))
     if mode == 'fc-project-review':
-        return dict(totals=aggregate(body['totals']), daily=aggregate_rows(body['daily']),
-                    breakdown=aggregate_rows(body.get('breakdown',[])))
+        return dict(totals=aggregate(body['totals']), daily=aggregate_rows(body['daily'], 'date'),
+                    breakdown=aggregate_rows(body.get('breakdown',[]), 'website', 'platform'))
     if mode == 'profit':
-        return dict(currency='CNY', denominator=aggregate(body['denominator']), trend=aggregate_rows(body['trend']))
+        return dict(currency='CNY', denominator=aggregate(body['denominator']), trend=aggregate_rows(body['trend'], 'key'))
     if mode in ('coupon','code'):
-        return dict(summary=aggregate(body['summary']), breakdowns={k:aggregate_rows(body['breakdowns'][k])
+        return dict(summary=aggregate(body['summary']), breakdowns={k:aggregate_rows(body['breakdowns'][k], 'key','label')
                     for k in ('country','payment','status')})
     return {k:body[k] for k in ('PS','XBOX','PC')}
 
@@ -289,7 +363,7 @@ def scanned_export(raw, sources_by_key, entries):
         entry = entries[key]
         # A verified FC project packet can lack one subsource while still carrying
         # the period's customer and payment aggregates. Retain its gap alongside them.
-        if entry['status'] == 'ok' or str(entry['coverage']).startswith('缺少复盘子来源'):
+        if entry['status'] == 'ok' or str(entry['coverage']).startswith(PARTIAL_EVIDENCE):
             result[key] = dict(window=source.window, status=entry['status'], coverage=entry['coverage'],
                                data=anonymous(source, raw[key]))
     # Inspect every serialized string (including dimension labels), plus long integer
@@ -341,18 +415,55 @@ def main(argv=None):
         return 2
 
 
+def write_gaps(out, lines):
+    with tempfile.NamedTemporaryFile(mode='w', dir=out, delete=False, encoding='utf-8') as handle:
+        handle.write('\n'.join(lines) + '\n')
+    os.replace(handle.name, out/'gaps.md')
+
+
+def damaged_pack(out, filename, manifest, redacted):
+    share = out/'pack-redacted.json'
+    requested = redacted or share.exists() or manifest.get('redaction') in ('pending','scanned','failed')
+    share.unlink(missing_ok=True)
+    action = ('原窗口可核，按原窗口原目录重跑会重新读取来源。' if filename == 'pack.json'
+              else '原窗口无法核实。恢复原清单后重跑，或在新目录重新取数。')
+    reason = filename + ' 缺失或损坏。' + action
+    review.save(out/'manifest.json', dict(schema=1, timezone='Asia/Shanghai', week=manifest.get('week'),
+                status='partial', redaction='pending' if requested else 'not_requested', sources={},
+                recovery=filename))
+    write_gaps(out, ['# 数据缺口', '', reason])
+    print(reason, file=sys.stderr)
+    return 2
+
+
 def collect(out, week, plan, redacted):
     manifest_path = out/'manifest.json'
     previous, raw, manifest = {}, {}, {}
     if manifest_path.exists():
-        manifest = json.loads(manifest_path.read_text(encoding='utf-8'))
-        if manifest.get('week') != week or manifest.get('schema') != 1:
+        try:
+            manifest = json.loads(manifest_path.read_text(encoding='utf-8'))
+            if not isinstance(manifest, dict) or not isinstance(manifest.get('week'),dict):
+                raise ValueError('缺少窗口')
+            saved = manifest['week']
+            first = date.fromisoformat(saved['start'])
+            if saved != period(first, first + timedelta(days=6)):
+                raise ValueError('窗口不完整')
+        except (ValueError,OSError,KeyError,TypeError):
+            return damaged_pack(out, 'manifest.json', {}, redacted)
+        if manifest['week'] != week or manifest.get('schema') != 1:
             raise ValueError('不同窗口或不兼容的 manifest')
+        if not isinstance(manifest.get('sources'),dict):
+            return damaged_pack(out, 'manifest.json', manifest, redacted)
         previous = manifest['sources']
-        if (out/'pack.json').exists():
-            raw = json.loads((out/'pack.json').read_text(encoding='utf-8'))
+        if manifest.get('recovery') != 'pack.json':
+            try:
+                raw = json.loads((out/'pack.json').read_text(encoding='utf-8'))
+                if not isinstance(raw,dict):
+                    raise ValueError('无来源映射')
+            except (ValueError,OSError):
+                return damaged_pack(out, 'pack.json', manifest, redacted)
     elif any((out/name).exists() for name in ('pack.json', 'pack-redacted.json', 'gaps.md')):
-        raise ValueError('已有数据缺少 manifest')
+        return damaged_pack(out, 'manifest.json', {}, redacted)
     share = out/'pack-redacted.json'
     redacted = redacted or share.exists() or manifest.get('redaction') in ('scanned', 'failed', 'pending')
     share.unlink(missing_ok=True)
@@ -362,10 +473,20 @@ def collect(out, week, plan, redacted):
         meta = dict(endpoint=(BASE + source.endpoint if source.endpoint in ('/range','/channels','/advisor') else source.endpoint),
                     parameters=source.params, window=source.window, required=source.required, impact=source.impact)
         meta['method'] = 'cat' if source.endpoint == SWITCHES else 'POST' if source.key == 'maintenance_effects' else 'GET'
-        if (not source.unavailable and old.get('status') == 'ok' and source.key in raw
+        if (not source.unavailable and isinstance(old, dict) and source.key in raw
                 and all(old.get(k) == v for k,v in meta.items()) and old.get('sha256') == digest(raw[source.key])):
-            entries[source.key] = old
-            continue
+            # A matching content hash alone cannot upgrade an earlier coverage contract.
+            try:
+                gap = coverage(source, raw[source.key])
+                if not gap and old.get('status') == 'ok':
+                    entries[source.key] = old
+                    continue
+                if gap.startswith(PARTIAL_EVIDENCE):
+                    entries[source.key] = dict(old, status='gap', coverage=gap)
+                    queue.append(source)
+                    continue
+            except (ValueError, TypeError, AttributeError, KeyError, IndexError):
+                pass  # Re-read this source through its normal contract.
         raw.pop(source.key, None)
         entries[source.key] = dict(meta, http_status=None, revision=None, snapshot_id=None, read_at=None,
                                    sha256=None, status='gap', coverage=source.unavailable or '尚未读取')
@@ -391,9 +512,7 @@ def collect(out, week, plan, redacted):
             review.save(manifest_path, dict(schema=1, timezone='Asia/Shanghai', week=week, status='partial',
                                             redaction=redaction, sources=entries))
         review.save(out/'pack.json', raw)
-        with tempfile.NamedTemporaryFile(mode='w', dir=out, delete=False, encoding='utf-8') as handle:
-            handle.write('\n'.join(gaps) + '\n')
-        os.replace(handle.name, out/'gaps.md')
+        write_gaps(out, gaps)
         review.save(manifest_path, dict(schema=1, timezone='Asia/Shanghai', week=week, status=status,
                                         redaction=redaction, sources=entries))
 
@@ -407,39 +526,44 @@ def collect(out, week, plan, redacted):
         delay = due[source.key] - time.monotonic()
         if delay > 0:
             time.sleep(delay)
-        timed_out = source.key in deadlines and time.monotonic() > deadlines[source.key] + 1
+        started = time.monotonic()
+        deadline = deadlines.get(source.key)
+        remaining = deadline - started if deadline is not None else 135
+        timed_out = remaining < .001
         if timed_out:
-            code, body, error = entry['http_status'], None, '等待超过 20 分钟'
+            code, body, error = entry.get('last_attempt', entry)['http_status'], None, '等待超过 20 分钟'
         else:
-            code, body, error = attempt(source)
+            code, body, error = attempt(source, remaining)
+            if deadline is not None and time.monotonic() >= deadline and code not in (401,403):
+                timed_out = True
+                body, error = None, '等待超过 20 分钟'
         if error == 'pending':
             now = time.monotonic()
-            end_poll = deadlines.setdefault(source.key, now + 1200)
-            entry.update(http_status=code, read_at=datetime.now(review.TZ).isoformat(), coverage='等待原参数续查')
-            if now + 60 <= end_poll + 1:
-                due[source.key] = now + 60
-                continue
-            error = '等待超过 20 分钟'
+            end_poll = deadlines.setdefault(source.key, started + 1200)
+            pending = dict(http_status=code, read_at=datetime.now(review.TZ).isoformat(), coverage='等待原参数续查')
+            if source.key in raw:
+                entry['last_attempt'] = pending
+            else:
+                entry.update(pending)
+            due[source.key] = min(now + 60, end_poll)
+            continue
         elif code in (401,403):
             denied = True
         elif error and not timed_out and source.key not in retried:
+            if error.startswith(PARTIAL_EVIDENCE):
+                record_response(entry, raw, source, code, body, error)
+                checkpoint()
             retried.add(source.key)
             continue
         queue.remove(source)
-        entry.update(http_status=code, read_at=datetime.now(review.TZ).isoformat(),
-                     status='gap' if error else 'ok', coverage=error or source.window)
-        if isinstance(body, dict):
-            raw[source.key] = body
-            history = body.get('history')
-            admin = (body.get('profile') or {}).get('supplement', {}) if isinstance(body.get('profile'),dict) else {}
-            entry.update(sha256=digest(body), revision=body.get('revision') or (admin.get('data_revision') if isinstance(admin,dict) else None),
-                         snapshot_id=body.get('snapshot_id') or (history.get('snapshotId') if isinstance(history,dict) else None))
-            # Coupon/code breakdowns cover the full filtered cohort. Order details
-            # are incidental to these aggregate endpoints and remain first-page only.
-            if not error and source.params.get('mode') in ('coupon','code'):
-                entry['coverage'] = dict(window=source.window, dimensions='券/码对应全部筛选订单',
-                                         detail_page=body.get('page'), detail_pages=body.get('pages'),
-                                         detail_total=body.get('total'))
+        if error and source.key in raw and not error.startswith(PARTIAL_EVIDENCE):
+            # The new request supplied no verified replacement. Keep the prior
+            # response, its hash and read time, separately from this attempt.
+            old_gap = coverage(source, raw[source.key])
+            entry['coverage'] = (old_gap + '；本次续查 ' + error) if not denied else error
+            entry['last_attempt'] = dict(http_status=code, read_at=datetime.now(review.TZ).isoformat(), error=error)
+        else:
+            record_response(entry, raw, source, code, body, error)
         checkpoint()
         if denied:
             for remaining in queue:
@@ -459,6 +583,23 @@ def collect(out, week, plan, redacted):
     checksum = hashlib.sha256(manifest_path.read_bytes()).hexdigest()
     print(f"{manifest['status']} {manifest_path} sha256={checksum}")
     return int(denied or manifest['status'] == 'partial')
+
+
+def record_response(entry, raw, source, code, body, error):
+    entry.pop('last_attempt', None)
+    entry.update(http_status=code, read_at=datetime.now(review.TZ).isoformat(),
+                 status='gap' if error else 'ok', coverage=error or source.window)
+    if isinstance(body, dict):
+        raw[source.key] = body
+        history = body.get('history')
+        admin = (body.get('profile') or {}).get('supplement', {}) if isinstance(body.get('profile'),dict) else {}
+        entry.update(sha256=digest(body), revision=body.get('revision') or (admin.get('data_revision') if isinstance(admin,dict) else None),
+                     snapshot_id=body.get('snapshot_id') or (history.get('snapshotId') if isinstance(history,dict) else None))
+        # Coupon/code breakdowns cover the full cohort; order detail is first-page only.
+        if not error and source.params.get('mode') in ('coupon','code'):
+            entry['coverage'] = dict(window=source.window, dimensions='券/码对应全部筛选订单',
+                                     detail_page=body.get('page'), detail_pages=body.get('pages'),
+                                     detail_total=body.get('total'))
 
 
 if __name__ == '__main__':
