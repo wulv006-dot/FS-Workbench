@@ -20,7 +20,8 @@ def fixture(query):
     mode = query['mode']
     if mode == 'fc-project-review':
         if query.get('view'):
-            counts = dict(grossCny=12, coveredOrders=1, completedOrders=1, missingCostOrders=0)
+            counts = dict(grossCny=12, coveredSalesCny=30, actualCostCny=18, orders=1, pendingOrders=0,
+                          coveredOrders=1, completedOrders=1, missingSalesOrders=0, missingCostOrders=0)
             return dict(profile='FC27', scope='all', period=period, status='complete',
                         totals=counts, revision='fixture-same',
                         coverage=dict(adminComplete=True, missingDays=[]),
@@ -31,7 +32,7 @@ def fixture(query):
                     adminDimensions=dict(countries=[dict(name='US')], payments=[dict(name='PayPal')]),
                     ordersData=dict(products=[dict(name='Coins')], customerLifecycle=[dict(lifecycle='new', customers=1)],
                     coverage={k:dict(status='complete', coveredOrders=1, totalOrders=1)
-                              for k in ('totals','products','customerLifecycle')},
+                              for k in ('totals','categories','products','customerLifecycle')},
                     delivery=dict(start=str(start), end=str(end), status='partial')),
                     prices=dict(start=str(start), end=str(end), tiers=[dict(platform='PS',medianUsd=18)]), coverage=[])])
     if mode == 'summary':
@@ -54,9 +55,11 @@ def fixture(query):
                     orderGameId='1322', orderProductType='-1', orderStatus='-1', orderAreaId='0'), salesCny=30, costCny=18,
                     profitCny=12) for d in days]))
     if mode == 'profit':
-        counts = dict(profitCny=12, coveredOrders=1, completedOrders=1, missingCostOrders=0, coverageStatus='complete')
+        counts = dict(profitCny=12, saleCny=30, costCny=18, orders=1, pendingOrders=0, coveredOrders=1,
+                      completedOrders=1, missingCostOrders=0, missingRevenueOrders=0, coverageStatus='complete')
         return dict(actualContract='same-order-actual-profit-v1', currency='CNY', period=period, status='available',
-                    sources=dict(orders=dict(status='complete')), denominator=counts,
+                    sources=dict(orders=dict(status='complete'), cost=dict(status='partial')),
+                    completeDayOnly=True, revenueBasis='admin_order_cny', denominator=counts,
                     trend=[dict(key=d, **counts) for d in days])
     if mode in ('coupon', 'code'):
         return dict(period=period, summary=dict(orders=1), breakdowns=dict(country=[], payment=[],
@@ -204,6 +207,24 @@ class WeeklyCLI(unittest.TestCase):
         self.assertIn('SSH', gaps)
         self.assertNotIn('private stderr', gaps)
 
+    def test_first_resume_keeps_reverified_profit_on_ssh_255(self):
+        self.assertEqual(self.run_cli('--redacted'), 0)
+        manifest = self.read('manifest.json')
+        old = manifest['sources']['profit_week']
+        old.update(status='gap', coverage='同单已核子集，旧判定', read_at='2026-12-08T10:00:00+08:00')
+        (self.out/'manifest.json').write_text(json.dumps(manifest), encoding='utf-8')
+        original = self.read('pack.json')['profit_week']
+        share = self.read('pack-redacted.json')['profit_week']['data']
+        with patch('subprocess.run', return_value=subprocess.CompletedProcess([], 255, b'', b'')) as ssh:
+            self.assertEqual(weekly.main(['--week-start','2026-12-01','--out',str(self.out)]), 0)
+        self.assertEqual(ssh.call_count, 2)
+        entry = self.read('manifest.json')['sources']['profit_week']
+        self.assertEqual((entry['sha256'], entry['read_at'], entry['coverage'], entry['status']),
+                         (old['sha256'], old['read_at'], old['window'], 'ok'))
+        self.assertIn('255', entry['last_attempt']['error'])
+        self.assertEqual(self.read('pack.json')['profit_week'], original)
+        self.assertEqual(self.read('pack-redacted.json')['profit_week']['data'], share)
+
     def test_authorization_failure_stops_immediately_without_retry(self):
         for code in (401,403):
             with self.subTest(code=code):
@@ -349,6 +370,145 @@ class WeeklyCLI(unittest.TestCase):
             admin = self.read('pack-redacted.json')['admin_us_'+key]
             self.assertEqual(admin['status'], 'gap')
             self.assertEqual(admin['data']['metrics']['orders'], 7)
+
+    def test_daily_profit_and_weekly_view_use_their_own_denominators(self):
+        def pending(q):
+            body = fixture(q)
+            if q.get('view'):
+                body.update(status='partial', revisions=dict(channelCost=dict(status='partial')))
+                for row in [body['totals'], *body['daily']]:
+                    row.update(orders=3, pendingOrders=2)
+                body['totals'].update(coveredOrders=7, completedOrders=7, pendingOrders=14, orders=21,
+                                      coveredSalesCny=210, actualCostCny=126, grossCny=84)
+            if q['mode'] == 'profit':
+                for row in body['trend']:
+                    row.update(orders=2, pendingOrders=1, coverageStatus='partial')
+                # A genuinely empty paid day has explicit zero amounts.
+                body['trend'][0].update(orders=0, pendingOrders=0, completedOrders=0, coveredOrders=0,
+                                        profitCny=0, costCny=0, saleCny=0, coverageStatus='complete')
+                body['denominator'].update(orders=12, pendingOrders=6, completedOrders=6, coveredOrders=6,
+                                           saleCny=180, costCny=108, profitCny=72, coverageStatus='partial')
+            return 200, body
+        self.response = pending
+        self.assertEqual(self.run_cli('--redacted'), 1)
+        entries = self.read('manifest.json')['sources']
+        for key in ('same_order_week', 'same_order_previous'):
+            gap = entries[key]['coverage']
+            self.assertEqual(entries[key]['status'], 'gap')
+            for detail in ('日期行 7/7', '已完成成本覆盖 7/7', '待完成 14', '视图 partial', '成本源 partial'):
+                self.assertIn(detail, gap)
+            self.assertNotIn('缺少有效日', gap)
+        self.assertEqual(entries['profit_week']['status'], 'ok')
+        gaps = (self.out/'gaps.md').read_text(encoding='utf-8')
+        for detail in ('已完成成本覆盖 6/6', '待完成 6', '成本源 partial', '日期行 7/7'):
+            self.assertIn(detail, gaps)
+
+    def test_missing_date_missing_cost_and_unexplained_status_have_distinct_receipts(self):
+        def sparse(q):
+            body = fixture(q)
+            if q.get('view') or q['mode'] == 'profit':
+                same = bool(q.get('view'))
+                rows = body['daily' if same else 'trend']
+                rows.pop(1)
+                rows[1]['actualCostCny' if same else 'costCny'] = None
+                if same:
+                    body['coverage']['missingCompletedStatusDays'] = [rows[2]['date']]
+                else:
+                    rows[2]['coverageStatus'] = 'partial'
+            return 200, body
+        self.response = sparse
+        self.assertEqual(self.run_cli('--redacted'), 1)
+        entries = self.read('manifest.json')['sources']
+        for key in ('same_order_week','profit_week'):
+            gap = entries[key]['coverage']
+            for text in ('日期行 6/7', '缺日期行 2026-12-02', '金额缺失（有日行）2026-12-03'):
+                self.assertIn(text, gap)
+            self.assertNotIn('缺日期行 2026-12-03', gap)
+        self.assertIn('完成状态缺回执 2026-12-04', entries['same_order_week']['coverage'])
+        self.assertIn('覆盖状态未核（有日行）2026-12-04', entries['profit_week']['coverage'])
+
+    def test_product_eligible_denominator_and_archived_delivery_gap(self):
+        def archive(q):
+            body = fixture(q)
+            if 'packets' in body:
+                packet, = body['packets']
+                orders = packet['ordersData']
+                current = q['start'] == '2026-12-01'
+                orders['coverage']['products'].update(status='unavailable' if current else 'partial',
+                                                      coveredOrders=0 if current else 2, totalOrders=4)
+                if current:
+                    orders['products'] = []
+                else:
+                    orders['delivery'] = dict(status='unavailable', rows=[],
+                                              reason='完成发货时点和完整问题事件资料不在已读订单快照。')
+                    packet['coverage'] = ['Order 交付事件抽样本次未取得，无法核验全程时长']
+            return 200, body
+        self.response = archive
+        self.assertEqual(self.run_cli('--redacted'), 1)
+        entries = self.read('manifest.json')['sources']
+        for key, count in [('review_week','0/4'), ('review_previous','2/4')]:
+            gap = entries[key]['coverage']
+            for detail in (count, '球员卡／SBC', '单 PID', '商品实收'):
+                self.assertIn(detail, gap)
+        previous = entries['review_previous']['coverage']
+        for detail in ('ordersData.delivery', '上游归档', '抽样未取得', '无样本行', '全程时长'):
+            self.assertIn(detail, previous)
+        self.assertNotIn('delivery', entries['review_week']['coverage'])
+
+    def test_pending_only_profit_requires_matching_daily_amounts(self):
+        def mismatch(q):
+            body = fixture(q)
+            if q['mode'] == 'profit':
+                for row in body['trend']:
+                    row.update(orders=2, pendingOrders=1, coverageStatus='partial')
+                body['denominator'].update(orders=14, pendingOrders=7, completedOrders=7, coveredOrders=7,
+                                           saleCny=212, costCny=126, profitCny=86, coverageStatus='partial')
+            return 200, body
+        self.response = mismatch
+        self.assertEqual(self.run_cli(), 1)
+        self.assertIn('逐日金额与区间不符', self.read('manifest.json')['sources']['profit_week']['coverage'])
+
+    def test_no_eligible_products_and_available_delivery_sample_are_labelled(self):
+        def empty_products(q):
+            body = fixture(q)
+            if 'packets' in body:
+                orders = body['packets'][0]['ordersData']
+                orders['products'] = []
+                orders['coverage']['products'].update(status='unavailable', coveredOrders=0, totalOrders=0)
+                orders['delivery']['coverage'] = dict(retained=3, timed=2)
+            return 200, body
+        self.response = empty_products
+        self.assertEqual(self.run_cli(), 0)
+        gaps = (self.out/'gaps.md').read_text(encoding='utf-8')
+        previous = next(line for line in gaps.splitlines() if 'review_previous' in line)
+        for detail in ('2026-11-24 至 2026-11-30', '适用球员卡／SBC 订单 0', '可计时 2/3', '样本'):
+            self.assertIn(detail, previous)
+
+    def test_unknown_category_prevents_zero_eligible_products_claim(self):
+        def unknown(q):
+            body = fixture(q)
+            if 'packets' in body:
+                orders = body['packets'][0]['ordersData']
+                orders['products'] = []
+                orders['coverage']['products'].update(status='unavailable', coveredOrders=0, totalOrders=0)
+                orders['coverage']['categories'].update(status='unavailable', coveredOrders=0, totalOrders=1)
+            return 200, body
+        self.response = unknown
+        self.assertEqual(self.run_cli(), 1)
+        entries = self.read('manifest.json')['sources']
+        for key in ('review_week','review_previous'):
+            self.assertIn('已识别适用 0 单，尚有 1 单类别未知（类别已核 0/1）', entries[key]['coverage'])
+        self.assertNotIn('本期适用球员卡／SBC 订单 0', (self.out/'gaps.md').read_text(encoding='utf-8'))
+
+    def test_weekly_view_does_not_drop_pending_orders_in_a_daily_row(self):
+        def inconsistent(q):
+            body = fixture(q)
+            if q.get('view'):
+                body['daily'][0].update(pendingOrders=1, orders=2)
+            return 200, body
+        self.response = inconsistent
+        self.assertEqual(self.run_cli(), 1)
+        self.assertIn('逐日待完成数与区间不符', self.read('manifest.json')['sources']['same_order_week']['coverage'])
 
     def test_partial_costs_keep_covered_denominator_and_only_retry_three_sources(self):
         def incomplete(q):
