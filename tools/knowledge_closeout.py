@@ -193,7 +193,13 @@ def plan(root, base, paths=None):
                 affected.add(row['id'])
         current={(r['id'],r['revision']) for r in index['entries']}
         affected.update(key[0] for key in old if key not in current)
+    upstream = {}
+    for row in index['entries']:
+        for item in row.get('provenance', []):
+            if isinstance(item, dict) and item.get('kind') == 'business_method_source':
+                upstream.setdefault(item['path'], set()).add(row['id'])
     for name in paths:
+        affected.update(upstream.get(name, ()))
         path = workspace_file(root, name)
         if '..' in Path(name).parts:
             raise ValueError('closeout_path_boundary')
@@ -224,7 +230,7 @@ def plan(root, base, paths=None):
     known_conflicts = [r['id'] for r in index['entries'] if r['status'] == 'conflict']
     result = dict(contract='fs-knowledge-closeout-v1', base=base, head=head, files=files,
                   affected_ids=sorted(affected), catalog_sha256=hashlib.sha256(catalog_raw).hexdigest(),
-                  unmapped_rule_paths=unmapped_rule_paths, semantic_review_required=bool(unmapped_rule_paths),
+                  unmapped_rule_paths=unmapped_rule_paths, semantic_review_required=bool(unmapped_rule_paths or set(files).intersection(upstream)),
                   known_conflicts=known_conflicts, blocking_conflicts=sorted(set(known_conflicts) & affected),
                   business_rule_confirmation_required=business, production_confirmation_required=delivery,
                   steps=steps, requires_restart=runtime,

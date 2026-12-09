@@ -60,6 +60,21 @@ class Closeout(unittest.TestCase):
         self.assertEqual(co.register(self.db, self.plan), self.id)
         self.assertEqual(co.next_step(self.db, self.id)['state'], 'completed')
 
+    def test_changed_business_source_identifies_the_current_methods_for_review(self):
+        sources = {
+            'releases/d4-build-console/reconcile.py': {'fs.product.identity', 'fc.reporting.business'},
+            'releases/fs-dashboard/hermes-customer-lifecycle-20261019/source/maintenance_email.py': {'fc.marketing.attribution'},
+            'releases/fs-dashboard/hermes-customer-lifecycle-20261019/source/maintenance_mid.py': {'fs.customer.lifecycle'},
+            'releases/fc-coins/fc-pricing-v3-20261026/source/fc_pricing_v3/ledger.py': {'fc.pricing.v3', 'fc.reporting.business'},
+        }
+        for path, expected in sources.items():
+            with self.subTest(path=path):
+                self.assertTrue((ROOT / path).is_file())
+                with patch.object(co.subprocess, 'check_output', return_value='a'*40):
+                    plan = co.plan(ROOT, 'b'*40, [path])
+                self.assertEqual(set(plan['affected_ids']), expected)
+                self.assertTrue(plan['semantic_review_required'])
+
     def test_unknown_write_reconciles_original_id_without_second_publish(self):
         co.approve(self.db, self.id, self.approval)
         self.done('git_version', {'commit': 'c'*40})

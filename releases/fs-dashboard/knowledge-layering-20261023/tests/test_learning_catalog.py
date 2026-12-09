@@ -333,7 +333,7 @@ class LearningCatalog(unittest.TestCase):
         for row in rows:
             if row['id']=='fs.customer.lifecycle':
                 self.assertEqual(row['effective_at'], '2026-11-25')
-                self.assertEqual(row['revision'], 'users-v4-maintenance-20261125-v1')
+                self.assertEqual(row['revision'], 'fc27-mid-rpg-maintenance-20261209')
                 self.assertIn('fs.customer.lifecycle@buyer-candidates-20261110-v1', row['supersedes'])
             elif row['id'] == 'fs.procurement.inputs':
                 self.assertEqual(row['effective_at'],'2026-11-30')
@@ -366,7 +366,7 @@ class LearningCatalog(unittest.TestCase):
         path = ROOT / 'knowledge/index.json'
         sha = hashlib.sha256(lf(path)).hexdigest()
         current = kc.select(ROOT, 'knowledge/index.json', sha, ['FC27'], ['fc.marketing.attribution'], preview=True)
-        self.assertEqual(current['entries'][0]['revision'], 'fs-fc-admin-es-shared-20261113-r5')
+        self.assertEqual(current['entries'][0]['revision'], 'fc27-mail-attribution-20261209')
         self.assertIn('fc.marketing.attribution@fs-fc-admin-es-shared-20261113-r4', current['entries'][0]['supersedes'])
         self.assertIn('fc.marketing.attribution@fs-fc-admin-es-shared-20261113-r2', current['entries'][0]['supersedes'])
         self.assertIn('fc.marketing.attribution@fc-v3-20261026', current['entries'][0]['supersedes'])
@@ -394,12 +394,12 @@ class LearningCatalog(unittest.TestCase):
         self.assertIn('fc.reporting.data@fc_v61_same_order_query_20261120', rows['fc.reporting.data']['supersedes'])
         self.assertIn('fc.reporting.data@fs-fc-admin-es-shared-20261113-r4',
                       rows['fc.reporting.data']['supersedes'])
-        self.assertEqual({r['id'] for r in value['entries'] if r['revision']=='fs-fc-admin-es-shared-20261113-r5'},
+        self.assertEqual({r['id'] for r in value['entries'] if r['revision']=='fc27-mail-attribution-20261209'},
                          {'fc.marketing.attribution'})
         self.assertEqual({r['id'] for r in value['entries'] if r['revision']==SHARED_REVISION},expected-updated-new-{'fs.learning.methods'})
         for ident in expected:
             expected_date = {'fs.data.sources': '2026-12-02', 'fc.reporting.data': '2026-11-30',
-                             'fs.learning.methods': '2026-12-02'}.get(ident, '2026-11-13')
+                             'fs.learning.methods': '2026-12-02', 'fc.marketing.attribution': '2026-12-09'}.get(ident, '2026-11-13')
             self.assertEqual(rows[ident]['knowledge_updated_at'],expected_date)
             self.assertTrue(rows[ident]['supersedes'])
         mail = rows['fs.orders.email_export']
@@ -421,7 +421,7 @@ class LearningCatalog(unittest.TestCase):
             self.assertIn(token, texts['fs.data.sources'])
         self.assertIn('view=same-order', texts['fc.reporting.data'])
         pricing = kc.select(ROOT, 'knowledge/index.json', sha, ['FC27'], ['fc.pricing.v3'], preview=True)['entries'][0]
-        self.assertEqual(pricing['revision'], 'fc_v61_weekly_daily_cost_20261201')
+        self.assertEqual(pricing['revision'], 'fc_v61_perception_readback_20261209')
         self.assertIn('北京时间每小时 15 分到期', pricing['content'])
         self.assertIn('沿同一任务等待并续跑', pricing['content'])
         self.assertNotIn('看板自动读取使用原鉴权channel-effects入口mode=actual-profit', texts['fs.data.sources'])
@@ -468,7 +468,8 @@ class LearningCatalog(unittest.TestCase):
             self.assertIn(lf(ROOT/BASELINE).decode('utf-8').strip(), knowledge['text'])
             self.assertIn('data-storytelling/SKILL.md', '\n'.join(r['path'] for r in knowledge['files']))
             self.assertIn('report-html-authoring/SKILL.md', '\n'.join(r['path'] for r in knowledge['files']))
-            self.assertLess(len(knowledge['text'].encode()), bc.MAX_TOTAL)
+            self.assertLessEqual(sum(row.get('bytes', 0) for row in knowledge['files']), bc.MAX_TOTAL)
+            self.assertLessEqual(len(knowledge['text'].encode()), bc.MAX_CONTEXT)
             navigation = next(row for row in selection['entries'] if row['id'] == 'mmoexp.knowledge.navigation')
             self.assertEqual(navigation['context_mode'], 'on_demand')
             mentioned = set(re.findall(r'`((?:fs|fc|mmoexp)\.[a-z][a-z0-9_.-]+)`', navigation['content']))

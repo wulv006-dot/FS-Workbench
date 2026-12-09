@@ -23,6 +23,7 @@ HISTORY_INPUTS = ('tools/prepare_owner_history_knowledge.py', 'tools/prepare_ord
                  KNOWLEDGE_PUBLISHER, 'releases/fs-dashboard/fs-business-baseline-20261021/deploy/release.py',
                  BASE_PUBLISHER, 'releases/fc-coins/fc-pricing-v3-20261026/deploy/release_readiness.py')
 PUBLIC_INPUTS = (
+    'knowledge/customer-tracking/BUYER-ID-CANDIDATES.md', 'knowledge/reporting/fc27-monthly/BUSINESS.md',
     'tools/prepare_order_email_knowledge.py', 'tools/capture_mmoexp_navigation_snapshot.py',
     'knowledge/navigation.md', 'knowledge/index.json', 'knowledge/reporting/fc27-monthly/DATA.md',
     'docs/planning/fs-fc-admin-es-20261112/HERMES-V61-CONTRACT.md',
