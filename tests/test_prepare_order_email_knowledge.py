@@ -273,7 +273,7 @@ class OverlayTest(unittest.TestCase):
             canonical = (ROOT / source['path']).read_text(encoding='utf-8')
             body = catalog.extract(canonical, source.get('selector')).encode()
             revision = entry['revision']
-            if identity in references or identity == nav['id']:
+            if (identity in references or identity == nav['id']) and entry['supersedes']:
                 revision = entry['supersedes'][-1].split('@')[1]
                 body = ('Previous text for ' + identity).encode()
             elif identity in {'fs.finance.procurement', 'fs.customer.identity', 'fc.marketing.attribution'}:
