@@ -85,16 +85,21 @@ def snapshot(guard_paths, *, owner_history=False, refresh_member_routes=False):
                 path = source_root + '/' + row['source']['path']
                 absolute = str(FS / path)
                 retain_source = refresh_member_routes or name == manager_catalog
-                if absolute not in protected or retain_source and path not in data:
+                if path in data:
+                    body = data[path]
+                elif absolute not in protected or retain_source:
                     body = catalog.read_bound(FS, path)
                     protected[absolute] = sha256(body).hexdigest()
-                    if owner_history and name == manager_catalog:
-                        source = row['source']
-                        normalized = body.replace(b'\r\n', b'\n') if source.get('hash_basis') == 'utf8_lf' else body
-                        if sha256(normalized).hexdigest() != source['sha256']:
-                            raise ValueError('owner_history_live_source_changed:' + row['id'])
-                    elif retain_source:
-                        data[path] = body
+                else:
+                    continue
+                if name == manager_catalog and (owner_history or refresh_member_routes):
+                    source = row['source']
+                    normalized = body.replace(b'\r\n', b'\n') if source.get('hash_basis') == 'utf8_lf' else body
+                    if sha256(normalized).hexdigest() != source['sha256']:
+                        scope = 'owner_history' if owner_history else 'member_retained_manager'
+                        raise ValueError(scope + '_live_source_changed:' + row['id'])
+                if retain_source and not owner_history:
+                    data[path] = body
             protected[str(FS / name)] = sha256(data[name]).hexdigest()
         if protected[str(FS / name)] != route['sha256']:
             raise ValueError('live_route_catalog_changed')

@@ -143,6 +143,22 @@ def normalized(data, source):
     return data.replace(b'\r\n', b'\n') if source.get('hash_basis') == 'utf8_lf' else data
 
 
+def verify_snapshot_sources(catalog, snapshot, index, *, protected=None):
+    for row in index['entries']:
+        # A deployed candidate may have no artifact. Readers never select it.
+        if row['layer'] == 'candidate':
+            continue
+        source = row['source']
+        path = index['source_root'] + '/' + source['path']
+        raw = bound(snapshot, path).read_bytes()
+        if protected is not None and protected.get(FS_RUNTIME_ROOT + path) != sha(raw):
+            raise ValueError('shared_admin_es_source_cas_invalid:' + path)
+        data = normalized(raw, source)
+        if sha(data) != source['sha256']:
+            raise ValueError('snapshot_source_changed:' + row['id'])
+        catalog.extract(data.decode('utf-8-sig'), source.get('selector'))
+
+
 def contextual_changes(previous, current):
     old, new = (text.splitlines(keepends=True) for text in (previous, current))
     return [
@@ -497,11 +513,17 @@ def prepare(root, snapshot, output, commit, *, shared_admin_es=False, fc_v61=Fal
     route_keys = []
     member_ids = set()
     if refresh_member_routes:
+        manager = publisher.manager_route(policy)
         for route in all_routes:
             name = route['catalog']
-            if (preflight['protected'].get(FS_RUNTIME_ROOT + name) != route['sha256']
-                    or sha(bound(snapshot, name).read_bytes()) != route['sha256']):
+            raw = bound(snapshot, name).read_bytes()
+            if preflight['protected'].get(FS_RUNTIME_ROOT + name) != route['sha256'] or sha(raw) != route['sha256']:
                 raise ValueError('member_route_catalog_cas')
+            if route is manager:
+                index = catalog.validate(json.loads(raw))
+                if index['release_state'] != 'published' or not index['source_root'].startswith('knowledge-releases/'):
+                    raise ValueError('published_source_tree_required')
+                verify_snapshot_sources(catalog, snapshot, index, protected=preflight['protected'])
         if sha(bound(snapshot, 'knowledge_catalog.py').read_bytes()) != preflight['protected'].get(publisher.READER_TARGET):
             raise ValueError('member_reader_cas')
         all_routes = publisher.member_routes(policy)
@@ -562,16 +584,7 @@ def prepare(root, snapshot, output, commit, *, shared_admin_es=False, fc_v61=Fal
                     if preserve_routes and preflight['protected'].get(FS_RUNTIME_ROOT + rel) != sha(data):
                         raise ValueError('shared_admin_es_source_cas_invalid:' + rel)
                     payloads['artifact/' + sources + item.relative_to(old_tree).as_posix()] = data
-        for row in index['entries']:
-            # Deployed candidate rows may have no artifact; they are never selected.
-            if row['layer'] == 'candidate':
-                continue
-            source = row['source']
-            data = bound(snapshot, source_root + '/' + source['path']).read_bytes()
-            source_data = normalized(data, source)
-            if sha(source_data) != source['sha256']:
-                raise ValueError('snapshot_source_changed:' + row['id'])
-            catalog.extract(source_data.decode('utf-8-sig'), source.get('selector'))
+        verify_snapshot_sources(catalog, snapshot, index)
         payloads['artifact/originals/' + (slot or 'root/') + 'index.json'] = raw
         if refresh_member_routes:
             index['entries'] = [r for r in index['entries'] if r['layer'] != 'current' or r['id'] in current]

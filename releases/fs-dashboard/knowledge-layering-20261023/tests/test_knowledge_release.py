@@ -277,12 +277,7 @@ class RouteRefresh(unittest.TestCase):
         def git(root, commit, name):
             if name == path:
                 return b'approved email rules'
-            raw = original(root, commit, name)
-            if name.endswith('/deploy/release.py') and name.startswith(self.builder.MODULE):
-                # The source and selector registrations belong to the sibling content PR.
-                raw += ("\nNAVIGATION_REFERENCE_SOURCES[%r] = %r\nNAVIGATION_REFERENCE_SECTIONS[%r] = None\n"
-                        % (identity, path, identity)).encode()
-            return raw
+            return original(root, commit, name)
 
         stub = patch.object(self.builder, 'git_bytes', side_effect=git)
         stub.start()
@@ -418,8 +413,45 @@ class RouteRefresh(unittest.TestCase):
         old_base, old_manifest, old_stage, old_approval, old_raw = stale
         with self.assertRaisesRegex(ValueError, 'target baseline drift'):
             old_base.apply(old_manifest, old_stage, old_approval, old_raw, member_id, root)
-        member, second_manifest, second_stage, second_approval, second_raw = prepare_stage(
-            'members', capture_stage('member-snapshot', True), True)
+        fresh = capture_stage('member-snapshot', True)
+        member, second_manifest, second_stage, second_approval, second_raw = prepare_stage('members', fresh, True)
+        manager = json.loads(manager_policy)['task_routes']['routes'][0]
+        manager_index = json.loads((fs / manager['catalog']).read_bytes())
+        retention = next(row for row in manager_index['entries'] if row['id'] == identity)
+        relative = manager_index['source_root'] + '/' + retention['source']['path']
+        body_path = fs / relative
+        original_body = body_path.read_bytes()
+        drift = original_body + b'changed outside publisher'
+        body_path.write_bytes(drift)
+
+        def live_files():
+            return {p.relative_to(root): self.builder.sha(p.read_bytes()) if p.is_file() else None
+                    for p in root.rglob('*')}
+
+        drifted_state = live_files()
+        with self.assertRaisesRegex(ValueError, 'source_changed:' + identity):
+            capture_stage('drifted-snapshot', True)
+        self.assertFalse((self.env.base / 'drifted-snapshot').exists())
+        # Older captures may honestly pin already-corrupted bytes, or omit the retained source guard.
+        (fresh / relative).write_bytes(drift)
+        preflight_path = fresh / 'preflight.json'
+        preflight = json.loads(preflight_path.read_bytes())
+        guard = scope.FS_ROOT + relative
+        preflight['protected'][guard] = self.builder.sha(drift)
+        preflight_path.write_bytes(self.builder.encoded(preflight))
+        with self.assertRaisesRegex(ValueError, 'snapshot_source_changed:' + identity):
+            prepare_stage('invalid-member-plan', fresh, True)
+        (fresh / relative).write_bytes(original_body)
+        del preflight['protected'][guard]
+        preflight_path.write_bytes(self.builder.encoded(preflight))
+        with self.assertRaisesRegex(ValueError, 'source_cas_invalid'):
+            prepare_stage('invalid-member-plan', fresh, True)
+        self.assertFalse((self.env.base / 'invalid-member-plan').exists())
+        # A previously captured valid plan must still reject a subsequent live change under the publisher lock.
+        with self.assertRaisesRegex(ValueError, 'protected source drift'):
+            member.apply(second_manifest, second_stage, second_approval, second_raw, member_id, root)
+        self.assertEqual(live_files(), drifted_state)
+        body_path.write_bytes(original_body)
         member_dir = fs / 'knowledge-releases' / second_manifest['knowledgeRelease']
         member_dir.mkdir()
         with self.assertRaisesRegex(ValueError, 'immutable_release_already_exists'):
@@ -438,7 +470,10 @@ class RouteRefresh(unittest.TestCase):
             self.assertEqual(identity in {r['id'] for r in readback['entries']}, route is manager)
         self.assertEqual((Path(second['backup']) / 'files' / scope.POLICY_FILE).read_bytes(), manager_policy)
         self.assertEqual((Path(first['backup']) / 'files' / scope.POLICY_FILE).read_bytes(), self.policy_raw)
-
+        member.rollback(Path(second['backup']), second_approval, root)
+        self.assertEqual((fs / 'knowledge-load-policy.json').read_bytes(), manager_policy)
+        nav.rollback(Path(first['backup']), approval, root)
+        self.assertEqual((fs / 'knowledge-load-policy.json').read_bytes(), self.policy_raw)
 
     def test_member_source_drift_rejected(self):
         self.templates[0]['source']['sha256'] = '0' * 64
