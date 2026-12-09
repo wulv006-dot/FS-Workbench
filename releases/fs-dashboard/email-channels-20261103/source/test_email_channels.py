@@ -5,6 +5,7 @@ import tempfile
 import unittest
 from urllib.parse import parse_qs
 from unittest.mock import patch
+from types import SimpleNamespace
 import email_channels as m
 
 class ChannelsTest(unittest.TestCase):
@@ -71,24 +72,55 @@ class ChannelsTest(unittest.TestCase):
         body['results'][0]['email']='wrong@example.invalid'
         with self.assertRaises(LookupError):self.service.callback(token,body)
 
-    def test_external_callback_acknowledges_open_without_storing_and_blocks_unsubscribe(self):
-        from types import SimpleNamespace
+    def http_callback(self, body, *, token='a' * 64, method='POST', headers=None):
+        data = body if isinstance(body, bytes) else json.dumps(body).encode()
+        replies = []
+        handler = SimpleNamespace(path='/api/email/callback/mamba/' + token, command=method,
+            headers={'Content-Type': 'application/json', 'Content-Length': str(len(data)), **(headers or {})},
+            rfile=io.BytesIO(data), wfile=io.BytesIO(), send_response=replies.append,
+            send_header=lambda *args: None, end_headers=lambda: None)
+        with patch.object(m, 'Channels', return_value=self.service):
+            self.assertTrue(m.handle(handler))
+        return replies[0], json.loads(handler.wfile.getvalue())
 
+    def test_http_rejections_count_once_by_reason_and_keep_legacy_daily_totals(self):
+        with open(os.path.join(self.temp.name, 'mamba_callback_token'), 'w') as stream:
+            stream.write('a' * 64)
+        self.result = (200, dict(status='all_success', batchId='known', total_accepted_recipients=1))
+        self.service.test(self.request('mamba'), 'admin')
+        row = dict(batch_id='known', email='test@example.com', deliver_status='open', timestamp=1)
+        cases = [
+            ('405_method', {}, dict(method='GET')),
+            ('403_token', {}, dict(token='b' * 64)),
+            ('400_length', {}, dict(headers={'Content-Length': 'invalid'})),
+            ('400_content_type', {}, dict(headers={'Content-Type': 'text/plain'})),
+            ('400_json', b'bad-json', {}),
+            ('400_results', {'results': []}, {}),
+            ('400_event', {'results': [None]}, {}),
+            ('400_batch', {'results': [dict(row, batch_id=None)]}, {}),
+            ('400_mailbox', {'results': [dict(row, email='bad')]}, {}),
+            ('400_status', {'results': [dict(row, deliver_status='future')]}, {}),
+            ('400_timestamp', {'results': [dict(row, timestamp='bad')]}, {}),
+            ('503_recipient_mismatch', {'results': [dict(row, email='other@example.invalid')]}, {}),
+        ]
+        for code, body, options in cases:
+            with self.subTest(code=code):
+                self.assertEqual((int(code[:3]), {'success': False}), self.http_callback(body, **options))
+        today = self.service.records()['callback_daily'][0]
+        self.assertEqual(len(cases), today['counts']['rejected'])
+        self.assertEqual({code: 1 for code, _, _ in cases},
+                         {code: n for code, n in today['details'].items() if code[0].isdigit()})
+        self.assertEqual(1, today['details']['unclassified_results'])
+
+    def test_external_callback_acknowledges_open_without_storing_and_blocks_unsubscribe(self):
         token = 'a' * 64
         with open(os.path.join(self.temp.name, 'mamba_callback_token'), 'w') as stream:
             stream.write(token)
 
         def callback(status, token_used=token):
-            body = json.dumps({'results': [{'batch_id': 'outside-fs', 'email': ' Leave@Example.Invalid ',
-                               'deliver_status': status, 'timestamp': '1793690000'}]}).encode()
-            replies = []
-            handler = SimpleNamespace(path='/api/email/callback/mamba/' + token_used, command='POST',
-                headers={'Content-Type': 'application/json', 'Content-Length': str(len(body))},
-                rfile=io.BytesIO(body), wfile=io.BytesIO(), send_response=replies.append,
-                send_header=lambda *args: None, end_headers=lambda: None)
-            with patch.object(m, 'Channels', return_value=self.service):
-                self.assertTrue(m.handle(handler))
-            return replies[0], json.loads(handler.wfile.getvalue())
+            body = {'results': [{'batch_id': 'outside-fs', 'email': ' Leave@Example.Invalid ',
+                                 'deliver_status': status, 'timestamp': '1793690000'}]}
+            return self.http_callback(body, token=token_used)
 
         def send(*args):
             self.assertEqual((503, {'success': False}), callback('spam_complaint'))
@@ -105,10 +137,15 @@ class ChannelsTest(unittest.TestCase):
         self.assertEqual((403, {'success': False}), callback('bounce', 'b' * 64))
         with self.service.connect() as db:
             self.assertEqual([], db.execute('SELECT * FROM events').fetchall())
-            self.assertEqual([('leave@example.invalid', 'link_unsubscribe', 'mamba_callback')], db.execute(
-                'SELECT email,reason,source FROM external_suppressions').fetchall())
+            self.assertEqual([('leave@example.invalid', 'link_unsubscribe', 'mamba_callback'),
+                              ('leave@example.invalid', 'spam_complaint', 'mamba_callback')], db.execute(
+                'SELECT email,reason,source FROM external_suppressions ORDER BY reason').fetchall())
         self.assertEqual(dict(accepted=0, ignored=2, blocked=2, rejected=2),
                          self.service.records()['callback_daily'][0]['counts'])
+        details = self.service.records()['callback_daily'][0]['details']
+        self.assertEqual({'403_token': 1, '503_receipt_pending': 1, 'has_complaint': 1,
+                          'has_unsubscribe': 2, 'has_suppression_event': 3, 'no_suppression_event': 2}, details)
+
     def test_callback_invalid_event_rolls_back(self):
         self.result=(200,{'status':'all_success','batchId':'batch1','total_accepted_recipients':1})
         self.service.test(self.request('mamba'),'admin')
@@ -116,6 +153,30 @@ class ChannelsTest(unittest.TestCase):
         body={'results':[{'batch_id':'batch1','email':'test@example.com','deliver_status':'delivery','timestamp':'1793690000'},{}]}
         with self.assertRaises(m.Invalid):self.service.callback('a'*64,body)
         with self.service.connect() as db:self.assertEqual(db.execute('SELECT count(*) FROM events').fetchone()[0],0)
+    def test_mixed_callback_commits_valid_suppressions_and_retains_reconciliation_errors(self):
+        token = 'a' * 64
+        with open(os.path.join(self.temp.name, 'mamba_callback_token'), 'w') as stream:
+            stream.write(token)
+        self.result = (200, dict(status='all_success', batchId='batch1', total_accepted_recipients=1))
+        self.service.test(self.request('mamba'), 'admin')
+        known = dict(batch_id='batch1', email='test@example.com', deliver_status='bounce', timestamp='1793690000')
+        external = dict(known, batch_id='external', email='Leave@example.invalid', deliver_status='list_unsubscribe')
+        invalid = dict(known, email='bad@example.invalid', timestamp='invalid')
+        with self.assertRaises(PermissionError):
+            self.service.callback('b' * 64, {'results': [dict(known, email='unauthorized@example.invalid')]})
+        for _ in range(2):
+            with self.assertRaises(m.Invalid):
+                self.service.callback(token, {'results': [invalid, external, known]})
+        with self.service.connect() as db:
+            self.assertEqual([('leave@example.invalid', 'list_unsubscribe'), ('test@example.com', 'bounce')],
+                             db.execute('SELECT email,reason FROM external_suppressions ORDER BY email').fetchall())
+            self.assertEqual([], db.execute('SELECT status FROM events').fetchall())
+        for _ in range(2):
+            self.assertEqual({'success': True}, self.service.callback(token, {'results': [external, known]}))
+        self.assertEqual('bounce', self.service.records()['records'][0]['delivery_event'])
+        with self.service.connect() as db:
+            self.assertEqual(1, db.execute('SELECT COUNT(*) FROM events').fetchone()[0])
+
     def test_validate_not_delivered(self):
         self.assertEqual(self.service.test(self.request(mode="validate"),"admin")["state"],"validated")
         self.assertEqual(parse_qs(self.calls[0][1].decode())["sandboxMode"],["validate"])

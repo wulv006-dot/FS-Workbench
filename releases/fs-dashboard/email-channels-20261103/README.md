@@ -1,3 +1,32 @@
+## Mamba 回调与熔断恢复（2026-12-09 变更）
+
+回调应用按北京时间登记请求。同一请求的原结果只记一次。成功请求按外部抑制 `blocked`、已归属 `accepted`、其余 `ignored` 的优先级分类，HTTP 拒绝记 `rejected`。Nginx 专用 location 继续关闭访问日志。在网关或 HTTP 分发层直接结束的请求不进入这份账。
+
+`mamba_callback_detail_daily(day, code, requests)` 是附加日账。405 记录方法，403 记录鉴权，400 区分长度、媒体类型、JSON、结果数组、事件对象、批次、邮箱、状态、时间戳，503 区分收件人不符和在途回执。鉴权通过且 JSON 可解析后，结果数组无效记 `unclassified_results`；有效数组按声明的状态记 `has_suppression_event` 或 `no_suppression_event`。退信、投诉、两类退订分别按请求记 `has_bounce`、`has_complaint`、`has_unsubscribe`，同请求可以命中多项。信号数包含后来拒绝的请求。新增抑制须通过单行校验，按原表的邮箱、原因和来源主键去重。日账只保留日期、固定代码和数量，旧日账、事件表与抑制表结构均沿用。
+
+### 发布、读回与回退
+
+| 原发布器和范围 | 合并提交中的源 | 187 目标与运行时加载 |
+|---|---|---|
+| 本目录 `deploy/v3/release_email.py`，`email-channels-callback-20261206` | `source/email_channels.py` | `/opt/marketing-worker/email_channels.py`，发布器重启 `marketing-worker.service` |
+| 相邻 `hermes-customer-lifecycle-20261019/deploy/customer_zone_delta.py`，`customer-zone-mail-recovery-20261209` | 客户维护目录 `source/maintenance_reminders.py` | `/opt/fs-hermes-fc/maintenance_reminders.py`，发布器重启 `fs-business-range.service`，由客户维护控制器加载 |
+| 同一客户维护增量 | 客户维护目录 `frontend/index.html`、`frontend/phase.js` | 分别落入 `/var/lib/fs-navigation-formal-static/customer-maintenance-20261124/` 下的同名文件。首页保留活动导航版本，并引用新版本的 `phase.js` |
+
+从合并提交准备两份清单，先邮件、后客户维护。各自核活动文件的 before SHA 和保护目标，走原锁、CAS、备份和发布日志。保存两份清单 SHA、各自实际备份路径、文件发布后 SHA，以及各自服务的新 PID、启动时间和 active 状态。由已授权管理会话只读打开原邮件配置与客户维护入口，核新脚本版本、三个开关的启用状态及当前熔断清单。如需回退，按反序使用各自原发布器、本批备份和对应清单 SHA 恢复代码及运行时，保留两个 SQLite 账本。旧版读取者继续使用 `mamba_callback_daily`；附加日账和已确认的抑制记录保留。
+
+### 首发后一小时自然观察
+
+在两端加载并读回后记起点 S，满 3600 秒后取 E。每个端点使用同一只读 SQLite 事务，从 `/opt/marketing-worker/_email_private/tests.sqlite3` 读取下列累计聚合，记录实际快照时间及上海日期。两次使用相同表和过滤范围，以 E 减 S。下列查询按全日期累计，跨零点仍涵盖同一窗口。新表尚未由运行时创建时单列“尚未建表”，历史日期没有分项的时段单列“无覆盖”。
+
+```sql
+SELECT outcome, SUM(requests) FROM mamba_callback_daily GROUP BY outcome;
+SELECT code, SUM(requests) FROM mamba_callback_detail_daily GROUP BY code;
+SELECT reason, COUNT(*) FROM external_suppressions
+ WHERE source='mamba_callback' GROUP BY reason;
+```
+
+报告原四类请求、三类 2xx 合计、各拒绝原因、负面信号请求数、各原因新增抑制记录数。新增记录的单位是邮箱与原因的组合，每种原因内按邮箱去重。若还要核对实际发信受理，在 E 的读事务中按发送账本 `provider='mamba' AND created>=S AND created<E` 分 mode、state 计数；这是窗口内新建发送在 E 的状态。重复回调可有信号而无新增抑制。完备窗口没有事件填 0，并注明该分支无自然样本。缺快照或存在运行中断时注明覆盖缺口。全程仅取聚合，不发送邮件、不构造回调、不读取收件人明细。
+
 当前版本及平台阻碍以 [STATUS.md](STATUS.md) 为准；下文为初始配置版本范围。
 
 # FS 邮件通道配置 · 2026-11-03
