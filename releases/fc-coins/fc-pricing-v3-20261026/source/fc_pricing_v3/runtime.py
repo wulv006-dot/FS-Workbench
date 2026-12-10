@@ -1352,6 +1352,8 @@ def collect_curve_catalogues(evidence, platforms):
 
         if recent_source_gap:
             entry['recent_source_gap'] = 'recent:' + recent_source_gap
+        elif recent is not None:
+            entry['recent_population_coverage'] = recent['historical_orders_coverage']
         entry.update(captured_at=now.isoformat(), valid_until=valid_until.isoformat(), pricing_assumption=MODEL,
                      plan_binding=_curve_plan_binding(plan),
                      primary_inputs={key: proof(curve) for key, curve in entry.pop('candidates').items()},
