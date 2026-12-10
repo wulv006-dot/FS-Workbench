@@ -72,3 +72,18 @@ test('Odo preserves currency, sign, decimals and missing values across interrupt
   assert.equal(host.attributes['aria-label'], '0.0%');
   assert.equal(queue.size, 0);
 });
+
+test('replacing a toast leaves only the current undo window actionable', () => {
+  const message={}, button=new EventTarget(), el={querySelector: selector =>
+    selector==='button' ? button : selector==='[data-message]' ? message : null};
+  const fired=[];
+  document.documentElement.dataset.fsMotion='off';
+  const closeFirst=FSMotion.toast(el,{message:'First',undo:()=>fired.push('first')});
+  FSMotion.toast(el,{message:'Second',undo:()=>fired.push('second')});
+  closeFirst();
+  assert.equal(el.hidden,false);
+  button.dispatchEvent(new Event('click'));
+  assert.deepEqual(fired,['second']);
+  assert.equal(el.hidden,true);
+  delete document.documentElement.dataset.fsMotion;
+});

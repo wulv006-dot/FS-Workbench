@@ -180,29 +180,38 @@
     signal?.addEventListener('abort', () => { observer.disconnect(); left.stop(); width.stop(); }, {once:true});
   }
   // A presentation-only undo window. The caller owns any mutation and its timing.
+  const toastWindows = new WeakMap();
   function toast(el, {message, undo, duration = 5000}) {
+    toastWindows.get(el)?.();
     const label = el.querySelector('[data-message]'), button = el.querySelector('button');
     const bar = el.querySelector('[data-countdown]');
-    let timeout, visible = false;
-    function close() {
-      if (!visible) return;
-      visible = false;
+    let timeout, entry, exit, countdown, visible = true;
+    function dispose() {
+      visible=false;
       clearTimeout(timeout);
       button.removeEventListener('click', reverse);
+      entry?.cancel();exit?.cancel();countdown?.cancel();
+    }
+    function close() {
+      if (!visible) return;
+      dispose();
       el.inert = true;
-      const a = animate(el, [{transform:'translateY(0)'}, {transform:'translateY(110%)'}]);
-      if (a) a.finished.then(() => { if (el.inert) el.hidden = true; }, () => {});
+      exit = animate(el, [{transform:'translateY(0)'}, {transform:'translateY(110%)'}]);
+      if (exit) exit.finished.then(() => { if (toastWindows.get(el)===dispose) el.hidden = true; }, () => {});
       else el.hidden = true;
     }
     function reverse() { close(); undo(); }
+    toastWindows.set(el,dispose);
     el.hidden = false;
     el.inert = false;
-    visible = true;
     label.textContent = message;
     button.hidden = !undo;
-    button.addEventListener('click', reverse);
-    animate(el, [{transform:'translateY(110%)'}, {transform:'translateY(0)'}]);
-    if (bar) animate(bar, [{transform:'scaleX(1)'},{transform:'scaleX(0)'}], {duration,easing:'linear'});
+    if (undo) button.addEventListener('click', reverse);
+    entry = animate(el, [{transform:'translateY(110%)'}, {transform:'translateY(0)'}]);
+    if (bar) {
+      bar.style.transform='scaleX(0)';
+      countdown=animate(bar, [{transform:'scaleX(1)'},{transform:'scaleX(0)'}], {duration,easing:'linear'});
+    }
     timeout = setTimeout(close, duration);
     return close;
   }
