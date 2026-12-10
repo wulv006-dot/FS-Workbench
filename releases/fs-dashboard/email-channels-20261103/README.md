@@ -17,11 +17,11 @@
 | `status_empty` | 值为空字符串 |
 | `status_non_string` | 值属于其他 JSON 类型 |
 
-含未知行且整批成功时，在同一对账事务计一次 `status_ignored`，并按请求向 `mamba_callback_ignored_status_value_daily(value, day, requests)` 的每个命中桶各加一。完整匹配 ASCII `[a-z_]{1,32}` 的值按原值累计，历史拒绝与当前忽略子账跨日共用 20 个原值名额。满额后的新值与不满足留存格式的字符串合入空串桶，合法字面值 `other` 单独计数。其他行导致整批拒绝时，忽略值计数随业务对账回滚。重复请求重新计诊断，业务事件和抑制仍按原主键去重。历史 `status_unrecognized` 及 `mamba_callback_status_value_daily` 的原拒绝值计数保留。普通回执接口只提供固定分类，枚举子账仅在服务端做聚合。
+含未知行且整批成功时，在同一对账事务计一次 `status_ignored`，并按请求向 `mamba_callback_ignored_status_value_daily(value, day, requests)` 的每个命中桶各加一。完整匹配 ASCII `[a-z_]{1,32}` 的值按原值累计，两个版本都从原枚举子账读取跨日共用的 20 个原值名额。新版首次保留新原值时在原表写一条 requests=0 的占位，同一事务只在忽略子账增加本次请求数。代码回退后，#1537 能识别已占名额，遇到已满额的新值继续归入空串桶。满额后的新值与不满足留存格式的字符串合入空串桶，合法字面值 `other` 单独计数。其他行导致整批拒绝时，忽略值计数随业务对账回滚。重复请求重新计诊断，业务事件和抑制仍按原主键去重。历史 `status_unrecognized` 及 `mamba_callback_status_value_daily` 的原拒绝值计数保留。普通回执接口只提供固定分类，枚举子账仅在服务端做聚合。
 
 本次兼容发布只用下表第一行的回调范围。两次发布可以使用各自合并到 main 的版本，先用 #1537 观察脱敏拒绝分布，再发布 200 兼容。每批以合并提交的 Git blob 为候选，核现场文件及四个保护文件 SHA，执行原发布器 `inspect`。发布前可用 SQLite 在线 backup 从只读源连接生成该时间点的一致副本，存入 187 私有备份目录，校验 `PRAGMA integrity_check`；发布器在锁内备份并复核目标文件的 before SHA，落盘清单及 journal 后才替换。按本批备份和清单 SHA 回退代码，保留继续到达的业务账和诊断计数。
 
-第二批加载后，按下文一小时自然观察取 S、E。核计 `ignored`、`accepted`、`blocked`、`rejected` 和 `status_ignored` 的增量；四类格式错误之和应等于 `400_status` 增量，旧 `status_unrecognized` 和旧枚举子账的增量应为零。忽略子账按桶统计增量，同请求可命中多桶，纯未知请求与混批均贡献 `status_ignored`。另核 `events` 按状态计数、四种原因的独立抑制记录、已受理发送及同一发送队列口径的退信和投诉分子。无自然样本的分支注明无样本；账本聚合只覆盖应用处理的请求。
+第二批加载后，按下文一小时自然观察取 S、E。核计 `ignored`、`accepted`、`blocked`、`rejected` 和 `status_ignored` 的增量；四类格式错误之和应等于 `400_status` 增量，旧 `status_unrecognized` 和旧枚举子账的 SUM(requests) 增量应为零。按值统计历史拒绝分布时只计 requests > 0 的行，零计数占位只计入已保留值种数。忽略子账按桶统计增量，同请求可命中多桶，纯未知请求与混批均贡献 `status_ignored`。另核 `events` 按状态计数、四种原因的独立抑制记录、已受理发送及同一发送队列口径的退信和投诉分子。无自然样本的分支注明无样本；账本聚合只覆盖应用处理的请求。
 
 ### 发布、读回与回退
 

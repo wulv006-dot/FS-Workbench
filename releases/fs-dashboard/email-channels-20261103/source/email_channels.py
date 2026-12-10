@@ -298,14 +298,16 @@ class Channels:
 
     @staticmethod
     def _count_ignored_statuses(db, day, statuses):
-        # BEGIN IMMEDIATE in callback serializes the shared quota, including pre-upgrade values.
-        retained = {row[0] for row in db.execute("""
-            SELECT value FROM mamba_callback_status_value_daily WHERE value > ''
-            UNION SELECT value FROM mamba_callback_ignored_status_value_daily WHERE value > ''""")}
+        # Both this handler and #1537 read retained values from the original ledger.
+        retained = {row[0] for row in db.execute(
+            "SELECT DISTINCT value FROM mamba_callback_status_value_daily WHERE value > ''")}
         buckets = set()
         for status in statuses:
             if re.fullmatch('[a-z_]{1,32}', status) and (status in retained or len(retained) < 20):
-                retained.add(status)
+                if status not in retained:
+                    # Reserve under BEGIN IMMEDIATE without adding a rejected request.
+                    db.execute('INSERT INTO mamba_callback_status_value_daily VALUES(?,?,0)', (status, day))
+                    retained.add(status)
                 buckets.add(status)
             else:
                 buckets.add('')

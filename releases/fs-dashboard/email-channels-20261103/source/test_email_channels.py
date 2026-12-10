@@ -2,15 +2,17 @@ import json
 import io
 import os
 import sqlite3
+import subprocess
 import tempfile
 import unittest
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime
+from pathlib import Path
 from string import ascii_lowercase
 from threading import Barrier
 from urllib.parse import parse_qs
 from unittest.mock import patch
-from types import SimpleNamespace
+from types import ModuleType, SimpleNamespace
 import email_channels as m
 
 class ChannelsTest(unittest.TestCase):
@@ -156,7 +158,7 @@ class ChannelsTest(unittest.TestCase):
         with self.service.connect() as db:
             self.assertEqual([], db.execute('SELECT status FROM events').fetchall())
             self.assertEqual([], db.execute('SELECT reason FROM external_suppressions').fetchall())
-            self.assertEqual([], db.execute('SELECT requests FROM mamba_callback_status_value_daily').fetchall())
+            self.assertEqual(0, db.execute('SELECT COALESCE(SUM(requests),0) FROM mamba_callback_status_value_daily').fetchone()[0])
 
     def test_mixed_unknown_and_suppressions_acknowledged_in_either_order(self):
         row = self.known_callback_row()
@@ -209,6 +211,49 @@ class ChannelsTest(unittest.TestCase):
         day = self.service.records()['callback_daily'][0]
         self.assertEqual(1, day['counts']['ignored'])
         self.assertEqual(1, day['details']['status_ignored'])
+
+    def test_rollback_to_1537_keeps_twenty_status_values_on_the_same_ledger(self):
+        repo = Path(__file__).resolve().parents[4]
+        filename = Path(__file__).with_name('email_channels.py').resolve().relative_to(repo).as_posix()
+        deployed = 'f178fc157b92c551f30a62d3f66138df9a965252'
+        source = subprocess.check_output(['git', '-c', 'safe.directory=' + repo.as_posix(), '-C', str(repo),
+                                          'cat-file', 'blob', deployed + ':' + filename])
+        legacy = ModuleType('email_channels_1537')
+        legacy.__file__ = m.__file__  # Both HTTP handlers open the same temporary SQLite ledger.
+        exec(compile(source, filename, 'exec'), legacy.__dict__)
+        row = self.known_callback_row()
+
+        def retained_count():
+            with self.service.connect() as db:
+                return db.execute("""SELECT COUNT(*) FROM (
+                    SELECT value FROM mamba_callback_status_value_daily WHERE value > ''
+                    UNION SELECT value FROM mamba_callback_ignored_status_value_daily WHERE value > '')""").fetchone()[0]
+
+        with patch.object(m, 'handle', legacy.handle):
+            for status in ascii_lowercase[:19]:
+                self.assertEqual(400, self.post_status(row, status)[0])
+        self.assertEqual(19, retained_count())
+        self.assertEqual(200, self.http_callback({'results': [dict(row, deliver_status='bounce'),
+                                                              dict(row, deliver_status='initial_open')]})[0])
+        self.assertEqual(20, retained_count())
+        with self.service.connect() as db:
+            self.assertEqual((0,), db.execute(
+                "SELECT requests FROM mamba_callback_status_value_daily WHERE value='initial_open'").fetchone())
+            self.assertEqual(19, db.execute('SELECT SUM(requests) FROM mamba_callback_status_value_daily').fetchone()[0])
+        with patch.object(m, 'handle', legacy.handle):
+            self.assertEqual(400, self.post_status(row, 'rollback_new')[0])
+            self.assertEqual(400, self.post_status(row, 'initial_open')[0])
+        self.assertEqual(20, retained_count())
+        self.assertEqual(200, self.post_status(row, 'after_upgrade')[0])
+        self.assertEqual(20, retained_count())
+        self.assertEqual({'initial_open': 1, '': 1}, self.ignored_status_values())
+        with self.service.connect() as db:
+            self.assertEqual({**dict.fromkeys(ascii_lowercase[:19], 1), '': 1, 'initial_open': 1},
+                             dict(db.execute('SELECT value,SUM(requests) FROM mamba_callback_status_value_daily GROUP BY value')))
+            self.assertEqual([('bounce',)], db.execute('SELECT status FROM events').fetchall())
+            self.assertEqual([('bounce',)], db.execute('SELECT reason FROM external_suppressions').fetchall())
+        self.assertEqual(dict(accepted=1, ignored=1, blocked=0, rejected=21),
+                         self.service.records()['callback_daily'][0]['counts'])
 
     def test_http_status_value_cap_is_shared_across_days_and_concurrent_writers(self):
         row = self.known_callback_row()
