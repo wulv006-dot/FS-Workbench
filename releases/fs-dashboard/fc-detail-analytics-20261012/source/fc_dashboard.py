@@ -270,16 +270,22 @@ def shipping_membership(read_orders, rows, config, site_ids, normalize, observed
     failures = sum(len(values) for values in sites.values()) - len(matched)
     return matched, needs_category, failures
 
+def shipping_membership_issue(source):
+    if source.get('membership_read_failed') or source.get('reason') == 'shipping_membership_failed':
+        return 'shipping_membership_failed'
+    if source.get('membership_contract') != SHIPPING_MEMBERSHIP_CONTRACT:
+        return 'shipping_membership_unverified'
+    return None
+
 def platform_shipping_subtotal(rows, membership, period, source, platform):
     """Home platform card: one all-site denominator, with signed assigned CNY only."""
     result = dict(total_rows=None, unassigned_rows=None, assigned_rows=None,
                   assigned_gross_profit_cny=None, reason=None)
     if source.get('status') not in ('available','partial') or source.get('native_summary_reconciled') is not True:
         return {**result, 'reason':'shipping_source_unverified'}
-    if source.get('membership_read_failed') or source.get('reason') == 'shipping_membership_failed':
-        return {**result, 'reason':'shipping_membership_failed'}
-    if source.get('membership_contract') != SHIPPING_MEMBERSHIP_CONTRACT:
-        return {**result, 'reason':'shipping_membership_unverified'}
+    issue = shipping_membership_issue(source)
+    if issue:
+        return {**result, 'reason':issue}
     unique = {}
     for raw in rows:
         when = str(raw.get('trade_at') or '')[:16]
@@ -329,6 +335,7 @@ def project(dataset, query, config, selected):
     membership = defaultdict(list)
     for row in dataset.get('shipping_orders', dataset['orders']): membership[identity(row)].append(row)
     source = dataset.get('shipping_coverage', {'status': 'unavailable', 'reason': 'shipping_not_read'})
+    platform_membership_ok = query.get('platform','all') == 'all' or shipping_membership_issue(source) is None
     deliveries, seen, duplicate, conflict, unjoined, unclassified, unknown_platform_shipping = [], {}, 0, 0, 0, 0, 0
     conflicted = set()
     for raw in dataset.get('shipping', []):
@@ -382,7 +389,10 @@ def project(dataset, query, config, selected):
         sales = [number(r.get('sale_total')) for _, r in shipped]
         costs = [number(r.get('cost_total')) for _, r in shipped]
         missing = sum(s is None or c is None or c < 0 for s, c in zip(sales, costs))
-        complete = not (unknown_platform_shipping and query.get('platform','all') in ('PS','PC','XBOX')) and source.get('status') == 'available' and source.get('native_summary_reconciled') is not False and not (conflict or unjoined or missing) and not (unclassified and (category_scope or query.get('product','all') != 'all'))
+        complete = (platform_membership_ok and source.get('status') == 'available'
+                    and source.get('native_summary_reconciled') is not False and not (conflict or unjoined or missing)
+                    and not (unknown_platform_shipping and query.get('platform','all') in ('PS','PC','XBOX'))
+                    and not (unclassified and (category_scope or query.get('product','all') != 'all')))
         sale = sum((s for s in sales if s is not None), Decimal(0))
         cost = sum((c for c in costs if c is not None and c >= 0), Decimal(0))
         customers = {r.get('customer_key') for r in orders if r.get('customer_key')}
@@ -400,7 +410,8 @@ def project(dataset, query, config, selected):
                     shipping_sales_cny=float(sale) if complete else None, cost_cny=float(cost) if complete else None,
                     gross_profit_cny=float(sale-cost) if complete else None,
                     gross_margin_pct=float(100*(sale-cost)/sale) if complete and sale else None,
-                    known_shipping_sales_cny=float(sale), known_cost_cny=float(cost), missing_money_rows=missing)
+                    known_shipping_sales_cny=float(sale) if platform_membership_ok else None,
+                    known_cost_cny=float(cost) if platform_membership_ok else None, missing_money_rows=missing)
     totals = metrics(paid, deliveries)
     if direct_financial: totals.update(raw_financial_values(raw_financial))
     categories = []

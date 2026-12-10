@@ -361,6 +361,12 @@ class ReaderWiringTest(unittest.TestCase):
                     self.assertEqual(evidence['reason'],'shipping_membership_unverified')
                     for field in ('assigned_gross_profit_cny','assigned_rows','unassigned_rows','total_rows'):
                         self.assertIsNone(evidence[field])
+                    dashboard = panel['fc_dashboard']
+                    for group in (dashboard['totals'], *dashboard['categories'], *dashboard['trend']):
+                        for field in ('gross_profit_cny','gross_margin_pct','shipping_sales_cny','cost_cny',
+                                      'known_shipping_sales_cny','known_cost_cny'):
+                            self.assertIsNone(group[field],field)
+                    self.assertEqual((dashboard['totals']['orders'],dashboard['totals']['revenue_usd']),(1,20))
                     _, all_sites = cache.get(params)
                     facts = all_sites['fc_dashboard']['totals']
                     self.assertEqual([facts[k] for k in ('orders','revenue_usd','gross_profit_cny')],[1,20,gross])
@@ -416,6 +422,33 @@ class ReaderWiringTest(unittest.TestCase):
                     self.assertEqual((evidence['unassigned_rows'],evidence['total_rows']),(1,1))
                 self.assertEqual(cache.get(params)[1]['fc_dashboard']['totals']['gross_profit_cny'],gross)
                 self.assertEqual(archive.read_bytes(),archived)
+
+    def test_verified_pc_delivery_publishes_the_same_amount_and_margin_as_native(self):
+        paid = raw(1,site={'full_title':'www.mmoexp.com'},content=markup('Coins'),
+                   _fc_items_complete=True,_fc_native_items=native(['Coins']))
+        def request(path):
+            if 'siteList' in path:
+                return 200,json.dumps({'code':1,'data':{'list':[{'id':266}]}})
+            rows = [] if 'progress' in path else [paid]
+            return 200,json.dumps({'code':1,'data':{'total':len(rows),'list':rows}})
+        def read(q,config):
+            with patch('fc_dashboard.native_membership',return_value=({'1':['1']},{})):
+                return collect(request,q,config,shipping_reader=lambda _:dict(
+                    rows=[ship(1,'40','10')],coverage={'native_summary_reconciled':True}))
+        with tempfile.TemporaryDirectory() as root:
+            pool = Mock()
+            cache = FCDetails(pool,root,reader=read,config=CFG)
+            params = {k:[v] for k,v in dict(mode='fc-detail',profile='FC27',start=Q['start'],end=Q['end']).items()}
+            self.assertEqual(cache.get(params)[0],202)
+            job, *args = pool.submit.call_args.args
+            job(*args)
+            for platform, assigned in (('all',None),('PC',30)):
+                status, result = cache.get({**params,'platform':[platform]})
+                self.assertEqual(status,200)
+                facts = result['fc_dashboard']['totals']
+                self.assertEqual([facts[k] for k in ('orders','revenue_usd','shipping_sales_cny','cost_cny',
+                                                     'gross_profit_cny','gross_margin_pct')],[1,20,40,10,30,75])
+                self.assertEqual(result['fc_dashboard']['platform_shipping']['assigned_gross_profit_cny'],assigned)
 
     def test_native_source_denial_stops_the_collection(self):
         def request(path):
