@@ -49,7 +49,7 @@
 3. 按既有 187 stage 上传方式放置两个目录，只读运行 `/opt/python39/bin/python3 -B "$BACKEND_STAGE/home_release.py" inspect`、`/opt/python39/bin/python3 -B "$UI_STAGE/release_ui.py" inspect`。任一 CAS 漂移应重新核对对应源文件。两次检查都须通过，保留 shell 和经营看板的保护摘要。
 4. 在改价与共享 range 空闲时执行 `home_release.py apply --approved-manifest-sha "$BACKEND_SHA" --release-id "$BACKEND_ID"`。首发使用两个未启用的新单元，timer 保持停用。后台只替换文件，随后在 range 空闲时重启 `fs-business-range.service`，并执行 `systemctl daemon-reload`。检查 `127.0.0.1:8931/health` 的 `ok` 与新增布尔字段。ID 均用独立的 `nav-YYYYMMDDTHHMMSSZ`。
 5. 执行 `release_ui.py apply "$UI_SHA" "$UI_ID"`。核正式首页摘要、已登录页面、匿名拒绝和首次“尚未生成”。保持 timer 停用，等待旧首页已排队及正在进行的 FC 明细、Admin／Order 汇总完成。health 的 `homeLegacyPending` 为 false 后运行 `home_release.py arm-timer "$UI_STAGE" "$UI_SHA"`。该命令核批准清单、正式首页字节和队列空闲，依次 enable、start **timer** 并读回状态。若仍有旧任务，留至下次空闲重试该命令。核 `systemctl list-timers --all` 的下一次自然 :26；不得手动 start oneshot。
-6. 回滚先执行 `home_release.py disarm-timer`。该命令 stop、disable 本 timer，确认 inactive 并等本 oneshot 自然退出。仍为 activating／active／deactivating 时保持只读首页。确认退出后才执行 `release_ui.py rollback "$UI_BACKUP" "$UI_SHA"`，再执行 `home_release.py rollback --backup "$BACKEND_BACKUP" --approved-manifest-sha "$BACKEND_SHA"`。重新 daemon-reload，在 range 空闲时重启该服务。核原 SHA、正式首页、health、原有调度及 Order 状态。保留数据目录和发布 journal；回执不明沿原 ID 核实。
+6. 回滚先执行 `home_release.py disarm-timer`。该命令 stop、disable 本 timer，确认 inactive，等已排队的 start job 释放、本 oneshot 自然退出。仍为 activating／active／deactivating 时保持只读首页。确认退出后才执行 `release_ui.py rollback "$UI_BACKUP" "$UI_SHA"`，再执行 `home_release.py rollback --backup "$BACKEND_BACKUP" --approved-manifest-sha "$BACKEND_SHA"`。重新 daemon-reload，在 range 空闲时重启该服务。核原 SHA、正式首页、health、原有调度及 Order 状态。保留数据目录和发布 journal；回执不明沿原 ID 核实。
 
 ### 12/10 独审修订回放
 

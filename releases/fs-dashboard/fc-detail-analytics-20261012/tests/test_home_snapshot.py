@@ -162,9 +162,11 @@ class HomeSnapshotTests(unittest.TestCase):
                     alarm.signal.call_args.args[1]()
             states=iter(('inactive','activating','active','inactive'))
             with patch.object(cutover.subprocess,'run') as systemctl,patch.object(cutover,'unit_state',side_effect=states), \
+                 patch.object(cutover.subprocess,'check_output',side_effect=[
+                     '42 fs-home-precompute.service start waiting','','','']), \
                  patch.object(cutover.time,'sleep',side_effect=lambda _:self.assertEqual(page.read_bytes(),new)) as wait:
                 cutover.disarm_timer()
-                self.assertEqual(wait.call_count,2)
+                self.assertEqual(wait.call_count,3)
                 self.assertEqual([c.args[0][1:] for c in systemctl.call_args_list],
                                  [['stop',cutover.TIMER],['disable',cutover.TIMER]])
             page.write_bytes(old)

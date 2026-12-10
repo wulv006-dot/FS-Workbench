@@ -112,7 +112,12 @@ def disarm_timer():
     if unit_state(TIMER) != 'inactive':
         raise RuntimeError('timer_stop_unconfirmed')
     deadline = time.monotonic()+30*60
-    while unit_state(SERVICE) not in ('inactive','failed'):
+    while True:
+        # An already enqueued start can still be waiting on a dependency with ActiveState=inactive.
+        jobs = subprocess.check_output(['systemctl','list-jobs','--no-legend','--no-pager'],text=True)
+        queued = any(len(fields)>1 and fields[1]==SERVICE for fields in map(str.split,jobs.splitlines()))
+        if not queued and unit_state(SERVICE) in ('inactive','failed'):
+            return
         if time.monotonic() >= deadline:
             raise RuntimeError('worker_still_active_keep_read_only_home')
         time.sleep(1)
