@@ -1,7 +1,7 @@
 """Read current FC27 Game Coins procurement records over Order HTTP."""
 from __future__ import annotations
 from concurrent.futures import ThreadPoolExecutor
-from order_http import OrderHTTP, OrderReadError, is_timeout, remaining_time
+from order_http import DELIVERY, OrderHTTP, OrderReadError, is_timeout, remaining_time, table_rows
 
 from datetime import datetime, timedelta, timezone
 from decimal import Decimal, InvalidOperation
@@ -13,6 +13,7 @@ import os
 import re
 import traceback
 from urllib.error import HTTPError
+from urllib.parse import parse_qs, urlsplit
 from zoneinfo import ZoneInfo
 
 PLATFORMS = ("PS", "XBOX", "PC")
@@ -196,6 +197,25 @@ class CostPageError(ValueError):
         self.diagnostic = diagnostic
 
 
+class V6CostOrderHTTP(OrderHTTP):
+    def _document(self, path, timeout):
+        root, raw, url = super()._document(path, timeout)
+        route = urlsplit(path)
+        if route.path == DELIVERY:
+            requested = parse_qs(route.query)['page'][0]
+            pagers = list(root.find('ul', 'pagination'))
+            active = {item.text().strip() for pager in pagers for item in pager.find('li', 'active')}
+            # The native single-page response has an empty pagination list.
+            single = (requested == '1' and len(pagers) == 1 and pagers[0].closed
+                      and not pagers[0].direct('li') and not pagers[0].text().strip())
+            if active != {requested} and not single:
+                table = next(root.find('table', 'table-list'), None)
+                # Order can serve the legitimate empty tail without any pager.
+                if table is not None and table_rows(table)[1]:
+                    raise OrderReadError('delivery_page_unverified')
+        return root, raw, url
+
+
 def fetch_cost_page(reader, query, deadline, diagnostic):
     if deadline is None:
         return reader.delivery_page(query, timeout=35)
@@ -205,7 +225,7 @@ def fetch_cost_page(reader, query, deadline, diagnostic):
     except OSError as exc:
         if isinstance(exc, HTTPError) or not is_timeout(exc):
             raise
-    # delivery_page issues an absolute GET and verifies the returned page number.
+    # Count collector reads. The shared transport can reconnect an idle connection.
     timeout = min(35, remaining_time(deadline))
     diagnostic['attempts'] = 2
     return reader.delivery_page(query, timeout=timeout)
@@ -683,7 +703,7 @@ def collect(*, curve_v6=False, confirmed_costs=None, supplier_policy=None):
     supplier_filter = SupplierFilter(supplier_policy) if curve_v6 and supplier_policy is not None else None
     if supplier_filter and not supplier_filter.accounts:
         supplier_filter = None
-    reader = OrderHTTP()
+    reader = V6CostOrderHTTP() if curve_v6 else OrderHTTP()
     if curve_v6:
         observations = []
         samples = collect_v6_delivery_samples(reader, observations, {}, confirmed_costs, supplier_filter)
