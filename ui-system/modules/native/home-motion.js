@@ -48,8 +48,27 @@ function homeMonthlyEstimate(d, dates, mainSite) {
   return {profit,stale,cutoff:inPeriod?period.end:null};
 }
 
+function homeSnapshotPath(period, part, day) {
+  return '/dashboard/fs-home/range.json?'+new URLSearchParams({mode:'fc-detail',profile:'FC27',home:period,part,anchor:day});
+}
+
+function homePublished(envelope, period, part) {
+  if (envelope.period!==period || envelope.part!==part) throw Error('首页快照期间不匹配');
+  if (envelope.status==='not_ready') throw Error(envelope.failure?'本区间快照生成失败，尚无有效结果':'本区间快照尚未生成');
+  if (envelope.status!=='available' || !envelope.data) throw Error('首页快照不可用');
+  return envelope;
+}
+
+async function homeYesterdayResponse(day, read) {
+  const response=await read(homeSnapshotPath('yesterday','main',day));
+  const published=homePublished(await response.json(),'yesterday','main');
+  return new Response(JSON.stringify({...published.data,stale:published.stale,
+    status:published.stale?'stale':'available', expiresInSeconds:900, refreshSeconds:3600}),
+    {headers:{'Content-Type':'application/json'}});
+}
+
 /* Only mounted by the verified home shell. The shell still owns identity and refresh. */
-function mountMotionHome({signal, policy, mainSite, LiveSummary, halt}) {
+function mountMotionHome({signal, policy, mainSite, halt}) {
   const root = document.querySelector('#fs-overview');
   if (!root || signal.aborted) return;
   const $ = selector => root.querySelector(selector);
@@ -63,7 +82,7 @@ function mountMotionHome({signal, policy, mainSite, LiveSummary, halt}) {
     ? symbol + v.toLocaleString('en-US',{minimumFractionDigits:digits,maximumFractionDigits:digits}) + suffix : '—';
   const template = root.innerHTML;
   root.hidden = false;
-  let selection = 'today', generation = 0, fetchRange, summary, goalController, goalKey, copyTimer, copyEpoch = 0;
+  let selection = 'today', generation = 0, fetchRange, goalController, goalKey, copyTimer, copyEpoch = 0;
   let issueMap = new Map(), copyText = '';
   const copy = $('.copy');
   const report = (part, message='') => {
@@ -93,7 +112,7 @@ function mountMotionHome({signal, policy, mainSite, LiveSummary, halt}) {
       : {start:range==='month'?month+'-01':day,end:day,grain:'day'};
     const hour = new Date(now.getTime()+8*3600000).toISOString().slice(11,13);
     const fc = range==='today' ? {start:day+' 00:00',end:day+' '+hour+':00',grain:'hour'} : dates;
-    return {dates,fc,day,month,period:dates.start===dates.end ? day : dates.start+' 至 '+dates.end};
+    return {range,dates,fc,day,month,period:dates.start===dates.end ? day : dates.start+' 至 '+dates.end};
   }
   async function read(path, requestSignal) {
     const r = await fetch(path,{method:'GET',credentials:'same-origin',cache:'no-store',redirect:'error',
@@ -103,53 +122,28 @@ function mountMotionHome({signal, policy, mainSite, LiveSummary, halt}) {
     if (!r.ok && r.status!==429) throw Error('读取失败（HTTP '+r.status+'）');
     return r;
   }
-  function pause(ms,s) {
-    return new Promise((resolve,reject) => {
-      s.throwIfAborted();
-      const abort = () => {clearTimeout(id);reject(s.reason);};
-      const id = setTimeout(()=>{s.removeEventListener('abort',abort);resolve();},ms);
-      s.addEventListener('abort',abort,{once:true});
-    });
+  async function snapshot(period,part,day,s) {
+    const response=await read(homeSnapshotPath(period,part,day),s);
+    return homePublished(await response.json(),period,part);
   }
-  async function readReady(path, s, budget, pendingDelay=()=>0, fcPending) {
-    const started=Date.now(), deadline=started+budget;
-    let backoff=3000;
-    while (Date.now()<deadline) {
-      const r = await read(path,s), d = await r.json();
-      const pending=r.status===202 || r.status===429;
-      let delay=pending ? Math.max(3,Math.min(30,Number(d.retryAfter)||3))*1000 : pendingDelay(d);
-      if (pending && fcPending) {
-        fcPending();
-        const remaining=deadline-Date.now();
-        if (remaining<=delay) break;
-        delay=Math.max(delay,Math.min(backoff,remaining-1000));
-        // Keep the normal short poll for the first 15 seconds of an ordinary cache fill.
-        if (Date.now()-started>=15000) backoff=Math.min(30000,2*backoff);
-      }
-      if (!delay) return d;
-      if (Date.now()+delay>=deadline) break;
-      await pause(delay,s);
-    }
-    throw Error('数据读取超时');
-  }
-  const rangePath=query=>'/dashboard/fs-home/range.json?'+new URLSearchParams(query);
-  async function detail(dates, platform, s, onPending=()=>{}) {
-    const query = {mode:'fc-detail',profile:'FC27',...dates,platform,site_group:'all',customer:'all',product:'all',bucket:'all',pool:'paid'};
-    const d = await readReady(rangePath(query),s,920000,undefined,onPending);
-    const keys = ['start','end','platform','site_group','customer','product','bucket','pool','grain'];
-    if (d.contractId!=='fc27-detail-analytics-v1' || !d.snapshot_id ||
-        d.fc_dashboard?.contractId!=='fc-dashboard-category-v1-20261106' ||
-        !keys.every(k=>(d.query?.[k]??(k==='grain'?'day':'all'))===query[k])) throw Error('返回区间或明细版本不一致');
-    return d;
+  // All four projections come from one atomically published document.
+  const bundles=new WeakMap();
+  async function detail(p, platform, s) {
+    if (!bundles.has(p)) bundles.set(p,snapshot(p.range,'detail',p.day,s));
+    const published=await bundles.get(p), d=published.data[platform], q=d?.query;
+    const dates=p.fc, end=d?.source_period?.end;
+    const sameEnd=p.range==='today' ? end?.slice(0,10)===p.day && q?.end===end.slice(0,13)+':00' : q?.end===dates.end;
+    if (d?.contractId!=='fc27-detail-analytics-v1' || !d.snapshot_id || !sameEnd ||
+        d.fc_dashboard?.contractId!=='fc-dashboard-category-v1-20261106' || q?.profile!=='FC27' ||
+        q.start!==dates.start || q.grain!==dates.grain || q.platform!==platform ||
+        q.site_group!=='all' || q.customer!=='all' || q.product!=='all' || q.bucket!=='all' || q.pool!=='paid')
+      throw Error('返回区间或明细版本不一致');
+    return {...d,stale:published.stale,ageSeconds:published.ageSeconds};
   }
   async function monthlyEstimate(dates,s) {
-    const path=rangePath({mode:'summary',profile:'FC27',...dates});
-    const d=await readReady(path,s,100000,d=>{
-      const order=d.sources?.Order;
-      if ([d.sources?.Admin,order,d.profile?.supplement,d.profile?.primary].some(src=>src?.status==='pending')) return 2000;
-      return order?.phase==='deferred' && ['collector_busy','scheduled_collection_due'].includes(order.error)?30000:0;
-    });
-    return homeMonthlyEstimate(d,dates,mainSite);
+    const published=await snapshot('month','goal',dates.end,s);
+    const result=homeMonthlyEstimate(published.data,dates,mainSite);
+    return {...result,stale:result.stale||published.stale,ageSeconds:published.ageSeconds};
   }
   function toggle(button, panel, open) {
     button.setAttribute('aria-expanded',String(open));
@@ -191,8 +185,7 @@ function mountMotionHome({signal, policy, mainSite, LiveSummary, halt}) {
     $('[data-goal-pace]').textContent='';
     $('[data-goal-target]').textContent='正在读取 '+p.month+' 目标';
     $('[data-goal-status]').textContent='正在核对全站累计预计毛利润…';
-    const configPromise = readReady('/dashboard/management/config/api/targets?period='+p.month,s,100000,
-      d=>d.status==='pending'?2000:0).then(cfg=>{
+    const configPromise = read('/dashboard/management/config/api/targets?period='+p.month,s).then(r=>r.json()).then(cfg=>{
         const targets=cfg?.models?.FC27?.l1?.filter(t=>t.id==='prof') || [];
         const t=targets.length===1?targets[0]:null;
         const target=cfg?.period===p.month && t && (t.sourceValue==null || t.sourceValue==='') ? t.val : null;
@@ -232,6 +225,7 @@ function mountMotionHome({signal, policy, mainSite, LiveSummary, halt}) {
     const pace=describePace(progress);
     $('[data-goal-pace]').textContent=pace;
     const status=[data?.cutoff?'北京时间截至 '+data.cutoff:'',
+      Number.isFinite(data?.ageSeconds)?'快照生成于 '+Math.floor(data.ageSeconds/60)+' 分钟前':'',
       ...reason,data?.stale?'过期快照':''].filter(Boolean).join('，');
     $('[data-goal-status]').textContent=status;
     goalSummary=[p.month+' FC27 全部网站预计毛利润（美元） '+fmt(actualUsd,'$'),targetText,'完成率 '+completion,
@@ -262,7 +256,8 @@ function mountMotionHome({signal, policy, mainSite, LiveSummary, halt}) {
     const caveats=[!d.source_period?.end?'来源截止待核':'',d.stale?'已过期':'',d.refreshing?'缓存更新中':'',coverageNote,
       coverage.reconciliation_status==='mismatch'?'发货对账不一致':'', d.coverage?.missing_days?.length?'缺失 '+d.coverage.missing_days.join('、'):''].filter(Boolean);
     const countText='毛利有值 '+n+'/'+points.length+' 个时点';
-    $('[data-chart-status]').textContent=[countText,...caveats].join('，');
+    const age=Number.isFinite(d.ageSeconds)?'快照生成于 '+Math.floor(d.ageSeconds/60)+' 分钟前':'';
+    $('[data-chart-status]').textContent=[countText,age,...caveats].filter(Boolean).join('，');
     report('chart',!n||n!==points.length||caveats.length?[countText,...caveats].join('，'):'');
   }
   let fcJob;
@@ -285,7 +280,7 @@ function mountMotionHome({signal, policy, mainSite, LiveSummary, halt}) {
     }
     const action=retry?'正在重试':'正在读取';
     $('[data-chart-status]').textContent=beginReview?'正在复核全站发货走势，仍可查看上次读取的同区间数据。':action+'全站 FC27 发货走势，主站指标和月目标独立更新。';
-    $('[data-platform-status]').textContent=beginReview?'正在复核本区间的平台明细，保留的上次读数已标为复核中。':'等待本区间的 FC 发货快照，再读取各平台明细。';
+    $('[data-platform-status]').textContent=beginReview?'正在复核本区间的平台明细，保留的上次读数已标为复核中。':'正在读取本区间的 FC 发货快照与平台明细。';
     report('chart','正在读取全站发货走势');report('platform','平台明细等待发货快照');
     function fail(error) {
       if (s.aborted) return;
@@ -299,7 +294,7 @@ function mountMotionHome({signal, policy, mainSite, LiveSummary, halt}) {
       report('chart','发货走势：'+error.message);report('platform','平台明细：'+error.message);
       retryFc.hidden=error.status===403;
     }
-    detail(p.fc,'all',s).then(d=>{
+    detail(p,'all',s).then(d=>{
       if (s.aborted) return;
       $('[data-chart-period]').textContent=homeSourcePeriod(d)+'，全站发货毛利（人民币）';
       showDetail(d);
@@ -318,7 +313,7 @@ function mountMotionHome({signal, policy, mainSite, LiveSummary, halt}) {
     if (mainPending && mainKey===requested) return;
     mainKey=requested;mainPending=true;
     const token=++generation;
-    fetchRange?.abort();summary?.stop();
+    fetchRange?.abort();
     fetchRange=new AbortController();
     const s=AbortSignal.any([signal,fetchRange.signal]);
     copyEpoch++;clearTimeout(copyTimer);copy.textContent='复制摘要';delete copy.dataset.state;copy.disabled=true;copyText='';
@@ -342,18 +337,13 @@ function mountMotionHome({signal, policy, mainSite, LiveSummary, halt}) {
         accept(m,'今日快照截至 '+d.period.end+(d.stale?'，已过期':''), d.stale?'今日快照已过期':d.status==='partial'?'今日快照部分覆盖':'');
       }).catch(e=>accept(null,e.message)).finally(()=>{if (current()) mainPending=false;});
     } else {
-      summary=new LiveSummary(()=>({profile:'MMOEXP',...p.dates}),d=>{
-        const m=mainSite(d.profile).metrics, sources=d.sources || {};
-        accept(m,'Admin 主站，读取 '+(sources.Admin?.capturedAt||'时间未知')+'，Order '+fsOrderLabel(sources.Order)+(d.stale?'，已过期':''),
-          d.stale?'区间快照已过期':'');
-      },state=>{
-        if (!current()) return;
-        if (state.status===401) halt(401);
-        else if (['denied','unavailable'].includes(state.phase)) accept(null,state.message);
-        else if (state.phase==='stale') report('metrics',state.message);
-      });
-      summary.read=path=>read(path,s);
-      summary.check().finally(()=>{if (current()) mainPending=false;});
+      snapshot(key,'main',p.day,s).then(published=>{
+        const d=published.data, src=d.profile;
+        if (src?.key!=='MMOEXP' || d.query?.start!==p.dates.start || d.query?.end!==p.dates.end)
+          throw Error('经营快照区间不匹配');
+        accept(mainSite(src).metrics,'主站数据截至 '+src.period.end+'，北京时间'+(published.stale?'，已过期':''),
+          published.stale?'区间快照已过期':'');
+      }).catch(e=>accept(null,e.message)).finally(()=>{if (current()) mainPending=false;});
     }
   }
   function load(key, refresh=false) {
@@ -373,7 +363,7 @@ function mountMotionHome({signal, policy, mainSite, LiveSummary, halt}) {
     copyTimer=setTimeout(()=>FSMotion.fitWidth(copy,()=>{copy.textContent='复制摘要';delete copy.dataset.state;}),1800);
   },{signal});
   signal.addEventListener('abort',()=>{
-    generation++;copyEpoch++;clearTimeout(copyTimer);fetchRange?.abort();summary?.stop();goalController?.abort();ring.stop();
+    generation++;copyEpoch++;clearTimeout(copyTimer);fetchRange?.abort();goalController?.abort();ring.stop();
     root.hidden=true;root.innerHTML=template;
   },{once:true});
   return () => load(selection,true);

@@ -9,5 +9,5 @@ Environment=PYTHONPATH=/opt/fs-exact-range-20261001:/opt/fs-transaction-snapshot
 ExecStart=/opt/python39/bin/python3 -B /opt/fs-exact-range-20261001/home_worker.py
 UMask=0077
 Nice=10
-TimeoutStartSec=24min
+TimeoutStartSec=28min
 Restart=no

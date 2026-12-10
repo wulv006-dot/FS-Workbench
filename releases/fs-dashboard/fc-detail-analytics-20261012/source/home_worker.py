@@ -57,7 +57,6 @@ def date_range(start, end):
 
 def run(directory, config, source, timing, at, guard):
     from home_source import Inputs, project
-    from home_runtime import YieldSlot
     revision = signature(config)
     store = Publications(directory)
     inputs = Inputs(directory, revision)
@@ -73,7 +72,10 @@ def run(directory, config, source, timing, at, guard):
         timing.log('unavailable', period=period, part=part, reason=code)
 
     # These are native whole-period inputs. Averaging daily margin or summing daily buyer counts is invalid.
+    denied_parts = set()
     for period, part in (('month','goal'),('week','main'),('month','main'),('yesterday','main')):
+        if part in denied_parts:
+            continue
         if period != 'month' and store.current(key(period,part), at, 12*3600):
             continue
         try:
@@ -81,7 +83,12 @@ def run(directory, config, source, timing, at, guard):
             payload = source.summary('FC27' if part == 'goal' else 'MMOEXP',ranges[period],at)
             store.publish(key(period,part),payload,datetime.now(BJ))
         except (ValueError, OSError, RuntimeError) as exc:
-            mark(period,part,exc)
+            if isinstance(exc,PermissionError):
+                denied_parts.add(part)
+                for affected in (('week','month','yesterday') if part=='main' else (period,)):
+                    mark(affected,part,exc)
+            else:
+                mark(period,part,exc)
 
     needed = list(date_range(min(ranges['week'][0],ranges['month'][0]),today))
     watermarks = inputs.watermarks()
@@ -111,35 +118,46 @@ def run(directory, config, source, timing, at, guard):
             if period == 'today':
                 q.update(start=start+' 00:00', end=cutoff[:13]+':00', grain='hour')
             try:
-                value = project(inputs.pieces(start,end),q,config)
+                try:
+                    value = project(inputs.pieces(start,end),q,config)
+                except ValueError as exc:
+                    if str(exc) not in ('home_delivery_revision_conflict','home_paid_revision_conflict',
+                                        'home_membership_revision_conflict'):
+                        raise
+                    guard()
+                    timing.log('native_period_recheck', period=period, reason=str(exc))
+                    value = project([source.capture(q['period'])],q,config)
                 store.publish(key(period,'detail'),value,datetime.now(BJ))
                 published.add(period)
-            except ValueError as exc:
+            except (ValueError, OSError, RuntimeError) as exc:
+                if isinstance(exc,PermissionError):
+                    raise
                 mark(period,'detail',exc)
         dirty.clear()
-    try:
-        for day in work:
-            guard()
-            stop = cutoff if day == today else (date.fromisoformat(day)+timedelta(days=1)).isoformat()+' 00:00'
-            try:
-                changes = inputs.update(day,stop,at,source.capture)
-                dirty.add(day)
-                timing.log('input_ready', day=day, **changes)
-                publish_ready()
-            except (ValueError, OSError, RuntimeError) as exc:
-                failed.add(day)
+    for day in work:
+        guard()
+        stop = cutoff if day == today else (date.fromisoformat(day)+timedelta(days=1)).isoformat()+' 00:00'
+        try:
+            changes = inputs.update(day,stop,at,source.capture)
+            dirty.add(day)
+            timing.log('input_ready', day=day, **changes)
+            publish_ready()
+        except (ValueError, OSError, RuntimeError) as exc:
+            if isinstance(exc,PermissionError):
                 for p in ('today','week','month'):
-                    if ranges[p][0] <= day <= ranges[p][1]:
-                        mark(p,'detail',exc)
-    except YieldSlot:
-        raise
+                    mark(p,'detail',exc)
+                break
+            failed.add(day)
+            for p in ('today','week','month'):
+                if ranges[p][0] <= day <= ranges[p][1]:
+                    mark(p,'detail',exc)
     return sorted(published)
 
 
 def main():
     import fcntl
     from cache_retention import maintenance_reader
-    from home_runtime import Sources, Timings, YieldSlot, admit
+    from home_runtime import Sources, Timings, YieldSlot, admit, order_slot
     from time import monotonic
     at = datetime.now(BJ)
     timing = Timings()
@@ -150,7 +168,8 @@ def main():
     try:
         with (directory/'worker.lock').open('a+b') as lock:
             fcntl.flock(lock,fcntl.LOCK_EX|fcntl.LOCK_NB)
-            admit()
+            with order_slot():
+                pass  # Skip the slot before any Admin work if the shared collector already owns Order.
             config = json.loads(Path(__file__).with_name('fc_detail_config.json').read_text('utf-8'))
             if not config['enabled']:
                 raise YieldSlot('source_disabled')
@@ -158,10 +177,16 @@ def main():
                 source = Sources(config,timing)
                 try:
                     run(directory,config,source,timing,at,admit)
+                    if timing.failures:
+                        state = 'partial'
                 finally:
                     source.close()
     except (YieldSlot, BlockingIOError) as exc:
         state = str(exc) if isinstance(exc,YieldSlot) else 'busy'
+    except Exception as exc:
+        # A native failure can contain an upstream URL or row. Log only its type outside the reader.
+        state = 'failed_'+type(exc).__name__
+        raise SystemExit(1) from None
     finally:
         timing.log('home_cycle', outcome=state, startedAt=at.isoformat(),
                    elapsedSeconds=round(monotonic()-timing.started,3),

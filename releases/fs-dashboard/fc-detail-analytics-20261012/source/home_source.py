@@ -1,9 +1,10 @@
 """Re-project contiguous native inputs; snapshots contain only the homepage fields."""
 from contextlib import closing
-from datetime import date, timedelta
+from datetime import timedelta
 import hashlib
 import json
 import sqlite3
+from collections import defaultdict
 
 from fc_detail_model import aggregate, deduplicate
 
@@ -80,7 +81,8 @@ def project(pieces, query, config):
     period = query['period']
     cursor = period['start']
     proofs = []
-    orders, members, shipping = [], [], []
+    orders, shipping = [], []
+    members, membership_proof = {}, {}
     dates, missing = [], []
     for data in pieces:
         cov, proof = data['coverage'], data['shipping_coverage']
@@ -92,7 +94,18 @@ def project(pieces, query, config):
         dates.append({'start':span['start'], 'end':cursor, 'readAt':data['as_of']})
         missing.extend(cov.get('missing_days', []))
         orders.extend(data['orders'])
-        members.extend(data['shipping_orders'])
+        source_members = defaultdict(list)
+        for row in data['shipping_orders']:
+            source_members[(row.get('site'),row['id'])].append(row)
+        # A lookup from another payment day cannot silently resolve a missing or
+        # ambiguous delivery membership. Conflicting native evidence needs one exact-range read.
+        for key in {(r['source'],r['sn']) for r in data['shipping']}:
+            group = source_members[key]
+            proof_key = tuple(group[0].get(k) for k in ('site_id','site_group','platform','platform_status',
+                                                         'category','category_status')) if len(group)==1 else None
+            if key in membership_proof and membership_proof[key] != proof_key:
+                raise ValueError('home_membership_revision_conflict')
+            members[key],membership_proof[key] = group,proof_key
         shipping.extend(data['shipping'])
     if not pieces or cursor != period['end']:
         raise ValueError('home_coverage_gap')
@@ -113,7 +126,12 @@ def project(pieces, query, config):
                     native_summary_reconciled=True, reconciliation_status='matched',
                     membership_status='available' if complete else 'partial',
                     membership_failures=sum(p.get('membership_failures', 0) for p in proofs))
-    dataset = dict(orders=deduplicate(orders), backlog=[], shipping_orders=deduplicate(members), shipping=shipping,
+    if any(p.get('membership_read_failed') or p.get('reason') == 'shipping_membership_failed' for p in proofs):
+        evidence['membership_read_failed'] = True
+    unique_orders = deduplicate(orders)
+    if len(unique_orders) != len(orders):
+        raise ValueError('home_paid_revision_conflict')
+    dataset = dict(orders=unique_orders, backlog=[], shipping_orders=[row for group in members.values() for row in group], shipping=shipping,
                    coverage=coverage, shipping_coverage=evidence, data_status='available' if complete and paid_complete else 'partial',
                    as_of=max(p['as_of'] for p in pieces), snapshot_id='fc-detail-'+revision)
     views = {}
@@ -124,8 +142,8 @@ def project(pieces, query, config):
         views[platform] = dict(contractId=result['contractId'], query=q, snapshot_id=dataset['snapshot_id'],
                                source_period=period, inputCoverage=dates, coverage=coverage,
                                dimensions={'platform':result['dimensions']['platform']},
-                               fc_dashboard=dict(contractId=dashboard['contractId'], totals=dashboard['totals'],
-                                                 coverage=dashboard['coverage'], trend=[
+                               fc_dashboard=dict({k:dashboard[k] for k in
+                                                  ('contractId','totals','coverage','platform_shipping') if k in dashboard}, trend=[
                                                      {k:row[k] for k in ('date','gross_profit_cny')}
                                                      for row in dashboard['trend']]))
     return views

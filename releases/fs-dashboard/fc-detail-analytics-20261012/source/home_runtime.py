@@ -50,6 +50,7 @@ class Timings:
     def __init__(self):
         self.seconds = defaultdict(float)
         self.started = time.monotonic()
+        self.failures = 0
 
     @contextmanager
     def timed(self, stage):
@@ -60,6 +61,8 @@ class Timings:
             self.seconds[stage] += time.monotonic() - start
 
     def log(self, event, **fields):
+        if event == 'unavailable':
+            self.failures += 1
         print(json.dumps(dict(event=event, **fields)), flush=True)
 
 
@@ -94,6 +97,8 @@ class Sources:
         from fc_detail_reader import collect
         timing = self.timing
         enriching = False
+        before = timing.seconds.copy()
+        timing.log('input_started', period=period)
 
         def admin(path):
             admit()
@@ -124,7 +129,12 @@ class Sources:
                 result = collect_shipping(Shipping(), span, progress=page)
                 enriching = True
                 return result
-        return collect(admin, {'period':period}, self.config, shipping_reader=shipping)
+        try:
+            return collect(admin, {'period':period}, self.config, shipping_reader=shipping)
+        finally:
+            timing.log('input_timing', period=period, seconds={
+                s:round(timing.seconds[s]-before.get(s,0),3)
+                for s in ('admin','order_pages','native_summary','attribution')})
 
     def summary(self, profile, dates, at):
         from live_summary import query

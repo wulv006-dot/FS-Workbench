@@ -11,7 +11,7 @@ PUBLISHER = UI.parent / "releases/fs-dashboard/hermes-navigation-range-20261019/
 HOME = "/var/www/dashboard/fs-home/index.html"
 SHELL = ("/var/lib/fs-navigation-formal-static/business-split-f7f6ebf56f04e7d9/"
          "shell-15e8003abca30f9f/homepage-shell.js")
-HOME_SHA = "b7735969023664265f468155552409081e399770a3050df6cfe26143e845a10b"
+HOME_SHA = "d8e3bc86925cf8db2b86214486c2af3835690cbf243bf4af46e3e8789d795e5a"
 SHELL_SHA = "15e8003abca30f9f61cf3222685b9ce1edc550d377055b6fcd625824fea299f1"
 BUSINESS = "/var/www/dashboard/index.html"
 BUSINESS_SHA = "5ec1ac5ca2204f913f27f9b68a414d72e764e9c9bb3d563ee5a4aabdf4091475"
@@ -45,7 +45,10 @@ def render(home, shell):
     # P1 is already installed. Replace its three owned fragments in the pinned page.
     script = '<script type="module" data-fs-motion-home>\n'
     old_js = page.split(script, 1)[1].split("\n" + module + "\n</script>", 1)[0]
-    page = once(page, script + old_js + "\n" + module + "\n</script>", script + js + "\n" + module + "\n</script>")
+    readonly_module = once(module, "watcher.read=path=>readonly(path,'application/json','GET',homeController.signal)",
+                           "watcher.read=()=>homeYesterdayResponse(fsPeriodPolicy().day(),"
+                           "path=>readonly(path,'application/json','GET',homeController.signal))")
+    page = once(page, script + old_js + "\n" + module + "\n</script>", script + js + "\n" + readonly_module + "\n</script>")
     old_css = page.split("</style></head>", 1)[0].rsplit("<style>\n", 1)[1]
     page = once(page, "<style>\n" + old_css + "</style></head>", "<style>\n" + css + "\n</style></head>")
     main = '<main id="main">\n'

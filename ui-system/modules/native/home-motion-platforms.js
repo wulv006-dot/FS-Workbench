@@ -110,34 +110,32 @@ function homeMotionPlatforms(root, {dom, fmt, toggle, detail, report, signal, re
       retry.hidden=failures.size===0;
       if (notifyBusy) busy(pending.size>0);
     }
-    function run(batch) {
+    function run(batch, recheck=false) {
+      const request=recheck ? {...p} : p;
       for (const k of batch) {
         pending.add(k);
         if (failures.delete(k)) retrying.add(k);
       }
       paint();
-      // Start the next filter when this one returns or reports pending. A direct denial
-      // stops the chain. An already pending sibling is cancelled by the cohort signal.
+      // Each row reads the same published bundle for this check. Denial clears the cohort.
       function next() {
         if (s.aborted || !batch.length) return;
         const k=batch.shift();
-        let advanced=false;
-        const advance=()=>{if (!advanced) {advanced=true;next();}};
-        detail(p.fc,k,s,advance).then(d=>{
+        detail(request,k,s).then(d=>{
           if (s.aborted) return;
           pending.delete(k);retrying.delete(k);
-          results.set(k,d);paint();advance();
+          results.set(k,d);paint();next();
         }).catch(e=>{
           if (s.aborted) return;
           if (e.status===403) {denied(e);return;}
           pending.delete(k);retrying.delete(k);
-          failures.set(k,e.message);paint();advance();
+          failures.set(k,e.message);paint();next();
         });
       }
       next();
     }
     retry.onclick=()=>{
-      if (!s.aborted && failures.size) retrySelection(()=>run([...failures.keys()]));
+      if (!s.aborted && failures.size) retrySelection(()=>run([...failures.keys()],true));
     };
     run([...platforms]);
     // The next normal check may wait for its base. Keep only rows already paired with this base.

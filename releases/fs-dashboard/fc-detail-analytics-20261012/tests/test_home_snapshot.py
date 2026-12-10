@@ -139,6 +139,24 @@ class HomeSnapshotTests(unittest.TestCase):
             store.failed(key, 'denied', NOW)
             self.assertEqual(read(directory, params, 'revisionA', NOW)[0], 403)
 
+    def test_corrupt_latest_payload_reads_previous_timestamp_and_cannot_cross_scope(self):
+        from contextlib import closing
+        import sqlite3
+        from home_snapshot import read, selector
+        from home_worker import Publications
+        with tempfile.TemporaryDirectory() as temp:
+            db=Publications(Path(temp))
+            key=selector('week','main',NOW,'A')
+            db.publish(key, {'orders':15}, NOW)
+            db.publish(key, {'orders':16}, NOW+timedelta(minutes=1))
+            with closing(sqlite3.connect(db.path)) as conn, conn:
+                conn.execute('UPDATE snapshots SET payload=? WHERE selector=?', ('{',key))
+            q=dict(mode=['fc-detail'],profile=['FC27'],home=['week'],part=['main'],anchor=['2026-12-10'])
+            value=read(temp,q,'A',NOW+timedelta(hours=1))[1]
+            self.assertEqual((value['data'],value['ageSeconds'],value['stale']),({'orders':15},3600,True))
+            for invalid in ({**q,'refresh':['true']},{**q,'profile':['POE2']},{**q,'platform':['PC']}):
+                with self.assertRaisesRegex(ValueError,'invalid_home_selection'): read(temp,invalid,'A',NOW)
+
     def test_cold_home_reads_never_submit_work_or_create_files(self):
         import home_snapshot as home
         with tempfile.TemporaryDirectory() as directory:

@@ -25,10 +25,13 @@ def signature(config):
              'home_snapshot.py', 'home_worker.py', 'home_runtime.py', 'live_summary.py', 'summary_bridge.py', 'admin_summary.py',
              'range_primary_reader.py')
     sig = hashlib.sha256(json.dumps(config, sort_keys=True).encode())
-    for name in files:
-        path = Path(__file__).with_name(name)
+    paths = [Path(__file__).with_name(name) for name in files]
+    paths.extend((Path('/opt/fs-hermes-fc/channel_cost_source.py'),
+                  Path('/opt/fs-transaction-snapshot/collector.py'), Path('/opt/fs-transaction-snapshot/primary_fields.py'),
+                  Path(__file__).with_name('supplement_fields.py')))
+    for path in paths:
         if path.is_file():
-            sig.update(name.encode())
+            sig.update(path.name.encode())
             sig.update(path.read_bytes())
     return sig.hexdigest()
 
@@ -60,14 +63,27 @@ def read(directory, params, revision, at=None):
         return 200, cold
     db = sqlite3.connect(db_path.resolve().as_uri() + '?mode=ro', uri=True, timeout=1)
     try:
-        row = db.execute('SELECT payload, published, failure FROM snapshots WHERE selector=?', (key,)).fetchone()
+        row = db.execute('SELECT payload,published,failure,previous,previous_at FROM snapshots WHERE selector=?',
+                         (key,)).fetchone()
     finally:
         db.close()
     if row and row[2] == 'denied':
         return 403, {'status':'denied'}
     if not row or row[0] is None:
         return 200, {**cold, 'failure': row[2] if row else None}
-    age = max(0, at.timestamp() - row[1])
-    return 200, dict(status='available', data=json.loads(row[0]), ageSeconds=round(age),
-                     stale=bool(row[2]) or age >= TTL, failure=row[2],
-                     publishedAt=datetime.fromtimestamp(row[1], BJ).isoformat(), period=period, part=part)
+    failure = row[2]
+    for encoded, stamp in ((row[0],row[1]),(row[3],row[4])):
+        if encoded is None:
+            continue
+        try:
+            data = json.loads(encoded)
+        except ValueError:
+            failure = 'invalid_publication'
+            continue
+        age = max(0, at.timestamp() - stamp)
+        # Closed ranges are revisited for late source revisions. Their end is fixed at midnight.
+        ttl = (48*3600 if part == 'detail' else 13*3600) if period in ('week','yesterday') else TTL
+        return 200, dict(status='available', data=data, ageSeconds=round(age),
+                         stale=bool(failure) or age >= ttl, failure=failure,
+                         publishedAt=datetime.fromtimestamp(stamp, BJ).isoformat(), period=period, part=part)
+    return 200, {**cold, 'failure':failure}

@@ -20,7 +20,8 @@ def load_module(path):
 class HomeMotionManifest(unittest.TestCase):
     def test_replaces_only_the_deployed_home_fragments(self):
         home = load_module(UI / "prepare_home_motion.py")
-        shell = "const id=++epoch;\n const heading=0;\nwatcher=new LiveSummary(()=>{const day=0;});"
+        read = "watcher.read=path=>readonly(path,'application/json','GET',homeController.signal)"
+        shell = "const id=++epoch;\n const heading=0;\nwatcher=new LiveSummary(()=>{const day=0;});"+read
         shipped = shell.replace(" const heading=", " const refreshMotionHome=mountMotionHome({signal:homeController.signal,policy:fsPeriodPolicy(),mainSite:fsMainSite,LiveSummary,halt});\n const heading=")
         shipped = shipped.replace("()=>{const day=", "()=>{refreshMotionHome?.();const day=")
         page = ('<head><style>KEEP</style><style>\nOLD_STYLE\n</style></head>'
@@ -31,7 +32,8 @@ class HomeMotionManifest(unittest.TestCase):
         self.assertNotIn("OLD_", result)
         self.assertIn("<style>KEEP</style>", result)
         self.assertIn('<section class="hero">KEEP</section>', result)
-        self.assertEqual(result.count(shipped), 1)
+        self.assertNotIn(read, result)
+        self.assertIn("watcher.read=()=>homeYesterdayResponse(", result)
         self.assertEqual(result.count('<section id="fs-overview"'), 1)
 
     def test_generated_manifest_is_accepted_by_the_existing_ui_publisher(self):
@@ -49,6 +51,6 @@ class HomeMotionManifest(unittest.TestCase):
             publisher = bridge.publisher()
             files = publisher.validate(manifest, stage)
             self.assertEqual([row["target"] for row in files], [home.HOME])
-            self.assertEqual(manifest["files"][0]["beforeSha256"], "b7735969023664265f468155552409081e399770a3050df6cfe26143e845a10b")
+            self.assertEqual(manifest["files"][0]["beforeSha256"], home.HOME_SHA)
             protected = {row["path"]: row["sha256"] for row in manifest["unchangedRequired"]}
             self.assertEqual(protected, {home.BUSINESS: home.BUSINESS_SHA, home.SHELL: home.SHELL_SHA})
