@@ -14,6 +14,112 @@ NOW = datetime(2026, 12, 10, 12, 25, tzinfo=BJ)
 
 
 class HomeSnapshotTests(unittest.TestCase):
+    def test_worker_builds_three_ranges_and_readers_observe_only_whole_versions(self):
+        import threading
+        from home_worker import run
+        from home_snapshot import read, signature
+        from test_fc_dashboard import CFG, dataset
+        class FakeSource:
+            def summary(self, profile, dates, at):
+                return dict(profile=profile, dates=dates)
+            def capture(self, span):
+                src = dataset([], [])
+                src['coverage'].update(period=span,paid_complete=True)
+                src['shipping_coverage'].update(period=span,native_summary_reconciled=True)
+                return src
+        class Timing:
+            def log(self,*args,**kwargs):
+                pass
+        at = datetime.now(BJ).replace(hour=12, minute=26)
+        with tempfile.TemporaryDirectory() as temp:
+            root=Path(temp)
+            def get():
+                return read(root, dict(mode=['fc-detail'], profile=['FC27'], home=['month'],
+                            anchor=[at.date().isoformat()], part=['detail']),signature(CFG),at)[1]
+            ready=threading.Event()
+            def probe():
+                ready.set()
+                return [get() for i in range(50)]
+            with ThreadPoolExecutor(4) as pool:
+                futures=[pool.submit(probe) for _ in range(4)]
+                ready.wait(2)
+                self.assertEqual(run(root,CFG,FakeSource(),Timing(),at,lambda:None), ['month','today','week'])
+            seen=[v for future in futures for v in future.result()] + [get()]
+            self.assertTrue(all(v['status']=='not_ready' or set(v['data'])=={'all','PS','XBOX','PC'} for v in seen))
+            self.assertEqual(seen[-1]['data']['all']['source_period']['end'],at.strftime('%Y-%m-%d %H:%M'))
+
+    def test_pricing_running_or_due_yields_before_source_admission(self):
+        import sqlite3
+        from home_runtime import admit, YieldSlot
+        with tempfile.TemporaryDirectory() as directory:
+            path=Path(directory)/'pricing.db'
+            db=sqlite3.connect(path)
+            db.executescript('CREATE TABLE durable_jobs(state,due_at); CREATE TABLE resource_leases(resource);')
+            at=NOW.replace(minute=26)
+            admit(at,path)
+            db.execute("INSERT INTO durable_jobs VALUES('queued',?)",((at+timedelta(minutes=1)).astimezone(timezone.utc).isoformat(),))
+            db.commit()
+            with self.assertRaisesRegex(YieldSlot,'pricing_occupied'): admit(at,path)
+            with self.assertRaisesRegex(YieldSlot,'outside_window'): admit(at.replace(minute=15),path)
+            db.close()
+
+    def test_open_day_resume_and_authoritative_repair_distinguish_late_rows(self):
+        from home_source import Inputs
+        from test_fc_dashboard import dataset, order, ship
+        day = '2026-10-11'
+        at = datetime(2026,10,11,12,25,tzinfo=BJ)
+        def capture(span):
+            src = dataset([], [])
+            src['coverage'].update(period=span, paid_complete=True)
+            src['shipping_coverage'].update(period=span, native_summary_reconciled=True)
+            if span['start'].endswith('00:00'):
+                src['orders'] = [order(1)]
+                src['shipping'] = [ship(1,at=day+' 09:00:00')]
+                if span['end'].endswith('19:25'):
+                    src['orders'].append(order(2))
+                    src['shipping'][0]['sale_total']='200'
+            return src
+        with tempfile.TemporaryDirectory() as directory:
+            inputs=Inputs(Path(directory),'A')
+            inputs.update(day,day+' 12:25',at,capture)
+            inputs.update(day,day+' 13:25',at+timedelta(hours=1),capture)
+            chunks=inputs.pieces(day,day)
+            self.assertEqual([x['coverage']['period']['start'] for x in chunks],[day+' 00:00',day+' 12:25'])
+            changes=inputs.update(day,day+' 19:25',at+timedelta(hours=7),capture)
+            self.assertEqual((changes['late'],changes['revised'],changes['removed']),(1,1,0))
+            self.assertEqual(len(inputs.pieces(day,day)),1)
+
+    def test_closed_and_incremental_inputs_use_native_projection_and_refuse_gaps(self):
+        from home_source import project
+        from test_fc_dashboard import CFG, order, ship, dataset
+        from fc_detail_model import aggregate
+        from home_snapshot import DETAIL_FILTERS
+        spans = [('2026-10-11 00:00','2026-10-12 00:00'), ('2026-10-12 00:00','2026-10-12 12:31')]
+        rows = [order(1), order(2, paytime='2026-10-12 09:00:00')]
+        shipments = [ship(1), ship(2,'900','450','TEST2',at='2026-10-12 10:00:00')]
+        pieces = []
+        for i, (lo, hi) in enumerate(spans):
+            src = dataset([rows[i]], [shipments[i]])
+            src['coverage'].update(period={'start':lo,'end':hi}, paid_complete=True)
+            src['shipping_coverage'].update(native_summary_reconciled=True, period=src['coverage']['period'])
+            pieces.append(src)
+        when = {'start':spans[0][0], 'end':spans[-1][1]}
+        q = dict(mode='fc-detail', profile='FC27', start='2026-10-11', end='2026-10-12', grain='day',
+                 platform='all', period=when, **DETAIL_FILTERS)
+        expected = dataset(rows, shipments)
+        expected['coverage'].update(period=when, paid_complete=True)
+        expected['shipping_coverage'].update(native_summary_reconciled=True, period=when)
+        result = project(pieces, q, CFG)
+        for platform, detail in result.items():
+            native = aggregate(expected, {**q,'platform':platform}, CFG)['fc_dashboard']
+            self.assertEqual(detail['fc_dashboard']['totals'], native['totals'])
+            self.assertEqual([r['gross_profit_cny'] for r in detail['fc_dashboard']['trend']],
+                             [r['gross_profit_cny'] for r in native['trend']])
+            self.assertNotIn('orders', detail)
+        self.assertEqual(result['all']['fc_dashboard']['totals']['gross_margin_pct'], 47)
+        with self.assertRaisesRegex(ValueError,'coverage_gap'):
+            project(pieces[:1], q, CFG)
+
     def test_failed_refresh_preserves_exact_period_but_denial_withholds_previous(self):
         from home_snapshot import read, selector
         from home_worker import Publications

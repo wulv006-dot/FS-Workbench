@@ -22,7 +22,7 @@ def periods(at):
 def signature(config):
     # Include installed sources: a mapping, normalization or scope change cannot reuse an old projection.
     files = ('fc_detail_reader.py', 'fc_detail_model.py', 'fc_dashboard.py', 'home_source.py',
-             'home_snapshot.py', 'home_worker.py', 'live_summary.py', 'summary_bridge.py', 'admin_summary.py',
+             'home_snapshot.py', 'home_worker.py', 'home_runtime.py', 'live_summary.py', 'summary_bridge.py', 'admin_summary.py',
              'range_primary_reader.py')
     sig = hashlib.sha256(json.dumps(config, sort_keys=True).encode())
     for name in files:

@@ -180,14 +180,15 @@ def filter_echo_matches(name, observed, expected):
     except ValueError: return False
     return observed == expected[:16]
 
-def collect_shipping(session, period):
+def collect_shipping(session, period, *, progress=None):
     """Read native rows and independently reconcile the identical transaction-time scope."""
     from lxml import html
     sys.path.insert(0, '/opt/fs-hermes-fc')
     from channel_cost_source import collect
     end = datetime.strptime(period['end'],'%Y-%m-%d %H:%M')-timedelta(seconds=1)
     begin, stop = period['start']+':00', end.strftime('%Y-%m-%d %H:%M:%S')
-    rows = collect(session, begin[:10], stop[:10], since=begin, until=stop, source='', gid='1322')
+    rows = collect(session, begin[:10], stop[:10], since=begin, until=stop, source='', gid='1322',
+                   **({'progress':progress} if progress is not None else {}))
     params = dict(genre='1',gid='1322',aid='0',cid='-1',status='-1',op_id='0',show_ccy='-1',
                   keyword='',sn='',wid='',start=begin,end=stop,**{'source[]':'','ship_source[]':''})
     proof = {'reconciliation_status':'not_verified','native_summary_reconciled':False,'echo_precision':'second'}
