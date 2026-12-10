@@ -81,9 +81,20 @@ def read(directory, params, revision, at=None):
             failure = 'invalid_publication'
             continue
         age = max(0, at.timestamp() - stamp)
+        span = data.get('all',{}).get('source_period',{}) if part == 'detail' else data.get('query',{}).get('period',{})
+        cutoff = span.get('end')
+        source_age = None
+        if cutoff:
+            source_age = max(0, at.timestamp()-datetime.strptime(cutoff,'%Y-%m-%d %H:%M').replace(tzinfo=BJ).timestamp())
         # Closed ranges are revisited for late source revisions. Their end is fixed at midnight.
-        ttl = (48*3600 if part == 'detail' else 13*3600) if period in ('week','yesterday') else TTL
-        return 200, dict(status='available', data=data, ageSeconds=round(age),
-                         stale=bool(failure) or age >= ttl, failure=failure,
+        closed = period in ('week','yesterday')
+        ttl = (48*3600 if part == 'detail' else 13*3600) if closed else TTL
+        if period == 'today' and part == 'detail' and source_age is not None:
+            stale = bool(failure) or source_age > 90*60
+        else:
+            stale = bool(failure) or age >= ttl or (not closed and source_age is not None and source_age >= ttl)
+        return 200, dict(status='available', data=data, ageSeconds=round(age), sourceCutoff=cutoff,
+                         sourceAgeSeconds=int(source_age) if source_age is not None else None,
+                         stale=stale, failure=failure,
                          publishedAt=datetime.fromtimestamp(stamp, BJ).isoformat(), period=period, part=part)
     return 200, {**cold, 'failure':failure}

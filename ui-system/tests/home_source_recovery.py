@@ -31,7 +31,7 @@ class Fixture:
 
     def publish(self, name, part, values=None, version='v1', missing=None):
         lo, hi = periods(self.at)[name]
-        cutoff = self.at.strftime('%Y-%m-%d %H:%M') if hi == self.at.date().isoformat() else (
+        cutoff = (self.at-timedelta(minutes=15)).strftime('%Y-%m-%d %H:%M') if hi == self.at.date().isoformat() else (
             datetime.fromisoformat(hi)+timedelta(days=1)).strftime('%Y-%m-%d 00:00')
         span = dict(start=lo+' 00:00',end=cutoff)
         q = dict(start=lo,end=hi,profile='FC27' if part!='main' else 'MMOEXP',grain='day',
@@ -107,13 +107,14 @@ export const protectedRead=(uri,opts)=>fetch(uri,opts);
 
     def ready(self, preset):
         lo,hi = periods(self.at)[preset]
-        cutoff = self.at.strftime('%Y-%m-%d %H:%M') if hi==self.at.date().isoformat() else (
+        cutoff = (self.at-timedelta(minutes=15)).strftime('%Y-%m-%d %H:%M') if hi==self.at.date().isoformat() else (
             datetime.fromisoformat(hi)+timedelta(days=1)).strftime('%Y-%m-%d 00:00')
         expect(self.page.locator('[data-chart-period]')).to_contain_text(lo+' 00:00 至 '+cutoff)
         expect(self.page.locator('[data-platform-period]')).to_contain_text(lo+' 00:00 至 '+cutoff)
-        expect(self.page.locator('[data-period]')).to_contain_text(lo if lo==hi else lo+' 至 '+hi)
+        expect(self.page.locator('[data-period]')).to_have_attribute('data-period',lo if lo==hi else lo+' 至 '+hi)
         expect(self.page.locator('[data-platform-status]')).to_contain_text('平台毛利有值')
         expect(self.page.locator('[data-goal-actual]')).to_have_attribute('aria-label','$14,902.54')
+        expect(self.page.locator('[data-goal-status]')).to_contain_text('距来源截止 15 分钟，快照发布于 8 分钟前')
         cards=self.page.locator('.metrics article strong')
         assert [c.get_attribute('aria-label') for c in cards.all()]==['$20.09','$100.50','19.99%','11']
         assert not self.forbidden, self.forbidden

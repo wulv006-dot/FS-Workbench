@@ -40,7 +40,7 @@ class PlatformReview(unittest.TestCase):
     def test_cold_and_repeated_reads_do_not_enqueue_then_scoped_retry_shows_zero_and_null(self):
         chart=self.page.locator('[data-chart-status]')
         expect(chart).to_contain_text('快照尚未生成')
-        self.page.clock.fast_forward(940000)
+        self.page.clock.fast_forward(60000)
         self.assertEqual(self.f.requests.count(('today','detail')),1)
         self.f.publish('today','detail',{'all':100,'PS':None,'XBOX':0,'PC':100})
         self.f.requests.clear()
@@ -58,7 +58,8 @@ class PlatformReview(unittest.TestCase):
         self.f.store.failed(key,'source_failed',self.f.at)
         self.refresh()
         expect(self.page.locator('[data-chart-status]')).to_contain_text('已过期')
-        expect(self.page.locator('[data-chart-period]')).to_contain_text('23:58')
+        expect(self.page.locator('[data-chart-period]')).to_contain_text('23:43')
+        expect(self.page.locator('[data-chart-status]')).to_contain_text('距来源截止 15 分钟，快照发布于 8 分钟前')
         expect(self.row('PC').locator('strong')).to_have_attribute('aria-label','¥300.00')
         self.f.store.failed(key,'denied',self.f.at)
         self.refresh()
@@ -94,6 +95,56 @@ class PlatformReview(unittest.TestCase):
             expect(self.page.locator('[data-chart-status]')).to_contain_text('尚未生成')
             expect(self.page.locator('.platform-row:visible')).to_have_count(0)
             expect(self.page.locator('[data-goal-actual]')).to_have_attribute('aria-label','—')
+
+    def test_open_page_at_beijing_month_boundary_waits_for_first_same_day_version(self):
+        self.page.clock.install(time=self.f.at-timedelta(minutes=1))
+        self.page.clock.pause_at(self.f.at)
+        self.f.publish('today','detail')
+        self.refresh()
+        expect(self.row('PC').locator('strong')).to_have_attribute('aria-label','¥300.00')
+        self.f.at+=timedelta(minutes=2)
+        self.page.clock.fast_forward(2*60000)
+        expect(self.page.locator('[data-chart-status]')).to_contain_text('今日首份快照尚未生成')
+        expect(self.page.locator('.platform-row:visible')).to_have_count(0)
+        expect(self.page.locator('[data-goal-actual]')).to_have_attribute('aria-label','—')
+
+    def test_old_week_response_cannot_overwrite_a_new_month_selection(self):
+        for name in ('week','month'):
+            self.f.publish(name,'detail',{'all':450,'PS':150,'XBOX':150,'PC':150} if name=='week' else None)
+            self.f.publish(name,'main')
+        self.page.evaluate("""() => {
+          const fetchNow = window.fetch;
+          window.fetch = async (...args) => {
+            const r = await fetchNow(...args);
+            if (String(args[0]).includes('home=week') && String(args[0]).includes('part=detail')) {
+              await new Promise(resolve => { window.releaseWeek = resolve; });
+            }
+            return r;
+          };
+        }""")
+        self.page.locator('[data-range="week"]').click()
+        self.page.wait_for_function("typeof window.releaseWeek==='function'")
+        self.page.locator('[data-range="month"]').click()
+        self.f.ready('month')
+        self.page.evaluate('window.releaseWeek()')
+        self.page.evaluate('() => new Promise(requestAnimationFrame)')
+        self.f.ready('month')
+        expect(self.row('PC').locator('strong')).to_have_attribute('aria-label','¥300.00')
+
+    def test_same_day_old_source_warns_only_after_90_minutes_and_does_not_enqueue(self):
+        self.f.at=self.f.at.replace(hour=12,minute=0)
+        self.page.clock.install(time=self.f.at-timedelta(minutes=1))
+        self.page.clock.pause_at(self.f.at)
+        self.f.publish('today','detail')
+        self.refresh()
+        chart=self.page.locator('[data-chart-status]')
+        expect(chart).to_contain_text('距来源截止 15 分钟')
+        reads=len(self.f.requests)
+        self.page.clock.fast_forward(75*60000)
+        expect(chart).not_to_contain_text('数据较旧，正在更新')
+        self.page.clock.fast_forward(1)
+        expect(chart).to_contain_text('数据较旧，正在更新')
+        self.assertEqual(len(self.f.requests),reads)
 
 
 if __name__=='__main__':

@@ -54,9 +54,15 @@ function homeSnapshotPath(period, part, day) {
 
 function homePublished(envelope, period, part) {
   if (envelope.period!==period || envelope.part!==part) throw Error('首页快照期间不匹配');
-  if (envelope.status==='not_ready') throw Error(envelope.failure?'本区间快照生成失败，尚无有效结果':'本区间快照尚未生成');
+  if (envelope.status==='not_ready') throw Error(envelope.failure?'本区间快照生成失败，尚无有效结果':
+    period==='today'&&part==='detail'?'今日首份快照尚未生成，请等待后台更新':'本区间快照尚未生成');
   if (envelope.status!=='available' || !envelope.data) throw Error('首页快照不可用');
   return envelope;
+}
+
+function homeSnapshotAge(snapshot) {
+  return [Number.isFinite(snapshot?.sourceAgeSeconds)?'距来源截止 '+Math.floor(snapshot.sourceAgeSeconds/60)+' 分钟':'',
+    Number.isFinite(snapshot?.ageSeconds)?'快照发布于 '+Math.floor(snapshot.ageSeconds/60)+' 分钟前':''].filter(Boolean).join('，');
 }
 
 async function homeYesterdayResponse(day, read) {
@@ -138,12 +144,13 @@ function mountMotionHome({signal, policy, mainSite, halt}) {
         q.start!==dates.start || q.grain!==dates.grain || q.platform!==platform ||
         q.site_group!=='all' || q.customer!=='all' || q.product!=='all' || q.bucket!=='all' || q.pool!=='paid')
       throw Error('返回区间或明细版本不一致');
-    return {...d,stale:published.stale,ageSeconds:published.ageSeconds};
+    return {...d,stale:published.stale,ageSeconds:published.ageSeconds,sourceAgeSeconds:published.sourceAgeSeconds,
+      publishedAt:published.publishedAt};
   }
   async function monthlyEstimate(dates,s) {
     const published=await snapshot('month','goal',dates.end,s);
     const result=homeMonthlyEstimate(published.data,dates,mainSite);
-    return {...result,stale:result.stale||published.stale,ageSeconds:published.ageSeconds};
+    return {...result,stale:result.stale||published.stale,ageSeconds:published.ageSeconds,sourceAgeSeconds:published.sourceAgeSeconds};
   }
   function toggle(button, panel, open) {
     button.setAttribute('aria-expanded',String(open));
@@ -225,7 +232,7 @@ function mountMotionHome({signal, policy, mainSite, halt}) {
     const pace=describePace(progress);
     $('[data-goal-pace]').textContent=pace;
     const status=[data?.cutoff?'北京时间截至 '+data.cutoff:'',
-      Number.isFinite(data?.ageSeconds)?'快照生成于 '+Math.floor(data.ageSeconds/60)+' 分钟前':'',
+      homeSnapshotAge(data),
       ...reason,data?.stale?'过期快照':''].filter(Boolean).join('，');
     $('[data-goal-status]').textContent=status;
     goalSummary=[p.month+' FC27 全部网站预计毛利润（美元） '+fmt(actualUsd,'$'),targetText,'完成率 '+completion,
@@ -246,6 +253,7 @@ function mountMotionHome({signal, policy, mainSite, halt}) {
     $('[data-period]').textContent=period+' 北京时间，'+note;
     report('metrics',[count<4?'经营指标可用 '+count+'/4':'',warn].filter(Boolean).join('，'));
   }
+  let sourceTimer, midnightTimer;
   function showDetail(d) {
     const fc=d.fc_dashboard, rows=fc.trend || [];
     const points=rows.map(row=>({date:row.date,value:Number.isFinite(row.gross_profit_cny)?row.gross_profit_cny:null}));
@@ -256,15 +264,27 @@ function mountMotionHome({signal, policy, mainSite, halt}) {
     const caveats=[!d.source_period?.end?'来源截止待核':'',d.stale?'已过期':'',d.refreshing?'缓存更新中':'',coverageNote,
       coverage.reconciliation_status==='mismatch'?'发货对账不一致':'', d.coverage?.missing_days?.length?'缺失 '+d.coverage.missing_days.join('、'):''].filter(Boolean);
     const countText='毛利有值 '+n+'/'+points.length+' 个时点';
-    const age=Number.isFinite(d.ageSeconds)?'快照生成于 '+Math.floor(d.ageSeconds/60)+' 分钟前':'';
-    $('[data-chart-status]').textContent=[countText,age,...caveats].filter(Boolean).join('，');
-    report('chart',!n||n!==points.length||caveats.length?[countText,...caveats].join('，'):'');
+    const cutoff=Date.parse((d.source_period?.end || '').replace(' ','T')+'+08:00');
+    function paintStatus() {
+      const now=Date.now();
+      const hourly=d.query.grain==='hour';
+      const tooOld=hourly && now-cutoff>90*60000;
+      const age=homeSnapshotAge({sourceAgeSeconds:Math.max(0,(now-cutoff)/1000),
+        ageSeconds:Math.max(0,(now-Date.parse(d.publishedAt))/1000)});
+      const notes=[...caveats,...(tooOld?['数据较旧，正在更新']:[])];
+      $('[data-chart-status]').textContent=[countText,age,...notes].filter(Boolean).join('，');
+      report('chart',!n||n!==points.length||notes.length?[countText,...notes].join('，'):'');
+      if (hourly && !tooOld && Number.isFinite(cutoff))
+        sourceTimer=setTimeout(paintStatus,cutoff+90*60000+1-now);
+    }
+    paintStatus();
   }
   let fcJob;
   const retryFc=$('[data-retry-fc]');
   function loadFc(p, retry=false) {
     const key=JSON.stringify(p.fc);
     if (fcJob?.key===key && fcJob.pending) return;
+    clearTimeout(sourceTimer);
     fcJob?.controller.abort();
     const beginReview=fcJob?.key===key && fcJob.beginPlatformReview;
     const job={key,controller:new AbortController(),pending:true};
@@ -341,7 +361,7 @@ function mountMotionHome({signal, policy, mainSite, halt}) {
         const d=published.data, src=d.profile;
         if (src?.key!=='MMOEXP' || d.query?.start!==p.dates.start || d.query?.end!==p.dates.end)
           throw Error('经营快照区间不匹配');
-        accept(mainSite(src).metrics,'主站数据截至 '+src.period.end+'，北京时间'+(published.stale?'，已过期':''),
+        accept(mainSite(src).metrics,['主站数据截至 '+src.period.end+'，北京时间',homeSnapshotAge(published),published.stale?'已过期':''].filter(Boolean).join('，'),
           published.stale?'区间快照已过期':'');
       }).catch(e=>accept(null,e.message)).finally(()=>{if (current()) mainPending=false;});
     }
@@ -349,6 +369,9 @@ function mountMotionHome({signal, policy, mainSite, halt}) {
   function load(key, refresh=false) {
     selection=key;
     const p=projection(key);
+    clearTimeout(midnightTimer);
+    const midnight=Date.parse(p.day+'T00:00:00+08:00')+86400000;
+    midnightTimer=setTimeout(()=>load(selection,true),Math.max(1,midnight-Date.now()));
     loadMain(key,p);loadFc(p);goal(p,refresh);
   }
   FSMotion.Seg($('.fs-seg'),load,signal);
@@ -363,7 +386,8 @@ function mountMotionHome({signal, policy, mainSite, halt}) {
     copyTimer=setTimeout(()=>FSMotion.fitWidth(copy,()=>{copy.textContent='复制摘要';delete copy.dataset.state;}),1800);
   },{signal});
   signal.addEventListener('abort',()=>{
-    generation++;copyEpoch++;clearTimeout(copyTimer);fetchRange?.abort();goalController?.abort();ring.stop();
+    generation++;copyEpoch++;clearTimeout(copyTimer);clearTimeout(sourceTimer);clearTimeout(midnightTimer);
+    fetchRange?.abort();goalController?.abort();ring.stop();
     root.hidden=true;root.innerHTML=template;
   },{once:true});
   return () => load(selection,true);

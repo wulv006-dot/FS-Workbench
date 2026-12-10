@@ -65,6 +65,11 @@ def run(directory, config, source, timing, at, guard):
     cutoff = at.strftime('%Y-%m-%d %H:%M')
     def key(period, part):
         return selector(period, part, at, revision)
+    def publish(period,part,payload,source_cutoff):
+        ended = datetime.now(BJ)
+        store.publish(key(period,part),payload,ended)
+        timing.log('published', period=period, part=part, sourceCutoff=source_cutoff,
+                   publishedAt=ended.isoformat(), cycleStartedAt=at.isoformat())
     def mark(period, part, exc):
         code = ('denied' if isinstance(exc, PermissionError) else 'collector_busy' if isinstance(exc, BlockingIOError)
                 else str(exc) if isinstance(exc, ValueError) and str(exc).startswith('home_') else 'source_failed')
@@ -81,7 +86,7 @@ def run(directory, config, source, timing, at, guard):
         try:
             guard()
             payload = source.summary('FC27' if part == 'goal' else 'MMOEXP',ranges[period],at)
-            store.publish(key(period,part),payload,datetime.now(BJ))
+            publish(period,part,payload,payload['query']['period']['end'])
         except (ValueError, OSError, RuntimeError) as exc:
             if isinstance(exc,PermissionError):
                 denied_parts.add(part)
@@ -127,7 +132,7 @@ def run(directory, config, source, timing, at, guard):
                     guard()
                     timing.log('native_period_recheck', period=period, reason=str(exc))
                     value = project([source.capture(q['period'])],q,config)
-                store.publish(key(period,'detail'),value,datetime.now(BJ))
+                publish(period,'detail',value,stop)
                 published.add(period)
             except (ValueError, OSError, RuntimeError) as exc:
                 if isinstance(exc,PermissionError):

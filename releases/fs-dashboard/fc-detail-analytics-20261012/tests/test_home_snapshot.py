@@ -21,7 +21,7 @@ class HomeSnapshotTests(unittest.TestCase):
         from test_fc_dashboard import CFG, dataset
         class FakeSource:
             def summary(self, profile, dates, at):
-                return dict(profile=profile, dates=dates)
+                return dict(profile=profile, dates=dates, query={'period':{'end':at.strftime('%Y-%m-%d %H:%M')}})
             def capture(self, span):
                 src = dataset([], [])
                 src['coverage'].update(period=span,paid_complete=True)
@@ -119,6 +119,16 @@ class HomeSnapshotTests(unittest.TestCase):
         self.assertEqual(result['all']['fc_dashboard']['totals']['gross_margin_pct'], 47)
         with self.assertRaisesRegex(ValueError,'coverage_gap'):
             project(pieces[:1], q, CFG)
+        pieces[1]['shipping'].append(pieces[0]['shipping'][0])
+        with self.assertRaisesRegex(ValueError,'home_membership_revision_conflict'):
+            project(pieces, q, CFG)
+        pieces[1]['shipping_orders'].extend(pieces[0]['shipping_orders'])
+        with self.assertRaisesRegex(ValueError,'home_delivery_revision_conflict'):
+            project(pieces, q, CFG)
+        pieces[1]['shipping'].pop()
+        pieces[1]['orders'].append(pieces[0]['orders'][0])
+        with self.assertRaisesRegex(ValueError,'home_paid_revision_conflict'):
+            project(pieces,q,CFG)
 
     def test_failed_refresh_preserves_exact_period_but_denial_withholds_previous(self):
         from home_snapshot import read, selector
@@ -156,6 +166,23 @@ class HomeSnapshotTests(unittest.TestCase):
             self.assertEqual((value['data'],value['ageSeconds'],value['stale']),({'orders':15},3600,True))
             for invalid in ({**q,'refresh':['true']},{**q,'profile':['POE2']},{**q,'platform':['PC']}):
                 with self.assertRaisesRegex(ValueError,'invalid_home_selection'): read(temp,invalid,'A',NOW)
+
+    def test_stale_open_cutoff_and_new_publication_have_distinct_ages(self):
+        from home_snapshot import selector, read
+        from home_worker import Publications
+        with tempfile.TemporaryDirectory() as directory:
+            store=Publications(Path(directory))
+            params=dict(mode=['fc-detail'],profile=['FC27'],home=['month'],part=['goal'],anchor=['2026-12-10'])
+            payload={'query':{'period':{'end':'2026-12-10 11:05'}}}
+            store.publish(selector('month','goal',NOW,'A'),payload,NOW-timedelta(minutes=5))
+            value=read(directory,params,'A',NOW)[1]
+            self.assertEqual((value['sourceAgeSeconds'],value['ageSeconds'],value['stale']),(4800,300,True))
+            source=NOW-timedelta(minutes=90)
+            data={'all':{'source_period':{'end':source.strftime('%Y-%m-%d %H:%M')}}}
+            store.publish(selector('today','detail',NOW,'A'),data,NOW)
+            hourly={**params,'home':['today'],'part':['detail']}
+            self.assertFalse(read(directory,hourly,'A',NOW)[1]['stale'])
+            self.assertTrue(read(directory,hourly,'A',NOW+timedelta(milliseconds=1))[1]['stale'])
 
     def test_cold_home_reads_never_submit_work_or_create_files(self):
         import home_snapshot as home

@@ -144,7 +144,10 @@ class Sources:
         for name in ('Admin','Order'):
             admit()
             with self.timing.timed('admin' if name == 'Admin' else 'native_summary'):
-                source = self.summary_readers.readers[name](q)
+                try:
+                    source = self.summary_readers.readers[name](q)
+                except BlockingIOError:
+                    raise YieldSlot('collector_busy') from None
             if source.get('status') != 'available' or source.get('period') != q['period']:
                 raise ValueError('home_summary_source_period')
             sources[name] = source
