@@ -94,6 +94,7 @@ class PlanningBaskets(unittest.TestCase):
             ([dict(refund, paytime='2026-11-13 08:99:00')], 'source_order_scope_invalid'),
             ([dict(refund, id=None)], 'source_order_identity_invalid'),
             ([dict(refund, order_no='')], 'source_order_identity_invalid'),
+            ([dict(refund, order_no='   ')], 'source_order_identity_invalid'),
             ([dict(refund, status_format='退款中')], 'source_order_scope_invalid'),
             ([dict(refund, status_format=None)], 'source_order_scope_invalid'),
             ([dict(refund, pay_status='3')], 'source_order_scope_invalid'),

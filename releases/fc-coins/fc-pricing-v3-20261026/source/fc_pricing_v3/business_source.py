@@ -2433,7 +2433,7 @@ def _recent_curve_native_rows(session, filters, *, limit=1000):
         seen_pages.add(page_identity)
         for row in rows:
             ident, order = str(row.get('id') or ''), row.get('order_no')
-            if not ident.isdecimal() or int(ident) <= 0 or not isinstance(order, str) or not order:
+            if not ident.isdecimal() or int(ident) <= 0 or not isinstance(order, str) or not order.strip():
                 raise ValueError('recent_curve_native_identity_missing')
             if identities.setdefault(order, ident) != ident:
                 raise ValueError('recent_curve_native_identity_conflict')
