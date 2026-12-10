@@ -45,6 +45,16 @@ class Fix(unittest.TestCase):
         self.assertEqual(self.verify('/__auth/iam/api/member/roles','POST'),403)
         self.assertEqual(self.verify('/dashboard/modules/marketing/api/settings','POST'),403)
         self.assertEqual(self.verify('/unknown-api'),403)
+    def test_closed_mmoexp_summary_uses_current_business_view_grants(self):
+        path='/dashboard/fs-home/range.json?mode=summary&profile=MMOEXP&start=2026-12-07&end=2026-12-07'
+        for role in ('Viewer','AnalyticsOps'):
+            self.p['bindings'][USER]={'roles':[role]}
+            self.assertEqual(self.verify(path),200)
+        self.p['bindings'][USER]['deny']=[{'resources':['unified-business'],'actions':['view']}]
+        self.assertEqual(self.verify(path),403)
+        self.store.live=None
+        self.assertEqual(self.verify(path),401)
+
     def test_revoked_disabled_collision_expired(self):
         self.store.live['live_state']='revoked'; self.assertEqual(self.verify('/d4/'),403)
         self.store.live['live_state']='readonly';self.store.enabled=False;self.assertEqual(self.verify('/d4/'),403)

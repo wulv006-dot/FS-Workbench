@@ -5,6 +5,7 @@ from urllib.parse import urlencode
 from urllib.request import Request, build_opener, ProxyHandler
 from urllib.error import HTTPError, URLError
 from http.client import IncompleteRead, BadStatusLine
+import sqlite3
 import argparse
 import ast
 import hashlib
@@ -15,7 +16,7 @@ import time
 
 sys.path.append('/opt/fs-hermes-fc')
 
-from daily_archive import Archive, ROOT, TZ, cutoff, encoded, complete_native, complete_summary, native_key, summary_key
+from daily_archive import Archive, ROOT, TZ, cutoff, encoded, complete_native, complete_summary, native_key, summary_key, whole_site_reader
 
 ARCHIVE_ACTOR = 'wulv'
 
@@ -224,6 +225,7 @@ def run_once(daily=False,budget=480):
         if prior.get('status')=='failed' and prior.get('retryable') is False and prior.get('reason')=='invalid_archive_arguments':continue
         requested=prior.get('requestedAt') or datetime.now(timezone.utc).isoformat()
         base=dict(prior,query=args,cadence=cadence,family=family,requestedAt=requested)
+        shared_summary=False
         if not marketing:
             from live_summary import query
             summary_q=None
@@ -236,8 +238,14 @@ def run_once(daily=False,budget=480):
                 state[key]=dict(base,status='failed',reason='invalid_archive_arguments',retryable=False,failures=prior.get('failures',0)+1,retryAfter=0,at=now.isoformat(),lastObservedAt=datetime.now(timezone.utc).isoformat())
                 atomic(state_path,state);deferred[port]='failed';continue
             try:
-                cached=store.get(family,selector)
+                shared_summary=not native and whole_site_reader(selector)
+                if shared_summary and prior.get('reason')=='permission_denied' and prior.get('retryable') is False:continue
+                cached=store.prepare_summary(selector) if shared_summary else store.get(family,selector)
                 cached_complete=cached is not None and (complete_native(cached) if native else (complete_summary(cached) and summary_fresh(cached,summary_q,now)))
+            except (OSError,sqlite3.Error) as error:
+                state[key]=dict(base,status='unavailable',reason='summary_archive_io:'+type(error).__name__,retryable=True,
+                                failures=prior.get('failures',0)+1,retryAfter=time.time()+300,at=now.isoformat())
+                atomic(state_path,state);deferred[port]='unavailable';continue
             except (ValueError,KeyError,TypeError):
                 if prior.get('status')=='failed' and prior.get('retryable') is False:continue
                 state[key]=dict(base,status='failed',reason='invalid_archived_source',retryable=False,failures=prior.get('failures',0)+1,retryAfter=0,at=now.isoformat(),lastObservedAt=datetime.now(timezone.utc).isoformat())
@@ -296,12 +304,17 @@ def run_once(daily=False,budget=480):
             deferred_refresh=(value.get('archive') or {}).get('refreshDeferred') is True
             if daily and marketing and (deferred_refresh or code==429):state[key]['refreshPending']=True
             if deferred_refresh:valid=False
+            if valid and shared_summary:
+                store.publish_summary(selector,value)
             capture=(value.get('archive') or {}).get('sourceCapturedAt') or value.get('generatedAt') or ''
             fresh=False
             try:fresh=datetime.fromisoformat(capture.replace('Z','+00:00'))>=datetime.fromisoformat(attempt_at)-timedelta(seconds=60)
             except (ValueError,TypeError):pass
             outcome,reason,retryable=('complete','complete',False) if valid and (not (daily and marketing) or fresh) else ('pending','correction_pending',True) if valid else unavailable(code,value)
-        except (ValueError,KeyError,TypeError):outcome,reason,retryable='failed','source_schema_invalid',False
+        except (OSError,sqlite3.Error) as error:
+            outcome,reason,retryable='unavailable','summary_archive_io:'+type(error).__name__,True
+        except (ValueError,KeyError,TypeError) as error:
+            outcome,reason,retryable='failed',str(error) if shared_summary else 'source_schema_invalid',False
         failures=0 if outcome=='complete' else prior.get('failures',0)+(outcome not in ('pending','busy'))
         retry=0 if not retryable else 2 if outcome=='pending' else 300 if outcome=='busy' else min(14400,300*2**min(failures-1,6))
         state[key].update(status=outcome,reason=reason,retryable=retryable,httpStatus=code,failures=failures,at=datetime.now(TZ).isoformat(),lastObservedAt=datetime.now(timezone.utc).isoformat(),retryAfter=time.time()+retry if retry else 0)
@@ -334,7 +347,19 @@ def run_once(daily=False,budget=480):
 
 def main():
     import fcntl
-    parser=argparse.ArgumentParser();parser.add_argument('--seed',action='store_true');parser.add_argument('--daily',action='store_true');parser.add_argument('--scheduled',action='store_true');args=parser.parse_args()
+    parser=argparse.ArgumentParser()
+    actions=parser.add_mutually_exclusive_group()
+    for flag in ('--seed','--daily','--scheduled'): actions.add_argument(flag,action='store_true')
+    actions.add_argument('--summary-day',metavar='YYYY-MM-DD')
+    stage=parser.add_mutually_exclusive_group()
+    stage.add_argument('--publish-summary',action='store_true')
+    stage.add_argument('--clean-summary',metavar='CANONICAL_SHA256')
+    args=parser.parse_args()
+    if (args.publish_summary or args.clean_summary) and not args.summary_day: parser.error('expected --summary-day')
+    if args.summary_day:
+        result=Archive().reconcile_summary(args.summary_day,publish=args.publish_summary,clean=args.clean_summary)
+        print(json.dumps(result))
+        return
     store=Archive();store.safe(True)
     with (ROOT/'scheduler.lock').open('a+b') as lock:
         try:fcntl.flock(lock,fcntl.LOCK_EX|fcntl.LOCK_NB)

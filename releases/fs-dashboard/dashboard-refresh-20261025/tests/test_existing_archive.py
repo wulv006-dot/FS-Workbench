@@ -281,4 +281,217 @@ class Consumers(unittest.TestCase):
         self.assertIsNone(archive.derive_summary(dict(selector,start=(second-timedelta(days=2)).isoformat())))
 
 
+class WholeSiteSummary(unittest.TestCase):
+    def setUp(self):
+        from live_summary import query
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.store = archive.Archive(Path(self.tmp.name)/'store', lambda: date(2026, 12, 9))
+        self.day = '2026-12-07'
+        params = {k: [v] for k,v in dict(mode='summary',profile='MMOEXP',start=self.day,end=self.day).items()}
+        profiles = {'MMOEXP': ('MMOEXP','aggregate',0,'','mmoexp')}
+        self.a, self.b = [query(params,profiles,datetime(2026,12,9,tzinfo=archive.TZ),
+                                authorization_scope='actor:'+archive.hashlib.sha256(s).hexdigest())
+                          for s in (b'fixture-one',b'fixture-two')]
+
+    def payload(self, q, hour):
+        from live_summary import key_of
+        stamp = f'2026-12-08T{hour:02}:00:00+00:00'
+        common = dict(status='available',period=q['period'],capturedAt=stamp)
+        scope = dict(site='all',game='all',country_code='all',period=q['period'])
+        admin = dict(common,system='admin.p2pah.cn',endpoint='/admin/order.Order/orderStaticsDetailByEs',
+                     requested_scope=scope,effective_scope=scope,normalisedScope='all-websites',
+                     filters=dict(site='',game='',country_code='',order_status='',pay_status=1,time_unit=1,
+                                  client='',pay_type='',cid='',discount_code='',product_type='',date=list(q['period'].values())),
+                     metrics={'synthetic':hour})
+        order = dict(common,system='order.p2pah.cn',endpoint='/stats/admin_order/index.html',normalisedScope='all-websites',
+                     filters=dict(gid='0',status='',tid='',start_paytime=q['period']['start'],end_paytime=q['period']['end']))
+        import business_shipping
+        shipping = dict(common,system='order.p2pah.cn',endpoint=business_shipping.ENDPOINT,sourceContract='order-shipping-v1',
+                        normalisedScope='www.mmoexp.com',filters=business_shipping.filters(q),
+                        shippingSelection=business_shipping.selection(q))
+        return dict(schemaVersion=1,query=q,rangeId=key_of(q),status='available',stale=False,generatedAt=stamp,
+                    origin='live-cache',scopeContractId=q['contractId'],consistentPeriod=True,timezone='Asia/Shanghai',
+                    profile=dict(key='MMOEXP',period=q['period'],primary=order,supplement=admin,shipping=shipping),
+                    sources={s:dict(status='available',stale=False,capturedAt=stamp) for s in ('Order','Admin','Shipping')})
+
+    def test_preview_then_publish_rebinds_legacy_readers_before_scoped_cleanup(self):
+        ka,kb=map(archive.summary_key,(self.a,self.b))
+        old=self.store.put('summary',ka,self.payload(self.a,1))
+        middle=self.store.put('summary',ka,self.payload(self.a,2))
+        newest=self.store.put('summary',kb,self.payload(self.b,5))
+        excluded=self.store.put('native',ka,{'note':'native'})
+        before=sorted(self.store.root.rglob('*.gz'))
+        plan=self.store.reconcile_summary(self.day)
+        self.assertEqual((plan['candidate'],plan['cleanable']),(newest,[]))
+        self.assertEqual(sorted(self.store.root.rglob('*.gz')),before)
+        published=self.store.reconcile_summary(self.day,publish=True)
+        for k in (ka,kb):
+            self.assertEqual(self.store.get('summary',k)['archive']['version'],published['canonical'])
+        plan=self.store.reconcile_summary(self.day)
+        self.assertEqual(set(plan['cleanable']),{old,middle,newest})
+        self.store.reconcile_summary(self.day,clean=plan['canonical'])
+        self.assertEqual(self.store.reconcile_summary(self.day)['cleanable'],[])
+        self.assertEqual({p.name.split('.')[0] for p in self.store.root.rglob('*.gz')},{published['canonical'],excluded})
+
+    def test_missing_corrupt_mixed_source_and_other_families_are_preserved(self):
+        self.assertIsNone(self.store.prepare_summary(archive.summary_key(self.a)))
+        ka,kb=map(archive.summary_key,(self.a,self.b))
+        old=self.store.put('summary',ka,self.payload(self.a,1))
+        broken=self.store.put('summary',ka,self.payload(self.a,3))
+        self.store.put('summary',kb,self.payload(self.b,2))
+        next(self.store.root.rglob(broken+'.json.gz')).write_bytes(b'invalid gzip')
+        plan=self.store.reconcile_summary(self.day,publish=True)
+        self.assertTrue(plan['blocked'])
+        self.assertIsNone(plan['canonical'])
+        self.assertTrue(list(self.store.root.rglob(old+'.json.gz')))
+        self.assertIsNone(self.store.get('summary',ka))
+        self.assertIsNotNone(self.store.get('summary',kb))
+
+    def test_nightly_entry_publishes_once_and_reuses_without_a_second_range_request(self):
+        import importlib.util
+        from contextlib import ExitStack
+        from live_summary import query
+        job_file=SOURCE.parents[1]/'nightly-pipeline-20261023/source/archive_jobs.py'
+        spec=importlib.util.spec_from_file_location('fixture_nightly_archive',job_file)
+        jobs=importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(jobs)
+        now=datetime(2026,12,9,tzinfo=archive.TZ)
+        profiles={'MMOEXP':('MMOEXP','aggregate',0,'','mmoexp')}
+        params=dict(mode='summary',profile='MMOEXP',start=self.day,end=self.day)
+        actor='actor:'+archive.hashlib.sha256(jobs.ARCHIVE_ACTOR.encode()).hexdigest()
+        q=query({k:[v] for k,v in params.items()},profiles,now,authorization_scope=actor)
+        captured=self.payload(q,4)
+        with ExitStack() as stack:
+            clock=stack.enter_context(patch.object(jobs,'datetime',wraps=datetime))
+            clock.now.side_effect=lambda zone:now.astimezone(zone)
+            for name,mock in dict(ROOT=self.store.root,Archive=lambda:self.store,profiles=lambda:profiles,
+                                  candidates=lambda *args:[params],atomic=lambda path,data:path.write_bytes(archive.encoded(data))).items():
+                stack.enter_context(patch.object(jobs,name,mock))
+            read=stack.enter_context(patch.object(jobs,'read_route',return_value=(200,captured)))
+            self.assertEqual(jobs.run_once(True,5)['completed'],1)
+            self.assertEqual(jobs.run_once(False,5)['reused'],1)
+            read.assert_called_once()
+        got=self.store.get_summary(archive.summary_key(self.b))
+        self.assertEqual(got['profile']['supplement']['metrics'],{'synthetic':4})
+        self.assertEqual(len(list(self.store.root.rglob('*.gz'))),1)
+
+    def test_source_denial_on_refresh_prevents_other_reader_replay(self):
+        from live_summary import SummaryCache
+        ka=archive.summary_key(self.a)
+        self.store.publish_summary(ka,self.payload(self.a,1))
+        denied=Mock(side_effect=PermissionError('native_denied'))
+        cache=SummaryCache(denied,denied,{'MMOEXP':('MMOEXP','aggregate',0,'','mmoexp')},shipping_read=denied)
+        with patch.object(archive,'Archive',return_value=self.store):
+            cache.get(dict(self.a,refresh=True))
+            cache.close()
+            with patch.object(self.store,'get_summary',side_effect=AssertionError('denied cache replay')):
+                code,result=cache.get(self.b)
+            self.assertEqual((code,result['error']),(403,'source_permission_denied'))
+
+    def test_corrupt_canonical_gets_no_older_fallback_and_can_recover_from_native(self):
+        ka=archive.summary_key(self.a)
+        first=self.store.publish_summary(ka,self.payload(self.a,1))
+        path=next(self.store.root.rglob(first+'.json.gz'))
+        path.write_bytes(b'corrupt')
+        self.assertIsNone(self.store.get_summary(ka))
+        self.assertIsNone(self.store.prepare_summary(ka))
+        self.assertEqual(self.store.reconcile_summary(self.day)['cleanable'],[])
+        rebuilt=self.payload(self.a,2)
+        after=datetime.now(timezone.utc).isoformat()
+        rebuilt['generatedAt']=after
+        for name,field in (('Admin','supplement'),('Order','primary'),('Shipping','shipping')):
+            rebuilt['sources'][name]['capturedAt']=rebuilt['profile'][field]['capturedAt']=after
+        version=self.store.publish_summary(ka,rebuilt)
+        self.assertEqual(self.store.get_summary(ka)['archive']['version'],version)
+        self.assertTrue(path.exists())
+
+    def test_competing_writers_and_stale_cleanup_preview(self):
+        from concurrent.futures import ThreadPoolExecutor
+        ka=archive.summary_key(self.a)
+        self.store.put('summary',ka,self.payload(self.a,1))
+        plan=self.store.reconcile_summary(self.day,publish=True)
+        with ThreadPoolExecutor(max_workers=3) as pool:
+            futures=[pool.submit(self.store.publish_summary,ka,self.payload(self.a,h)) for h in (3,5,4)]
+            for f in futures: f.result()
+        got=self.store.get_summary(ka)
+        self.assertEqual(got['profile']['supplement']['metrics']['synthetic'],5)
+        with self.assertRaisesRegex(ValueError,'preview_changed'):
+            self.store.reconcile_summary(self.day,clean=plan['canonical'])
+        self.store.reconcile_summary(self.day,clean=got['archive']['version'])
+        self.assertEqual(len(list(self.store.root.rglob('*.gz'))),1)
+
+    def test_no_eligible_archive_never_seeds_or_cleans_filtered_family(self):
+        k=dict(archive.summary_key(self.a),country_code='GB')
+        self.store.put('summary',k,{'unrelated':True})
+        preview=self.store.reconcile_summary(self.day,publish=True)
+        self.assertEqual((preview['canonical'],preview['cleanable']),(None,[]))
+        self.assertTrue(self.store.get('summary',k)['unrelated'])
+
+    def test_filtered_and_private_projections_never_become_shared_candidates(self):
+        ka=archive.summary_key(self.a)
+        for q in (dict(ka,admin_site='266'),dict(ka,profit_site='all'),dict(ka,country_code='GB'),
+                  dict(ka,profit_basis='shipping'),dict(ka,profile='FC27'),dict(ka,payment='card'),
+                  dict(ka,grain='hour'),dict(ka,end='2026-12-08'),dict(ka,authorization_scope='internal-service')):
+            with self.subTest(q=q),self.assertRaises(ValueError):
+                self.store.publish_summary(q,self.payload(self.a,1))
+        bad=self.payload(self.a,1)
+        bad['profile']['supplement']['local_repeat_rate']={'value':47,'publication_id':'reader-only'}
+        self.store.put('summary',ka,bad)
+        plan=self.store.reconcile_summary(self.day,publish=True)
+        self.assertTrue(plan['blocked'])
+        self.assertIsNone(self.store.get_summary(archive.summary_key(self.b)))
+
+    def test_incomparable_source_clocks_protect_all_generations(self):
+        ka,kb=map(archive.summary_key,(self.a,self.b))
+        self.store.put('summary',ka,self.payload(self.a,3))
+        other=self.payload(self.b,5)
+        stamp=self.payload(self.b,2)['generatedAt']
+        other['profile']['shipping']['capturedAt']=other['sources']['Shipping']['capturedAt']=stamp
+        self.store.put('summary',kb,other)
+        plan=self.store.reconcile_summary(self.day,publish=True)
+        self.assertTrue(plan['blocked'])
+        self.assertEqual(len(list(self.store.root.rglob('*.gz'))),2)
+
+    def test_authenticated_route_reads_shared_copy_and_keeps_local_projection_per_reader(self):
+        import ast
+        from threading import RLock
+        from live_summary import SummaryCache,query
+        ka=archive.summary_key(self.a)
+        self.store.publish_summary(ka,self.payload(self.a,6))
+        tree=ast.parse((SOURCE/'range_api.py').read_text(encoding='utf-8'))
+        route=next(n for n in tree.body if isinstance(n,ast.FunctionDef) and n.name=='get_range')
+        cache=SummaryCache(Mock(),Mock(),{'MMOEXP':('MMOEXP','aggregate',0,'','mmoexp')})
+        self.addCleanup(cache.close)
+        service=Mock()
+        env=dict(hashlib=archive.hashlib,SUMMARY=cache,PROFILE_MAP=cache.profiles,
+                 summary_query=lambda params,profiles,**kw:query(params,profiles,datetime(2026,12,9,tzinfo=archive.TZ),**kw),
+                 USERS=service,LOCAL_REPEAT_CACHE={},LOCAL_REPEAT_LOCK=RLock())
+        exec(compile(ast.Module(body=[route],type_ignores=[]),'actual-range-route','exec'),env)
+        params={k:[v] for k,v in dict(mode='summary',profile='MMOEXP',start=self.day,end=self.day).items()}
+        instant=datetime(2026,12,9,tzinfo=archive.TZ)
+        with patch.object(archive,'Archive',return_value=self.store), patch('live_summary.datetime',wraps=datetime) as clock, \
+             patch.object(cache,'get_live',side_effect=AssertionError('unexpected source read')):
+            clock.now.return_value=instant
+            for actor in ('fixture-one','fixture-two'):
+                code,body=env['get_range'](params,summary_actor=actor)
+                self.assertEqual((code,body['profile']['supplement']['local_repeat_rate']['reason']),(200,'main_site_required'))
+                self.assertEqual(body['query']['authorization_scope'],'actor:'+archive.hashlib.sha256(actor.encode()).hexdigest())
+            with self.assertRaises(ValueError):
+                env['get_range'](dict(params,authorization_scope=[archive.SUMMARY_WRITER]),summary_actor='fixture-one')
+            archive.save('summary',ka,self.payload(self.a,7))
+            self.assertEqual(self.store.get('summary',ka)['profile']['supplement']['metrics']['synthetic'],6)
+
+    def test_newest_three_source_capture_is_replayed_under_each_reader_identity(self):
+        from live_summary import key_of
+        for hour in (2,4,3):
+            self.store.publish_summary(archive.summary_key(self.a),self.payload(self.a,hour))
+        for q in (self.a,self.b):
+            got = self.store.get_summary(archive.summary_key(q))
+            self.assertEqual(got['profile']['supplement']['metrics']['synthetic'],4)
+            self.assertEqual((got['query'],got['rangeId']),(q,key_of(q)))
+        self.assertIsNone(self.store.get_summary(archive.summary_key(dict(self.b,admin_site='266'))))
+        self.assertEqual(len(list(self.store.root.rglob('*.gz'))),1)
+
+
 if __name__=='__main__':unittest.main()
