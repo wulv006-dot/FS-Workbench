@@ -1,12 +1,13 @@
 """Offline Order HTML coverage of the V6 cost collector."""
 import json
+import os
 import re
 import runpy
 import unittest
-from contextlib import redirect_stdout
+from contextlib import contextmanager, redirect_stdout
 from datetime import datetime, timedelta, timezone
 from http.client import BadStatusLine
-from io import StringIO
+from io import BytesIO, StringIO
 from types import SimpleNamespace
 from urllib.parse import parse_qs, urlsplit
 from unittest.mock import patch
@@ -50,7 +51,8 @@ class CostListVerification(unittest.TestCase):
             start, end = (query[k][0] for k in ('start', 'end'))
             html = LIST_HEADER.replace('2026-10-28 10:22', start[:16]).replace('2026-10-28 13:22', end[:16])
             eligible = [r for r in self.rows if start <= r['trade'].strftime('%Y-%m-%d %H:%M:%S') <= end]
-            for r in eligible[(page - 1) * 9:page * 9]:
+            visible = eligible[(page - 1) * 9:page * 9]
+            for r in visible:
                 html_row = (LIST_ROW.replace('700000', r['id']).replace('700001', r['order'])
                             .replace('<span>fixture</span>', '<span>供货 (' + r.get('list_qq', 'external') + ')</span>', 1)
                             .replace('▶PS', '▶' + r['platform']).replace('1.111111', r['price'])
@@ -59,11 +61,19 @@ class CostListVerification(unittest.TestCase):
                             .replace('<span>11.11</span>', '<span>' + r['total'] + '</span>')
                             .replace('26-10-28 11:23:18', r['trade'].strftime('%y-%m-%d %H:%M:%S')))
                 html += html_row
-            html += '</tbody></table></body></html>'
+            html += '</tbody></table>'
+            if visible:
+                active = f'<li class="active disabled"><span>{page}</span></li>' if len(eligible) > 9 else ''
+                html += f'<ul class="pagination">{active}</ul>'
+            html += '</body></html>'
         return path, html.encode('utf-8')
 
+    def offline_reader(self, fetch=None):
+        init = OrderHTTP.__init__
+        return patch.object(OrderHTTP, '__init__', lambda reader, **kw: init(reader, fetch or self.fetch, **kw))
+
     def run_round(self, references=None):
-        with patch.object(self.collector, 'OrderHTTP', return_value=OrderHTTP(fetch=self.fetch)):
+        with self.offline_reader():
             result = self.collector.collect(curve_v6=True, confirmed_costs=references)
         self.assertEqual(result['status'], 'valid')
         self.assertEqual(result['cost_protocol'], 'fc27_curve_v6')
@@ -73,10 +83,153 @@ class CostListVerification(unittest.TestCase):
             self.assertTrue(platform['v6_delivery_samples']['window_complete'])
         return {r['record_id']: r for cost in result['costs'] for r in cost['v6_delivery_samples']['records']}
 
+    def test_v6_list_timeout_rereads_only_the_same_absolute_page(self):
+        # Four data pages, with enough qualifying rows for both bands on every platform.
+        for i, row in enumerate(self.rows.copy()):
+            self.rows.append(dict(row, id=str(810000 + i), order=str(910000 + i),
+                                  quantity='1030', gift='30', total='412'))
+        args = dict(curve_v6=True, confirmed_costs=dict.fromkeys(PLATFORMS, '.4'))
+        with patch.dict(os.environ, FC_V6_COST_DEADLINE='1000'), \
+                patch('order_http.monotonic', return_value=850), \
+                self.offline_reader():
+            normal = self.collector.collect(**args)
+        self.assertEqual(self.page_reads, [1, 2, 3, 4, 5])
+        for target in (2, 5):
+            for response_already_read in (False, True):
+                with self.subTest(target=target, response_already_read=response_already_read):
+                    requests = []
+                    def fetch(path, timeout):
+                        number = int(parse_qs(urlsplit(path).query)['page'][0])
+                        requests.append((number, path))
+                        if number == target and len(requests) == target:
+                            if response_already_read:
+                                self.fetch(path, timeout)
+                            raise TimeoutError()
+                        return self.fetch(path, timeout)
+
+                    with patch.dict(os.environ, FC_V6_COST_DEADLINE='1000'), \
+                            patch('order_http.monotonic', return_value=850), \
+                            self.offline_reader(fetch):
+                        actual = self.collector.collect(**args)
+                    self.assertEqual([n for n, _ in requests], list(range(1, target + 1)) + list(range(target, 6)))
+                    self.assertEqual(requests[target - 1], requests[target])
+                    self.assertEqual([r['v6_delivery_samples']['records'] for r in actual['costs']],
+                                     [r['v6_delivery_samples']['records'] for r in normal['costs']])
+                    pages = actual['page_observations']
+                    self.assertEqual([p['requested_page'] for p in pages], [1, 2, 3, 4, 5])
+                    self.assertEqual([p.get('attempts', 1) for p in pages].count(2), 1)
+                    self.assertEqual(pages[target - 1]['attempts'], 2)
+
+    def test_retry_checks_the_real_nonempty_body_at_the_requested_url(self):
+        raw = (FIXTURES / 'real_delivery_v6_page2.html').read_bytes()
+        window = dict(start=datetime(2026, 10, 28, 7, 26, 50, tzinfo=SHANGHAI),
+                      end=datetime(2026, 10, 28, 13, 26, 50, tzinfo=SHANGHAI), area='0',
+                      list_deadline=850)
+        for requested in (3, 2):
+            urls = []
+
+            @contextmanager
+            def respond(request, deadline):
+                urls.append(request.full_url)
+                if len(urls) == 1:
+                    raise TimeoutError()
+                yield SimpleNamespace(headers={}, length=len(raw), read1=BytesIO(raw).read1)
+
+            with patch.object(OrderHTTP, '_shared_transport', return_value=SimpleNamespace(open=respond)), \
+                    patch('order_http.monotonic', return_value=800):
+                observations = []
+                reader = self.collector.V6CostOrderHTTP()
+                if requested == 3:
+                    with self.assertRaisesRegex(self.collector.CostPageError, 'filter_or_rows_unverified:3') as error:
+                        self.collector.read_page(reader, requested, observations, window)
+                    self.assertEqual(error.exception.diagnostic['attempts'], 2)
+                    self.assertEqual(observations, [])
+                else:
+                    data = self.collector.read_page(reader, requested, observations, window)
+                    self.assertEqual((len(data['rows']), observations[0]['attempts']), (7, 2))
+            self.assertEqual(len(urls), 2)
+            self.assertEqual(urls[0], urls[1])
+
+    def test_nonempty_single_page_and_missing_current_page(self):
+        single = (FIXTURES / 'real_delivery_v6.html').read_bytes()
+        page2 = (FIXTURES / 'real_delivery_v6_page2.html').read_bytes()
+        for number, raw, valid in ((1, single, True), (2, single, False),
+                                   (1, page2, False), (2, page2.replace(b'active disabled', b'disabled'), False)):
+            with self.subTest(number=number, valid=valid):
+                reader = self.collector.V6CostOrderHTTP(lambda path, timeout: (path, raw))
+                if valid:
+                    self.assertTrue(reader.delivery_page({'page': number}, timeout=35).rows)
+                else:
+                    with self.assertRaisesRegex(self.collector.OrderReadError, 'delivery_page_unverified'):
+                        reader.delivery_page({'page': number}, timeout=35)
+
+    def test_optional_stale_reread_keeps_only_the_completed_window(self):
+        original = {platform: {r['id'] for r in self.rows if r['platform'] == platform} for platform in PLATFORMS}
+        for i, row in enumerate(self.rows[:9]):
+            self.rows.append(dict(row, id=str(810000 + i), order=str(910000 + i),
+                                  trade=row['trade'] - timedelta(hours=4)))
+        urls = []
+
+        def fetch(path, timeout):
+            query = parse_qs(urlsplit(path).query)
+            duration = datetime.fromisoformat(query['end'][0]) - datetime.fromisoformat(query['start'][0])
+            if query['page'] == ['3'] and duration == timedelta(hours=6):
+                urls.append(path)
+                if len(urls) == 1:
+                    raise TimeoutError()
+                _, old_body = self.fetch(path.replace('page=3', 'page=2'), timeout)
+                return path, old_body
+            return self.fetch(path, timeout)
+
+        with self.offline_reader(fetch), patch.dict(os.environ, FC_V6_COST_DEADLINE='1000'), \
+                patch('order_http.monotonic', return_value=850):
+            report = self.collector.collect(curve_v6=True, confirmed_costs=dict.fromkeys(PLATFORMS, '.4'))
+        self.assertEqual(len(urls), 2)
+        self.assertEqual(urls[0], urls[1])
+        for row in report['costs']:
+            samples = row['v6_delivery_samples']
+            self.assertEqual(row['status'], 'valid')
+            self.assertEqual(samples['segment_history_gap'], 'filter_or_rows_unverified:3')
+            self.assertEqual({r['record_id'] for r in samples['records']}, original[row['platform']])
+
+    def test_v6_list_retry_spends_remaining_budget_and_preserves_failure(self):
+        for remaining, second, expected, calls in (
+                (12, TimeoutError(), 'order_page_navigation_timeout:2', 2),
+                (0, None, 'order_page_navigation_timeout:2', 1),
+                (12, 'stale', 'filter_or_rows_unverified:2', 2),
+                (12, 'transport', 'order_page_transport_error:2', 1)):
+            with self.subTest(remaining=remaining, second=second):
+                clock = [1000 - remaining - 35]
+                timeouts = []
+                def fetch(path, timeout):
+                    if parse_qs(urlsplit(path).query)['page'] == ['2']:
+                        timeouts.append(timeout)
+                        if second == 'transport':
+                            raise ConnectionResetError()
+                        if len(timeouts) == 1:
+                            clock[0] = 1000 - remaining
+                            raise TimeoutError()
+                        if second == 'stale':
+                            return self.fetch(path.replace('page=2', 'page=1'), timeout)
+                        raise second
+                    return self.fetch(path, timeout)
+
+                with patch.dict(os.environ, FC_V6_COST_DEADLINE='1000'), \
+                        patch('order_http.monotonic', side_effect=lambda: clock[0]), \
+                        self.offline_reader(fetch), \
+                        self.assertRaises(self.collector.CostPageError) as error:
+                    self.collector.collect(curve_v6=True)
+                self.assertEqual(str(error.exception), expected)
+                self.assertEqual(len(timeouts), calls)
+                self.assertAlmostEqual(timeouts[0], 35, delta=.1)
+                if calls == 2:
+                    self.assertAlmostEqual(timeouts[1], remaining, delta=.1)
+                self.assertEqual(error.exception.diagnostic.get('attempts', 1), calls)
+
     def test_existing_three_hour_pages_attest_zero_price_own_without_more_requests(self):
         self.rows.append(dict(self.rows[0],id='888888',order='999999',price='0',total='0',list_qq='own'))
         args=dict(curve_v6=True,confirmed_costs=dict.fromkeys(PLATFORMS,'.4'),supplier_policy=dict(own_supply_qq=['own']))
-        with patch.object(self.collector,'OrderHTTP',side_effect=lambda:OrderHTTP(fetch=self.fetch)), \
+        with self.offline_reader(), \
                 patch.object(self.collector,'datetime',wraps=datetime) as clock:
             clock.now.side_effect=lambda tz:(self.trade+timedelta(minutes=5)).astimezone(tz)
             report=self.collector.collect(**args)
@@ -113,7 +266,7 @@ class CostListVerification(unittest.TestCase):
                                       trade=self.trade - timedelta(hours=4 if offset == 200 else 0), price='.30', total='33.60',
                                       list_qq='own', detail_qq='own'))
         policy = dict(own_supply_qq=['own'], own_supply_supplier_id=5797)
-        with patch.object(self.collector, 'OrderHTTP', side_effect=lambda **kw: OrderHTTP(fetch=self.fetch, **kw)), \
+        with self.offline_reader(), \
                 patch.object(self.collector, 'datetime', wraps=datetime) as frozen:
             frozen.now.side_effect = lambda tz: AS_OF.astimezone(tz)
             report = self.collector.collect(curve_v6=True, confirmed_costs=dict.fromkeys(PLATFORMS, '.4'),
@@ -158,7 +311,7 @@ class CostListVerification(unittest.TestCase):
     def test_cli_loads_supplier_policy_and_fails_closed_on_invalid_list(self):
         for accounts, expected in ((['external'], 'valid'), ('external', 'missing')):
             output = StringIO()
-            with patch('order_http.OrderHTTP', side_effect=lambda **kw: OrderHTTP(fetch=self.fetch, **kw)), \
+            with self.offline_reader(), \
                     patch.dict('os.environ', FC_V6_COST_REFERENCES='{}',
                                FC_V6_SUPPLIER_POLICY=json.dumps({'own_supply_qq': accounts})), \
                     redirect_stdout(output), self.assertRaises(SystemExit):
@@ -178,7 +331,7 @@ class CostListVerification(unittest.TestCase):
             row.update(list_qq='', detail_qq='own')
         for row in self.rows[1::3]:
             row['detail_qq'] = 'own'
-        with patch.object(self.collector, 'OrderHTTP', side_effect=lambda **kw: OrderHTTP(fetch=self.fetch, **kw)):
+        with self.offline_reader():
             report = self.collector.collect(curve_v6=True, confirmed_costs=dict.fromkeys(PLATFORMS, '.4'),
                                             supplier_policy={'own_supply_qq': ['own']})
         ps, xbox, pc = report['costs']
@@ -192,7 +345,7 @@ class CostListVerification(unittest.TestCase):
         own = [dict(r, id=str(int(r['id']) + 500), order=str(int(r['order']) + 500), list_qq='own')
                for r in self.rows]
         self.rows.extend(own)
-        with patch.object(self.collector, 'OrderHTTP', side_effect=lambda **kw: OrderHTTP(fetch=self.fetch, **kw)):
+        with self.offline_reader():
             report = self.collector.collect(curve_v6=True, confirmed_costs=dict.fromkeys(PLATFORMS, '.4'),
                                             supplier_policy={'own_supply_qq': ['own']})
         self.assertTrue(all(cost['status'] == 'valid' for cost in report['costs']))
@@ -200,18 +353,18 @@ class CostListVerification(unittest.TestCase):
         self.assertFalse(own_orders & set(self.detail_reads))
         self.detail_reads.clear()
         self.rows = [r for r in self.rows if r['order'] not in own_orders]
-        with patch.object(self.collector, 'OrderHTTP', side_effect=lambda **kw: OrderHTTP(fetch=self.fetch, **kw)):
+        with self.offline_reader():
             self.collector.collect(curve_v6=True, confirmed_costs=dict.fromkeys(PLATFORMS, '.4'))
         baseline = list(self.detail_reads)
         self.detail_reads.clear()
-        with patch.object(self.collector, 'OrderHTTP', side_effect=lambda **kw: OrderHTTP(fetch=self.fetch, **kw)):
+        with self.offline_reader():
             self.collector.collect(curve_v6=True, confirmed_costs=dict.fromkeys(PLATFORMS, '.4'),
                                    supplier_policy={'own_supply_qq': ['own']})
         self.assertEqual(sorted(self.detail_reads), sorted(baseline))
 
     def test_empty_supplier_list_preserves_original_collection(self):
         clock = self.collector.datetime
-        with patch.object(self.collector, 'OrderHTTP', side_effect=lambda: OrderHTTP(fetch=self.fetch)), \
+        with self.offline_reader(), \
                 patch.object(self.collector, 'datetime', wraps=clock) as frozen:
             frozen.now.side_effect = lambda tz: self.trade.astimezone(tz) + timedelta(minutes=5)
             args = dict(curve_v6=True, confirmed_costs=dict.fromkeys(PLATFORMS, '.4'))
@@ -243,7 +396,7 @@ class CostListVerification(unittest.TestCase):
                                   quantity=quantity, gift='30', price=price,
                                   total=str(Decimal(price) * Decimal(quantity))))
 
-        with patch.object(self.collector, 'OrderHTTP', return_value=OrderHTTP(fetch=self.fetch)):
+        with self.offline_reader():
             result = self.collector.collect(curve_v6=True, confirmed_costs=dict.fromkeys(PLATFORMS, '.4'))
 
         self.assertEqual(self.detail_reads, [])
@@ -268,7 +421,7 @@ class CostListVerification(unittest.TestCase):
             return read(reader, page, observations, window=window)
 
         with patch.object(self.collector, 'read_page', side_effect=optional_window_times_out), \
-                patch.object(self.collector, 'OrderHTTP', return_value=OrderHTTP(fetch=self.fetch)):
+                self.offline_reader():
             result = self.collector.collect(curve_v6=True, confirmed_costs=dict.fromkeys(PLATFORMS, '.4'))
 
         for row in result['costs']:
@@ -293,7 +446,7 @@ class CostListVerification(unittest.TestCase):
                 return path, b'<html><body></body></html>'
             return self.fetch(path, timeout)
 
-        with patch.object(self.collector, 'OrderHTTP', return_value=OrderHTTP(fetch=fetch)):
+        with self.offline_reader(fetch):
             result = self.collector.collect(curve_v6=True, confirmed_costs=dict.fromkeys(PLATFORMS, '.4'))
 
         self.assertEqual(result['status'], 'valid')
@@ -357,7 +510,7 @@ class CostListVerification(unittest.TestCase):
                                   trade=row['trade'] - timedelta(minutes=1)))
         references = {'PS': '.40', 'XBOX': .4, 'PC': 'invalid'}
         output = StringIO()
-        with patch('order_http.OrderHTTP', return_value=OrderHTTP(fetch=self.fetch)), \
+        with self.offline_reader(), \
                 patch.dict('os.environ', FC_V6_COST_REFERENCES=json.dumps(references)), \
                 redirect_stdout(output), self.assertRaises(SystemExit) as exit_status:
             runpy.run_path(str(SOURCE / 'collect_p2pah_cost.py'), run_name='__main__')

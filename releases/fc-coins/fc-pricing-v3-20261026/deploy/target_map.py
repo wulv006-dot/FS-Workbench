@@ -478,6 +478,14 @@ CURVE_RECOVERY_TARGETS = {
     },
 }
 CURVE_RECOVERY_TARGETS['own-supply-cost'] = CURVE_RECOVERY_TARGETS['order-http-cost']
+CURVE_RECOVERY_TARGETS['order-list-retry'] = {
+    name: CURVE_RECOVERY_TARGETS['order-http-cost'][name]
+    for name in ('collect_p2pah_cost.py', 'collect_p2pah_cost.sh')}
+ORDER_COST_SOURCES_BY_RELEASE = {
+    'order-http-cost': ORDER_HTTP_COST_REPOSITORY_SOURCES,
+    'own-supply-cost': ORDER_HTTP_COST_REPOSITORY_SOURCES,
+    'order-list-retry': CURVE_STABILITY_REPOSITORY_SOURCES,
+}
 # Live hashes after nav-20261201T024309Z (#1427); the list-only follow-up replaces the collector only.
 OWN_SUPPLY_COST_BASELINES = {
     'source/order_http.py': '1fddd39095fe7615411e92951428da29dd041c4d5290cb40702059e87b16d392',
@@ -490,6 +498,7 @@ CURVE_RECOVERY_SCOPES['outcomes-memory'] = 'fc-pricing-outcomes-memory-20261202'
 CURVE_RECOVERY_SCOPES['original-console'] = 'fc-pricing-original-console-recovery-20261202'
 CURVE_RECOVERY_SCOPES['weekly-supply'] = 'fc-pricing-weekly-supply-20261201'
 CURVE_RECOVERY_SCOPES['own-supply-cost'] = 'fc-pricing-v6-own-supply-cost-20261201'
+CURVE_RECOVERY_SCOPES['order-list-retry'] = 'fc-pricing-v6-order-list-retry-20261210'
 CURVE_RECOVERY_SCOPES['market-packages'] = 'fc-pricing-v6-market-packages-20261124'
 CURVE_RECOVERY_SCOPES['observer-status'] = 'fc-pricing-v6-observer-status-20261124'
 CURVE_RECOVERY_SCOPES['observer-cache'] = 'fc-pricing-v6-observer-cache-20261124'
@@ -500,6 +509,14 @@ CURVE_RECOVERY_SCOPES['bf-fixes'] = 'fc-pricing-v6-bf-fixes-20261128'
 CURVE_RECOVERY_SCOPES['unit-price-sync'] = 'fc-pricing-v6-unit-price-sync-20261125'
 CURVE_RECOVERY_SCOPES['shared-evidence'] = 'fc-pricing-v6-recovery-shared-evidence-20261120'
 CURVE_RECOVERY_SCOPES['price-perception'] = 'fc-pricing-v6-price-perception-20261208'
+ORDER_COST_BASELINES_BY_SCOPE = {
+    CURVE_RECOVERY_SCOPES['order-http-cost']: ORDER_HTTP_COST_BASELINES,
+    CURVE_RECOVERY_SCOPES['own-supply-cost']: OWN_SUPPLY_COST_BASELINES,
+    CURVE_RECOVERY_SCOPES['order-list-retry']: {
+        'source/collect_p2pah_cost.py': 'cc69af402b1632576e25bdfb67cf46358dfdae0e989bcbac942b29242d909b20',
+        'source/collect_p2pah_cost.sh': OWN_SUPPLY_COST_BASELINES['source/collect_p2pah_cost.sh'],
+    },
+}
 
 
 def curve_margin_band_targets(source):

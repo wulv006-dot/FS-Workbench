@@ -24,7 +24,7 @@ from target_map import CURVE_MARKET_SCOPE, CURVE_MARKET_TARGET_COUNT, curve_mark
 from target_map import CURVE_ARAB_QUOTE_SCOPE, CURVE_ARAB_QUOTE_TARGET_COUNT, curve_arab_quote_targets
 from target_map import (CURVE_RECOVERY_SCOPES, CURVE_RECOVERY_TARGETS, MARKET_PACKAGE_REPOSITORY_SOURCES,
                         OBSERVER_CONTROL_FILES, OBSERVER_RETIREMENT_REPOSITORY_SOURCES)
-from target_map import ORDER_HTTP_COST_REPOSITORY_SOURCES
+from target_map import ORDER_COST_SOURCES_BY_RELEASE
 from target_map import (HOURLY_COST_CHANNEL_BASE, HOURLY_COST_CHANNEL_OVERLAY,
                         OUTCOMES_MEMORY_CHANNEL_BASE, OUTCOMES_MEMORY_CHANNEL_OVERLAY,
                         hourly_cost_channel_overlay)
@@ -87,7 +87,7 @@ def build(checkout, output, coupon_display=False, three_platform=False, monitor_
     if curve_stability:paths.extend(CURVE_STABILITY_REPOSITORY_SOURCES.values())
     repository_sources = (MARKET_PACKAGE_REPOSITORY_SOURCES if curve_recovery == 'market-packages'
                           else OBSERVER_RETIREMENT_REPOSITORY_SOURCES if curve_recovery == 'observer-retirement'
-                          else ORDER_HTTP_COST_REPOSITORY_SOURCES if curve_recovery in ('order-http-cost', 'own-supply-cost')
+                          else ORDER_COST_SOURCES_BY_RELEASE[curve_recovery] if curve_recovery in ORDER_COST_SOURCES_BY_RELEASE
                           else CURVE_V6_REPOSITORY_SOURCES if curve_v6 else {})
     paths.extend(repository_sources.values())
     if channel_overlay is not None:paths.append(ORDER_COST_CHANNEL_REPOSITORY)

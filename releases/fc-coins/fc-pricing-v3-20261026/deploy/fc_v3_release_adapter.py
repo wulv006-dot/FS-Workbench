@@ -24,7 +24,7 @@ from target_map import WEEKLY_DAILY_TARGETS, WEEKLY_LADDER_NAMES, WEEKLY_SUPPLY_
 from target_map import CURVE_WEEKLY_SCOPE, CURVE_WEEKLY_TARGET_COUNT, CURVE_WEEKLY_NEW, curve_weekly_targets
 from target_map import CURVE_MARKET_SCOPE, CURVE_MARKET_TARGET_COUNT, curve_market_targets
 from target_map import CURVE_ARAB_QUOTE_SCOPE, curve_arab_quote_targets
-from target_map import CURVE_RECOVERY_SCOPES, CURVE_RECOVERY_TARGETS, ORDER_HTTP_COST_BASELINES, OWN_SUPPLY_COST_BASELINES
+from target_map import CURVE_RECOVERY_SCOPES, CURVE_RECOVERY_TARGETS, ORDER_COST_BASELINES_BY_SCOPE
 from target_map import PRICE_PERCEPTION_NEW
 from target_map import ORDER_COST_CHANNEL_OVERLAY, ORDER_COST_FC_BASELINES, OUTCOMES_MEMORY_CHANNEL_OVERLAY
 from target_map import CURVE_MARGIN_BAND_SCOPE, curve_margin_band_targets
@@ -295,8 +295,8 @@ def checked_manifest(value):
         channel_row = next(row for row in rows if row['candidate'] == OUTCOMES_MEMORY_CHANNEL_OVERLAY['candidate'])
         if channel_row['beforeSha256'] != OUTCOMES_MEMORY_CHANNEL_OVERLAY['beforeSha256']:
             raise ValueError('outcomes_memory_channel_baseline_drift')
-    if scope in (CURVE_RECOVERY_SCOPES['order-http-cost'], CURVE_RECOVERY_SCOPES['own-supply-cost']):
-        baselines = OWN_SUPPLY_COST_BASELINES if scope == CURVE_RECOVERY_SCOPES['own-supply-cost'] else ORDER_HTTP_COST_BASELINES
+    if scope in ORDER_COST_BASELINES_BY_SCOPE:
+        baselines = ORDER_COST_BASELINES_BY_SCOPE[scope]
         if {row['candidate']: row['beforeSha256'] for row in rows} != baselines:
             raise ValueError('order_http_cost_baseline_drift')
         if any(row['candidate'] == 'source/collect_p2pah_cost.sh' and row['mode'] == '0o644' for row in rows):
@@ -352,6 +352,10 @@ def load_base():
     if scope in (COLLECTION_SCOPE,LOOTBAR_CALLER_SCOPE):
         base.hermes_admission_fence = lambda manifest, root: nullcontext()
         base.model_release_lock = lambda manifest, root: nullcontext()
+    elif scope == CURVE_RECOVERY_SCOPES['order-list-retry']:
+        # Both targets are loaded by the next cost subprocess. A rollback must
+        # never stop the unrelated Hermes reader through its admission fence.
+        base.hermes_admission_fence = lambda manifest, root: nullcontext()
     base.expected_files = lambda m: set(active_targets) if m.get('scope') == scope else set()
     base.target_for = lambda relative: active_targets[relative]
     validate = base.validate
@@ -535,7 +539,8 @@ def load_base():
     original_restart = base.restart_for
 
     def restart(manifest, admission_fence=None):
-        if manifest.get('scope') in (CURVE_RECOVERY_SCOPES['order-http-cost'], CURVE_RECOVERY_SCOPES['own-supply-cost']):
+        if manifest.get('scope') in (CURVE_RECOVERY_SCOPES['order-http-cost'], CURVE_RECOVERY_SCOPES['own-supply-cost'],
+                                     CURVE_RECOVERY_SCOPES['order-list-retry']):
             # Each collection runs the launcher and mounts the Python collector afresh.
             return
         if manifest.get('scope') == CURVE_RECOVERY_SCOPES['original-console']:

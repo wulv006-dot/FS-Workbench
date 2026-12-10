@@ -14,12 +14,18 @@ if [ "${FC_V6_COST_REFERENCES+x}" = x ] && { [ -e "$policy" ] || [ -L "$policy" 
   FC_V6_SUPPLIER_POLICY=$(cat "$policy")
   export FC_V6_SUPPLIER_POLICY
 fi
-if timeout 180s docker run --rm --init --memory 2g --memory-swap 2g --env PYTHONPATH=/opt:/opt/fs-order-session --network host --read-only \
+collection_seconds=180
+if [ "${FC_V6_COST_REFERENCES+x}" = x ]; then
+  # Host and container share the monotonic clock. Leave one second to emit the receipt.
+  FC_V6_COST_DEADLINE=$(python3 -c 'import sys,time; print(time.monotonic() + int(sys.argv[1]) - 1)' "$collection_seconds")
+  export FC_V6_COST_DEADLINE
+fi
+if timeout "${collection_seconds}s" docker run --rm --init --memory 2g --memory-swap 2g --env PYTHONPATH=/opt:/opt/fs-order-session --network host --read-only \
   --tmpfs /tmp:rw,noexec,nosuid,size=256m \
   --mount type=bind,src=/opt/fs-order-session,dst=/opt/fs-order-session,readonly \
   --mount type=bind,src=/run/fs-order-session,dst=/run/fs-order-session,readonly \
   --cap-drop ALL --security-opt no-new-privileges --group-add 11028 \
-  -e FC_V6_COST_REFERENCES -e FC_V6_SUPPLIER_POLICY \
+  -e FC_V6_COST_REFERENCES -e FC_V6_SUPPLIER_POLICY -e FC_V6_COST_DEADLINE \
   --mount type=bind,src=/opt/fc27-cloud-browser/collect_p2pah_cost.py,dst=/usr/local/bin/collect_p2pah_cost.py,readonly \
   fc27-cloud-cost:1 > "$trace"; then
   if python3 - "$trace" <<'PY'
@@ -65,7 +71,7 @@ else:
                 result['reason'] = reason
             detail = payload.get('diagnostic')
             if isinstance(detail, dict):
-                for key in ('requested_page', 'http_status'):
+                for key in ('requested_page', 'http_status', 'attempts'):
                     if type(detail.get(key)) is int:
                         diagnostic[key] = detail[key]
                 checked = detail.get('checked_at')

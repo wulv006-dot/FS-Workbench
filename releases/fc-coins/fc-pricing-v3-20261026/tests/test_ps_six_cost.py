@@ -38,7 +38,8 @@ class SixCost(unittest.TestCase):
                 with patch('zoneinfo.ZoneInfo', lambda _: timezone(timedelta(hours=8))):
                     self.collector = load('six_cost_collector', SOURCE/'collect_p2pah_cost.py')
             self.snapshot = load('six_snapshot', SOURCE/'snapshot_layer.py')
-        self.reader_patch = patch.object(self.collector, 'OrderHTTP', return_value=self.tab)
+        reader = Mock(return_value=self.tab)
+        self.reader_patch = patch.multiple(self.collector, OrderHTTP=reader, V6CostOrderHTTP=reader)
         self.reader_patch.start()
         self.addCleanup(self.reader_patch.stop)
         self.real_detail_pair = self.collector.read_detail_pair

@@ -12,7 +12,7 @@ HERE = Path(__file__).resolve().parents[1]
 
 
 class CostTimeout(unittest.TestCase):
-    def wrapper(self, code, payload='', baseline=False, read_failure=False):
+    def wrapper(self, code, payload='', baseline=False, read_failure=False, v6=False):
         if os.name == 'nt':
             self.skipTest('shell integration requires Linux; run before publication')
         with tempfile.TemporaryDirectory() as directory:
@@ -20,13 +20,17 @@ class CostTimeout(unittest.TestCase):
             (root / 'evidence').mkdir()
             (root / 'state').mkdir()
             docker = root / 'docker'
-            docker.write_text('#!/bin/sh\nprintf "%s" "$TEST_PAYLOAD"\nexit "$TEST_EXIT"\n')
+            check_budget = '' if not v6 else (
+                'case " $* " in *" -e FC_V6_COST_DEADLINE "*) ;; *) exit 2 ;; esac\n'
+                "python3 -c 'import os,time; assert 0 < float(os.environ[\"FC_V6_COST_DEADLINE\"]) - time.monotonic() <= 179' || exit 2\n")
+            docker.write_text('#!/bin/sh\n' + check_budget + 'printf "%s" "$TEST_PAYLOAD"\nexit "$TEST_EXIT"\n')
             docker.chmod(0o700)
             shell = (HERE / ('baseline' if baseline else 'source') / 'collect_p2pah_cost.sh').read_text()
             shell = shell.replace('/var/lib/fc27-cloud', str(root))
             result = subprocess.run(['sh'], input=shell, text=True, capture_output=True,
                 env=dict(os.environ, PATH=str(root) + ':' + os.environ['PATH'],
-                         TEST_PAYLOAD=payload, TEST_EXIT=str(code)), timeout=10)
+                         TEST_PAYLOAD=payload, TEST_EXIT=str(code),
+                         **({'FC_V6_COST_REFERENCES': '{}'} if v6 else {})), timeout=10)
             files = list((root / 'evidence').glob('*'))
             self.assertEqual(len(files), 1)
             values = result.returncode, json.loads(result.stdout), files[0].name
@@ -44,7 +48,8 @@ class CostTimeout(unittest.TestCase):
 
     def test_order_http_wrapper_keeps_p0_budget_and_shared_session_mounts(self):
         shell = (HERE / 'source/collect_p2pah_cost.sh').read_text()
-        self.assertIn('timeout 180s docker run', shell)
+        self.assertIn('collection_seconds=180', shell)
+        self.assertIn('timeout "${collection_seconds}s" docker run', shell)
         self.assertIn('src=/opt/fs-order-session,dst=/opt/fs-order-session,readonly', shell)
         self.assertIn('src=/run/fs-order-session,dst=/run/fs-order-session,readonly', shell)
 
@@ -54,6 +59,14 @@ class CostTimeout(unittest.TestCase):
             self.assertEqual(self.wrapper(code, payload)[1]['reason'], reason)
         value = self.wrapper(1, json.dumps({'status': 'missing', 'reason': 'login_expired'}))[1]
         self.assertEqual(value['reason'], 'login_expired')
+
+    def test_v6_launcher_passes_its_deadline_and_keeps_the_retry_count(self):
+        failure = dict(status='missing', reason='order_page_navigation_timeout:5',
+                       diagnostic=dict(requested_page=5, attempts=2))
+        _, value, _, saved = self.wrapper(1, json.dumps(failure), read_failure=True, v6=True)
+        self.assertEqual(value, saved)
+        self.assertEqual(saved['reason'], failure['reason'])
+        self.assertEqual(saved['diagnostic'], dict(exit_code=1, requested_page=5, attempts=2))
 
     def test_valid_cost_and_delivery_validation_remain(self):
         payload = {'status': 'valid', 'costs': [dict(platform=p, status='valid', genre='1',

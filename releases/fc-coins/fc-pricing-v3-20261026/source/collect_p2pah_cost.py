@@ -1,7 +1,7 @@
 """Read current FC27 Game Coins procurement records over Order HTTP."""
 from __future__ import annotations
 from concurrent.futures import ThreadPoolExecutor
-from order_http import OrderHTTP, OrderReadError, is_timeout
+from order_http import DELIVERY, OrderHTTP, OrderReadError, is_timeout, remaining_time, table_rows
 
 from datetime import datetime, timedelta, timezone
 from decimal import Decimal, InvalidOperation
@@ -13,6 +13,7 @@ import os
 import re
 import traceback
 from urllib.error import HTTPError
+from urllib.parse import parse_qs, urlsplit
 from zoneinfo import ZoneInfo
 
 PLATFORMS = ("PS", "XBOX", "PC")
@@ -196,13 +197,48 @@ class CostPageError(ValueError):
         self.diagnostic = diagnostic
 
 
+class V6CostOrderHTTP(OrderHTTP):
+    def _document(self, path, timeout):
+        root, raw, url = super()._document(path, timeout)
+        route = urlsplit(path)
+        if route.path == DELIVERY:
+            requested = parse_qs(route.query)['page'][0]
+            pagers = list(root.find('ul', 'pagination'))
+            active = {item.text().strip() for pager in pagers for item in pager.find('li', 'active')}
+            # The native single-page response has an empty pagination list.
+            single = (requested == '1' and len(pagers) == 1 and pagers[0].closed
+                      and not pagers[0].direct('li') and not pagers[0].text().strip())
+            if active != {requested} and not single:
+                table = next(root.find('table', 'table-list'), None)
+                # Order can serve the legitimate empty tail without any pager.
+                if table is not None and table_rows(table)[1]:
+                    raise OrderReadError('delivery_page_unverified')
+        return root, raw, url
+
+
+def fetch_cost_page(reader, query, deadline, diagnostic):
+    if deadline is None:
+        return reader.delivery_page(query, timeout=35)
+    timeout = min(35, remaining_time(deadline))
+    try:
+        return reader.delivery_page(query, timeout=timeout)
+    except OSError as exc:
+        if isinstance(exc, HTTPError) or not is_timeout(exc):
+            raise
+    # Count collector reads. The shared transport can reconnect an idle connection.
+    timeout = min(35, remaining_time(deadline))
+    diagnostic['attempts'] = 2
+    return reader.delivery_page(query, timeout=timeout)
+
+
 def read_page(reader, number, observations=None, window=None):
     diagnostic = {"requested_page": number, "http_status": None,
                   "checked_at": datetime.now(timezone.utc).isoformat()}
     if window is not None:
         diagnostic['ps_window'] = {key: window[key].isoformat() for key in ('start', 'end')}
     try:
-        page = reader.delivery_page(cost_query(number, window), timeout=35)
+        deadline = window.get('list_deadline') if window else None
+        page = fetch_cost_page(reader, cost_query(number, window), deadline, diagnostic)
     except (OSError, HTTPException) as exc:
         if isinstance(exc, HTTPError):
             diagnostic['http_status'] = exc.code
@@ -514,6 +550,8 @@ def fill_delivery_history(reader, platform, records, candidates, order_cache, li
 def collect_v6_delivery_samples(reader, observations, order_cache, confirmed_costs=None, supplier_filter=None):
     """Verify three hours of deliveries and fill recent sample gaps by quantity band."""
     end = datetime.now(SHANGHAI).replace(microsecond=0)
+    launcher_deadline = os.environ.get('FC_V6_COST_DEADLINE')
+    deadline = float(launcher_deadline) if launcher_deadline is not None else None
     recent_start = end - timedelta(hours=3)
     result = {p: dict(records=[], window_complete=False, history_complete=False) for p in PLATFORMS}
     reference_inputs = confirmed_costs or {}
@@ -528,7 +566,7 @@ def collect_v6_delivery_samples(reader, observations, order_cache, confirmed_cos
     needs_more = set(PLATFORMS)
     for hours in (3, 6, 12, 24, 48, 96, 192):
         start = end - timedelta(hours=hours)
-        window = dict(start=start, end=end, area='0')
+        window = dict(start=start, end=end, area='0', list_deadline=deadline)
         if supplier_filter:
             window['check_supplier'] = True
             if hours == 3:
@@ -665,7 +703,7 @@ def collect(*, curve_v6=False, confirmed_costs=None, supplier_policy=None):
     supplier_filter = SupplierFilter(supplier_policy) if curve_v6 and supplier_policy is not None else None
     if supplier_filter and not supplier_filter.accounts:
         supplier_filter = None
-    reader = OrderHTTP()
+    reader = V6CostOrderHTTP() if curve_v6 else OrderHTTP()
     if curve_v6:
         observations = []
         samples = collect_v6_delivery_samples(reader, observations, {}, confirmed_costs, supplier_filter)
