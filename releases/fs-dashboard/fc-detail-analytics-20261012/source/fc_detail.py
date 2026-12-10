@@ -84,6 +84,11 @@ class FCDetails:
                 self.jobs[key] = {'state': 'failed', 'at': time.monotonic(), 'error': code}
 
     def get(self, params):
+        if 'home' in params:
+            from home_snapshot import read, signature
+            if not self.config['enabled']:
+                return 503, {'status':'unavailable','error':'fc_detail_disabled'}
+            return read(self.cache.parent / 'fc-home', params, signature(self.config))
         q = query(params)
         if not self.config['enabled']: return 503, {'contractId': CONTRACT, 'data_status': 'unavailable', 'error': 'fc_detail_disabled'}
         if not self.config.get('trust_customer_flag') and q.get('customer') in ('new', 'returning'): raise ValueError('fc_customer_not_verified')
