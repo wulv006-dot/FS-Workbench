@@ -107,7 +107,7 @@ class ChannelsTest(unittest.TestCase):
             ('400_event', {'results': [None]}, {}),
             ('400_batch', {'results': [dict(row, batch_id=None)]}, {}),
             ('400_mailbox', {'results': [dict(row, email='bad')]}, {}),
-            ('400_status', {'results': [dict(row, deliver_status='future')]}, {}),
+            ('400_status', {'results': [dict(row, deliver_status=None)]}, {}),
             ('400_timestamp', {'results': [dict(row, timestamp='bad')]}, {}),
             ('503_recipient_mismatch', {'results': [dict(row, email='other@example.invalid')]}, {}),
         ]
@@ -119,9 +119,9 @@ class ChannelsTest(unittest.TestCase):
         self.assertEqual({code: 1 for code, _, _ in cases},
                          {code: n for code, n in today['details'].items() if code[0].isdigit()})
         self.assertEqual(1, today['details']['unclassified_results'])
-        self.assertEqual({'status_unrecognized': 1},
+        self.assertEqual({'status_null': 1},
                          {k: n for k, n in today['details'].items() if k.startswith('status_')})
-        self.assertEqual({'future': 1}, self.status_values())
+        self.assertEqual({}, self.ignored_status_values())
 
     def known_callback_row(self):
         with open(os.path.join(self.directory, 'mamba_callback_token'), 'w') as stream:
@@ -139,32 +139,105 @@ class ChannelsTest(unittest.TestCase):
         today = self.service.records()['callback_daily'][0]
         self.assertEqual(5, today['counts']['rejected'])
         self.assertEqual({'400_status': 5, 'no_suppression_event': 5, 'status_missing': 1,
-                          'status_null': 1, 'status_empty': 1, 'status_non_string': 1,
-                          'status_unrecognized': 1}, today['details'])
+                          'status_null': 2, 'status_empty': 1, 'status_non_string': 1}, today['details'])
+        self.assertEqual({}, self.ignored_status_values())
 
     def post_status(self, row, value):
         return self.http_callback({'results': [dict(row, deliver_status=value)]})
 
-    def status_values(self):
+    def test_unknown_status_is_acknowledged_without_any_business_receipt(self):
+        row = self.known_callback_row()
+        self.assertEqual((200, {'success': True}), self.post_status(row, 'initial_open'))
+        self.assertEqual((200, {'success': True}), self.post_status(dict(row, batch_id='external'), 'future'))
+        day = self.service.records()['callback_daily'][0]
+        self.assertEqual(dict(accepted=0, ignored=2, rejected=0, blocked=0), day['counts'])
+        self.assertEqual({'no_suppression_event': 2, 'status_ignored': 2}, day['details'])
+        self.assertEqual({'initial_open': 1, 'future': 1}, self.ignored_status_values())
         with self.service.connect() as db:
-            return dict(db.execute('SELECT value, SUM(requests) FROM mamba_callback_status_value_daily GROUP BY value'))
+            self.assertEqual([], db.execute('SELECT status FROM events').fetchall())
+            self.assertEqual([], db.execute('SELECT reason FROM external_suppressions').fetchall())
+            self.assertEqual(0, db.execute('SELECT COALESCE(SUM(requests),0) FROM mamba_callback_status_value_daily').fetchone()[0])
+
+    def test_mixed_unknown_and_suppressions_acknowledged_in_either_order(self):
+        row = self.known_callback_row()
+        reasons = ('bounce', 'spam_complaint', 'list_unsubscribe', 'link_unsubscribe')
+        for batch in (row['batch_id'], 'external'):
+            unknown = dict(row, batch_id=batch, deliver_status='initial_open')
+            if batch == 'external':
+                unknown['email'] = 'external-' + row['email']
+            for reason in reasons:
+                with self.subTest(batch=batch, reason=reason):
+                    suppression = dict(unknown, deliver_status=reason)
+                    for rows in ([unknown, suppression], [suppression, unknown]):
+                        self.assertEqual((200, {'success': True}), self.http_callback({'results': rows}))
+        with self.service.connect() as db:
+            self.assertEqual(dict.fromkeys(reasons, 1), dict(db.execute(
+                'SELECT status,COUNT(*) FROM events GROUP BY status')))
+            self.assertEqual(dict.fromkeys(reasons, 2), dict(db.execute(
+                'SELECT reason,COUNT(*) FROM external_suppressions GROUP BY reason')))
+        self.assertEqual({'initial_open': 16}, self.ignored_status_values())
+        day = self.service.records()['callback_daily'][0]
+        self.assertEqual(dict(accepted=8, blocked=8, ignored=0, rejected=0), day['counts'])
+        self.assertEqual({'has_suppression_event': 16, 'has_bounce': 4, 'has_complaint': 4,
+                          'has_unsubscribe': 8, 'status_ignored': 16}, day['details'])
+
+    def ignored_status_values(self):
+        with self.service.connect() as db:
+            return dict(db.execute('SELECT value, SUM(requests) FROM mamba_callback_ignored_status_value_daily GROUP BY value'))
 
     def test_http_unknown_values_allow_only_full_ascii_and_keep_other_distinct(self):
         row = self.known_callback_row()
         valid = ['a', '_', 'other', 'a_b', 'z' * 32]
         invalid = ['z' * 33, 'a\n', 'x1', 'A', 'é', ' ', 'a/b', '\ud800']
         for value in valid + invalid:
-            self.assertEqual((400, {'success': False}), self.post_status(row, value))
-        counts = self.status_values()
+            self.assertEqual((200, {'success': True}), self.post_status(row, value))
+        counts = self.ignored_status_values()
         self.assertEqual({**dict.fromkeys(valid, 1), '': len(invalid)}, counts)
-        self.assertEqual(sum(counts.values()), self.service.records()['callback_daily'][0]['details']['status_unrecognized'])
+        self.assertEqual(sum(counts.values()), self.service.records()['callback_daily'][0]['details']['status_ignored'])
+
+    def test_ignored_values_share_legacy_quota_and_count_each_bucket_once_per_request(self):
+        row = self.known_callback_row()
+        with self.service.connect() as db:
+            db.executemany('INSERT INTO mamba_callback_status_value_daily VALUES(?,?,1)',
+                           [(value, '2026-12-08') for value in ascii_lowercase[:19]])
+        statuses = ['future', 'another', 'a', 'a', 'future', 'unretained', 'UPPER']
+        self.assertEqual((200, {'success': True}), self.http_callback(
+            {'results': [dict(row, deliver_status=status) for status in statuses]}))
+        self.assertEqual({'future': 1, 'a': 1, '': 1}, self.ignored_status_values())
+        with self.service.connect() as db:
+            self.assertEqual(19, db.execute('SELECT SUM(requests) FROM mamba_callback_status_value_daily').fetchone()[0])
+        day = self.service.records()['callback_daily'][0]
+        self.assertEqual(1, day['counts']['ignored'])
+        self.assertEqual(1, day['details']['status_ignored'])
+
+    def test_1537_can_see_the_last_reserved_value_without_counting_a_rejection(self):
+        row = self.known_callback_row()
+        historical = dict.fromkeys(ascii_lowercase[:19], 1)
+        with self.service.connect() as db:
+            db.executemany('INSERT INTO mamba_callback_status_value_daily VALUES(?,?,1)',
+                           [(value, '2026-12-08') for value in historical])
+        self.assertEqual(200, self.http_callback({'results': [dict(row, deliver_status='bounce'),
+                                                              dict(row, deliver_status='initial_open')]})[0])
+        self.assertEqual(200, self.post_status(row, 'after_upgrade')[0])
+        self.assertEqual({'initial_open': 1, '': 1}, self.ignored_status_values())
+        with self.service.connect() as db:
+            # This is the quota lookup used by the deployed #1537 handler after a code-only rollback.
+            retained = {r[0] for r in db.execute(
+                "SELECT DISTINCT value FROM mamba_callback_status_value_daily WHERE value > ''")}
+            self.assertEqual(set(historical) | {'initial_open'}, retained)
+            self.assertEqual({**historical, 'initial_open': 0},
+                             dict(db.execute('SELECT value,SUM(requests) FROM mamba_callback_status_value_daily GROUP BY value')))
+            self.assertEqual([('bounce',)], db.execute('SELECT status FROM events').fetchall())
+            self.assertEqual([('bounce',)], db.execute('SELECT reason FROM external_suppressions').fetchall())
+        self.assertEqual(dict(accepted=1, ignored=1, blocked=0, rejected=0),
+                         self.service.records()['callback_daily'][0]['counts'])
 
     def test_http_status_value_cap_is_shared_across_days_and_concurrent_writers(self):
         row = self.known_callback_row()
         with patch.object(m, 'datetime') as clock:
             clock.now.return_value = datetime(2026, 12, 9)
             for value in ascii_lowercase[:19]:
-                self.assertEqual(400, self.post_status(row, value)[0])
+                self.assertEqual(200, self.post_status(row, value)[0])
             clock.now.return_value = datetime(2026, 12, 10)
             start = Barrier(2)
 
@@ -173,32 +246,32 @@ class ChannelsTest(unittest.TestCase):
                 return self.post_status(row, value)[0]
 
             with ThreadPoolExecutor(max_workers=2) as pool:
-                self.assertEqual([400, 400], list(pool.map(compete, ['t', 'u'])))
-            self.assertEqual(400, self.post_status(row, 'a')[0])
-        counts = self.status_values()
+                self.assertEqual([200, 200], list(pool.map(compete, ['t', 'u'])))
+            self.assertEqual(200, self.post_status(row, 'a')[0])
+        counts = self.ignored_status_values()
         self.assertEqual(20, len(set(counts) - {''}))
         self.assertEqual(1, counts[''])
         self.assertEqual(2, counts['a'])
         self.assertEqual(1, counts.get('t', 0) + counts.get('u', 0))
         rows = self.service.records()['callback_daily']
         self.assertEqual([('2026-12-10', 3), ('2026-12-09', 19)],
-                         [(r['day'], r['details']['status_unrecognized']) for r in rows])
+                         [(r['day'], r['details']['status_ignored']) for r in rows])
         with self.service.connect() as db:
             self.assertEqual([('2026-12-10', 3), ('2026-12-09', 19)], db.execute(
-                'SELECT day,SUM(requests) FROM mamba_callback_status_value_daily GROUP BY day ORDER BY day DESC').fetchall())
+                'SELECT day,SUM(requests) FROM mamba_callback_ignored_status_value_daily GROUP BY day ORDER BY day DESC').fetchall())
 
-    def test_http_status_ledger_failure_rolls_back_all_rejection_counts(self):
+    def test_http_status_ledger_failure_rolls_back_all_acknowledgement_counts(self):
         row = self.known_callback_row()
         with self.service.connect() as db:
             db.execute("""CREATE TRIGGER fail_class BEFORE INSERT ON mamba_callback_detail_daily
-                          WHEN NEW.code='status_unrecognized' BEGIN SELECT RAISE(ABORT, 'fixture'); END""")
+                          WHEN NEW.code='status_ignored' BEGIN SELECT RAISE(ABORT, 'fixture'); END""")
         with self.assertRaisesRegex(sqlite3.IntegrityError, 'fixture'):
             self.post_status(row, 'future')
         with self.service.connect() as db:
             self.assertEqual([], db.execute('SELECT requests FROM mamba_callback_daily').fetchall())
             self.assertEqual([('no_suppression_event', 1)], db.execute(
                 'SELECT code,requests FROM mamba_callback_detail_daily').fetchall())
-        self.assertEqual({}, self.status_values())
+        self.assertEqual({}, self.ignored_status_values())
 
     def test_http_documented_statuses_and_validation_order(self):
         row = self.known_callback_row()
@@ -207,21 +280,21 @@ class ChannelsTest(unittest.TestCase):
         self.assertEqual((200, {'success': True}), self.http_callback(
             {'results': [dict(row, deliver_status=status) for status in supported]}))
         unknown = dict(row, deliver_status='future')
-        for changed, expected in (({'timestamp': None}, 400), ({'email': 'other@example.invalid'}, 503),
+        for changed, expected in (({'timestamp': None}, 400), ({'email': 'other@example.invalid'}, 200),
                                   ({'batch_id': 'external'}, 200)):
             self.assertEqual(expected, self.http_callback({'results': [dict(unknown, **changed)]})[0])
         self.assertEqual(403, self.http_callback({'results': [unknown]}, token='b' * 64)[0])
-        self.assertEqual({}, self.status_values())
+        self.assertEqual({'future': 2}, self.ignored_status_values())
         external = dict(row, batch_id='external', email='external@example.invalid', deliver_status='bounce')
         self.assertEqual(400, self.http_callback({'results': [dict(row, deliver_status='open'),
                                                               unknown, external, row]})[0])
         day = self.service.records()['callback_daily'][0]
-        self.assertEqual(dict(accepted=1, ignored=1, blocked=0, rejected=4), day['counts'])
+        self.assertEqual(dict(accepted=1, ignored=2, blocked=0, rejected=3), day['counts'])
         self.assertEqual(1, day['details']['400_timestamp'])
         self.assertEqual(1, day['details']['400_status'])
-        self.assertEqual(1, day['details']['status_unrecognized'])
-        self.assertNotIn('status_missing', day['details'])
-        self.assertEqual({'future': 1}, self.status_values())
+        self.assertEqual(1, day['details']['status_missing'])
+        self.assertEqual(2, day['details']['status_ignored'])
+        self.assertEqual({'future': 2}, self.ignored_status_values())
         with self.service.connect() as db:
             self.assertEqual(set(supported), {r[0] for r in db.execute('SELECT status FROM events')})
             self.assertEqual(5, db.execute('SELECT COUNT(*) FROM external_suppressions').fetchone()[0])
@@ -238,7 +311,7 @@ class ChannelsTest(unittest.TestCase):
 
         def send(*args):
             self.assertEqual((503, {'success': False}), callback('spam_complaint'))
-            self.assertEqual((503, {'success': False}), callback('future_status'))
+            self.assertEqual((200, {'success': True}), callback('future_status'))
             return 200, {'status': 'all_success', 'batch_id': 'fs-batch', 'total_accepted_recipients': 1}
 
         self.service.save(dict(provider='mamba', region='us', from_email='sender@example.invalid',
@@ -255,12 +328,13 @@ class ChannelsTest(unittest.TestCase):
             self.assertEqual([('leave@example.invalid', 'link_unsubscribe', 'mamba_callback'),
                               ('leave@example.invalid', 'spam_complaint', 'mamba_callback')], db.execute(
                 'SELECT email,reason,source FROM external_suppressions ORDER BY reason').fetchall())
-        self.assertEqual(dict(accepted=0, ignored=2, blocked=2, rejected=3),
+        self.assertEqual(dict(accepted=0, ignored=3, blocked=2, rejected=2),
                          self.service.records()['callback_daily'][0]['counts'])
         details = self.service.records()['callback_daily'][0]['details']
-        self.assertEqual({'403_token': 1, '503_receipt_pending': 2, 'has_complaint': 1,
-                          'has_unsubscribe': 2, 'has_suppression_event': 3, 'no_suppression_event': 3}, details)
-        self.assertEqual({}, self.status_values())
+        self.assertEqual({'403_token': 1, '503_receipt_pending': 1, 'has_complaint': 1,
+                          'has_unsubscribe': 2, 'has_suppression_event': 3, 'no_suppression_event': 3,
+                          'status_ignored': 2}, details)
+        self.assertEqual({'future_status': 2}, self.ignored_status_values())
 
     def test_callback_invalid_event_rolls_back(self):
         self.result=(200,{'status':'all_success','batchId':'batch1','total_accepted_recipients':1})
