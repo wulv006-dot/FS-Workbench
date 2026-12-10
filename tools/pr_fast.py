@@ -1702,6 +1702,7 @@ def main():
         elif group=="fc-detail-analytics":
             release="releases/fs-dashboard/fc-detail-analytics-20261012"
             units(release+"/tests",["test_fc_detail","test_fc_reader","test_fc_dashboard","test_fc_hourly_projection","test_fc_publisher","test_home_snapshot"])
+            units(release+"/tests",["test_home_profit_days"])
             units(release+"/frontend",["test_release_workspace"],root_owned=True)
             node(release+"/tests/test_fc_query.cjs")
         elif group=="fs-on-demand":
