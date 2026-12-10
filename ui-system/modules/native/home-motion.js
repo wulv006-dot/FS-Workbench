@@ -1,0 +1,320 @@
+// Compare both progress measures at the estimate's Beijing cutoff, including partial days.
+function homeGoalProgress(month, cutoff, actualUsd, targetUsd) {
+  const percent = Number.isFinite(actualUsd) && Number.isFinite(targetUsd) && targetUsd > 0
+    ? actualUsd / targetUsd * 100 : null;
+  const shortfallUsd = percent === null ? null : Math.max(0,targetUsd - actualUsd);
+  const start = Date.parse(month + '-01T00:00:00+08:00');
+  const next = new Date(month + '-01T00:00:00Z');
+  next.setUTCMonth(next.getUTCMonth() + 1);
+  const end = next.getTime() - 8 * 3600000;
+  const at = /^\d{4}-\d{2}-\d{2}[ T]\d{2}:\d{2}(:\d{2})?$/.test(cutoff)
+    ? Date.parse(cutoff.replace(' ', 'T') + '+08:00') : NaN;
+  const timed = at >= start && at <= end;
+  const remainingDays = timed ? (end - at) / 86400000 : null;
+  const timePercent = timed ? (at - start) / (end - start) * 100 : null;
+  const gap = timed && percent !== null ? percent - timePercent : null;
+  let dailyUsd = null;
+  if (gap !== null) {
+    if (shortfallUsd === 0) dailyUsd = 0;
+    else if (remainingDays > 0) dailyUsd = shortfallUsd / remainingDays;
+  }
+  return {percent, remainingDays, timePercent, gap, shortfallUsd, dailyUsd};
+}
+
+function homeMonthlyEstimate(d, dates, mainSite) {
+  if (!['available','stale'].includes(d.status) || d.profile?.key!=='FC27' ||
+      !['admin-paid-order-labelled-supplement-v2','admin-paid-order-labelled-supplement-v3-scope-repeat'].includes(d.scopeContractId) ||
+      d.query?.start!==dates.start || d.query?.end!==dates.end) throw Error('FC27 全部网站预计毛利润区间或来源待核');
+  const {supplement:admin,primary:order}=d.profile;
+  const {metrics,period}=mainSite(d.profile,true);
+  const after=new Date(Date.parse(dates.end+'T00:00:00Z')+86400000).toISOString().slice(0,10);
+  const inPeriod=period?.start===dates.start+' 00:00' &&
+    (period.end?.slice(0,10)===dates.end || period.end===after+' 00:00');
+  const sourceMatches=inPeriod && admin.filters?.pay_status===1 && admin.metrics?.revenueUsd?.unit==='USD' &&
+    order?.normalisedScope==='all-websites' && order.metrics?.profitMarginPct?.unit==='percent';
+  const stale=!!(d.stale || d.status==='stale' || metrics.estimatedProfitUsd.stale);
+  const sales=metrics.revenueUsd.value, rate=metrics.profitMarginPct.value;
+  let profit=null;
+  // Match project_summary: multiply by the raw percent, divide by 100, then
+  // apply ROUND_HALF_UP to the decimal string of the final binary64 result.
+  if (sourceMatches && !stale && Number.isFinite(sales) && sales>=0 && sales<1e15 &&
+      Number.isFinite(rate) && Math.abs(rate)<1e15) {
+    const usd=sales*rate/100;
+    if (Math.abs(usd)<1e15) {
+      const cents=new Intl.NumberFormat('en-US',{useGrouping:false,maximumFractionDigits:2,roundingMode:'halfExpand'});
+      profit=Number(cents.format(String(usd)));
+    }
+  }
+  return {profit,stale,cutoff:inPeriod?period.end:null};
+}
+
+/* Only mounted by the verified home shell. The shell still owns identity and refresh. */
+function mountMotionHome({signal, policy, mainSite, LiveSummary, halt}) {
+  const root = document.querySelector('#fs-overview');
+  if (!root || signal.aborted) return;
+  const $ = selector => root.querySelector(selector);
+  const dom = (tag, text, cls) => {
+    const n = document.createElement(tag);
+    if (text != null) n.textContent = text;
+    if (cls) n.className = cls;
+    return n;
+  };
+  const fmt = (v, symbol='', suffix='', digits=2) => Number.isFinite(v)
+    ? symbol + v.toLocaleString('en-US',{minimumFractionDigits:digits,maximumFractionDigits:digits}) + suffix : '—';
+  const template = root.innerHTML;
+  root.hidden = false;
+  let selection = 'today', generation = 0, fetchRange, summary, goalController, goalKey, copyTimer, copyEpoch = 0;
+  let issueMap = new Map(), copyText = '';
+  const copy = $('.copy');
+  const report = (part, message='') => {
+    if (message) issueMap.set(part,message); else issueMap.delete(part);
+    const messages = [...issueMap.values()];
+    $('[data-attention]').replaceChildren(...(messages.length ? messages : ['已读取的来源没有待核提示。']).map(m=>dom('li',m)));
+  };
+  const metricSpecs = [
+    ['主站预估利润','estimatedProfitUsd','$','',2],['主站销售额','revenueUsd','$','',2],
+    ['参考利润率','profitMarginPct','','%',2],['主站订单数','orders','','',0]
+  ];
+  const cards = metricSpecs.map(([label,key]) => {
+    const box = dom('article',null,'metric'), val = dom('strong'), note = dom('small');
+    const heading = dom('h3',label);
+    heading.id='home-metric-'+key;
+    box.setAttribute('aria-labelledby',heading.id);
+    box.append(heading,val,note); $('.metrics').append(box);
+    return {value:FSMotion.Odo(val),note};
+  });
+  const chart = homeMotionChart(root,signal);
+  const goalNumber = FSMotion.Odo($('[data-goal-percent]')), actualNumber = FSMotion.Odo($('[data-goal-actual]'));
+  const ring = new FSMotion.Sp(0,v=>$('.arc').style.strokeDashoffset = 100-Math.max(0,Math.min(100,v)),
+    {k:100,c:19,precision:0.005});
+  function projection(range) {
+    const now = new Date(), day = policy.day(now.getTime()), month = day.slice(0,7);
+    const dates = range==='week' ? policy.selection('7',null,null,null,day)
+      : {start:range==='month'?month+'-01':day,end:day,grain:'day'};
+    const hour = new Date(now.getTime()+8*3600000).toISOString().slice(11,13);
+    const fc = range==='today' ? {start:day+' 00:00',end:day+' '+hour+':00',grain:'hour'} : dates;
+    return {dates,fc,day,month,period:dates.start===dates.end ? day : dates.start+' 至 '+dates.end};
+  }
+  async function read(path, requestSignal) {
+    const r = await fetch(path,{method:'GET',credentials:'same-origin',cache:'no-store',redirect:'error',
+      signal:AbortSignal.any([requestSignal,AbortSignal.timeout(65000)])});
+    if (r.status===401) {halt(401);throw Error('登录已失效');}
+    if (r.status===403) throw Object.assign(Error('当前账号无此来源权限'),{status:403});
+    if (!r.ok && r.status!==429) throw Error('读取失败（HTTP '+r.status+'）');
+    return r;
+  }
+  function pause(ms,s) {
+    return new Promise((resolve,reject) => {
+      s.throwIfAborted();
+      const abort = () => {clearTimeout(id);reject(s.reason);};
+      const id = setTimeout(()=>{s.removeEventListener('abort',abort);resolve();},ms);
+      s.addEventListener('abort',abort,{once:true});
+    });
+  }
+  async function readReady(path, s, budget, pendingDelay=()=>0) {
+    const deadline = Date.now()+budget;
+    while (Date.now()<deadline) {
+      const r = await read(path,s), d = await r.json();
+      const delay=r.status===202 || r.status===429 ? Math.max(3,Math.min(30,Number(d.retryAfter)||3))*1000 : pendingDelay(d);
+      if (!delay) return d;
+      if (Date.now()+delay>=deadline) break;
+      await pause(delay,s);
+    }
+    throw Error('数据读取超时');
+  }
+  const rangePath=query=>'/dashboard/fs-home/range.json?'+new URLSearchParams(query);
+  const readRange=(query,s)=>readReady(rangePath(query),s,920000);
+  async function detail(dates, platform, s) {
+    const query = {mode:'fc-detail',profile:'FC27',...dates,platform,site_group:'all',customer:'all',product:'all',bucket:'all',pool:'paid'};
+    const d = await readRange(query,s);
+    const keys = ['start','end','platform','site_group','customer','product','bucket','pool','grain'];
+    if (d.contractId!=='fc27-detail-analytics-v1' || !d.snapshot_id ||
+        d.fc_dashboard?.contractId!=='fc-dashboard-category-v1-20261106' ||
+        !keys.every(k=>(d.query?.[k]??(k==='grain'?'day':'all'))===query[k])) throw Error('返回区间或明细版本不一致');
+    return d;
+  }
+  async function monthlyEstimate(dates,s) {
+    const path=rangePath({mode:'summary',profile:'FC27',...dates});
+    const d=await readReady(path,s,100000,d=>{
+      const order=d.sources?.Order;
+      if ([d.sources?.Admin,order,d.profile?.supplement,d.profile?.primary].some(src=>src?.status==='pending')) return 2000;
+      return order?.phase==='deferred' && ['collector_busy','scheduled_collection_due'].includes(order.error)?30000:0;
+    });
+    return homeMonthlyEstimate(d,dates,mainSite);
+  }
+  function toggle(button, panel, open) {
+    button.setAttribute('aria-expanded',String(open));
+    FSMotion.toggleH(panel,open);
+  }
+  root.querySelectorAll('.explain').forEach((b,i)=>{
+    const panel = b.nextElementSibling;
+    panel.id = 'home-explain-'+i;
+    b.setAttribute('aria-controls',panel.id);
+    b.addEventListener('click',()=>toggle(b,panel,b.getAttribute('aria-expanded')!=='true'),{signal});
+  });
+  const platforms=homeMotionPlatforms(root,{dom,fmt,toggle,detail,report,signal});
+  let goalSummary = '';
+  function describePace({gap, dailyUsd, remainingDays, shortfallUsd}) {
+    if (gap === null) return '进度判断缺失。';
+    const magnitude = Math.abs(gap);
+    const difference = magnitude < 1e-9 ? '与同期时间进度持平'
+      : '比同期时间进度' + (gap > 0 ? '快 ' : '慢 ') +
+        (magnitude < 0.05 ? '不足 0.1' : fmt(magnitude,'','',1)) + ' 个百分点';
+    const days = remainingDays > 0 && remainingDays < 0.005 ? '不足 0.01' : fmt(remainingDays,'','',2);
+    let need;
+    if (shortfallUsd === 0) need = '已达标，每天还需 $0.00';
+    else if (remainingDays === 0) need = '本月已结束，未达标';
+    else need = '未达标，尚差 ' + fmt(shortfallUsd,'$') + '，平均每天还需 ' + fmt(dailyUsd,'$');
+    return difference + '。剩余 ' + days + ' 天，' + need + '。';
+  }
+  async function goal(p) {
+    goalController?.abort();
+    goalController = new AbortController();
+    const s = AbortSignal.any([signal,goalController.signal]);
+    const first = p.month+'-01', dates={start:first,end:p.day,grain:'day'};
+    const tick = $('.tick');
+    tick.setAttribute('hidden','');
+    goalNumber.set('—',true);actualNumber.set('—',true);ring.jump(0);$('.arc').style.visibility='hidden';
+    goalSummary=p.month+' FC27 全部网站预计毛利润（美元）及月目标正在读取';
+    $('[data-goal-time]').textContent='';
+    $('[data-goal-pace]').textContent='';
+    $('[data-goal-target]').textContent='正在读取 '+p.month+' 目标';
+    $('[data-goal-status]').textContent='正在核对全站累计预计毛利润…';
+    const configPromise = readReady('/dashboard/management/config/api/targets?period='+p.month,s,100000,
+      d=>d.status==='pending'?2000:0);
+    const [config, result] = await Promise.allSettled([configPromise, monthlyEstimate(dates,s)]);
+    if (s.aborted) return;
+    const cfg=config.value;
+    const targets=cfg?.models?.FC27?.l1?.filter(t=>t.id==='prof') || [];
+    const t=targets.length===1?targets[0]:null;
+    const target=cfg?.period===p.month && t && (t.sourceValue==null || t.sourceValue==='') ? t.val : null;
+    const targetText=Number.isFinite(target) && target>0 ? '月目标 '+fmt(target,'$') : '当月目标缺失';
+    $('[data-goal-target]').textContent=targetText;
+    const data=result.value, actualUsd=data?.profit;
+    const progress=homeGoalProgress(p.month,data?.cutoff,actualUsd,target);
+    const {percent,timePercent}=progress;
+    const roundedPercent=fmt(percent,'','%',1);
+    const completion=progress.shortfallUsd>0 && roundedPercent==='100.0%'?'<100%':roundedPercent;
+    actualNumber.set(fmt(actualUsd,'$'));
+    const reason=[config.reason?.message,result.reason?.message,
+      data && timePercent===null?'北京时间截止待核':'',
+      !(Number.isFinite(target)&&target>0)?'当月目标尚未核实':'',!Number.isFinite(actualUsd)?'累计预计毛利润缺失':''].filter(Boolean);
+    if (percent!==null) {
+      $('.arc').style.visibility='visible';ring.to(percent);goalNumber.set(completion);
+    }
+    if (timePercent!==null) {
+      tick.removeAttribute('hidden');tick.style.transform='rotate('+3.6*timePercent+'deg)';
+    }
+    const time='时间进度 '+fmt(timePercent,'','%',1);
+    $('[data-goal-time]').textContent=time;
+    const pace=describePace(progress);
+    $('[data-goal-pace]').textContent=pace;
+    const status=[data?.cutoff?'北京时间截至 '+data.cutoff:'',
+      ...reason,data?.stale?'过期快照':''].filter(Boolean).join('，');
+    $('[data-goal-status]').textContent=status;
+    goalSummary=[p.month+' FC27 全部网站预计毛利润（美元） '+fmt(actualUsd,'$'),targetText,'完成率 '+completion,
+      time,pace,status].join('，');
+    report('goal',reason.length||data?.stale?'月度目标：'+status:'');
+  }
+  function showMetrics(metrics, period, note, warn='') {
+    const summaryLines=[];
+    metricSpecs.forEach(([label,key,symbol,suffix,digits],i)=>{
+      const item=metrics?.[key], value=fmt(item?.value,symbol,suffix,digits);
+      cards[i].value.set(value);
+      cards[i].note.textContent=item?.value!=null ? [item.source,item.stale?'已过期':(key==='profitMarginPct'?item.scope:'')].filter(Boolean).join('，') : fsMetricText(item,()=> '—');
+      summaryLines.push(label+' '+value);
+    });
+    const count=metricSpecs.filter(x=>Number.isFinite(metrics?.[x[1]]?.value)).length;
+    copyText=count ? period+'，'+summaryLines.join('，')+'。'+note : '';
+    copy.disabled=!count;
+    $('[data-period]').textContent=period+' 北京时间，'+note;
+    report('metrics',[count<4?'经营指标可用 '+count+'/4':'',warn].filter(Boolean).join('，'));
+  }
+  async function showDetail(d, p, s) {
+    const fc=d.fc_dashboard, rows=fc.trend || [];
+    const points=rows.map(row=>({date:row.date,value:Number.isFinite(row.gross_profit_cny)?row.gross_profit_cny:null}));
+    chart(points);
+    const n=points.filter(row=>row.value!==null).length;
+    const coverage=fc.coverage || {};
+    const caveats=[!d.source_period?.end?'来源截止待核':'',d.stale?'已过期':'',d.refreshing?'缓存更新中':'',coverage.status && coverage.status!=='available'?'发货覆盖 '+coverage.status:'',
+      coverage.reconciliation_status==='mismatch'?'发货对账不一致':'', d.coverage?.missing_days?.length?'缺失 '+d.coverage.missing_days.join('、'):''].filter(Boolean);
+    const countText='毛利有值 '+n+'/'+points.length+' 个时点';
+    $('[data-chart-status]').textContent=[countText,...caveats].join('，');
+    report('chart',!n||n!==points.length||caveats.length?[countText,...caveats].join('，'):'');
+    await platforms.show(d,p,s);
+  }
+  function load(key) {
+    selection=key; const p=projection(key), token=++generation;
+    fetchRange?.abort();summary?.stop();
+    fetchRange=new AbortController();
+    const s=AbortSignal.any([signal,fetchRange.signal]);
+    copyEpoch++;clearTimeout(copyTimer);copy.textContent='复制摘要';delete copy.dataset.state;copy.disabled=true;copyText='';
+    const current=()=>!s.aborted && token===generation;
+    // While waiting, the old figures retain their own dates. Copy is enabled only for fresh selection.
+    const previous=$('[data-period]').dataset.period;
+    $('[data-period]').textContent='正在读取 '+p.period+(previous?'，指标仍为 '+previous:'');
+    const oldChart=$('[data-chart-period]').textContent, oldPlatform=$('[data-platform-period]').textContent;
+    $('[data-chart-status]').textContent='正在读取 '+p.period;
+    $('[data-platform-status]').textContent='正在读取 '+p.period;
+    $('[data-platform-rows]').inert=true;
+    report('metrics','正在核对所选区间');report('chart','正在核对走势');report('platform','正在核对平台明细');
+    const accept=(m,note,warn='')=>{
+      if (!current()) return;
+      $('[data-period]').dataset.period=p.period;
+      showMetrics(m,p.period,note,warn);
+    };
+    if (key==='today') {
+      read('/dashboard/fs-home/today.json',s).then(r=>r.json()).then(d=>{
+        if (d.date!==p.day || d.currency!=='USD' || d.metricScope!=='ALL_WEBSITES' || d.timezone!=='Asia/Shanghai' ||
+            !['available','partial','stale'].includes(d.status) || d.period?.start?.slice(0,10)!==p.day ||
+            d.period?.end?.slice(0,10)!==p.day) throw Error('今日快照的日期或口径不匹配');
+        const matches=source=>source?.period?.start===d.period.start && source?.period?.end===d.period.end;
+        const m=mainSite({supplement:matches(d.supplement)?d.supplement:null,primary:matches(d.source)?d.source:null}).metrics;
+        accept(m,'今日快照截至 '+d.period.end+(d.stale?'，已过期':''), d.stale?'今日快照已过期':d.status==='partial'?'今日快照部分覆盖':'');
+      }).catch(e=>accept(null,e.message));
+    } else {
+      summary=new LiveSummary(()=>({profile:'MMOEXP',...p.dates}),d=>{
+        const m=mainSite(d.profile).metrics, sources=d.sources || {};
+        accept(m,'Admin 主站，读取 '+(sources.Admin?.capturedAt||'时间未知')+'，Order '+fsOrderLabel(sources.Order)+(d.stale?'，已过期':''),
+          d.stale?'区间快照已过期':'');
+      },state=>{
+        if (!current()) return;
+        if (state.status===401) halt(401);
+        else if (['denied','unavailable'].includes(state.phase)) accept(null,state.message);
+        else if (state.phase==='stale') report('metrics',state.message);
+      });
+      summary.read=path=>read(path,s);summary.check();
+    }
+    const detailPromise=detail(p.fc,'all',s);
+    detailPromise.then(d=>{
+      if (!current()) return;
+      $('[data-chart-period]').textContent=homeSourcePeriod(d)+'，全站发货毛利（人民币）';
+      return showDetail(d,p,s);
+    }).catch(e=>{
+      if (!current()) return;
+      chart([]);platforms.clear();$('[data-platform-rows]').inert=true;
+      $('[data-chart-period]').textContent=p.period;$('[data-platform-period]').textContent=p.period;
+      $('[data-chart-status]').textContent=e.message;$('[data-platform-status]').textContent=e.message;
+      report('chart','发货走势：'+e.message);report('platform','平台明细：'+e.message);
+    });
+    if (!oldChart) $('[data-chart-period]').textContent=p.period;
+    if (!oldPlatform) $('[data-platform-period]').textContent=p.period;
+    if (goalKey!==p.day) {goalKey=p.day;goal(p);}
+  }
+  FSMotion.Seg($('.fs-seg'),load,signal);
+  copy.addEventListener('click',async()=>{
+    const text=[copyText,goalSummary].filter(Boolean).join('。'), seq=++copyEpoch;
+    if (!copyText) return;
+    let ok=true;
+    try {await navigator.clipboard.writeText(text);} catch {ok=false;}
+    if (signal.aborted || seq!==copyEpoch) return;
+    clearTimeout(copyTimer);
+    FSMotion.fitWidth(copy,()=>{copy.textContent=ok?'已复制':'复制失败';copy.dataset.state=ok?'done':'error';});
+    copyTimer=setTimeout(()=>FSMotion.fitWidth(copy,()=>{copy.textContent='复制摘要';delete copy.dataset.state;}),1800);
+  },{signal});
+  signal.addEventListener('abort',()=>{
+    generation++;copyEpoch++;clearTimeout(copyTimer);fetchRange?.abort();summary?.stop();goalController?.abort();ring.stop();
+    root.hidden=true;root.innerHTML=template;
+  },{once:true});
+  return () => {goalKey=null;load(selection);};
+}
