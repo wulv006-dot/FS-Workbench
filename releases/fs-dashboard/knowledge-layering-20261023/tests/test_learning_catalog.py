@@ -254,7 +254,7 @@ class LearningCatalog(unittest.TestCase):
 
     def test_current_entries_cover_rules_and_reporting_and_preserve_history(self):
         entries = catalog()['entries']
-        self.assertEqual(len(entries), 33)
+        self.assertEqual(len(entries), 34)
         self.assertEqual({r['id'] for r in entries if r['layer']=='current' and r['status']=='effective'}, CURRENT_IDS)
         self.assertEqual(len({(r['id'], r['revision']) for r in entries}), len(entries))
         experience = next(r for r in entries if r['id'] == 'fc.evolutions.experience.current-state-cutover')
@@ -268,6 +268,15 @@ class LearningCatalog(unittest.TestCase):
         self.assertIn('不据此认定自动补采已上线', data)
         self.assertIn('browser_connection_timeout', data)
         self.assertIn('不据此选A/B/C赢家', data)
+
+    def test_old_pr_archive_requires_history_selection(self):
+        path = 'knowledge/index.json'
+        identity = 'fs.history.old-prs-20261210'
+        args = (ROOT, path, hashlib.sha256(lf(ROOT / path)).hexdigest(), ['FS'])
+        self.assertEqual(kc.select(*args, [identity], preview=True)['entries'], [])
+        replay = kc.select(*args, [identity], revision='2026-12-10', history=True, preview=True)
+        self.assertEqual([(r['id'], r['layer'], r['status']) for r in replay['entries']],
+                         [(identity, 'archive', 'archived')])
 
     def test_current_v6_average_contract_replaces_legacy_margin_knowledge(self):
         entries = catalog()['entries']

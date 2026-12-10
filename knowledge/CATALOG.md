@@ -4,9 +4,9 @@
 
 在仓库运行 `python tools/knowledge_directory.py --find "fc.pricing.constraints"`，可将关键词换成题名、业务问题、修订、方法名或审核编号。多个词用空格隔开。依次显示五层索引修订、无独立 ID 资料、审核历史和根外原件。
 
-[五层索引](index.json)登记 **33 个修订**（current 22、decision 3、experience 4、candidate 0、archive 4），指向 23 份原文，其中 9 份位于知识目录之外。另收录 12 份无独立 ID 的资料，以及 27 条审核历史。
+[五层索引](index.json)登记 **34 个修订**（current 22、decision 3、experience 4、candidate 0、archive 5），指向 24 份原文，其中 10 份位于知识目录之外。另收录 12 份无独立 ID 的资料，以及 27 条审核历史。
 
-**盘点范围。** `knowledge/` 和 `FC知识库/` 共有 182 个 Git 源文件（含索引和审核附件，生成目录另计）。五层索引另直接引用 9 份根外原文。查 Aion2、D4、PoE2、NBA、MLB、Madden、WOW 等游戏方法、公开技能和历史资料，见[各游戏与共用业务资料](CATALOG-EXTERNAL.md)。
+**盘点范围。** `knowledge/` 和 `FC知识库/` 共有 182 个 Git 源文件（含索引和审核附件，生成目录另计）。五层索引另直接引用 10 份根外原文。查 Aion2、D4、PoE2、NBA、MLB、Madden、WOW 等游戏方法、公开技能和历史资料，见[各游戏与共用业务资料](CATALOG-EXTERNAL.md)。
 
 **Git 与生产各看什么。** Git 索引发布状态为 `candidate`，索引版本为 `fc-v61-average-discount-20261113-r1`。在获授权的 Hermes 会话先用 `fs_get_knowledge_index` 查本人可见条目，再用 `fs_read_knowledge` 按模块和 ID 读固定版本的正文。历史回放还须核本人可见的历史修订。目录缺项或正文被拒时记为待核。实际问答采用情况须查同一身份的新会话、读取的正文版本、回答及其出处。业务写入另按原任务授权和操作回执核验。
 
@@ -76,6 +76,7 @@
 | 业务问题 | 层 / 状态 | ID@修订 | 模块 | 原文 |
 | --- | --- | --- | --- | --- |
 | FC 看板商品分类与订单利润候选为何归档？ | `archive/archived` | `fc.dashboard.category@fc-dashboard-category-v1-20261106` | FC27、reporting | [FC 经营看板商品分类与订单利润规则](../docs/planning/fc-dashboard-category-20261106/CONTRACT.md#fc-经营看板商品分类与订单利润规则) |
+| 十条旧 PR 的原始回执、退役方案与回归测试存在哪里？ | `archive/archived` | `fs.history.old-prs-20261210@2026-12-10` | FS | [README.md](../docs/archive/old-prs-20261210/README.md) |
 | 原知识分层提议如何归档？ | `archive/archived` | `fs.candidate.layering@proposal-1` | FS | [原知识分层提议](CANDIDATES.md#原知识分层提议) |
 | 早期定价的 18:21 自然轮验证了什么？ | `archive/archived` | `fc.history.natural-1821@2026-10-22` | FC27 | [NATURAL-1821-REPORT.md](../docs/planning/fc-pricing-v2-20261022/NATURAL-1821-REPORT.md) |
 | 这笔金币操作适用哪一版财务和竞品约束？ | `archive/archived` | `fc.pricing.constraints@legacy-market-replay-20261128` | FC27 | [历史回放：三站与试价](../docs/planning/fs-fc-admin-es-20261112/HERMES-V61-CONTRACT.md#legacy-market) |
