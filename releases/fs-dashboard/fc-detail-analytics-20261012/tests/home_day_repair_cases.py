@@ -1,6 +1,6 @@
 """Offline closed FC detail replay through the timer, preheat and authenticated home reader."""
 from datetime import datetime, timedelta
-from contextlib import ExitStack, contextmanager
+from contextlib import ExitStack, closing, contextmanager
 import importlib.util
 import json
 import subprocess
@@ -88,6 +88,36 @@ class ClosedFixture(unittest.TestCase):
 
 
 class DayRepairTests(ClosedFixture):
+
+    def test_whole_range_fallback_and_week_recovery_require_native_counts_and_amounts(self):
+        import sqlite3
+        from fc_detail import atomic
+        from home_closed import dates, day_span, detail_key
+        from home_snapshot import selector
+        from home_worker import Publications
+        self.seed(25,28,conflict=False)
+        def whole(span):
+            data = self.chunk(day_span('2026-10-28'))
+            data['orders'] = data['shipping_orders']
+            data['coverage']['period'] = data['shipping_coverage']['period'] = span
+            data['shipping_coverage'].update(native_transactions=count,native_cost_cny=cost)
+            return data
+        with closing(sqlite3.connect(self.inputs.path)) as db, db:
+            db.execute('DELETE FROM days WHERE day=?',('2026-10-28',))
+        for count,cost,ready in [(2,79,False),(1,80,False),(1,79,True)]:
+            for period in ('week','month-closed'):
+                start,end = dates(period,self.at.date())
+                span = {'start':day_span(start)['start'],'end':day_span(end)['end']}
+                atomic(self.root/'fc-detail'/(detail_key(start,end,CFG)+'.json'),whole(span))
+            self.preheat()
+            for period in ('week','month-closed'):
+                self.assertEqual(self.home(period)[1]['status'],'available' if ready else 'not_ready')
+        self.inputs.update('2026-10-28',day_span('2026-10-28')['end'],self.at,self.chunk)
+        self.source.capture.side_effect = whole
+        for count,cost,expected in [(2,79,403),(1,80,403),(1,79,200)]:
+            Publications(self.directory).deny([selector('week','detail',self.at,self.revision)],self.at)
+            self.worker()
+            self.assertEqual(self.home('week')[0],expected)
 
     def test_one_day_repair(self):
         self.assert_repair(25, 25)
@@ -187,6 +217,216 @@ class DayRepairTests(ClosedFixture):
         self.preheat()
         self.assertEqual(self.home('week')[1]['data']['PC']['fc_dashboard']['totals']['gross_profit_cny'], 41)
         self.assertEqual(self.source.capture.call_count, 2)
+
+    def test_delivery_already_seen_in_open_day_withholds_both_closed_windows(self):
+        self.seed(25,28,conflict=False)
+        self.at += timedelta(hours=1)
+        def open_day(span):
+            value = self.chunk(span)
+            value['shipping'] = [ship(17,sale='120',cost='79',sn='TEST7',at='2026-10-31 13:10:00')]
+            value['shipping_orders'] = [order(7,paytime='2026-10-25 09:00:00')]
+            value['shipping_coverage'].update(native_transactions=1,detail_shipping_rows=1,
+                                               native_shipping_sales_cny=120,native_cost_cny=79)
+            return value
+        self.inputs.update('2026-10-31','2026-10-31 13:26',self.at,open_day)
+        self.worker()
+        self.preheat()
+        for p in ('week','month-closed'):
+            self.assertEqual(self.home(p)[1]['status'],'not_ready')
+        self.assertEqual([c.args[0] for c in self.source.capture.call_args_list],
+                         [dict(start='2026-10-01 00:00',end='2026-10-31 13:26')])  # Open month recovery.
+
+    def test_newer_native_payment_outside_week_withholds_related_delivery_on_interruption(self):
+        from fc_detail import atomic
+        from home_closed import day_span, detail_key
+        from home_runtime import YieldSlot
+        self.seed(8,28,conflict=False)
+        day = '2026-10-08'
+        native = self.chunk(day_span(day))
+        native['orders'][0]['platform'] = 'XBOX'
+        native['as_of'] = (self.at+timedelta(minutes=4)).isoformat()
+        atomic(self.root/'fc-detail'/(detail_key(day,day,CFG)+'.json'),native)
+        self.preheat()
+        self.source.capture.side_effect = YieldSlot('pricing_occupied')
+        with self.assertRaises(YieldSlot):
+            self.worker()
+        for p in ('week','month-closed'):
+            self.assertEqual(self.home(p)[1]['status'],'not_ready')
+
+    def test_whole_range_does_not_reintroduce_a_delivery_known_on_today(self):
+        import sqlite3
+        from fc_detail import atomic
+        from home_closed import dates, day_span, detail_key
+        from home_snapshot import selector
+        from home_worker import Publications
+        self.seed(25,28,conflict=False)
+        self.at += timedelta(hours=1)
+        def packet(span, trade_time):
+            doc = self.chunk(day_span('2026-10-28'))
+            doc['coverage']['period'] = doc['shipping_coverage']['period'] = span
+            doc['shipping'][0]['trade_at'] = trade_time
+            return doc
+        self.inputs.update('2026-10-31','2026-10-31 13:26',self.at,
+                           lambda span:packet(span,'2026-10-31 13:10:00'))
+        with closing(sqlite3.connect(self.inputs.path)) as db, db:
+            db.execute('DELETE FROM days WHERE day=?',('2026-10-28',))
+        for period in ('week','month-closed'):
+            start,end = dates(period,self.at.date())
+            native = packet(dict(start=day_span(start)['start'],end=day_span(end)['end']),'2026-10-28 14:00:00')
+            atomic(self.root/'fc-detail'/(detail_key(start,end,CFG)+'.json'),native)
+        self.preheat()
+        for p in ('week','month-closed'):
+            self.assertEqual(self.home(p)[1]['status'],'not_ready')
+        self.trade = 31
+        self.inputs.update('2026-10-28',day_span('2026-10-28')['end'],self.at,self.chunk)
+        self.trade = 28
+        Publications(self.directory).deny([selector('week','detail',self.at,self.revision)],self.at)
+        self.source.capture.side_effect = lambda span:packet(span,'2026-10-28 14:00:00')
+        self.worker()
+        self.assertEqual(self.home('week')[0],403)
+
+    def test_missing_payment_outside_week_with_known_week_delivery_holds_both_windows(self):
+        from home_closed import day_span
+        self.seed(8,28,conflict=False)
+        self.pay = 9
+        self.inputs.update('2026-10-08',day_span('2026-10-08')['end'],self.at,self.chunk)
+        self.preheat()
+        for p in ('week','month-closed'):
+            self.assertEqual(self.home(p)[1]['status'],'not_ready')
+
+    def test_week_checks_external_payment_witness_even_before_its_signed_day_exists(self):
+        import sqlite3
+        from fc_detail import atomic
+        from home_closed import day_span, detail_key
+        self.seed(8,28,conflict=False)
+        day = '2026-10-08'
+        with closing(sqlite3.connect(self.inputs.path)) as db, db:
+            db.execute('DELETE FROM days WHERE day=?',(day,))
+        raw = self.chunk(day_span(day))
+        raw['orders'][0]['platform'] = 'XBOX'
+        atomic(self.root/'fc-detail'/(detail_key(day,day,CFG)+'.json'),raw)
+        self.preheat()
+        self.assertEqual(self.home('week')[1]['status'],'not_ready')
+
+    def test_bad_unrelated_external_count_only_blocks_its_own_period(self):
+        from fc_detail import atomic
+        from home_closed import day_span, detail_key
+        self.seed(25,28,conflict=False)
+        day = '2026-10-08'
+        raw = self.chunk(day_span(day))
+        raw['shipping_coverage']['native_transactions'] = 1
+        raw['as_of'] = (self.at+timedelta(minutes=3)).isoformat()
+        atomic(self.root/'fc-detail'/(detail_key(day,day,CFG)+'.json'),raw)
+        self.preheat()
+        self.assertEqual(self.home('week')[1]['status'],'available')
+        self.assertEqual(self.home('month-closed')[1]['status'],'not_ready')
+
+    def test_payment_observed_before_yield_must_be_located_on_resume(self):
+        from home_closed import day_span
+        from home_runtime import YieldSlot
+        self.seed(25,28)
+        def capture(span):
+            day = span['start'][:10]
+            if first and day.endswith('28'):
+                raise YieldSlot('pricing_occupied')
+            value = self.chunk(span)
+            if day.endswith('25' if first else '26'):
+                value['orders'].append(order(8,paytime=day+' 10:00:00'))
+            return value
+        self.source.capture.side_effect = capture
+        first = True
+        with self.assertRaises(YieldSlot):
+            self.worker()
+        first = False
+        self.worker()
+        self.preheat()
+        for p in ('week','month-closed'):
+            self.assertEqual(self.home(p)[1]['status'],'not_ready')
+        self.inputs.update('2026-10-26',day_span('2026-10-26')['end'],self.at,capture)
+        self.worker()
+        for p in ('week','month-closed'):
+            totals = self.home(p)[1]['data']['all']['fc_dashboard']['totals']
+            self.assertEqual((totals['orders'],totals['revenue_usd']), (2,40))
+
+    def test_independent_conflicts_finish_across_two_limited_windows(self):
+        from home_closed import day_span
+        from home_runtime import YieldSlot
+        self.seed(1,1,conflict=False)
+        targets = [f'2026-10-{i}' for i in range(25,30)]
+        def capture(span,conflict=False):
+            day = span['start'][:10]
+            value = self.chunk(span)
+            if day in targets:
+                if not conflict:
+                    attempts.append(day)
+                    if len(attempts)>4:
+                        raise YieldSlot('outside_window')
+                number = int(day[-2:])
+                paid = order(number,paytime=day+' 09:00:00')
+                value['orders'] = [paid]
+                value['shipping_orders'] = [dict(paid,platform='XBOX') if conflict else paid]
+                value['shipping'] = [ship(number,sale='120',cost='79',sn=paid['id'],at=day+' 14:00:00')]
+                value['shipping_coverage'].update(native_transactions=1,detail_shipping_rows=1,
+                                                  native_shipping_sales_cny=120,native_cost_cny=79)
+                value.update(snapshot_id=day+str(conflict),as_of=(self.at+timedelta(minutes=int(not conflict))).isoformat())
+            return value
+        for day in targets:
+            self.inputs.update(day,day_span(day)['end'],self.at,lambda span:capture(span,True))
+        self.source.capture.side_effect = capture
+        attempts = []
+        with self.assertRaises(YieldSlot):
+            self.worker()
+        self.preheat()
+        self.assertEqual(self.home('month-closed')[1]['status'],'not_ready')
+        self.assertEqual(attempts,targets)
+        attempts.clear()
+        self.worker()
+        self.assertEqual(attempts,targets[-1:])
+        self.assertEqual(self.home('week')[1]['data']['all']['fc_dashboard']['totals']['gross_profit_cny'],205)
+
+    def test_pricing_yield_between_week_and_month_keeps_visible_platform_versions_coherent(self):
+        from home_closed import day_span
+        from home_closed_store import location, snapshot_file
+        from home_runtime import YieldSlot
+        self.seed(25,28,conflict=False)
+        self.worker()
+        self.preheat()
+        self.at += timedelta(hours=1)
+        def corrected(span):
+            value = self.chunk(span)
+            for row in value['orders']+value['shipping_orders']:
+                row['platform'] = 'XBOX'
+            value['snapshot_id'] += '-xbox'
+            return value
+        self.inputs.update('2026-10-25',day_span('2026-10-25')['end'],self.at,corrected)
+        self.source.capture.side_effect = corrected
+        def xbox(view):
+            return view['data']['XBOX']['fc_dashboard']['platform_shipping']['assigned_gross_profit_cny']
+        def guard():
+            if xbox(snapshot_file(location(self.root,'FC27','week','detail'))) == 41:
+                raise YieldSlot('outside_window')
+        with self.assertRaises(YieldSlot):
+            run(self.directory,CFG,self.source,Mock(),self.at,guard,on_repaired=lambda:
+                publish(self.root,None,CFG,None,self.at,Mock(),guard))
+        week,month = [self.home(p)[1] for p in ('week','month-closed')]
+        self.assertEqual(xbox(week),41)
+        self.assertTrue(xbox(month)==41 or month['stale'] and month['failure'])
+        self.preheat()
+        self.assertEqual([xbox(self.home(p)[1]) for p in ('week','month-closed')],[41,41])
+
+    def test_last_missing_closed_day_publishes_month_in_same_worker_window(self):
+        import sqlite3
+        self.seed(25,28,conflict=False)
+        with closing(sqlite3.connect(self.inputs.path)) as db, db:
+            db.execute('DELETE FROM days WHERE day=?',('2026-10-28',))
+        self.preheat()
+        self.assertEqual(self.home('month-closed')[1]['status'],'not_ready')
+        self.worker()
+        self.assertEqual([c.args[0]['start'] for c in self.source.capture.call_args_list],['2026-10-28 00:00'])
+        for p,coverage in [('week',7),('month-closed',30)]:
+            detail = self.home(p)[1]['data']['all']
+            self.assertEqual((detail['fc_dashboard']['totals']['gross_profit_cny'],len(detail['inputCoverage'])),
+                             (41,coverage))
 
     def test_denial_on_second_date_withdraws_all_detail_without_a_partial_commit(self):
         self.seed(25, 28)
@@ -465,7 +705,7 @@ class MigrationTests(ClosedFixture):
                 raw_bytes = current.read_bytes().replace(b'\r\n',b'\n') if current.exists() else b'# frozen support input\n'
             (after/name).write_bytes(raw_bytes)
             old = subprocess.check_output(['git','-c','safe.directory='+repo.as_posix(),'show',
-                '78bd12692cfbb41484ed0db9ed12aad0b8c115a4:'+(SOURCE/name).relative_to(repo).as_posix()],
+                'a77f3e2409cb3f57171b4f828047c280c191cf98:'+(SOURCE/name).relative_to(repo).as_posix()],
                 cwd=repo) if name in migrate.REVIEWED else raw_bytes
             (before/name).write_bytes(old)
         @contextmanager
@@ -548,6 +788,21 @@ class MigrationTests(ClosedFixture):
             self.assertTrue(all(status==403 for (period,part),(status,_) in got.items() if part=='detail'))
             self.assertEqual(got['month','goal'], original['month','goal'])
             self.assertEqual(got['month','main'], original['month','main'])
+        from fc_detail import atomic
+        pre_g1_packet = home_closed_store.location(self.root,'D4','yesterday','summary')
+        atomic(pre_g1_packet,dict(revision='earlier-closed-selector'))
+        held = Path(dest_tmp.name)/'held'
+        self.assertEqual(migrate.stage(self.root,held,before,after)['withheld'],1)
+        self.assertFalse((held/'closed'/pre_g1_packet.name).exists())
+        self.assertTrue(pre_g1_packet.exists())
         (after/'fc_detail_reader.py').write_bytes(b'other reader')
         with self.assertRaisesRegex(ValueError,'incompatible_input'):
             migrate.stage(self.root,Path(dest_tmp.name)/'bad',before,after)
+        (after/'fc_detail_reader.py').write_bytes((before/'fc_detail_reader.py').read_bytes())
+        name = 'home_closed_store.py'
+        pre_g1 = subprocess.check_output(['git','-c','safe.directory='+repo.as_posix(),'show',
+            '78bd12692cfbb41484ed0db9ed12aad0b8c115a4:'+(SOURCE/name).relative_to(repo).as_posix()],cwd=repo)
+        for folder in (before,after):
+            (folder/name).write_bytes(pre_g1)
+        with self.assertRaisesRegex(ValueError,'g1_closed_store_required'):
+            migrate.revisions(before,after)

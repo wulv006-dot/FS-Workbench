@@ -94,6 +94,12 @@ class Inputs:
             db.execute('DELETE FROM unresolved_moves WHERE day < ?', (oldest,))
         return changes
 
+    def remember_observed(self, day, identities):
+        if identities:
+            with closing(sqlite3.connect(self.path)) as db, db:
+                db.executemany('INSERT OR IGNORE INTO unresolved_moves VALUES(?,?,?,?,?)',
+                               ((self.revision,day,'seen_'+kind,site,identity) for kind,site,identity in identities))
+
     def replace_closed(self, repaired, at):
         """Publish the verified repair vector together, including both ends of a moved delivery."""
         with closing(sqlite3.connect(self.path)) as db, db:

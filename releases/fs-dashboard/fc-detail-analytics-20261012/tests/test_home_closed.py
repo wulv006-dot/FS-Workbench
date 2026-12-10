@@ -109,7 +109,8 @@ class ClosedHomeTests(unittest.TestCase):
             span = dict(start=start+' 00:00', end=stop)
             raw.update(as_of=f'2026-10-12T{hour}:00:00+08:00', snapshot_id='fixture-'+hour)
             raw['coverage'].update(period=span, paid_complete=True, missing_days=[])
-            raw['shipping_coverage'].update(period=span, native_summary_reconciled=True)
+            raw['shipping_coverage'].update(period=span, native_summary_reconciled=True, native_transactions=1,
+                                            detail_shipping_rows=1,native_shipping_sales_cny=100,native_cost_cny=float(cost))
             return raw
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
@@ -142,7 +143,8 @@ class ClosedHomeTests(unittest.TestCase):
             # A matched native total can still have unassigned deliveries (#1545).
             raw = source(first,'70','04')
             raw['shipping'] = [ship(i,cost='70') for i in range(1,20)] + [ship(20,sn='UNKNOWN')]
-            raw['shipping_coverage'].update(status='partial',membership_failures=1)
+            raw['shipping_coverage'].update(status='partial',membership_failures=1,native_transactions=20,
+                                            detail_shipping_rows=20,native_shipping_sales_cny=2000,native_cost_cny=1410)
             atomic(whole,raw)
             self.assertEqual(week()['PC']['fc_dashboard']['platform_shipping']['assigned_gross_profit_cny'],570)
 

@@ -89,10 +89,18 @@ def day_span(day):
     return dict(start=day+' 00:00', end=(date.fromisoformat(day)+timedelta(days=1)).isoformat()+' 00:00')
 
 
-def verify_day(day, parts):
+def verify_shipping(part):
     from fc_dashboard import SHIPPING_MEMBERSHIP_CONTRACT, reconcile_shipping
+    rows, proof = part['shipping'], part['shipping_coverage']
+    if proof.get('membership_contract') != SHIPPING_MEMBERSHIP_CONTRACT:
+        raise ValueError('home_closed_membership_unverified')
+    money = reconcile_shipping(rows, proof.get('native_shipping_sales_cny'), proof.get('native_cost_cny'))
+    if (not money['native_summary_reconciled'] or proof.get('native_summary_reconciled') is not True
+            or proof.get('native_transactions') != len(rows) or proof.get('detail_shipping_rows') != len(rows)):
+        raise ValueError('home_native_reconciliation_missing')
 
-    full = day_span(day)
+
+def verify_span(full, parts):
     cursor = full['start']
     for part in parts:
         cov, proof = part['coverage'], part['shipping_coverage']
@@ -103,14 +111,8 @@ def verify_day(day, parts):
         cursor = span['end']
         if cov.get('paid_complete') is not True or cov.get('missing_days') or cov.get('missing_payment_time'):
             raise ValueError('home_paid_coverage_incomplete')
-        if proof.get('membership_contract') != SHIPPING_MEMBERSHIP_CONTRACT:
-            raise ValueError('home_closed_membership_unverified')
-        rows = part['shipping']
-        money = reconcile_shipping(rows, proof.get('native_shipping_sales_cny'), proof.get('native_cost_cny'))
-        if (not money['native_summary_reconciled'] or proof.get('native_summary_reconciled') is not True
-                or proof.get('native_transactions') != len(rows) or proof.get('detail_shipping_rows') != len(rows)):
-            raise ValueError('home_native_reconciliation_missing')
-        for rows, field, identity in ((part['orders'], 'paid_at', 'id'), (rows, 'trade_at', 'delivery_id')):
+        verify_shipping(part)
+        for rows, field, identity in ((part['orders'], 'paid_at', 'id'), (part['shipping'], 'trade_at', 'delivery_id')):
             for row in rows:
                 try:
                     stamp = datetime.fromisoformat(row[field])
@@ -133,6 +135,7 @@ def day_conflicts(chunks, selected, moves=(), require=(), rechecked=False):
     affected, disputed = set(), set()
     paid, deliveries = defaultdict(list), defaultdict(list)
     buyers, lookups = defaultdict(list), defaultdict(list)
+    linked_payments = defaultdict(set)
     for day, parts in chunks.items():
         for part in parts:
             for row in part['orders']:
@@ -146,15 +149,24 @@ def day_conflicts(chunks, selected, moves=(), require=(), rechecked=False):
                 key = row['source'], row['sn']
                 group = members[key]
                 lookups[key].append((membership(group[0]) if len(group) == 1 else None, day))
+                if len(group) == 1:
+                    buyer = group[0]
+                    linked_payments[str(buyer['site_id']),buyer['id']].add((day,(buyer.get('paid_at') or '')[:10]))
     for index in (paid, deliveries):
         for days in index.values():
             if len(days) > 1 and not selected.isdisjoint(days):
                 affected.update(days)
     for old_day, kind, site, identity in moves:
-        found = set(paid[site,identity] if kind == 'paid' else deliveries[identity])
+        observed = kind.startswith('seen_')
+        is_payment = kind.removeprefix('seen_') == 'paid'
+        found = set(paid[site,identity] if is_payment else deliveries[identity])
         sides = found | {old_day}
+        claims = linked_payments[site,identity] if is_payment else ()
+        sides.update(d for pair in claims for d in pair)
         if not selected.isdisjoint(sides):
-            if not found or rechecked and not sides.issubset(selected):
+            if rechecked and (not found or not sides.issubset(selected)):
+                raise ValueError('home_closed_identity_unlocated')
+            if not found and not observed and not any(pay_day != old_day for _,pay_day in claims):
                 raise ValueError('home_closed_identity_unlocated')
             if not rechecked:
                 affected.update(sides)
@@ -187,8 +199,6 @@ class DayRepair:
 
 def repair_days(chunks, affected, disputed, repair, newer, moves):
     from home_source import input_piece, row_ids
-    if repair is None:
-        raise ValueError('home_closed_revision_pending')
     if affected & repair.attempted:
         raise ValueError('home_closed_revision_pending')
     repair.attempted.update(affected)
@@ -201,25 +211,25 @@ def repair_days(chunks, affected, disputed, repair, newer, moves):
         if (observed < previous or observed == previous and chunks[day] != [piece]
                 or day in newer and observed <= datetime.fromisoformat(newer[day]['as_of'])):
             raise ValueError('home_closed_revision_pending')
+        verify_span(day_span(day), [piece])
+        # A pricing yield on the next date must not discard an identity the reader returned.
+        repair.inputs.remember_observed(day, row_ids([piece])-row_ids(chunks[day]))
         repaired[day] = piece
-        verify_day(day, [piece])
     candidate = {**chunks, **{day:[piece] for day, piece in repaired.items()}}
     still_affected, _ = day_conflicts(candidate, affected, moves, require=disputed, rechecked=True)
     if still_affected:
         raise ValueError('home_closed_revision_pending')
     # A lost identity could have moved to a third date. Its removal alone is
     # insufficient evidence to republish either affected window.
-    previously_seen = row_ids(p for day in affected for p in chunks[day]) | row_ids(newer.values())
+    previously_seen = row_ids(p for day in affected for p in chunks[day]) | row_ids(newer[d] for d in affected if d in newer)
     if previously_seen - row_ids(repaired.values()):
         raise ValueError('home_closed_identity_unlocated')
     repair.guard()
     repair.inputs.replace_closed(repaired, repair.at)
-    if repair.on_repaired:
-        repair.on_repaired()
     return candidate
 
 
-def closed_detail(root, period, start, end, config, revision, *, repair=None, check_only=False):
+def closed_detail(root, period, start, end, config, revision, *, repair=None, check_only=False, native_recovery=None):
     """Read signed partitions. Only the guarded worker may replace a contradictory day vector."""
     from home_snapshot import DETAIL_FILTERS
     from home_source import input_piece, project
@@ -233,50 +243,56 @@ def closed_detail(root, period, start, end, config, revision, *, repair=None, ch
     chunks = {}
     moves = []
     # The other end of a moved identity can lie outside the selected week.
-    # Limit witnesses to the same retained revision and completely captured days.
+    # A partial open day can prove an identity moved, but cannot close that repair.
     first = start if period == 'yesterday' else (date.fromisoformat(end)-timedelta(days=37)).isoformat()
+    through = end if period == 'yesterday' else stop[:10]
     if path.is_file():
         with closing(sqlite3.connect(path.resolve().as_uri() + '?mode=ro', uri=True, timeout=1)) as db:
             db.execute('BEGIN')
             if period != 'yesterday' and db.execute(
                     "SELECT 1 FROM sqlite_master WHERE type='table' AND name='unresolved_moves'").fetchone():
                 moves = db.execute('SELECT day,kind,site,identity FROM unresolved_moves '
-                                   'WHERE revision=? AND day BETWEEN ? AND ?', (revision,first,end)).fetchall()
+                                   'WHERE revision=? AND day BETWEEN ? AND ?', (revision,first,through)).fetchall()
             for day, cutoff, pieces in db.execute(
                     'SELECT day,cutoff,pieces FROM days WHERE revision=? AND day BETWEEN ? AND ? ORDER BY day',
-                    (revision, first, end)):
-                if day >= start or cutoff == day_span(day)['end']:
-                    chunks[day] = (cutoff, json.loads(pieces))
+                    (revision, first, through)):
+                chunks[day] = (cutoff, json.loads(pieces))
     pieces = []
     latest = None
     gap = False
     signed = {}
     newer_days = {}
-    day, last = date.fromisoformat(start), date.fromisoformat(end)
-    while day <= last:
-        current = day.isoformat()
-        day += timedelta(days=1)
+    native_only = {}
+    first_day, last = date.fromisoformat(start), date.fromisoformat(end)
+    selected = {(first_day+timedelta(days=i)).isoformat() for i in range((last-first_day).days+1)}
+    search_days = selected
+    if chunks and period != 'yesterday':
+        retained_start, retained_end = date.fromisoformat(first), date.fromisoformat(through)
+        search_days = {(retained_start+timedelta(days=i)).isoformat() for i in range((retained_end-retained_start).days+1)}
+    for current in sorted(search_days):
         cutoff, daily = chunks.get(current, (None, []))
         native = exact_detail(root / 'fc-detail', current, current, config)
         stamps = [datetime.fromisoformat(p['as_of']) for p in daily]
         if native:
             native_stamp = datetime.fromisoformat(native['as_of'])
             stamps.append(native_stamp)
+            if chunks and not daily and period != 'yesterday':
+                native_only[current] = native
         if native and native_stamp == max(stamps) and period == 'yesterday':
             daily = [native]
-        elif cutoff != day.isoformat() + ' 00:00':
+        elif current in selected and cutoff != day_span(current)['end']:
             gap = True
-        if stamps:
-            latest = max(stamps) if latest is None else max(latest, *stamps)
-        pieces.extend(daily)
-        if daily:
-            signed[current] = daily
-            if period != 'yesterday' and native and native_stamp >= max(datetime.fromisoformat(p['as_of']) for p in daily):
-                # The independent FC range key has no homepage signature. It can
-                # corroborate signed facts even when its capture ID or backlog differs.
-                facts = input_piece(native)
-                if len(daily) != 1 or any(facts[k] != daily[0].get(k) for k in facts if k not in ('snapshot_id','as_of')):
-                    newer_days[current] = native
+        if current in selected:
+            if stamps:
+                latest = max(stamps) if latest is None else max(latest, *stamps)
+            pieces.extend(daily)
+            if daily:
+                signed[current] = daily
+        if daily and period != 'yesterday' and native and native_stamp >= max(datetime.fromisoformat(p['as_of']) for p in daily):
+            # Independent range facts can corroborate a signed day even with a different capture ID.
+            facts = input_piece(native)
+            if len(daily) != 1 or any(facts[k] != daily[0].get(k) for k in facts if k not in ('snapshot_id','as_of')):
+                newer_days[current] = native
 
     def verified(parts):
         for piece in parts:
@@ -292,19 +308,47 @@ def closed_detail(root, period, start, end, config, revision, *, repair=None, ch
         witnesses = {day:parts for day, (_,parts) in chunks.items()}
         if not gap:
             for day, daily in signed.items():
-                verify_day(day, daily)
-        observations = dict(witnesses)
+                verify_span(day_span(day), daily)
+        observations = {**witnesses, **{day:[native] for day,native in native_only.items()}}
         for day, native in newer_days.items():
-            verify_day(day, [native])
             observations[day] = [*witnesses[day], native]
-        affected, disputed = day_conflicts(observations, set(signed), moves)
-        affected.update(newer_days)
+        affected, _ = day_conflicts(observations, selected, moves)
+        affected.update(selected.intersection(newer_days))
         if affected:
+            for day in affected.intersection(newer_days):
+                verify_span(day_span(day),[newer_days[day]])
+            if any(d > end or d not in chunks or chunks[d][0] != day_span(d)['end'] for d in affected):
+                raise ValueError('home_closed_identity_unlocated')
             if gap:
                 raise ValueError('home_closed_revision_pending')
-            for day in affected - signed.keys():
-                verify_day(day, witnesses[day])
-            witnesses = repair_days(witnesses, affected, disputed, repair, newer_days, moves)
+            if repair is None:
+                raise ValueError('home_closed_revision_pending')
+            # Independent amendments may commit separately. Linked payment and
+            # shipping dates must reconcile and replace together, even across weeks.
+            while affected:
+                group = {min(affected)}
+                while True:
+                    linked, disputed = day_conflicts(observations, group, moves)
+                    if linked <= group:
+                        break
+                    group.update(linked)
+                if any(d > end or d not in chunks or chunks[d][0] != day_span(d)['end'] for d in group):
+                    raise ValueError('home_closed_identity_unlocated')
+                for day in group - signed.keys():
+                    verify_span(day_span(day),witnesses[day])
+                witnesses = repair_days(witnesses, group, disputed, repair, newer_days, moves)
+                affected.difference_update(group)
+            if repair.on_repaired:
+                repair.on_repaired()
+        def whole(native):
+            verify_span(span,[native])
+            other = {day:parts for day,parts in observations.items() if day not in selected}
+            if day_conflicts({**other,start:[native]}, {start}, moves)[0]:
+                raise ValueError('home_closed_revision_pending')
+            return project([native],q,config)
+
+        if native_recovery is not None:
+            return whole(native_recovery)
         if not gap:
             if check_only:
                 return
@@ -321,13 +365,22 @@ def closed_detail(root, period, start, end, config, revision, *, repair=None, ch
         native = exact_detail(root / 'fc-detail', start, end, config)
         if native is None or latest is not None and datetime.fromisoformat(native['as_of']) < latest:
             raise
-        if period != 'yesterday' and day_conflicts({start:[native]}, {start})[0]:
-            raise ValueError('home_closed_revision_pending')
+        if period != 'yesterday':
+            return whole(native)
         return verified([native])
 
 
 def build_cells(root, archive, definitions, config, revision, anchor):
     """The full preheat includes summary definitions. A day repair republishes its two FC detail cells."""
+    from home_closed_store import location, snapshot_file
+    def detail_cell(period, bounds):
+        key = ('FC27',period,'detail')
+        try:
+            return key, closed_detail(root,period,*bounds,config,revision), None
+        except (KeyError, TypeError, ValueError, sqlite3.Error) as exc:
+            return key, None, str(exc) if str(exc).startswith('home_') else 'home_closed_input_invalid'
+
+    month = None
     for period in PERIODS if definitions is not None else ('week','month-closed'):
         bounds = dates(period, anchor)
         if bounds is None:
@@ -340,19 +393,23 @@ def build_cells(root, archive, definitions, config, revision, anchor):
             except (KeyError, TypeError, ValueError) as exc:
                 data, failure = None, str(exc) if str(exc).startswith('home_') else 'home_closed_archive_invalid'
             yield (profile, period, part), data, failure
-        try:
-            detail = closed_detail(root, period, *bounds, config, revision)
-            yield ('FC27', period, 'detail'), detail, None
-        except (KeyError, TypeError, ValueError, sqlite3.Error) as exc:
-            yield ('FC27', period, 'detail'), None, (
-                str(exc) if str(exc).startswith('home_') else 'home_closed_input_invalid')
+        cell = month if period == 'month-closed' and month else detail_cell(period,bounds)
+        if period == 'week' and cell[1] is not None:
+            current = snapshot_file(location(root,'FC27','month-closed','detail'))
+            month_bounds = dates('month-closed',anchor)
+            if month_bounds and current and current.get('anchor') == anchor.isoformat() and not current.get('failure'):
+                month = detail_cell('month-closed',month_bounds)
+                if current.get('data') != month[1]:
+                    # The publisher can yield at either file. Mark the old month before exposing the new week.
+                    yield month[0], None, month[2] or 'home_closed_revision_pending'
+        yield cell
 
 
 def preview(root, archive, definitions, config, revision, anchor):
     """Operator readback. Print only keys, native versions and coverage."""
     from time import monotonic
     started = monotonic()
-    rows = []
+    rows = {}
     for (profile, period, part), data, failure in build_cells(root, archive, definitions, config, revision, anchor):
         row = dict(profile=profile, period=period, part=part, start=dates(period, anchor)[0],
                    end=dates(period, anchor)[1], failure=failure)
@@ -363,8 +420,8 @@ def preview(root, archive, definitions, config, revision, anchor):
                 for p, v in data.items()})
         elif data:
             row.update(version=data['sourceArchive']['version'], sourceTimes=data['sources'])
-        rows.append(row)
-    return dict(anchor=anchor.isoformat(), cells=rows, seconds=round(monotonic()-started, 3), upstreamRequests=0)
+        rows[profile,period,part] = row
+    return dict(anchor=anchor.isoformat(), cells=list(rows.values()), seconds=round(monotonic()-started, 3), upstreamRequests=0)
 
 
 if __name__ == '__main__':

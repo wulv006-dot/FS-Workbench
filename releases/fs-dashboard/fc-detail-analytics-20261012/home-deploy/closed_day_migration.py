@@ -19,13 +19,14 @@ NATIVE = ('fc_detail_reader.py','fc_detail_model.py','fc_dashboard.py','home_sou
           'home_worker.py','home_runtime.py','live_summary.py','summary_bridge.py','admin_summary.py',
           'range_primary_reader.py','channel_cost_source.py','collector.py','primary_fields.py','supplement_fields.py')
 CLOSED = ('home_closed.py','home_closed_store.py')
+G1_STORE = '295d535b036bff3028895ee4c7ef14e17e9c532f2b7064153c39d7a7b7a099fa'
 REVIEWED = {
     'home_source.py': ('118139e06ff233d6253a9a221bfba33137f001b0887b8b565fb204fdcebd9a3c',
-                       '2c9955c3501b91908ffd24409ef9dd5c5575c25c086b7948feecc438b55e6455'),
+                       '38ef9032282274377ef89728e5a93bd74eb9d73382f02fdf8b05574e30530394'),
     'home_worker.py': ('448fae438865b9a18cd3c053a290542c7120abf2c72a7a5a2d24ad8c5e56050d',
-                       'b8a59fea19bb9a725fba8bdc3cf8212048ec53676d6eb35e249e30cf393a01aa'),
+                       'fbd44b0550257c0397b3f1c8a820afadae9cc17d768254cff331b31f6a2b120b'),
     'home_closed.py': ('e61c2fdbfb9a558ad8c5390df9d8144c2b87d616d3d909ec94db0b5a183e0dcc',
-                       '1f58ee3c2e02a4668fe43abcc4f6b8553a1fb8a3428504d5b3f81a2748bed020'),
+                       '616f14b6f0d462cf8541f002a06c619e7341e8e4f869b39b3a2c222224325415'),
 }
 
 
@@ -34,6 +35,8 @@ def revisions(before, after):
     for directory in (before, after):
         bundles.append({name:(directory/name).read_bytes() for name in
                         (*NATIVE, *CLOSED, 'fc_detail_config.json','fc_detail.py')})
+    if hashlib.sha256(bundles[0]['home_closed_store.py']).hexdigest() != G1_STORE:
+        raise ValueError('g1_closed_store_required')
     for name, raw in bundles[0].items():
         pair = (raw, bundles[1][name])
         if name in REVIEWED:
@@ -116,6 +119,7 @@ def stage(source, output, before, after, rollback=False):
             continue
         packet = json.loads(path.read_bytes())
         if packet.get('revision') != old_closed:
+            counts['withheld'] += 1
             continue
         period = packet['period']
         if packet['part'] == 'detail' and period in ('week','month-closed'):

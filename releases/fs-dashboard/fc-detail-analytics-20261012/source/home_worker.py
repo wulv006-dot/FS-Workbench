@@ -72,7 +72,7 @@ def date_range(start, end):
 
 
 def run(directory, config, source, timing, at, guard, *, on_repaired=None):
-    from home_closed import DayRepair, closed_detail, dates, day_conflicts
+    from home_closed import DayRepair, closed_detail, dates
     from home_source import Inputs, project
     revision = signature(config)
     store = Publications(directory)
@@ -145,13 +145,21 @@ def run(directory, config, source, timing, at, guard, *, on_repaired=None):
         except (ValueError, OSError, RuntimeError, KeyError, TypeError, sqlite3.Error) as exc:
             timing.log('closed_waiting', period='month-closed', part='detail',
                        reason=str(exc) if str(exc).startswith('home_') else 'source_failed')
+            if on_repaired:
+                on_repaired()
+        else:
+            if on_repaired and not repair.attempted and any(bounds[0] <= d <= bounds[1] for d in work):
+                on_repaired()
 
     def native_recheck(period, q, reason):
         guard()
         timing.log('native_period_recheck', period=period, reason=reason)
         native = source.capture(q['period'])
-        if period == 'week' and day_conflicts({q['start']:[native]}, {q['start']})[0]:
-            raise ValueError('home_closed_revision_pending')
+        if period == 'week':
+            try:
+                return closed_detail(directory.parent,period,q['start'],q['end'],config,revision,native_recovery=native)
+            except (KeyError, TypeError, sqlite3.Error) as exc:
+                raise ValueError('home_closed_input_invalid') from exc
         return project([native], q, config)
 
     def publish_ready():
