@@ -1,0 +1,261 @@
+'use strict';
+// Multi-game home overview: adapter table, URL/session parsing, per-game request isolation
+// and the one estimate shared by the cards and the goal ring. No network, no DOM.
+const assert = require('node:assert/strict');
+const {test} = require('node:test');
+const fs = require('node:fs');
+const path = require('node:path');
+const G = require('../modules/native/home-motion-games.js');
+
+const UI = path.join(__dirname, '..');
+// December 2026 published management projects (profile keys only; no business values).
+const MANAGEMENT_PROJECTS = ['MAPLESTORY_CLASSIC','COD_MW4','ARC_RAIDERS','MONOPOLY_GO','GTA_5_6','ROB_RUN','FC27','NFL27','CFB27',
+  'MLB26','NBA2K27','POE','POE2','SKULL_AND_BONES','LAST_EPOCH','ARCHEAGE_CHRONICLES','D4','D2R','DARK_AND_DARKER','ODIN','WOW_FOREVER','AION2'];
+const policy = {
+  shift: (d, n) => new Date(Date.parse(d + 'T00:00:00Z') + n * 86400000).toISOString().slice(0, 10),
+  selection: (mode, custom, min, max, anchor) => ({start: policy.shift(anchor, -Number(mode)), end: policy.shift(anchor, -1), grain: 'day'})
+};
+
+test('adapter table: unique keys, hot games complete, every management project mapped', () => {
+  const keys = G.HOME_GAMES.map(g => g.key);
+  assert.equal(new Set(keys).size, keys.length);
+  assert.equal(G.HOME_GAMES[0].key, 'ALL');
+  assert.equal(G.HOME_GAMES[0].profile, 'MMOEXP');
+  assert.deepEqual(G.HOME_HOT, ['FC27','POE2','D4','AION2','WOW_FOREVER']);
+  for (const key of G.HOME_HOT) {
+    const g = G.homeGame(key);
+    assert.ok(g?.profile && Number.isInteger(g.adminGameId) && g.name && ['platform','site'].includes(g.split), key);
+  }
+  for (const g of G.HOME_GAMES.filter(x => x.key !== 'ALL')) {
+    assert.ok(G.HOME_TEAMS[g.team], g.key + ' team');
+    if (g.profile) assert.ok(Number.isInteger(g.adminGameId) && g.split, g.key + ' live fields');
+    else assert.equal(g.split, null, g.key + ' unlinked games have no data split');
+  }
+  const ids = G.HOME_GAMES.filter(g => g.adminGameId).map(g => g.adminGameId);
+  assert.equal(new Set(ids).size, ids.length, 'one Admin game id per adapter');
+  for (const project of MANAGEMENT_PROJECTS) assert.ok(G.homeGame(project), project + ' missing from adapter table');
+  // Only FC27 has a platform split and the FC shipping trend in this phase.
+  assert.deepEqual(G.HOME_GAMES.filter(g => g.split === 'platform').map(g => g.key), ['FC27']);
+});
+
+test('adapter tools are registered as shell shortcuts', () => {
+  const prepare = fs.readFileSync(path.join(UI, 'prepare_home_motion.py'), 'utf8');
+  const shortcuts = prepare.split('SHORTCUTS_NEW = (')[1].split('\n\n')[0];
+  for (const id of [...G.HOME_TOOLS.sports, ...G.HOME_TOOLS.rpg, ...G.HOME_TOOLS.base]) assert.ok(shortcuts.includes("['" + id + "'"), id);
+});
+
+test('URL parsing: URL first, then session memory, then 全站 · 昨天; range=today falls back to 昨天', () => {
+  const stored = JSON.stringify({game: 'AION2', range: 'week'});
+  assert.deepEqual(G.HOME_RANGES.map(r => r[0]), ['yesterday','week','month']);
+  assert.deepEqual(G.homeParseView('?game=D4', null), {game: 'D4', range: 'yesterday', invalidGame: null});
+  assert.deepEqual(G.homeParseView('?game=d4&range=month', stored), {game: 'D4', range: 'month', invalidGame: null});
+  assert.deepEqual(G.homeParseView('?game=wow_forever&range=week', null), {game: 'WOW_FOREVER', range: 'week', invalidGame: null});
+  assert.deepEqual(G.homeParseView('?game=FC27&range=today', null), {game: 'FC27', range: 'yesterday', invalidGame: null});
+  assert.deepEqual(G.homeParseView('', stored), {game: 'AION2', range: 'week', invalidGame: null});
+  assert.deepEqual(G.homeParseView('?theme=dark', stored), {game: 'AION2', range: 'week', invalidGame: null});
+  assert.deepEqual(G.homeParseView('', null), {game: 'ALL', range: 'yesterday', invalidGame: null});
+  assert.deepEqual(G.homeParseView('', '{broken'), {game: 'ALL', range: 'yesterday', invalidGame: null});
+  assert.deepEqual(G.homeParseView('', JSON.stringify({game: 'NOPE', range: 'today'})), {game: 'ALL', range: 'yesterday', invalidGame: null});
+  assert.deepEqual(G.homeParseView('?game=NOPE&range=week', stored), {game: 'ALL', range: 'week', invalidGame: 'NOPE'});
+  assert.deepEqual(G.homeParseView('?game=ROB_RUN', null), {game: 'ALL', range: 'yesterday', invalidGame: 'ROB_RUN'});
+  assert.deepEqual(G.homeParseView('?range=forever', stored), {game: 'ALL', range: 'yesterday', invalidGame: null});
+  assert.equal(G.homeParseView('?game=' + 'x'.repeat(200), null).invalidGame.length, 40);
+  assert.equal(G.homeViewSearch('?theme=dark&game=FC27', {game: 'D4', range: 'month'}), '?theme=dark&game=D4&range=month');
+});
+
+test('dates close at yesterday: 昨天 hourly 00:00–23:00, 近 7 天 D-7..D-1, 本月 M-01..D-1, empty on the 1st', () => {
+  const day = '2026-12-10';
+  const y = G.homeDates('yesterday', day, policy);
+  assert.deepEqual(y.dates, {start: '2026-12-09', end: '2026-12-09', grain: 'day'});
+  assert.deepEqual(y.fc, {start: '2026-12-09 00:00', end: '2026-12-09 23:00', grain: 'hour'});
+  assert.deepEqual(G.homeDates('week', day, policy).dates, {start: '2026-12-03', end: '2026-12-09', grain: 'day'});
+  assert.deepEqual(G.homeDates('month', day, policy).dates, {start: '2026-12-01', end: '2026-12-09', grain: 'day'});
+  assert.equal(G.homeDates('month', day, policy).period, '12-01 至 12-09');
+  const first = G.homeDates('month', '2027-01-01', policy);
+  assert.equal(first.empty, true);
+  assert.equal(first.previous, '2026-12');
+  assert.equal(first.dates, null);
+  assert.deepEqual(G.homeDates('yesterday', '2027-01-01', policy).dates, {start: '2026-12-31', end: '2026-12-31', grain: 'day'});
+  assert.equal(G.homePreviousMonthHref('D4', '2026-12'),
+    '/dashboard/analytics/?mode=business&b_profile=D4&b_range=custom&b_start=2026-12-01&b_end=2026-12-31');
+  assert.notEqual(G.homeViewKey('D4', 'week', day), G.homeViewKey('POE2', 'week', day));
+  assert.notEqual(G.homeViewKey('D4', 'week', day), G.homeViewKey('D4', 'week', '2026-12-11'));
+});
+
+test('snapshot contract: closed periods only, #1544 cells ready, the rest waiting for G0-2', () => {
+  const spec = (g, r, m) => G.homeSnapshotSpec(g, r, m);
+  assert.deepEqual(spec('ALL', 'yesterday', 'cards'), {part: 'main', profile: 'MMOEXP', period: 'yesterday', route: 'FC27', ready: true});
+  assert.equal(spec('ALL', 'week', 'cards').ready, true);
+  assert.deepEqual(spec('ALL', 'month', 'cards'), {part: 'main', profile: 'MMOEXP', period: 'month-closed', route: 'FC27', ready: false});
+  assert.equal(spec('ALL', 'week', 'ranking').part, 'main');
+  assert.equal(spec('FC27', 'week', 'fc').ready, true);
+  assert.equal(spec('FC27', 'yesterday', 'fc').ready, false);
+  assert.equal(spec('FC27', 'month', 'fc').period, 'month-closed');
+  assert.deepEqual(spec('D4', 'week', 'sites'), {part: 'summary', profile: 'D4', period: 'week', route: 'D4', ready: false});
+  assert.equal(spec('AION2', 'month', 'days').part, 'days');
+  for (const [g, r, m] of [['ALL', 'week', 'sites'], ['D4', 'week', 'ranking'], ['D4', 'week', 'fc'], ['D4', 'week', 'days'],
+    ['ROB_RUN', 'week', 'cards'], ['D4', 'today', 'cards']]) assert.equal(spec(g, r, m), null, [g, r, m].join('|'));
+  // No cell reads the retired today range or #1544's month (which includes today).
+  for (const g of G.HOME_GAMES) for (const [r] of G.HOME_RANGES) for (const m of ['cards','sites','ranking','fc','days']) {
+    const s = spec(g.key, r, m);
+    if (s) assert.ok(['yesterday','week','month-closed'].includes(s.period), g.key + r + m);
+  }
+  assert.equal(G.homeSnapshotQuery(spec('ALL', 'yesterday', 'cards'), '2026-12-10'),
+    '/dashboard/fs-home/range.json?mode=fc-detail&profile=FC27&home=yesterday&part=main&anchor=2026-12-10');
+  const env = {period: 'week', part: 'main', status: 'available', data: {}, stale: true};
+  assert.equal(G.homeEnvelope(env, spec('ALL', 'week', 'cards')), env);
+  assert.throws(() => G.homeEnvelope({...env, period: 'month'}, spec('ALL', 'week', 'cards')), /期间不匹配/);
+    try { G.homeEnvelope({period: 'week', part: 'main', status: 'not_ready'}, spec('ALL', 'week', 'cards')); assert.fail(); }
+  catch (e) { assert.equal(e.notReady, true); }
+  assert.equal(G.homeSnapshotAge({sourceAgeSeconds: 900, ageSeconds: 480}), '距来源截止 15 分钟，快照发布于 8 分钟前');
+});
+
+test('contribution by sales: hot five sorted, the rest last as 其他游戏（N 款）, share of the same Admin total', () => {
+  const hot = ['FC27','POE2','D4','AION2','WOW_FOREVER'];
+  const games = [{adminGameId: 456, revenueUsd: 5015.74}, {adminGameId: 1327, revenueUsd: 4627.59}, {adminGameId: 506, revenueUsd: 2070.06},
+    {adminGameId: 891, revenueUsd: 100}, {adminGameId: 999, revenueUsd: 0}, {adminGameId: 998, revenueUsd: 30}];
+  const c = G.homeContribution(games, 12000, hot);
+  assert.deepEqual(c.rows.map(r => r.key), ['D4','FC27','AION2','POE2','WOW_FOREVER', null]);
+  assert.equal(c.rows[5].n, 2, 'zero-sales games are not counted');
+  assert.equal(c.rows[5].value, 2100.06);
+  assert.equal(c.rows[0].share, 5015.74 / 12000 * 100);
+  assert.equal(c.rows[3].value, 0);
+  assert.equal(c.note, '');
+  // The other row stays last even when it is the largest.
+  const big = G.homeContribution([{adminGameId: 506, revenueUsd: 9000}, {adminGameId: 456, revenueUsd: 10}], 9010, hot);
+  assert.equal(big.rows.at(-1).key, null);
+  assert.equal(big.rows[0].key, 'D4');
+  const none = G.homeContribution([], 0, hot);
+  assert.equal(none.note, '本区间暂无成交');
+  assert.ok(none.rows.every(r => r.share === null));
+});
+
+test('isolation: a late reply from the previous game or generation is discarded and its request aborted', async () => {
+  const requests = new G.HomeRequests(null);
+  const poe2 = requests.begin({game: 'POE2', range: 'yesterday'});
+  const replies = [];
+  // POE2 answers late; D4 was selected in between.
+  const late = new Promise(resolve => setTimeout(() => resolve('POE2'), 20));
+  const d4 = requests.begin({game: 'D4', range: 'yesterday'});
+  const fast = Promise.resolve('D4');
+  await Promise.all([late.then(g => {if (poe2.accept(g)) replies.push(g);}), fast.then(g => {if (d4.accept(g)) replies.push(g);})]);
+  assert.deepEqual(replies, ['D4']);
+  assert.equal(poe2.signal.aborted, true);
+  assert.equal(d4.signal.aborted, false);
+  // Same generation but a reply that claims another game is rejected too.
+  assert.equal(d4.accept('POE2'), false);
+  // Ten rapid switches leave exactly one live generation.
+  const tickets = Array.from({length: 10}, (_, i) => requests.begin({game: G.HOME_HOT[i % 5], range: 'week'}));
+  assert.deepEqual(tickets.map(t => t.signal.aborted), [...Array(9).fill(true), false]);
+  assert.equal(tickets.filter(t => t.current()).length, 1);
+  requests.stop();
+  assert.equal(tickets[9].current(), false);
+});
+
+function summary(profile, start, end, sales, rate, extra = {}) {
+  const period = {start: start + ' 00:00', end: end + ' 23:59'};
+  return {status: 'available', scopeContractId: 'admin-paid-order-labelled-supplement-v3-scope-repeat', query: {start, end},
+    profile: {key: profile, period,
+      supplement: {filters: {pay_status: 1}, metrics: {revenueUsd: {unit: 'USD', value: sales}, orders: {value: 297}}},
+      primary: {normalisedScope: 'all-websites', metrics: {profitMarginPct: {unit: 'percent', value: rate}}}}, ...extra};
+}
+const mainSite = profile => ({period: profile.period, metrics: {
+  revenueUsd: {value: profile.supplement.metrics.revenueUsd.value}, orders: {value: profile.supplement.metrics.orders.value},
+  profitMarginPct: {value: profile.primary.metrics.profitMarginPct.value}}});
+
+test('cards and goal ring share one estimate, rounded half-up to the cent like project_summary', () => {
+  const dates = {start: '2026-12-01', end: '2026-12-09'};
+  const d = summary('AION2', dates.start, dates.end, 14828.30, -28.85);
+  const card = G.homeSummaryValues(d, 'AION2', dates, mainSite);
+  const ring = G.homeSummaryValues(d, 'AION2', dates, mainSite);
+  assert.equal(card.profit, -4277.96);
+  assert.equal(card.profit, ring.profit);
+  assert.equal(G.homeEstimatedProfit(0.125, 100), 0.13);
+  assert.equal(G.homeEstimatedProfit(1.005, 100), 1.01);
+  assert.equal(G.homeEstimatedProfit(1.005, -100), -1.01);
+  assert.equal(G.homeEstimatedProfit(-1, 10), null, "negative paid sales are refused");
+  assert.equal(G.homeEstimatedProfit(NaN, 10), null);
+  // Zero paid sales show the margin as —, never 0%.
+  const zero = G.homeSummaryValues(summary('D4', '2026-12-09', '2026-12-09', 0, 51), 'D4', {start: '2026-12-09', end: '2026-12-09'}, mainSite);
+  assert.equal(zero.rate, null);
+  assert.equal(zero.profit, 0);
+  // A reply for another game or another range is refused before anything is painted.
+  assert.throws(() => G.homeSummaryValues(d, 'D4', dates, mainSite), /不一致/);
+  assert.throws(() => G.homeSummaryValues(d, 'AION2', {start: '2026-12-02', end: '2026-12-09'}, mainSite), /不一致/);
+});
+
+test('home-multigame.js: one profit formula, closed snapshots only, copy text tagged with its view', () => {
+  const src = fs.readFileSync(path.join(UI, 'modules/native/home-multigame.js'), 'utf8');
+  assert.ok(!/sales\s*\*\s*rate/.test(src), 'no second profit formula in the page');
+  assert.ok(src.includes('homeSummaryValues(d, g.profile, p.dates, mainSite)'), 'cards');
+  assert.ok(src.includes('homeSummaryValues(published.data, g.profile, month.dates, mainSite)'), 'goal ring');
+  assert.ok(src.includes('feedGoal(values, p)'), 'month cards feed the same document to the ring');
+  for (const banned of ['today.json', "mode:'summary'", 'mode=summary', 'readReady', 'pollSummary', "data-range=\"today\""])
+    assert.ok(!src.includes(banned), banned + ' must not be read by the multi-game page');
+  assert.ok(src.includes('copyCards?.key === cardsKey') && src.includes("copyGoal?.key === view.game + '|'"), 'copy guard');
+  const html = fs.readFileSync(path.join(UI, 'modules/native/home-multigame.html'), 'utf8');
+  assert.ok(!html.includes('data-range="today"'));
+  assert.ok(html.includes('data-range="yesterday" aria-pressed="true"'));
+});
+
+test('overview card: known month profits summed, counted against every project', () => {
+  const project = (profile, prof, target) => ({profile, name: profile, group: 'g', targets: {prof: target}, month: {values: {prof}}});
+  const bundle = {config: {period: '2026-12'}, facts: {contract: 'fs-management-daily-v2', dataScope: 'all-websites-v1', targetPeriod: '2026-12',
+    period: {start: '2026-12-01', end: '2026-12-09', active: true, observed: 9, month_days: 31},
+    projects: [project('FC27', 40670.55, 235600), project('AION2', -4277.96, 25000), project('ROB_RUN', null, 3500)]}};
+  const o = G.homeOverview(bundle, '2026-12', '2026-12-10');
+  assert.equal(o.count, 2);
+  assert.equal(o.total, 3);
+  assert.equal(o.target, 264100);
+  assert.equal(Math.round(o.profit * 100), 3639259);
+  assert.equal(o.end, '2026-12-09');
+  assert.equal(o.timePercent, 9 / 31 * 100);
+  assert.equal(G.homeOverview({...bundle, config: {period: '2026-11'}}, '2026-12', '2026-12-10'), null);
+  const closed = G.homeOverview(bundle, '2026-12', '2027-01-02');
+  assert.equal(closed.profit, null, 'a past month is not counted as the live month');
+});
+
+test('hot order follows the published month profit target', () => {
+  const l1 = val => ({l1: [{id: 'prof', val}]});
+  const config = {models: {FC27: l1(235600), POE2: l1(165600), D4: l1(135000), AION2: l1(25000), WOW_FOREVER: l1(9000)}};
+  assert.deepEqual(G.homeHotOrder(config), ['FC27','POE2','D4','AION2','WOW_FOREVER']);
+  config.models.WOW_FOREVER = l1(300000);
+  assert.deepEqual(G.homeHotOrder(config), ['WOW_FOREVER','FC27','POE2','D4','AION2']);
+  assert.deepEqual(G.homeHotOrder(null), G.HOME_HOT);
+  assert.equal(G.homeTarget({period: '2026-12', models: {D4: l1(135000)}}, 'D4', '2026-12'), 135000);
+  assert.equal(G.homeTarget({period: '2026-12', models: {D4: {l1: [{id: 'prof', val: 1, sourceValue: 'x'}]}}}, 'D4', '2026-12'), null);
+});
+
+test('single-day reference rates outside -50%..100% are flagged, never changed; curated notes follow the range', () => {
+  const days = [['2026-12-01', 25.83], ['2026-12-05', -313.46], ['2026-12-08', 37.9], ['2026-12-09', null]].map(([date, rate]) => ({date, rate}));
+  const flagged = G.homeRateAnomalies('AION2', days);
+  assert.equal(flagged.length, 1);
+  assert.equal(flagged[0].rate, -313.46);
+  assert.deepEqual(flagged[0].band, [25.83, 37.9]);
+  assert.ok(flagged[0].note.main.includes('采购打款'));
+  assert.equal(G.homeRateAnomalies('D4', [{date: '2026-12-02', rate: 120}])[0].note, null);
+  assert.deepEqual(G.homeRateAnomalies('D4', [{date: '2026-12-02', rate: 100}, {date: '2026-12-03', rate: -50}]), []);
+  assert.equal(G.homeCuratedNotes('AION2', {start: '2026-12-03', end: '2026-12-09'}).length, 1);
+  assert.equal(G.homeCuratedNotes('AION2', {start: '2026-12-09', end: '2026-12-09'}).length, 0);
+  assert.equal(G.homeCuratedNotes('D4', {start: '2026-12-01', end: '2026-12-09'}).length, 0);
+  assert.deepEqual(G.homeCuratedNotes('AION2', null), []);
+});
+
+test('single-game ring before G0-2: the management month value, same definition as the cards', () => {
+  const facts = {contract: 'fs-management-daily-v2', dataScope: 'all-websites-v1', targetPeriod: '2026-12',
+    period: {start: '2026-12-01', end: '2026-12-09', active: true},
+    projects: [{profile: 'AION2', month: {dataScope: 'all-websites-v1', values: {rev: 14828.3, mar: -28.85, ord: 297, prof: -4277.96}}}]};
+  const m = G.homeProjectMonth({facts}, 'AION2', '2026-12', '2026-12-10');
+  assert.deepEqual(m, {profit: -4277.96, sales: 14828.3, rate: -28.85, orders: 297, end: '2026-12-09', cutoff: '2026-12-10 00:00', source: 'management'});
+  // The management figure is project_summary of the same closed month: sales × rate, half-up to the cent.
+  assert.equal(G.homeEstimatedProfit(m.sales, m.rate), m.profit);
+  assert.equal(G.homeProjectMonth({facts}, 'D4', '2026-12', '2026-12-10'), null);
+  assert.equal(G.homeProjectMonth({facts}, 'AION2', '2026-12', '2027-01-01'), null);
+});
+
+test('data dashboard link carries the selected game and range', () => {
+  assert.equal(G.homeDashboardHref('D4', 'week', {}), '/dashboard/analytics/?mode=business&b_profile=D4&b_range=7');
+  assert.equal(G.homeDashboardHref('FC27', 'yesterday', {}), '/dashboard/analytics/?mode=business&b_profile=FC27&b_range=yesterday');
+  assert.equal(G.homeDashboardHref('ALL', 'month', {start: '2026-12-01', end: '2026-12-09'}),
+    '/dashboard/analytics/?mode=business&b_profile=MMOEXP&b_range=custom&b_start=2026-12-01&b_end=2026-12-09');
+});

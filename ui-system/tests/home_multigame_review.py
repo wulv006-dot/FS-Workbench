@@ -1,0 +1,317 @@
+"""Chromium review of the multi-game home (prepare_home_motion.py --multigame).
+
+Snapshot reads go through #1544's real FCDetails router and read-only SQLite store; the
+management view, the not-yet-published G0-2 parts and failures are routed fixtures.
+Run directly: python ui-system/tests/home_multigame_review.py
+"""
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from urllib.parse import parse_qs, urlsplit
+import json
+import sys
+import unittest
+
+from playwright.sync_api import expect, sync_playwright
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from home_source_recovery import Fixture, NATIVE, UI  # noqa: E402  (also puts the snapshot sources on sys.path)
+from home_runtime import summary_projection  # noqa: E402
+from home_snapshot import periods  # noqa: E402
+
+DAY = '2026-12-31'
+GAMES = [{'adminGameId': 1327, 'name': 'FC 27', 'orders': 400, 'revenueUsd': 30000.0},
+         {'adminGameId': 456, 'name': 'Diablo 4', 'orders': 300, 'revenueUsd': 20000.0},
+         {'adminGameId': 506, 'name': 'RS', 'orders': 50, 'revenueUsd': 4550.0},
+         {'adminGameId': 777, 'name': 'Zero', 'orders': 0, 'revenueUsd': 0.0}]
+
+
+def management():
+    models = {k: {'l1': [{'id': 'prof', 'val': v}]} for k, v in
+              (('FC27', 235600), ('POE2', 165600), ('D4', 135000), ('AION2', 25000), ('WOW_FOREVER', 9000))}
+    def project(profile, rev, mar, prof, target):
+        return {'profile': profile, 'name': profile, 'group': 'g', 'targets': {'prof': target},
+                'month': {'dataScope': 'all-websites-v1', 'values': {'rev': rev, 'mar': mar, 'ord': 10, 'prof': prof}}}
+    facts = {'contract': 'fs-management-daily-v2', 'dataScope': 'all-websites-v1', 'targetPeriod': '2026-12',
+             'period': {'start': '2026-12-01', 'end': '2026-12-30', 'active': True, 'observed': 30, 'month_days': 31},
+             'projects': [project('FC27', 400000.0, 30.0, 120000.0, 235600), project('D4', 300000.0, 50.0, 150000.0, 135000),
+                          project('AION2', 14828.3, -28.85, -4277.96, 25000), project('POE2', 2000.0, 50.0, 1000.0, 165600),
+                          project('WOW_FOREVER', 7000.0, 30.0, 2100.0, 9000), project('ROB_RUN', None, None, None, 3500)]}
+    return {'revision': 1, 'config': {'period': '2026-12', 'models': models}, 'facts': facts}
+
+
+class Multigame(Fixture):
+    """The #1544 fixture with the multi-game page, the management view and G0-2 parts."""
+    def __init__(self, browser, directory, context=None):
+        self.context = context
+        super().__init__(browser, directory)
+        self.extra, self.fail, self.delay, self.snapshot_reads = {}, {}, {}, []
+
+    def serve(self, route):
+        url = urlsplit(route.request.url)
+        q = parse_qs(url.query)
+        if url.path == '/dashboard/fs-home/':
+            return route.fulfill(content_type='text/html; charset=utf-8', body=(NATIVE / 'home-multigame.html').read_text('utf-8'))
+        if url.path.endswith('/management/config/api/view'):
+            return route.fulfill(json=management())
+        if url.path.endswith('/range.json') and 'home' in q:
+            key = (q['home'][0], q['part'][0], q['profile'][0])
+            self.snapshot_reads.append(key)
+            if key in self.fail:
+                status, body = self.fail[key]
+                return route.fulfill(status=status, json=body)
+            if key in self.delay:
+                self.page.wait_for_timeout(self.delay[key])
+            if key in self.extra:
+                return route.fulfill(json=self.extra[key])
+        return super().serve(route)
+
+    def visit(self, query=''):
+        self.page.goto('http://home.test/dashboard/fs-home/' + query)
+        for css in (UI / 'tokens/fs-tokens.css', UI / 'components/fs-ui.css', UI / 'components/fs-motion.css', NATIVE / 'home-multigame.css'):
+            if css.exists():
+                self.page.add_style_tag(content=css.read_text('utf-8'))
+        shell = (NATIVE / 'shell.js').read_text('utf-8')
+        self.page.add_script_tag(content=shell[:shell.index('import {lifecycle')])
+        self.page.add_script_tag(content=shell[shell.index('function fsMainSite('):shell.index('const $=id')])
+        for path in (UI / 'components/fs-motion.js', NATIVE / 'home-motion-games.js', NATIVE / 'home-motion-chart.js',
+                     NATIVE / 'home-motion-platforms.js', NATIVE / 'home-multigame.js'):
+            self.page.add_script_tag(content=path.read_text('utf-8'))
+        self.page.evaluate("""() => {
+          document.documentElement.dataset.fsMotion='off';
+          window.session=new AbortController();
+          window.refreshHome=mountMotionHome({signal:session.signal,policy:fsPeriodPolicy(),mainSite:fsMainSite,halt:()=>session.abort()});
+          refreshHome();
+        }""")
+
+    def publish_main(self, name, games=GAMES):
+        self.publish(name, 'main')
+        if games is None:
+            return
+        # Add the games dimension the contract asks G0-2 to keep in `main`.
+        from home_snapshot import selector
+        import sqlite3
+        from contextlib import closing
+        key = selector(name, 'main', self.at, self.revision)
+        with closing(sqlite3.connect(self.store.path)) as db, db:
+            data = json.loads(db.execute('SELECT payload FROM snapshots WHERE selector=?', (key,)).fetchone()[0])
+            data['profile']['supplement']['dimensions']['games'] = games
+            db.execute('UPDATE snapshots SET payload=? WHERE selector=?', (json.dumps(data), key))
+
+    def summary(self, period, profile, start, end, sales, rate, cutoff):
+        span = {'start': start + ' 00:00', 'end': cutoff}
+        q = dict(start=start, end=end, profile=profile, grain='day', period=span,
+                 contractId='admin-paid-order-labelled-supplement-v3-scope-repeat')
+        metric = lambda v, u: dict(value=v, unit=u, status='available')
+        a = dict(status='available', period=span, currency='USD', normalisedScope='all-websites', capturedAt=cutoff,
+                 filters={'site': '', 'pay_status': 1}, metrics={'revenueUsd': metric(sales, 'USD'), 'orders': metric(42, 'orders')},
+                 dimensions={'channels': [{'code': 'www.mmoexp.com', 'name': 'MMOEXP', 'orders': 40, 'revenueUsd': sales - 10},
+                                          {'code': 'www.iggm.com', 'name': 'IGGM', 'orders': 2, 'revenueUsd': 10.0}]})
+        o = dict(status='available', period=span, currency='USD', normalisedScope='all-websites', capturedAt=cutoff,
+                 metrics={'profitMarginPct': metric(rate, 'percent')})
+        self.extra[(period, 'summary', profile)] = dict(status='available', period=period, part='summary', stale=False,
+                                                         ageSeconds=480, sourceAgeSeconds=900, data=summary_projection(q, a, o))
+
+    def ready(self, *cells):
+        self.page.evaluate('cells => cells.forEach(c => HOME_SNAPSHOT_READY.add(c))', list(cells))
+
+    def cards(self):
+        return [c.get_attribute('aria-label') for c in self.page.locator('.metrics article strong').all()]
+
+
+class MultigameReview(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.pw = sync_playwright().start()
+        cls.browser = cls.pw.chromium.launch(channel='chrome', headless=True)
+        expect.set_options(timeout=4000)
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.browser.close()
+        cls.pw.stop()
+
+    def fixture(self, browser=None):
+        folder = TemporaryDirectory(ignore_cleanup_errors=True)
+        self.addCleanup(folder.cleanup)
+        f = Multigame(browser or self.browser, folder.name)
+        self.addCleanup(f.page.close)
+        f.publish_main('yesterday'); f.publish_main('week')
+        f.publish('week', 'detail')
+        return f
+
+    def test_default_is_all_yesterday_from_the_closed_main_snapshot(self):
+        f = self.fixture()
+        f.visit()
+        expect(f.page.locator('[data-range="yesterday"]')).to_have_attribute('aria-pressed', 'true')
+        expect(f.page.locator('[data-range="today"]')).to_have_count(0)
+        expect(f.page.locator('.metrics article strong').nth(2)).to_have_attribute('aria-label', '$14,902.54')
+        self.assertEqual(f.cards(), ['$74,550.00', '1,000', '$14,902.54', '19.99%'])
+        self.assertIn('game=ALL&range=yesterday', f.page.url)
+        expect(f.page.locator('[data-capsule-text]')).to_have_text('收口至 12-30')
+        # 全站 ring: management overview sum (known projects only), not recomputed.
+        expect(f.page.locator('[data-goal-actual]')).to_have_attribute('aria-label', '$268,822.04')
+        expect(f.page.locator('[data-goal-status]')).to_contain_text('实绩覆盖 5/6 款 · 数据截至 12-30')
+        # Contribution by sales from the same Admin reply; the rest last, zero-sales game not counted.
+        rows = f.page.locator('[data-rank-rows] .bar-row')
+        expect(rows).to_have_count(6)
+        expect(rows.nth(0)).to_contain_text('FC27')
+        expect(rows.last).to_contain_text('其他游戏（1 款）')
+        expect(rows.nth(0)).to_contain_text('40%')
+        self.assertFalse(any(k[0] == 'today' or k[0] == 'month' for k in f.snapshot_reads), f.snapshot_reads)
+        assert not f.forbidden and not f.range.jobs
+
+    def test_url_session_invalid_and_retired_today(self):
+        f = self.fixture()
+        f.visit('?game=D4')
+        expect(f.page.locator('[data-game-seg] [data-range="D4"]')).to_have_attribute('aria-pressed', 'true')
+        expect(f.page.locator('.metrics article small').first).to_contain_text('快照接入中')
+        # Ring before G0-2: management value up to yesterday, labelled.
+        expect(f.page.locator('[data-goal-actual]')).to_have_attribute('aria-label', '$150,000.00')
+        expect(f.page.locator('[data-goal-sub]')).to_have_text('管理台口径，截至 12-30')
+        f.visit()  # refresh in the same tab keeps D4
+        expect(f.page.locator('[data-game-seg] [data-range="D4"]')).to_have_attribute('aria-pressed', 'true')
+        f.visit('?game=NOPE&range=today')
+        expect(f.page.locator('[data-game-seg] [data-range="ALL"]')).to_have_attribute('aria-pressed', 'true')
+        expect(f.page.locator('[data-range="yesterday"]')).to_have_attribute('aria-pressed', 'true')
+        expect(f.page.locator('[data-hint-text]')).to_contain_text('不在首页列表')
+        # A new browser context (incognito) has no session memory: 全站 · 昨天.
+        context = self.browser.new_context()
+        self.addCleanup(context.close)
+        g = self.fixture(context)
+        g.visit()
+        expect(g.page.locator('[data-game-seg] [data-range="ALL"]')).to_have_attribute('aria-pressed', 'true')
+
+    def test_rapid_switching_drops_late_replies_and_copy_stays_with_the_current_game(self):
+        f = self.fixture()
+        # http://home.test is not a secure context; record what the page would copy.
+        f.page.add_init_script("Object.defineProperty(navigator,'clipboard',{value:{writeText:async t=>{window.__copied=t;}}})")
+        f.visit()
+        expect(f.page.locator('.metrics article strong').nth(2)).to_have_attribute('aria-label', '$14,902.54')
+        # A slow 近 7 天 reply for 全站 arrives after D4 was selected.
+        f.delay[('week', 'main', 'FC27')] = 600
+        f.page.locator('[data-range="week"]').click()
+        f.page.locator('[data-game-seg] [data-range="D4"]').click()
+        f.page.wait_for_timeout(900)
+        self.assertEqual(f.cards(), ['—', '—', '—', '—'])
+        expect(f.page.locator('.copy')).to_be_disabled()
+        # Ten quick switches: one live generation, the last game on screen.
+        keys = ['ALL', 'FC27', 'POE2', 'D4', 'AION2', 'WOW_FOREVER', 'ALL', 'FC27', 'D4', 'ALL']
+        for key in keys:
+            f.page.locator('[data-game-seg] [data-range="%s"]' % key).click()
+        expect(f.page.locator('.metrics article strong').nth(0)).to_have_attribute('aria-label', '$74,550.00')
+        self.assertIn('game=ALL&range=week', f.page.url)
+        f.page.locator('.copy').click()
+        f.page.wait_for_function('window.__copied')
+        text = f.page.evaluate('window.__copied')
+        self.assertTrue(text.startswith('全站 近 7 天'), text)
+        # Copy on a game without closed cards is disabled instead of carrying 全站 figures.
+        f.page.locator('[data-game-seg] [data-range="AION2"]').click()
+        expect(f.page.locator('.copy')).to_be_disabled()
+
+    def test_503_keeps_the_same_game_and_range_only(self):
+        f = self.fixture()
+        f.visit()
+        expect(f.page.locator('.metrics article strong').nth(2)).to_have_attribute('aria-label', '$14,902.54')
+        f.fail[('yesterday', 'main', 'FC27')] = (503, {})
+        f.page.locator('[data-refresh]').click()
+        expect(f.page.locator('[data-hint-text]')).to_contain_text('先显示收口至 2026-12-30 的上一版')
+        self.assertEqual(f.cards(), ['$74,550.00', '1,000', '$14,902.54', '19.99%'])
+        expect(f.page.locator('.metrics article small').first).to_contain_text('已过期')
+        expect(f.page.locator('[data-capsule-text]')).to_contain_text('已过期')
+        # D4's own snapshot fails with no previous D4 version: blank, never 全站's numbers.
+        f.ready('summary|yesterday|D4')
+        f.fail[('yesterday', 'summary', 'D4')] = (503, {})
+        f.page.locator('[data-game-seg] [data-range="D4"]').click()
+        expect(f.page.locator('.metrics article small').first).to_contain_text('暂无数据')
+        self.assertEqual(f.cards(), ['—', '—', '—', '—'])
+        # A plain timeout behaves like 503.
+        f.page.locator('[data-game-seg] [data-range="ALL"]').click()
+        expect(f.page.locator('.metrics article strong').nth(0)).to_have_attribute('aria-label', '$74,550.00')
+
+    def test_order_login_lost_clears_and_asks_to_log_in_again(self):
+        f = self.fixture()
+        f.visit()
+        expect(f.page.locator('.metrics article strong').nth(2)).to_have_attribute('aria-label', '$14,902.54')
+        f.fail[('yesterday', 'main', 'FC27')] = (403, {'status': 'denied', 'reason': 'order_login_lost'})
+        f.page.locator('[data-refresh]').click()
+        expect(f.page.locator('[data-hint-text]')).to_contain_text('Order 来源登录已失效，需要重新登录')
+        self.assertEqual(f.cards(), ['—', '—', '—', '—'])
+        expect(f.page.locator('[data-capsule-text]')).to_have_text('需重新登录')
+        # The cleared value is not resurrected by a later 503.
+        f.fail[('yesterday', 'main', 'FC27')] = (503, {})
+        f.page.locator('[data-refresh]').click()
+        expect(f.page.locator('.metrics article small').first).to_contain_text('暂无数据')
+        self.assertEqual(f.cards(), ['—', '—', '—', '—'])
+
+    def test_fc27_closed_week_and_month_cards_equal_the_ring(self):
+        f = self.fixture()
+        f.visit('?game=FC27&range=week')
+        expect(f.page.locator('[data-platform-status]')).to_contain_text('平台毛利有值')
+        expect(f.page.locator('[data-chart-period]')).to_contain_text('按发货日统计')
+        f.page.locator('[data-range="yesterday"]').click()
+        expect(f.page.locator('[data-chart-status]')).to_contain_text('快照接入中')
+        # Once the closed month summary is live, the cards and the ring read one document.
+        lo, hi = '2026-12-01', '2026-12-30'
+        f.summary('month-closed', 'FC27', lo, hi, 14828.30, -28.85, '2026-12-31 00:00')
+        f.ready('summary|month|FC27')
+        f.page.locator('[data-range="month"]').click()
+        expect(f.page.locator('.metrics article strong').nth(2)).to_have_attribute('aria-label', '-$4,277.96')
+        f.page.evaluate('refreshHome()')
+        expect(f.page.locator('[data-goal-actual]')).to_have_attribute('aria-label', '-$4,277.96')
+        self.assertEqual(f.page.locator('.metrics article strong').nth(2).get_attribute('aria-label'),
+                         f.page.locator('[data-goal-actual]').get_attribute('aria-label'))
+        expect(f.page.locator('[data-goal-sub]')).to_have_text('全部网站口径，截至昨天，北京时间')
+        expect(f.page.locator('.rank')).to_be_hidden()  # FC27 shows platforms, not sites
+        expect(f.page.locator('.platform')).to_be_visible()
+
+    def test_non_fc_sites_and_curated_rate_note(self):
+        f = self.fixture()
+        f.summary('week', 'AION2', '2026-12-24', '2026-12-30', 12009.97, -39.62, '2026-12-31 00:00')
+        f.visit('?game=AION2&range=week')
+        f.ready('summary|week|AION2')
+        f.page.evaluate('refreshHome()')
+        expect(f.page.locator('[data-rank-rows] .bar-row')).to_have_count(2)
+        expect(f.page.locator('[data-rank-rows] .bar-row').first).to_contain_text('MMOEXP')
+        # The confirmed 12/05 note covers 12-01..12-30 (本月), not 12-24..12-30.
+        f.page.locator('[data-range="month"]').click()
+        expect(f.page.locator('[data-hint-text]')).to_contain_text('采购打款')
+
+    def test_first_of_month_has_no_closed_month(self):
+        folder = TemporaryDirectory(ignore_cleanup_errors=True)
+        self.addCleanup(folder.cleanup)
+        f = Multigame(self.browser, folder.name)
+        self.addCleanup(f.page.close)
+        from datetime import datetime
+        from home_snapshot import BJ
+        f.at = datetime(2027, 1, 1, 9, 0, tzinfo=BJ)
+        f.page.clock.set_fixed_time(f.at)
+        f.visit('?range=month')
+        expect(f.page.locator('.metrics article small').first).to_contain_text('本月刚开始，昨天属于上月')
+        expect(f.page.locator('[data-goal-prev]')).to_be_visible()
+        self.assertIn('b_start=2026-12-01&b_end=2026-12-31', f.page.locator('[data-goal-prev]').get_attribute('href'))
+
+    def test_five_switches_have_no_long_task_and_leave_no_animation_running(self):
+        f = self.fixture()
+        f.page.add_init_script("""
+          window.__long=[];new PerformanceObserver(l=>l.getEntries().forEach(e=>__long.push(e.duration))).observe({type:'longtask',buffered:true});
+          const raf=window.requestAnimationFrame.bind(window), cancel=window.cancelAnimationFrame.bind(window);
+          window.__frames=new Set();
+          window.requestAnimationFrame=cb=>{const id=raf(t=>{__frames.delete(id);cb(t);});__frames.add(id);return id;};
+          window.cancelAnimationFrame=id=>{__frames.delete(id);cancel(id);};""")
+        f.page.clock.uninstall() if hasattr(f.page.clock, 'uninstall') else None
+        f.visit()
+        expect(f.page.locator('.metrics article strong').nth(2)).to_have_attribute('aria-label', '$14,902.54')
+        f.page.evaluate('() => { document.documentElement.dataset.fsMotion = "on"; __long.length = 0; }')
+        for key in ('FC27', 'POE2', 'D4', 'AION2', 'WOW_FOREVER'):
+            f.page.locator('[data-game-seg] [data-range="%s"]' % key).click()
+            f.page.wait_for_timeout(250)
+        f.page.wait_for_timeout(1500)
+        longest = f.page.evaluate('Math.max(0, ...__long)')
+        pending = f.page.evaluate('__frames.size')
+        print('five switches: longest task', longest, 'ms; pending animation frames when idle', pending)
+        self.assertLess(longest, 50)
+        self.assertEqual(pending, 0)
+
+
+if __name__ == '__main__':
+    unittest.main(verbosity=2)
