@@ -85,10 +85,24 @@ class FCDetails:
 
     def get(self, params):
         if 'home' in params:
-            from home_snapshot import read, signature
+            from home_closed import detail_key
+            from home_closed_store import read
+            from home_snapshot import signature
             if not self.config['enabled']:
                 return 503, {'status':'unavailable','error':'fc_detail_disabled'}
-            return read(self.cache.parent / 'fc-home', params, signature(self.config))
+            def denied(start, end):
+                with self.lock:
+                    if not self.denied:
+                        return False
+                    if detail_key(start, end, self.config) in self.denied:
+                        return True
+                    day, last = date.fromisoformat(start), date.fromisoformat(end)
+                    while day <= last:
+                        if detail_key(day.isoformat(), day.isoformat(), self.config) in self.denied:
+                            return True
+                        day += timedelta(days=1)
+                    return False
+            return read(self.cache.parent, params, signature(self.config), denied_detail=denied)
         q = query(params)
         if not self.config['enabled']: return 503, {'contractId': CONTRACT, 'data_status': 'unavailable', 'error': 'fc_detail_disabled'}
         if not self.config.get('trust_customer_flag') and q.get('customer') in ('new', 'returning'): raise ValueError('fc_customer_not_verified')

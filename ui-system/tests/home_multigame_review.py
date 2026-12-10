@@ -127,9 +127,9 @@ class Multigame(Fixture):
     def fc_envelope(self, period, start, end, grain, source, scale=1):
         # A G0-2 FC detail envelope for another range, built from the published week bundle.
         from unittest.mock import patch
-        from home_snapshot import read
+        from home_closed_store import read
         q = {'mode': ['fc-detail'], 'profile': ['FC27'], 'home': ['week'], 'part': ['detail'], 'anchor': [self.at.strftime('%Y-%m-%d')]}
-        with patch('home_snapshot.read', side_effect=lambda path, params, rev: read(path, params, rev, self.at)):
+        with patch('home_closed_store.read', side_effect=lambda path,params,rev,**kw:read(path,params,rev,self.at,**kw)):
             _, body = self.range.get(q)
         body = json.loads(json.dumps(body))
         body['period'] = period
@@ -331,6 +331,20 @@ class MultigameReview(unittest.TestCase):
         f.page.evaluate('refreshHome()')
         expect(f.page.locator('.metrics article small').first).to_contain_text('暂无数据')
         self.assertEqual(f.cards(), ['—', '—', '—', '—'])
+
+    def test_cold_entry_uses_published_previous_closed_date_in_cards_ranking_and_copy(self):
+        f = self.fixture()
+        f.summary('yesterday','MMOEXP','2026-12-29','2026-12-29',100,10,'2026-12-30 00:00',part='main',route='FC27')
+        f.extra[('yesterday','main','FC27')].update(retained=True, stale=True, sourceAnchor='2026-12-30',
+                                                  sourceCutoff='2026-12-30 00:00')
+        f.visit()
+        expect(f.page.locator('.metrics article strong').first).to_have_attribute('aria-label','$100.00')
+        expect(f.page.locator('[data-capsule-text]')).to_contain_text('已过期 · 收口至 12-29')
+        expect(f.page.locator('[data-rank-sub]')).to_contain_text('2026-12-29')
+        f.page.evaluate("Object.defineProperty(navigator, 'clipboard', {value:{writeText:t=>{window.__copied=t; return Promise.resolve();}}})")
+        f.page.locator('.copy').click()
+        f.page.wait_for_function('window.__copied')
+        self.assertIn('昨天（2026-12-29）', f.page.evaluate('window.__copied'))
 
     def test_r3_mid_day_cutoff_and_non_usd_leave_dollar_figures_empty(self):
         f = self.fixture()

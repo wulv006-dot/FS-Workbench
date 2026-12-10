@@ -104,6 +104,7 @@ def closed_detail(root, period, start, end, config, revision):
                 if cutoff == (date.fromisoformat(day) + timedelta(days=1)).isoformat() + ' 00:00':
                     chunks[day] = json.loads(pieces)
     pieces = []
+    gap = False
     day, last = date.fromisoformat(start), date.fromisoformat(end)
     while day <= last:
         current = day.isoformat()
@@ -112,21 +113,25 @@ def closed_detail(root, period, start, end, config, revision):
         if daily is None:
             native = exact_detail(root / 'fc-detail', current, current, config)
             if native is None:
-                break
+                gap = True
+                continue
             daily = [native]
+        if not daily or any(piece['coverage'].get('missing_days') for piece in daily):
+            gap = True
         pieces.extend(daily)
     try:
+        if gap:
+            raise ValueError('home_coverage_gap')
         return project(pieces, q, config)
     except ValueError as exc:
         if str(exc) not in ('home_coverage_gap', 'home_delivery_revision_conflict', 'home_paid_revision_conflict',
                             'home_membership_revision_conflict'):
             raise
         native = exact_detail(root / 'fc-detail', start, end, config)
-        if native is None:
+        if native is None or native['coverage'].get('missing_days'):
             raise
         # A cached whole-range read predating a conflicting revision cannot resolve it.
-        if str(exc) != 'home_coverage_gap' and any(
-                datetime.fromisoformat(piece['as_of']) > datetime.fromisoformat(native['as_of']) for piece in pieces):
+        if any(datetime.fromisoformat(piece['as_of']) > datetime.fromisoformat(native['as_of']) for piece in pieces):
             raise
         return project([native], q, config)
 

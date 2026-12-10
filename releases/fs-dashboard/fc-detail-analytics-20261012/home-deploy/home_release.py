@@ -27,17 +27,17 @@ HOME_PAGE = Path('/var/www/dashboard/fs-home/index.html')
 UI_SHA = '39711cee2b2be1dc59fda215a789dbdbc350b6a5dea7bef879c8b0bf4da25ebb'
 
 
-def publisher():
+def publisher(*, scope=SCOPE, targets=TARGETS, before=BEFORE, timers_changed=True):
     path = HERE/'release_navigation.py' if (HERE/'release_navigation.py').is_file() else BASE
     spec = importlib.util.spec_from_file_location('fc_existing_release',path)
     base = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(base)
-    base.expected_files = lambda m: set(TARGETS) if m.get('scope') == SCOPE else set()
-    base.target_for = TARGETS.__getitem__
+    base.expected_files = lambda m: set(targets) if m.get('scope') == scope else set()
+    base.target_for = targets.__getitem__
     validate = base.validate
     def exact(m, stage):
-        if (m.get('scope') != SCOPE or m.get('businessWrites') is not False or m.get('timersChanged') is not True
-                or any(r['beforeSha256'] != BEFORE.get(r['candidate']) for r in m['files'])):
+        if (m.get('scope') != scope or m.get('businessWrites') is not False or m.get('timersChanged') is not timers_changed
+                or any(r['beforeSha256'] != before.get(r['candidate']) for r in m['files'])):
             raise ValueError('wrong_home_release_scope_or_baseline')
         return validate(m,stage)
     base.validate = exact

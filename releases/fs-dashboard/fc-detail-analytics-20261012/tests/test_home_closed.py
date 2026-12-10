@@ -88,14 +88,23 @@ class ClosedHomeTests(unittest.TestCase):
             self.assertEqual(list(Path(tmp).iterdir()), [])
 
     def test_an_older_whole_range_cannot_override_conflicting_membership(self):
-        single = {'as_of':'2026-05-09T02:00:00+00:00'}
-        older = {'as_of':'2026-05-09T09:00:00+08:00'}
+        single = {'as_of':'2026-05-09T02:00:00+00:00','coverage':{'missing_days':[]}}
+        older = {'as_of':'2026-05-09T09:00:00+08:00','coverage':{'missing_days':[]}}
         with tempfile.TemporaryDirectory() as tmp, patch('home_closed.exact_detail',
                 side_effect=[single, single, older]), patch('home_source.project',
                 side_effect=ValueError('home_membership_revision_conflict')) as project:
             with self.assertRaisesRegex(ValueError, 'revision_conflict'):
                 closed_detail(Path(tmp), 'week', '2026-05-07', '2026-05-08', {}, 'rev')
             self.assertEqual(project.call_count, 1)
+
+    def test_missing_first_day_cannot_hide_a_later_partition_revision(self):
+        known = {'as_of':'2026-05-09T02:00:00+00:00','coverage':{'missing_days':[]}}
+        earlier = {'as_of':'2026-05-09T01:00:00+00:00','coverage':{'missing_days':[]}}
+        with tempfile.TemporaryDirectory() as tmp, patch('home_closed.exact_detail',
+                side_effect=[None, known, earlier]), patch('home_source.project') as project:
+            with self.assertRaisesRegex(ValueError, 'coverage_gap'):
+                closed_detail(Path(tmp), 'week', '2026-05-07', '2026-05-08', {}, 'rev')
+            project.assert_not_called()
 
 
 if __name__ == '__main__':

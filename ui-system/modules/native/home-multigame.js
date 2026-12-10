@@ -236,6 +236,17 @@ function mountMotionHome({signal, policy, mainSite, halt}) {
     }
     return docs.get(path);
   }
+  function publishedPeriod(published, requested) {
+    if (published.retained !== true) return requested;
+    const day = published.sourceAnchor;
+    if (published.stale !== true || !/^\d{4}-\d{2}-\d{2}$/.test(day) || day >= requested.day ||
+        published.sourceCutoff !== day + ' 00:00' ||
+        requested.range === 'month' && day.slice(0, 7) !== requested.month)
+      throw Error('上一版快照的收口日期无效');
+    const actual = homeDates(requested.range, day, policy);
+    if (actual.empty) throw Error('本月暂无已收口日期');
+    return actual;
+  }
   // FC27 platform projections share one published document (#1544). The last success for
   // the same range and cutoff stays on screen through an ordinary 503 or timeout, marked
   // stale with its own cutoff; a source denial or another cutoff never reuses it.
@@ -253,10 +264,10 @@ function mountMotionHome({signal, policy, mainSite, halt}) {
   async function detail(p, platform, s) {
     const spec = homeSnapshotSpec('FC27', p.range, 'fc');
     if (!bundles.has(p)) bundles.set(p, snapshot(spec, p.day, s).then(published => {
-      checkClosed(published.data?.all?.source_period, p);
+      checkClosed(published.data?.all?.source_period, publishedPeriod(published, p));
       return published;
     }).then(published => {
-      fcKept.set(fcKey(p), published);
+      fcKept.set(fcKey(publishedPeriod(published, p)), published);
       return published;
     }, error => {
       const ordinary = !error.homeSourceDenied && error.status !== 403 && error.status !== 401 && !error.dateChanged && error.name !== 'AbortError';
@@ -264,8 +275,9 @@ function mountMotionHome({signal, policy, mainSite, halt}) {
       if (ordinary && kept) return {...kept, stale:true, retained:error.message};
       throw error;
     }));
-    const published = await bundles.get(p), d = published.data[platform], q = d?.query, dates = p.fc;
-    checkClosed(d?.source_period, p);
+    const published = await bundles.get(p), actual = publishedPeriod(published, p);
+    const d = published.data[platform], q = d?.query, dates = actual.fc;
+    checkClosed(d?.source_period, actual);
     if (d?.contractId !== 'fc27-detail-analytics-v1' || !d.snapshot_id || q?.end !== dates.end ||
         d.fc_dashboard?.contractId !== 'fc-dashboard-category-v1-20261106' || q?.profile !== 'FC27' ||
         q.start !== dates.start || q.grain !== dates.grain || q.platform !== platform ||
@@ -488,7 +500,7 @@ function mountMotionHome({signal, policy, mainSite, halt}) {
     };
     snapshot(spec, p.day, t.signal).then(published => {
       if (!t.accept(g.key)) return;
-      const d = published.data, v = homeSummaryValues(d, g.profile, p.dates, mainSite);
+      const d = published.data, v = homeSummaryValues(d, g.profile, publishedPeriod(published, p).dates, mainSite);
       const main = view.game === HOME_ALL && v.sales !== null ? v.mainSite(false)?.metrics : null;
       const values = {sales:v.sales, orders:v.orders, rate:v.rate, profit:v.profit, cutoff:v.cutoff, sourceMatches:v.sourceMatches,
         stale:v.stale || !!published.stale, age:homeSnapshotAge(published), dates:v.dates, usd:v.usd, closed:v.closed,
@@ -682,7 +694,7 @@ function mountMotionHome({signal, policy, mainSite, halt}) {
     }).finally(() => { if (current()) {goalState.configDone = true; renderGoal();} });
     const estimate = source === 'snapshot' ? snapshot(spec, p.day, s).then(published => {
       if (!current()) return;
-      const v = homeSummaryValues(published.data, g.profile, month.dates, mainSite);
+      const v = homeSummaryValues(published.data, g.profile, publishedPeriod(published, month).dates, mainSite);
       goalState.values = {...v, stale:v.stale || !!published.stale};
       renderGoal();
     }).catch(e => {
@@ -793,7 +805,7 @@ function mountMotionHome({signal, policy, mainSite, halt}) {
     else if (n !== points.length && points.length) main = '有 ' + (points.length - n) + ' 个时点暂缺发货毛利，曲线已在缺口处断开。';
     // Every range is closed, so nothing here is marked 盘中.
     $('[data-chart-status]').textContent = d.stale ? '已过期，收口至 ' + (closedDay(d.source_period?.end) || '上次') : '';
-    hint('chart', main, [details, d.retained ? '本次读取：' + d.retained : ''].filter(Boolean).join('，'));
+    hint('chart', main, [details, typeof d.retained === 'string' ? '本次读取：' + d.retained : ''].filter(Boolean).join('，'));
   }
   let fcJob;
   const retryFc = $('[data-retry-fc]');
