@@ -713,7 +713,13 @@ function mountMotionHome({signal, policy, mainSite, halt}) {
       goalState.error = e.status === 403 ? '当前账号暂无经营管理台查看权限，目标暂不显示' : '本月目标暂时没读到';
       goalState.denied = e.status === 403;
     }).finally(() => { if (current()) {goalState.configDone = true; renderGoal();} });
-    const estimate = source === 'snapshot' ? snapshot(spec, p.day, s).then(published => {
+    // The month document may be shared with the cards' request; a range switch aborts that one.
+    // The ring outlives it, so it reads again under its own signal once (Codex #1553).
+    const monthDoc = () => snapshot(spec, p.day, s).catch(e => {
+      if (e.name !== 'AbortError' || s.aborted) throw e;
+      return snapshot(spec, p.day, s);
+    });
+    const estimate = source === 'snapshot' ? monthDoc().then(published => {
       if (!current()) return;
       const v = homeSummaryValues(published.data, g.profile, publishedPeriod(published, month).dates, mainSite);
       goalState.values = {...v, stale:v.stale || !!published.stale};

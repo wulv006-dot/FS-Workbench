@@ -300,6 +300,19 @@ class ReadyReview(unittest.TestCase):
         self.shot(f, '29-FC27-week-unassigned')
         self.assertEqual(f.errors, [])
 
+    def test_ring_survives_a_range_switch_during_the_shared_month_read(self):
+        # Codex #1553: the cards' month request is aborted by the switch; the ring reads again.
+        f = self.fixture()
+        f.publish_all()
+        f.delay[('month-closed', 'summary', 'D4')] = 800
+        f.visit('?game=D4&range=month')
+        f.page.wait_for_timeout(150)
+        f.page.locator('[data-range="week"]').click()
+        expect(f.page.locator('.metrics article strong').first).to_have_attribute('aria-label', '$3,000.00')
+        expect(f.page.locator('[data-goal-actual]')).to_have_attribute('aria-label', '$960.00', timeout=8000)
+        self.assertNotIn('暂时没读到', f.page.locator('[data-goal-status]').text_content())
+        self.assertEqual(f.errors, [])
+
 
 if __name__ == '__main__':
     unittest.main(verbosity=2)
