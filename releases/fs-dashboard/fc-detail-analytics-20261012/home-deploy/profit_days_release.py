@@ -10,15 +10,19 @@ from home_release import BASE, BUSINESS, HERE, RUNTIME, SERVICE, publisher
 
 WORKER = 'home_profit_days.py'
 DROP_IN = '56-profit-days.conf'
-TARGETS = {WORKER: RUNTIME + WORKER, DROP_IN: '/etc/systemd/system/' + SERVICE + '.d/' + DROP_IN}
+READER = 'profit_queries.py'
+CLEANUP = 'fs_cleanup.py'
+TARGETS = {name: RUNTIME + name for name in (WORKER, READER, CLEANUP)}
+TARGETS[DROP_IN] = '/etc/systemd/system/' + SERVICE + '.d/' + DROP_IN
+BEFORE = {READER: '9b043ed25d165d859bbc1728bc5ceb24cb6432b37387d1de3f6771e1c6dfe805',
+          CLEANUP: '4c36e90998cdb9bd79aeeefe1bdda12b1ced345c255b6e990a3ea440126d637b'}
 PROTECTED = {'/var/www/dashboard/index.html': BUSINESS,
-             '/etc/systemd/system/' + SERVICE: '734e10eb0e808db463cda9b471780d7987c515e967f8260eca90cf548c1c2437',
-             RUNTIME + 'profit_queries.py': '9b043ed25d165d859bbc1728bc5ceb24cb6432b37387d1de3f6771e1c6dfe805'}
+             '/etc/systemd/system/' + SERVICE: '734e10eb0e808db463cda9b471780d7987c515e967f8260eca90cf548c1c2437'}
 SCOPE = 'fs-closed-profit-days-20261210'
 
 
 def release():
-    return publisher(scope=SCOPE, targets=TARGETS, before={}, timers_changed=False)
+    return publisher(scope=SCOPE, targets=TARGETS, before=BEFORE, timers_changed=False)
 
 
 def prepare(output):
@@ -26,10 +30,13 @@ def prepare(output):
     candidate = output / 'candidate'
     candidate.mkdir()
     files = []
-    for name, source in ((WORKER, HERE.parent/'source'/WORKER), (DROP_IN, HERE/DROP_IN)):
+    releases = HERE.parent.parent
+    for name, source in ((WORKER, HERE.parent/'source'/WORKER),
+                         (READER, releases/'shipping-profit-20261024/source'/READER),
+                         (CLEANUP, releases/'fs-revision-20261015/cleanup/candidate'/CLEANUP), (DROP_IN, HERE/DROP_IN)):
         body = source.read_bytes().replace(b'\r\n', b'\n')
         (candidate / name).write_bytes(body)
-        files.append(dict(candidate=name, target=TARGETS[name], beforeSha256=None,
+        files.append(dict(candidate=name, target=TARGETS[name], beforeSha256=BEFORE.get(name),
                           sha256=hashlib.sha256(body).hexdigest()))
     manifest = dict(schemaVersion=1, scope=SCOPE, files=files, releaseReady=True, businessWrites=False,
                     timersChanged=False, unchangedRequired=[dict(path=p, sha256=h) for p,h in PROTECTED.items()])

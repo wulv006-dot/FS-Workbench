@@ -70,8 +70,10 @@
 
 ## 闭合逐日发货毛利
 
-`profit_days_release.py prepare STAGE` 从合并版本生成两项新增目标的清单。唯一 187 发布者核清单 SHA，经原发布器 `inspect`、`apply` 后执行 `systemctl daemon-reload`。读回 `systemctl cat fs-home-precompute.service`，确认原闭合投影、逐日预热和原 FC worker 的执行顺序。下次自然轮沿用改价让行和维护锁。回退按原 journal 的 `rollback` 后执行同一 daemon-reload。
+`profit_days_release.py prepare STAGE` 从合并版本生成四项清单。新增预热程序、原定时服务 drop-in，替换普通 `profit_queries.py` 及清理程序 `fs_cleanup.py` 中与之配套的 writer SHA。原子日件提交、目录锁及清理保留期继续生效。唯一获授权的 187 发布者避开改价、清理和预热作业，确认 Range 在途任务结束，核清单 SHA，经原发布器 `inspect`、`apply` 后执行 `systemctl daemon-reload` 并重启 `fs-business-range.service`。核新 PID、健康、运行版本及清理程序要求的进程启动时间晚于两文件 mtime，再读回 `systemctl cat fs-home-precompute.service`。原闭合投影、逐日预热、原 FC worker 按此顺序运行。G1 原生与闭合投影的签名输入不变。
 
-预热只从归档调度者的已发布单日 summary 提取全部网站、全部类目的 Order 发货统计。按原观测时间与普通 `profit-days` 日件核对。较新的观测保留，同一时间数值冲突留缺口。来源撤权、归档缺失、目录已满或改价占用见该次预热回执。业务请求仍走经营看板的已认证 range。
+预热只从归档调度者的已发布单日 summary 提取全部网站、全部类目的 Order 发货统计。每次普通读取先核同版 G1 来源回执，撤权时返回 403，同源恢复后重新可读。预热和按需作业在同一日件锁内按观测时刻提交，较新的观测保留。同刻数值冲突时原子写入只含日期、游戏、观测时刻和冲突状态的记录；普通响应通过 `reviewDays`、`missingDays` 及 `lastError=conflicting_shipping_observation` 标出该日，保留其他正常日期，更新观测可解除待核。来源撤权、归档缺失、目录已满或改价占用见预热回执。
+
+回退会恢复旧读写程序、旧清理校验值并移除两个新增文件，已有日件留存。旧程序无法执行新撤权或待核合同。回退前核来源撤权和待核日，对仍受影响的范围须先落实既有访问限制。按原 journal 执行 `rollback`，随后 daemon-reload、重启同一 Range 服务，核旧版、授权、实际日件和清理协作检查。
 
 授权发布后的验收先核本月闭合日逐日覆盖和自然预热回执。六个 profile 为 MMOEXP、FC27、D4、POE2、WOW_FOREVER、AION2。逐款从经营看板读 `mode=profit-history&grain=day&profit_site=all&profit_category=-1&profit_basis=shipping`，起日为北京月初，止日为昨天。记录首读和重复读取用时、HTTP 和业务状态、`missingDays`、逐日 `capturedAt`、北京零点边界及人民币销售减采购。月首没有本月闭合日。普通入口遇缺日沿用原按需队列，只读验收遇到缺口先报缺项。

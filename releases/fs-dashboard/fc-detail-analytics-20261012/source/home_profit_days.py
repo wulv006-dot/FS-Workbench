@@ -5,11 +5,23 @@ from pathlib import Path
 
 from business_shipping import filters
 from daily_archive import SCHEDULER_SCOPE, capture_time, summary_key
-from fs_cleanup import cache_guard
 from home_closed import PROFILES
 from live_summary import CONTRACT
-from profit_daily import normalise, validate_row
-from profit_queries import ProfitQueries
+from profit_daily import normalise
+from profit_queries import CONFLICT, ProfitQueries
+
+
+def withdrawal(sources, profile):
+    return sources.get('goal' if profile == 'FC27' else 'main', {}).get('denied')
+
+
+def current_withdrawal(root, profile):
+    from home_closed_store import source_receipts
+    from home_snapshot import signature
+
+    config = json.loads(Path(__file__).with_name('fc_detail_config.json').read_bytes())
+    sources = source_receipts(root, signature(config))[2]['sources']
+    return withdrawal(sources, profile)
 
 
 def warm_day(archive, reader, profile, day):
@@ -18,7 +30,10 @@ def warm_day(archive, reader, profile, day):
                     profit_basis='shipping', admin_site='all', authorization_scope=SCHEDULER_SCOPE)
     value = archive.get('summary', selector)
     if value is None:
-        return 'retained' if reader.load(profile, day) is not None else 'archive_missing'
+        current = reader.load(profile, day)
+        if current and current['status'] == CONFLICT:
+            raise ValueError(CONFLICT)
+        return 'retained' if current else 'archive_missing'
     period = dict(start=day+' 00:00', end=(date.fromisoformat(day)+timedelta(days=1)).isoformat()+' 00:00')
     record = value['profile']
     raw, receipt = record['shipping'], value['sources']['Shipping']
@@ -37,24 +52,10 @@ def warm_day(archive, reader, profile, day):
         if metric['status'] != status or metric['unit'] != ('percent' if field == 'profitMarginPct' else 'CNY'):
             raise ValueError('closed_shipping_metric_mismatch')
     row = normalise(dict(raw, date=day), reader.expected)
-    validate_row(row, reader.expected)
-    # The ordinary reader and on-demand writer use this same reentrant lock and exact key.
-    reader.cache.mkdir(mode=0o700, parents=True, exist_ok=True)
-    with cache_guard(reader.cache, blocking=False):
-        current = reader.load(profile, day)
-        if current:
-            existing, incoming = capture_time(current['capturedAt']), capture_time(row['capturedAt'])
-            if existing == incoming and any(current[k] != row[k] for k in
-                    ('salesCny','costCny','profitCny','profitMarginPct','orders','transactions')):
-                raise ValueError('conflicting_shipping_observation')
-            if existing >= incoming:
-                return 'retained'
-        # ProfitQueries.save retains 8192 files. Background warming must never evict another selection.
-        target = reader.cache / (reader.key(profile, day) + '.json')
-        if sum(1 for _ in reader.cache.glob('*.json')) + int(not target.exists()) > 8192:
-            return 'cache_full'
-        reader.save(row)
-    return 'published'
+    result = reader.save(row, background=True)
+    if result == CONFLICT:
+        raise ValueError(CONFLICT)
+    return result
 
 
 def warm_month(archive, definitions, cache, anchor, denied):
@@ -97,10 +98,8 @@ def main():
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
             with maintenance_reader(create=False):
                 sources = source_receipts(root, signature(config))[2]['sources']
-                def denied(profile):
-                    return sources.get('goal' if profile == 'FC27' else 'main', {}).get('denied')
                 report = warm_month(Archive(), {p[0]:p for p in definitions}, root/'profit-days',
-                                    datetime.now(BJ).date(), denied)
+                                    datetime.now(BJ).date(), lambda profile: withdrawal(sources, profile))
         print(json.dumps(report))
     except (BlockingIOError, YieldSlot) as exc:
         print(json.dumps(dict(status='deferred', reason=str(exc))))

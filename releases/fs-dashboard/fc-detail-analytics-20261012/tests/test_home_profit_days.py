@@ -1,9 +1,12 @@
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta, timezone
+import json
 from pathlib import Path
+from threading import Event
 import sys
 import tempfile
 import unittest
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
 
 BASE = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(BASE / 'source'), str(BASE.parent / 'dashboard-refresh-20261025/source'),
@@ -15,6 +18,8 @@ from daily_archive import Archive, SCHEDULER_SCOPE
 from live_summary import CONTRACT
 from profit_queries import ProfitQueries
 from home_closed import PROFILES
+from home_snapshot import BJ, selector, signature
+from home_worker import Publications
 
 
 class ClosedProfitDays(unittest.TestCase):
@@ -36,12 +41,12 @@ class ClosedProfitDays(unittest.TestCase):
         self.reader.expected['D4'] = dict(sites='all-websites', gid='456', tid='-1',
                                           status='-1', aid='0', delivery='shipping')
 
-    def archive(self, rows, *, selector=None, change=None):
+    def archive(self, rows, *, selector=None, change=None, stamp=None):
         selector = selector or self.selector
         q = dict(selector, period=self.period)
         shipping = project(dict(filters=filters(q), headers=['游戏','￥销售总额','￥采购总额','利润率','订单总数','交易总数'],
                                 rows=rows), q)
-        stamp = shipping['capturedAt']
+        stamp = shipping['capturedAt'] = stamp or shipping['capturedAt']
         shipping['stale'] = False
         value = dict(status='available', stale=False, query=q, generatedAt=stamp,
                      profile=dict(key='D4', period=self.period, shipping=shipping),
@@ -72,6 +77,30 @@ class ClosedProfitDays(unittest.TestCase):
         self.assertEqual((row['salesCny'], row['profitCny'], row['orders'], row['profitMarginPct']),
                          (0, 0, 0, None))
 
+    def test_ordinary_shipping_obeys_current_source_withdrawal_and_recovery(self):
+        from home_profit_days import warm_day
+        self.archive([])
+        warm_day(self.store, self.reader, 'D4', self.day)
+        pub = Publications(self.root / 'fc-home')
+        rev = signature(json.loads((BASE/'source/fc_detail_config.json').read_bytes()))
+        now = datetime.now(BJ)
+        main = selector('yesterday', 'main', now, rev)
+        goal = selector('month', 'goal', now, rev)
+        pub.publish(main, {}, now)
+        self.assertEqual(self.reader.get(self.selector, 'catalog', self.today)[1]['cachedDays'], 1)
+        pub.deny([goal], now)
+        self.assertEqual(self.reader.get(self.selector, 'catalog', self.today)[0], 200)
+        pub.deny([main], now)
+        code, response = self.reader.get(self.selector, 'catalog', self.today)
+        self.assertEqual((code, response['status']), (403, 'denied'))
+        self.assertNotIn('history', response)
+        self.reader.pool.submit.assert_not_called()
+        pub.publish(goal, {}, now)
+        self.assertEqual(self.reader.get(self.selector, 'catalog', self.today)[0], 403)
+        pub.publish(main, {}, now)
+        code, response = self.reader.get(self.selector, 'catalog', self.today)
+        self.assertEqual((code, response['status'], response['cachedDays']), (200, 'available', 1))
+
     def test_uses_only_exact_nightly_selection_and_never_exposes_personal_fields(self):
         from home_profit_days import warm_day
         for selector in (dict(self.selector, authorization_scope='another-reader'),
@@ -96,6 +125,78 @@ class ClosedProfitDays(unittest.TestCase):
         self.reader.save(dict(old, orders=4, capturedAt=stamp, latestAttemptAt=stamp))
         self.assertEqual(warm_day(self.store, self.reader, 'D4', self.day), 'retained')
         self.assertEqual(self.reader.load('D4', self.day)['orders'], 4)
+
+    def test_same_time_disagreement_withholds_only_that_day_until_newer_observation(self):
+        from home_profit_days import warm_day
+        stamp = datetime.now(timezone.utc) - timedelta(seconds=5)
+        self.archive([['456 | D4','100','75','25%', '2','3']], stamp=stamp.isoformat())
+        warm_day(self.store, self.reader, 'D4', self.day)
+        earlier = (self.today - timedelta(days=2)).isoformat()
+        row = self.reader.load('D4', self.day)
+        self.reader.save(dict(row, date=earlier, period=dict(start=earlier+' 00:00', end=self.day+' 00:00')))
+        self.archive([['456 | D4','100','55','45%', '4','5']], stamp=stamp.isoformat())
+        with self.assertRaisesRegex(ValueError, 'conflicting_shipping_observation'):
+            warm_day(self.store, self.reader, 'D4', self.day)
+        query = dict(self.selector, start=earlier)
+        code, response = self.reader.get(query, 'catalog', self.today)
+        self.assertEqual((code, response['status'], response['missingDays']), (200, 'partial', [self.day]))
+        self.assertEqual(response['reviewDays'], [self.day])
+        self.assertEqual(response['lastError'], 'conflicting_shipping_observation')
+        self.assertEqual([(r['date'], r['profitCny']) for r in response['history']['daily']], [(earlier, 25)])
+        self.reader.pool.submit.assert_not_called()
+        self.archive([['456 | D4','100','55','45%', '4','5']], stamp=(stamp+timedelta(seconds=1)).isoformat())
+        self.assertEqual(warm_day(self.store, self.reader, 'D4', self.day), 'published')
+        _, response = self.reader.get(query, 'catalog', self.today)
+        self.assertEqual((response['status'], response['missingDays']), ('available', []))
+        self.assertEqual([r['profitCny'] for r in response['history']['daily']], [25, 45])
+
+    def test_late_on_demand_completion_and_newer_on_demand_revision(self):
+        import profit_queries
+        from home_profit_days import warm_day
+        stamp = datetime.now(timezone.utc) - timedelta(seconds=5)
+        self.archive([['456 | D4','100','75','25%', '2','3']], stamp=stamp.isoformat())
+        older = self.store.get('summary', self.selector)['profile']['shipping']
+        observed, finish = Event(), Event()
+        normalise = profit_queries.normalise
+        def pause_after_observation(raw, expected):
+            row = normalise(raw, expected)
+            observed.set()
+            if not finish.wait(10):
+                raise TimeoutError('writer did not resume')
+            return row
+        def current():
+            _, response = self.reader.get(self.selector, 'read', self.today)
+            row, = response['history']['daily']
+            return (row['profitCny'], row['orders'], row['transactions'], row['capturedAt'])
+        def writer(pool, value):
+            worker = ProfitQueries(self.profiles, lambda *args: {self.day:value}, pool, self.root, self.cache)
+            worker.expected = self.reader.expected
+            return worker
+        with ThreadPoolExecutor(1) as pool, patch.object(profit_queries, 'normalise', pause_after_observation):
+            try:
+                self.assertEqual(writer(pool, older).get(self.selector, 'old', self.today)[1]['status'], 'pending')
+                self.assertTrue(observed.wait(5))
+                newer = (stamp + timedelta(seconds=1)).isoformat()
+                self.archive([['456 | D4','100','55','45%', '4','5']], stamp=newer)
+                warm_day(self.store, self.reader, 'D4', self.day)
+                self.assertEqual(current(), (45, 4, 5, newer))
+            finally:
+                finish.set()
+        self.assertEqual(current(), (45, 4, 5, newer))
+        latest = (stamp + timedelta(seconds=2)).isoformat()
+        self.archive([['456 | D4','100','50','50%', '6','7']], stamp=latest)
+        latest_raw = self.store.get('summary', self.selector)['profile']['shipping']
+        with ThreadPoolExecutor(1) as pool:
+            writer(pool, latest_raw).get(dict(self.selector, refresh=True), 'new', self.today)
+        self.assertEqual(current(), (50, 6, 7, latest))
+        self.archive([['456 | D4','100','75','25%', '2','3']], stamp=stamp.isoformat())
+        self.assertEqual(warm_day(self.store, self.reader, 'D4', self.day), 'retained')
+        self.assertEqual(current(), (50, 6, 7, latest))
+        stale = dict(self.reader.load('D4', self.day), capturedAt=stamp.isoformat(),
+                     latestAttemptAt=stamp.isoformat(), costCny=75, profitCny=25, profitMarginPct=25,
+                     orders=2, transactions=3)
+        self.reader.save(stale)
+        self.assertEqual(current(), (50, 6, 7, latest))
 
     def test_existing_valid_day_survives_an_absent_archive(self):
         from home_profit_days import warm_day
