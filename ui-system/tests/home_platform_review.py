@@ -31,6 +31,32 @@ class PlatformReview(unittest.TestCase):
     def tearDown(self):
         self.assertEqual(self.f.forbidden,[])
 
+
+    def test_platform_card_displays_only_the_published_assigned_subtotal(self):
+        values={'all':200,'PS':999,'XBOX':999,'PC':999}
+        amounts={'all':None,'PS':-5,'XBOX':0,'PC':80}
+        cohort={k:dict(total_rows=20,unassigned_rows=1,assigned_gross_profit_cny=v,reason=None)
+                for k,v in amounts.items()}
+        self.f.publish('today','detail',values,platform_shipping=cohort)
+        self.refresh()
+        expect(self.page.locator('[data-platform-gap]')).to_contain_text('1 行发货未归属，约占 5%')
+        expect(self.row('PS').locator('strong')).to_have_attribute('aria-label','¥-5.00')
+        expect(self.row('XBOX').locator('strong')).to_have_attribute('aria-label','¥0.00')
+        expect(self.row('PC').locator('strong')).to_have_attribute('aria-label','¥80.00')
+        expect(self.row('PC').locator('.detail-text')).to_contain_text('占全站 FC27 发货毛利 40.0%')
+        for row in cohort.values(): row.update(unassigned_rows=2,reason='unassigned_over_limit')
+        self.f.publish('today','detail',values,version='above-limit',platform_shipping=cohort)
+        self.refresh()
+        expect(self.page.locator('[data-platform-gap]')).to_contain_text('约占 10%')
+        expect(self.page.locator('[data-platform-status]')).to_contain_text('平台毛利有值 0/3')
+        for platform in ('PS','XBOX','PC'):
+            expect(self.row(platform).locator('strong')).to_have_attribute('aria-label','—')
+        for row in cohort.values(): row.update(total_rows=None,unassigned_rows=None,reason='shipping_membership_unverified')
+        self.f.publish('today','detail',values,version='old-source',platform_shipping=cohort)
+        self.refresh()
+        expect(self.page.locator('[data-platform-gap]')).to_be_hidden()
+        expect(self.row('PC').locator('.detail-text')).to_contain_text('此快照缺少跨付款状态和日期的订单核验')
+
     def refresh(self):
         self.page.evaluate('refreshHome()')
 

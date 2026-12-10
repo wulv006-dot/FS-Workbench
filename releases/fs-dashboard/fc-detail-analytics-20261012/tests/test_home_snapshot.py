@@ -129,6 +129,7 @@ class HomeSnapshotTests(unittest.TestCase):
     def test_closed_and_incremental_inputs_use_native_projection_and_refuse_gaps(self):
         from home_source import project
         from test_fc_dashboard import CFG, order, ship, dataset
+        from fc_dashboard import SHIPPING_MEMBERSHIP_CONTRACT
         from fc_detail_model import aggregate
         from home_snapshot import DETAIL_FILTERS
         from unittest.mock import patch
@@ -136,7 +137,7 @@ class HomeSnapshotTests(unittest.TestCase):
         rows = [order(1), order(2, paytime='2026-10-12 09:00:00')]
         shipments = [ship(1), ship(2,'900','450','TEST2',at='2026-10-12 10:00:00')]
         pieces = []
-        contract = dataset([],[])['shipping_coverage'].get('membership_contract','native-membership-test')
+        contract = SHIPPING_MEMBERSHIP_CONTRACT
         for i, (lo, hi) in enumerate(spans):
             src = dataset([rows[i]], [shipments[i]])
             src['coverage'].update(period={'start':lo,'end':hi}, paid_complete=True)
@@ -154,8 +155,17 @@ class HomeSnapshotTests(unittest.TestCase):
             self.assertEqual(native_aggregate.call_args.args[0]['shipping_coverage']['membership_contract'],
                              contract)
             del pieces[-1]['shipping_coverage']['membership_contract']
-            project(pieces,q,CFG)
+            unverified = project(pieces,q,CFG)
             self.assertNotIn('membership_contract',native_aggregate.call_args.args[0]['shipping_coverage'])
+        for platform in ('PS','XBOX','PC'):
+            dashboard=unverified[platform]['fc_dashboard']
+            self.assertEqual(dashboard['platform_shipping']['reason'],'shipping_membership_unverified')
+            self.assertIsNone(dashboard['platform_shipping']['assigned_gross_profit_cny'])
+            self.assertIsNone(dashboard['totals']['gross_margin_pct'])
+            self.assertIsNone(dashboard['totals']['gross_profit_cny'])
+            self.assertEqual(dashboard['totals']['revenue_usd'],result[platform]['fc_dashboard']['totals']['revenue_usd'])
+        self.assertEqual(unverified['all']['fc_dashboard']['totals'],result['all']['fc_dashboard']['totals'])
+        self.assertIsNotNone(result['PC']['fc_dashboard']['platform_shipping']['assigned_gross_profit_cny'])
         for platform, detail in result.items():
             native = aggregate(expected, {**q,'platform':platform}, CFG)['fc_dashboard']
             self.assertEqual(detail['fc_dashboard']['totals'], native['totals'])

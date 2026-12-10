@@ -13,8 +13,8 @@ UNITS = ('fs-home-precompute.service', 'fs-home-precompute.timer')
 NAMES = ('fc_detail.py','fc_detail_reader.py','fc_dashboard.py','home_snapshot.py','home_runtime.py','home_source.py','home_worker.py')
 TARGETS = {**{n:RUNTIME+n for n in NAMES}, **{n:'/etc/systemd/system/'+n for n in UNITS}}
 BEFORE = {'fc_detail.py':'7874e6ca9bf3dfa75328e789367d38d61ee3ca13f0c17cb3dab12d51efb595a2',
-          'fc_detail_reader.py':'7c79c69466ef9e3ed12075d443efcf09330f2fd3d1c4d2f520a35c1c3499f44b',
-          'fc_dashboard.py':'fb1a138a3a9f593166f1970c3a3f1260f207868755a27c551f08fa191fab14d0'}
+          'fc_detail_reader.py':'f7934cbe19c405ccda41088d192001114910916649d9d355504e8e0030808211',
+          'fc_dashboard.py':'a0ff7f4f5cd7c8e26cad7c8a10e9ed1b6de32fb598921ab4be6467d2df4a743f'}
 BUSINESS = '5ec1ac5ca2204f913f27f9b68a414d72e764e9c9bb3d563ee5a4aabdf4091475'
 BASE = HERE.parent / 'deploy/release_navigation.py'
 
@@ -50,7 +50,9 @@ def prepare(output):
         files.append(dict(candidate=name,target=target,beforeSha256=BEFORE.get(name),sha256=hashlib.sha256(payload).hexdigest()))
     m = dict(schemaVersion=1,scope=SCOPE,businessWrites=False,timersChanged=True,releaseReady=True,files=files,
              runtimeRequired={u:{'ActiveState':'active'} for u in ('fs-business-range.service','fs-order-session.service')},
-             unchangedRequired=[{'path':'/var/www/dashboard/index.html','sha256':BUSINESS}])
+             unchangedRequired=[{'path':'/var/www/dashboard/index.html','sha256':BUSINESS},
+                                {'path':RUNTIME+'fc_detail_model.py',
+                                 'sha256':'9fc7fcfc924951d159725ac71fabe688d483bbe3f8175025746fb1d27f3c7386'}])
     publisher().validate(m,output)
     (output/'approved-manifest.json').write_text(json.dumps(m,indent=2)+'\n',encoding='utf-8')
     shutil.copyfile(BASE,output/'release_navigation.py')

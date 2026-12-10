@@ -1,5 +1,6 @@
 """Run the existing bounded reader through the shared direct Admin API client."""
 import hashlib, json, sys, time
+from collections import defaultdict
 from datetime import datetime, timezone, timedelta
 from urllib.parse import urlencode
 from urllib.error import URLError
@@ -45,7 +46,7 @@ def collect(request, query, config, shipping_reader=None, *, include_current_bac
     site_ids = {int(row['id']) for row in sites['data']['list'] if int(row['id']) > 0}
     if config['main_site_id'] not in site_ids: raise ValueError('main_site_mapping_unavailable')
     observations = []
-    def pages(filters, name):
+    def pages(filters, name, read_page=read, order_numbers=None):
         rows, expected, previous_id, seen_ids = [], None, float('inf'), set()
         received_source_rows, duplicates_dropped = 0, 0
         current = name.startswith('current-')
@@ -55,9 +56,9 @@ def collect(request, query, config, shipping_reader=None, *, include_current_bac
             for i, (field, value, operator) in enumerate(filters):
                 params.update({'search[%s][field]' % i: field, 'search[%s][val]' % i: value, 'search[%s][operator]' % i: operator})
                 if field == 'paytime': params['search[%s][render]' % i] = 'datetime'
-            status, raw = read('/admin/order.Order/index?' + urlencode(params))
+            status, raw = read_page('/admin/order.Order/index?' + urlencode(params))
+            if status in (301,302,401,403): raise PermissionError('fc_orders_denied')
             data = json.loads(raw)
-            if status in (401, 403): raise PermissionError('fc_orders_denied')
             if status != 200 or data.get('code') != 1: raise ValueError('fc_orders_unavailable')
             value = data.get('data') or {}; batch = value.get('list'); total = value.get('total')
             if __name__ == '__main__' and (page == 1 or page % 10 == 0): print('FC read %s page=%s total=%s' % (name, page, total), file=sys.stderr, flush=True)
@@ -66,6 +67,11 @@ def collect(request, query, config, shipping_reader=None, *, include_current_bac
             if total != expected: raise ValueError('fc_pagination_changed')
             if not batch and received_source_rows < expected: raise ValueError('fc_pagination_incomplete')
             if any(str(r.get('gid')) != str(config['game_id']) for r in batch): raise FCContractError('fc_filter_not_applied')
+            if order_numbers is not None:
+                if any(r.get('order_no') not in order_numbers for r in batch):
+                    raise FCContractError('fc_shipping_order_filter_not_applied')
+                if any(not str(r.get('id')).isdigit() or int(r['id']) <= 0 for r in batch):
+                    raise FCContractError('fc_shipping_order_id_unverified')
             received_source_rows += len(batch)
             if received_source_rows > expected: raise ValueError('fc_pagination_contract')
             if name.startswith('native-pid-'):
@@ -149,7 +155,7 @@ def collect(request, query, config, shipping_reader=None, *, include_current_bac
     if shipping_reader is not None:
         shipping_read_complete, known = False, {}
         try:
-            from fc_dashboard import shipping_membership
+            from fc_dashboard import SHIPPING_MEMBERSHIP_CONTRACT, shipping_membership
             shipping_payload = shipping_reader(query['period'])
             shipping = shipping_payload['rows'] if isinstance(shipping_payload,dict) else shipping_payload
             reconciliation = shipping_payload.get('coverage',{}) if isinstance(shipping_payload,dict) else {}
@@ -162,11 +168,30 @@ def collect(request, query, config, shipping_reader=None, *, include_current_bac
                 'reconciliation_status':'not_verified', 'native_summary_reconciled':False, **reconciliation,
                 'status':'partial', 'membership_status':'pending'}
             shipping_read_complete = True
-            # Payment membership is insufficient for transaction-time deliveries; resolve their exact whole orders.
-            known = {(r.get('site'), r['id']): r for r in backlog + in_period if r.get('site') and r.get('category_status')=='verified'}
-            missing = [r for r in shipping if (r['source'], r['sn']) not in known]
-            raw_resolved = []
-            resolved, failures = shipping_membership(request, missing, config, site_ids, normalize, raw_results=raw_resolved)
+            # An observed collision rules out a match. Only the complete index can prove uniqueness.
+            observed = defaultdict(dict)
+            for row in active + paid:
+                key = ((row.get('site') or {}).get('full_title'), str(row.get('order_no')))
+                observed[key][str(row.get('id'))] = row
+            exact_requests = 0
+            def exact_page(path):
+                nonlocal exact_requests
+                if exact_requests >= config.get('shipping_membership_request_budget',2000):
+                    raise ValueError('fc_shipping_membership_request_budget')
+                exact_requests += 1
+                status, raw = request(path)
+                if status not in (200,301,302,401,403):
+                    raise ValueError('fc_shipping_index_http_%d' % status)
+                return status, raw
+            def read_orders(numbers):
+                return pages([('gid',config['game_id'],'='),('order_no',','.join(numbers),'IN')],
+                             'shipping-membership', exact_page, set(numbers))
+            membership_coverage = {}
+            known, raw_resolved, failures = shipping_membership(
+                read_orders, shipping, config, site_ids, normalize, observed, membership_coverage)
+            membership_coverage['membership_requests'] = exact_requests
+            if not membership_coverage.get('membership_read_failed'):
+                membership_coverage['membership_contract'] = SHIPPING_MEMBERSHIP_CONTRACT
             # Shipping time and payment time are separate cohorts. Resolve older payments on their actual dates.
             groups = {}
             for row in raw_resolved:
@@ -179,18 +204,18 @@ def collect(request, query, config, shipping_reader=None, *, include_current_bac
                 try:
                     end = (datetime.strptime(day,'%Y-%m-%d')+timedelta(days=1)).strftime('%Y-%m-%d %H:%M')
                     paths, proof = native_relations(batch, {'start':day+' 00:00','end':end})
-                    resolved = [r for r in resolved if (str(r.get('site_id')),r['id']) not in {(str(v.get('site_id')),str(v['order_no'])) for v in batch}]
-                    resolved.extend(normalize(r,{**config,'_category_paths':paths},site_ids) for r in batch)
+                    for raw in batch:
+                        row = normalize(raw,{**config,'_category_paths':paths},site_ids)
+                        known[(row['site'],row['id'])] = row
                 except PermissionError: raise
                 except Exception: classification_failures += len(batch)
-            known.update({(r.get('site'), r['id']): r for r in resolved})
             content['shipping'], content['shipping_orders'] = shipping, list(known.values())
             content['shipping_coverage'] = {'status': 'available' if not failures else 'partial',
                 'membership_status': 'available' if not failures else 'partial',
                 'source': 'Order /order/admin_delivery/index.html', 'game_id': 1322,
                 'date_basis': 'trade_at', 'period': query['period'], 'membership_failures': failures,
                 'reconciliation_status': 'not_verified', 'native_summary_reconciled': False,
-                'outside_payment_classification_failures': classification_failures, **reconciliation}
+                'outside_payment_classification_failures': classification_failures, **reconciliation, **membership_coverage}
         except PermissionError: raise
         except Exception:
             if shipping_read_complete:
