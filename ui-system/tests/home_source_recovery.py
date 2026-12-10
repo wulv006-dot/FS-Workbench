@@ -6,6 +6,7 @@ import json
 import sys
 import time
 from urllib.parse import parse_qs, urlsplit
+from unittest.mock import patch
 
 from playwright.sync_api import expect, sync_playwright
 
@@ -13,7 +14,8 @@ UI = Path(__file__).resolve().parents[1]
 NATIVE = UI/'modules/native'
 SOURCE = UI.parent/'releases/fs-dashboard/fc-detail-analytics-20261012/source'
 sys.path.insert(0, str(SOURCE))
-from home_snapshot import BJ, DETAIL_FILTERS, periods, read, selector
+from fc_detail import FCDetails
+from home_snapshot import BJ, DETAIL_FILTERS, periods, read, selector, signature
 from home_worker import Publications
 from home_runtime import summary_projection
 
@@ -21,8 +23,10 @@ from home_runtime import summary_projection
 class Fixture:
     def __init__(self, browser, directory, candidate=None):
         self.at = datetime(2026,12,31,23,58,tzinfo=BJ)
-        self.root = Path(directory)
+        self.root = Path(directory)/'fc-home'
         self.store = Publications(self.root)
+        self.range = FCDetails(None,Path(directory)/'fc-detail')
+        self.revision = signature(self.range.config)
         self.page = browser.new_page()
         self.requests, self.forbidden = [], []
         self.candidate = candidate
@@ -60,7 +64,7 @@ class Fixture:
             o=dict(status='available',period=span,currency='USD',normalisedScope='all-websites',
                    capturedAt=cutoff,metrics={'profitMarginPct':metric(19.99,'percent')})
             data=summary_projection(q,a,o)
-        self.store.publish(selector(name,part,self.at,'fixture'),data,self.at-timedelta(minutes=8))
+        self.store.publish(selector(name,part,self.at,self.revision),data,self.at-timedelta(minutes=8))
 
     def serve(self, route):
         path=urlsplit(route.request.url)
@@ -72,7 +76,9 @@ class Fixture:
                 self.forbidden.append(q)
                 return route.fulfill(status=500,json={'error':'upstream_on_home_read'})
             self.requests.append((q['home'][0],q['part'][0]))
-            code,body=read(self.root,q,'fixture',self.at)
+            # Freeze the Beijing clock, including rollovers, while retaining the service's router and contract digest.
+            with patch('home_snapshot.read',side_effect=lambda path,params,rev:read(path,params,rev,self.at)):
+                code,body=self.range.get(q)
             return route.fulfill(status=code,json=body)
         if path.path.endswith('/targets'):
             return route.fulfill(json={'period':q['period'][0],'models':{'FC27':{'l1':[{'id':'prof','val':99999}]}}})
@@ -122,6 +128,7 @@ export const protectedRead=(uri,opts)=>fetch(uri,opts);
         cards=self.page.locator('.metrics article strong')
         assert [c.get_attribute('aria-label') for c in cards.all()]==['$20.09','$100.50','19.99%','11']
         assert not self.forbidden, self.forbidden
+        assert not self.range.jobs
 
 
 def measure(candidate=None):

@@ -54,7 +54,7 @@ class PlatformReview(unittest.TestCase):
         self.f.publish('today','detail')
         self.refresh()
         expect(self.row('PC').locator('strong')).to_have_attribute('aria-label','¥300.00')
-        key=selector('today','detail',self.f.at,'fixture')
+        key=selector('today','detail',self.f.at,self.f.revision)
         self.f.store.failed(key,'source_failed',self.f.at)
         self.refresh()
         expect(self.page.locator('[data-chart-status]')).to_contain_text('已过期')
