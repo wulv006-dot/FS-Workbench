@@ -130,6 +130,7 @@ class CouponDisplayRelease(unittest.TestCase):
         original=Mock();base=SimpleNamespace(hermes_admission_fence=original,model_release_lock=original)
         LOOTBAR_CALLER_SCOPE=target_map.LOOTBAR_CALLER_SCOPE
         namespace=dict(scope=target_map.COUPON_DISPLAY_SCOPE,COLLECTION_SCOPE=target_map.COLLECTION_SCOPE,LOOTBAR_CALLER_SCOPE=LOOTBAR_CALLER_SCOPE,base=base,
+                       CURVE_RECOVERY_SCOPES=target_map.CURVE_RECOVERY_SCOPES,
                        original_quiescent=Mock(side_effect=ValueError('original_model_not_idle')))
         quiet=next(n for n in load.body if isinstance(n,ast.FunctionDef) and n.name=='quiescent')
         exec(compile(ast.Module(body=[branch,quiet],type_ignores=[]),'coupon-fence-contract','exec'),namespace)
