@@ -86,6 +86,9 @@ def read(root, params, revision, at=None, denied_detail=None):
     missing = (200, dict(status='not_ready', period=period, part=part))
     if dates(period, anchor) is None:
         return missing
+    code, value = source_reference(root, part, profile, anchor, revision, at)
+    if code == 403:
+        return code, value
     packet = snapshot_file(location(root, profile, period, part))
     if not packet or packet.get('revision') != projection_revision(revision):
         return baseline or missing
@@ -95,7 +98,7 @@ def read(root, params, revision, at=None, denied_detail=None):
             or period == 'month-closed' and emitted.replace(day=1) != anchor.replace(day=1)):
         return baseline or missing
     # Check the selected day and, for an older retained version, its original source scope.
-    for offset in range((anchor-emitted).days + 1):
+    for offset in range(1, (anchor-emitted).days + 1):
         day = anchor - timedelta(days=offset)
         code, value = source_reference(root, part, profile, day, revision, at - timedelta(days=offset))
         if code == 403:

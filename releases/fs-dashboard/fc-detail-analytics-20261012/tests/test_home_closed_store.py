@@ -56,9 +56,11 @@ class ClosedEntryTests(unittest.TestCase):
         self.assertEqual(empty['status'],'not_ready')
 
     def test_current_and_original_source_withdrawal_defeat_retained_packets(self):
-        self.store(self.packet)
         old = Publications(self.root / 'fc-home')
         old.deny([selector('yesterday','main',self.at,self.revision)],self.at,'order_login_lost')
+        # not_ready would let a browser keep an earlier success during a withdrawal.
+        self.assertEqual(read(self.root,self.q,self.revision,self.at)[0], 403)
+        self.store(self.packet)
         for at in (self.at, self.at+timedelta(days=1)):
             code, value = read(self.root,{**self.q,'anchor':[at.date().isoformat()]},self.revision,at)
             self.assertEqual((code,value['reason']), (403,'order_login_lost'))
