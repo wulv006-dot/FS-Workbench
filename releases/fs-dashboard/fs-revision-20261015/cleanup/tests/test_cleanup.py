@@ -273,8 +273,14 @@ class PlannerTests(unittest.TestCase):
         before=next(x for x in ast.parse((ROOT/'candidate/profit_queries.py').read_text()).body if isinstance(x,ast.ClassDef))
         after=next(x for x in ast.parse(path.read_text()).body if isinstance(x,ast.ClassDef))
         old_save=next(x for x in before.body if isinstance(x,ast.FunctionDef) and x.name=='save')
-        new_save=next(x for x in after.body if isinstance(x,ast.FunctionDef) and x.name=='save')
-        self.assertEqual(ast.dump(old_save),ast.dump(new_save))
+        replace=next(x for x in after.body if isinstance(x,ast.FunctionDef) and x.name=='_replace')
+        # Compare the locked atomic replacement independently of the tested eviction policy.
+        del old_save.body[-1].body[-2:]
+        guarded=replace.body[-1].body
+        victims=guarded.pop(2)
+        self.assertEqual(ast.unparse(victims), 'victims = self._evictions(target) if trim else ()')
+        self.assertEqual(ast.unparse(guarded.pop()), 'for old in victims:\n    old.unlink()')
+        self.assertEqual(ast.dump(ast.Module(old_save.body, [])),ast.dump(ast.Module(replace.body, [])))
         load=next(x for x in after.body if isinstance(x,ast.FunctionDef) and x.name=='load')
         self.assertEqual(ast.dump(load.body[1].items[0].context_expr),ast.dump(ast.parse('cache_guard(self.cache)',mode='eval').body))
 
