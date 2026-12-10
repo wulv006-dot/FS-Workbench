@@ -38,6 +38,7 @@ QUESTIONS = {
     'fs.project.execution': (OPERATIONS, '任务、授权、发布和真实验收按什么约定执行？'),
     'fs.experience.archive-cycle': (OPERATIONS, '怎样复查日报归档周期的验证范围？'),
     'fs.decision.aion2-distribution-20261023': (REPORTS, 'Aion2 优惠码何时更正为分销分类？'),
+    'fs.history.old-prs-20261210': (OPERATIONS, '十条旧 PR 的原始回执、退役方案与回归测试存在哪里？'),
     'fs.candidate.layering': (OPERATIONS, '原知识分层提议如何归档？'),
 }
 

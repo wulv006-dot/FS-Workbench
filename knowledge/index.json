@@ -2705,6 +2705,81 @@
         "fc.marketing.retention-email": "retention-email-20261209"
       },
       "knowledge_updated_at": "2026-12-09"
+    },
+    {
+      "id": "fs.history.old-prs-20261210",
+      "revision": "2026-12-10",
+      "layer": "archive",
+      "status": "archived",
+      "modules": [
+        "FS"
+      ],
+      "effective_at": "2026-12-10",
+      "owner": "吴律；原模块维护者",
+      "authority": "git",
+      "source_commit": null,
+      "source": {
+        "path": "docs/archive/old-prs-20261210/README.md",
+        "sha256": "f8719f06c6574eeefbe0201039dfbc7320b01221c4d9b0e9c762560637709384",
+        "hash_basis": "utf8_lf"
+      },
+      "supersedes": [],
+      "provenance": [
+        {
+          "kind": "historical_pull_request",
+          "url": "https://github.com/wulv006-dot/FS-Workbench/pull/1510",
+          "head": "780e7f9d9324118a16ce27520f31f73393013b12"
+        },
+        {
+          "kind": "historical_pull_request",
+          "url": "https://github.com/wulv006-dot/FS-Workbench/pull/1458",
+          "head": "502f93d727618aee8663f463c4439c96e5cdd1ac"
+        },
+        {
+          "kind": "historical_pull_request",
+          "url": "https://github.com/wulv006-dot/FS-Workbench/pull/1285",
+          "head": "d69041c9a9e230b80afef7c7779e8fd5ef57f2be"
+        },
+        {
+          "kind": "historical_pull_request",
+          "url": "https://github.com/wulv006-dot/FS-Workbench/pull/988",
+          "head": "ad593828a54901dd5072442c33922034c0c0011f"
+        },
+        {
+          "kind": "historical_pull_request",
+          "url": "https://github.com/wulv006-dot/FS-Workbench/pull/972",
+          "head": "9d65b63ba84d8d7dbf3711ee0ccc4ccdc0e22099"
+        },
+        {
+          "kind": "historical_pull_request",
+          "url": "https://github.com/wulv006-dot/FS-Workbench/pull/586",
+          "head": "53ea1ba02b2b1b2dd54b99281d3a1d49e5add5e6"
+        },
+        {
+          "kind": "historical_pull_request",
+          "url": "https://github.com/wulv006-dot/FS-Workbench/pull/1315",
+          "head": "170a7a982831451868d5e3392372ab663f7c3443"
+        },
+        {
+          "kind": "historical_pull_request",
+          "url": "https://github.com/wulv006-dot/FS-Workbench/pull/1308",
+          "head": "d16d3b93feb475307e903860cbd644d80522c79f"
+        },
+        {
+          "kind": "historical_pull_request",
+          "url": "https://github.com/wulv006-dot/FS-Workbench/pull/1180",
+          "head": "192ead5f9d24014891b635eb3d18c2c8c702aa47"
+        },
+        {
+          "kind": "historical_pull_request",
+          "url": "https://github.com/wulv006-dot/FS-Workbench/pull/894",
+          "head": "7613d4859ab1fc3a36927a1828ca0b8d1ef20a6c"
+        }
+      ],
+      "consumers": [
+        "历史回放"
+      ],
+      "time_precision": "date_only"
     }
   ],
   "base_commit": "b375b7835b7f3fdd2bbbea8470c228f4c555de79"
