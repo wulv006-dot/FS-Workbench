@@ -111,11 +111,21 @@ function mountMotionHome({signal, policy, mainSite, LiveSummary, halt}) {
       s.addEventListener('abort',abort,{once:true});
     });
   }
-  async function readReady(path, s, budget, pendingDelay=()=>0) {
-    const deadline = Date.now()+budget;
+  async function readReady(path, s, budget, pendingDelay=()=>0, fcPending) {
+    const started=Date.now(), deadline=started+budget;
+    let backoff=3000;
     while (Date.now()<deadline) {
       const r = await read(path,s), d = await r.json();
-      const delay=r.status===202 || r.status===429 ? Math.max(3,Math.min(30,Number(d.retryAfter)||3))*1000 : pendingDelay(d);
+      const pending=r.status===202 || r.status===429;
+      let delay=pending ? Math.max(3,Math.min(30,Number(d.retryAfter)||3))*1000 : pendingDelay(d);
+      if (pending && fcPending) {
+        fcPending();
+        const remaining=deadline-Date.now();
+        if (remaining<=delay) break;
+        delay=Math.max(delay,Math.min(backoff,remaining-1000));
+        // Keep the normal short poll for the first 15 seconds of an ordinary cache fill.
+        if (Date.now()-started>=15000) backoff=Math.min(30000,2*backoff);
+      }
       if (!delay) return d;
       if (Date.now()+delay>=deadline) break;
       await pause(delay,s);
@@ -123,10 +133,9 @@ function mountMotionHome({signal, policy, mainSite, LiveSummary, halt}) {
     throw Error('数据读取超时');
   }
   const rangePath=query=>'/dashboard/fs-home/range.json?'+new URLSearchParams(query);
-  const readRange=(query,s)=>readReady(rangePath(query),s,920000);
-  async function detail(dates, platform, s) {
+  async function detail(dates, platform, s, onPending=()=>{}) {
     const query = {mode:'fc-detail',profile:'FC27',...dates,platform,site_group:'all',customer:'all',product:'all',bucket:'all',pool:'paid'};
-    const d = await readRange(query,s);
+    const d = await readReady(rangePath(query),s,920000,undefined,onPending);
     const keys = ['start','end','platform','site_group','customer','product','bucket','pool','grain'];
     if (d.contractId!=='fc27-detail-analytics-v1' || !d.snapshot_id ||
         d.fc_dashboard?.contractId!=='fc-dashboard-category-v1-20261106' ||
@@ -153,7 +162,7 @@ function mountMotionHome({signal, policy, mainSite, LiveSummary, halt}) {
     b.addEventListener('click',()=>toggle(b,panel,b.getAttribute('aria-expanded')!=='true'),{signal});
   });
   const platforms=homeMotionPlatforms(root,{dom,fmt,toggle,detail,report,signal});
-  let goalSummary = '';
+  let goalSummary = '', goalPending=false;
   function describePace({gap, dailyUsd, remainingDays, shortfallUsd}) {
     if (gap === null) return '进度判断缺失。';
     const magnitude = Math.abs(gap);
@@ -167,7 +176,9 @@ function mountMotionHome({signal, policy, mainSite, LiveSummary, halt}) {
     else need = '未达标，尚差 ' + fmt(shortfallUsd,'$') + '，平均每天还需 ' + fmt(dailyUsd,'$');
     return difference + '。剩余 ' + days + ' 天，' + need + '。';
   }
-  async function goal(p) {
+  async function goal(p, refresh) {
+    if (goalKey===p.day && (goalPending || !refresh)) return;
+    goalKey=p.day;goalPending=true;
     goalController?.abort();
     goalController = new AbortController();
     const s = AbortSignal.any([signal,goalController.signal]);
@@ -181,14 +192,25 @@ function mountMotionHome({signal, policy, mainSite, LiveSummary, halt}) {
     $('[data-goal-target]').textContent='正在读取 '+p.month+' 目标';
     $('[data-goal-status]').textContent='正在核对全站累计预计毛利润…';
     const configPromise = readReady('/dashboard/management/config/api/targets?period='+p.month,s,100000,
-      d=>d.status==='pending'?2000:0);
-    const [config, result] = await Promise.allSettled([configPromise, monthlyEstimate(dates,s)]);
+      d=>d.status==='pending'?2000:0).then(cfg=>{
+        const targets=cfg?.models?.FC27?.l1?.filter(t=>t.id==='prof') || [];
+        const t=targets.length===1?targets[0]:null;
+        const target=cfg?.period===p.month && t && (t.sourceValue==null || t.sourceValue==='') ? t.val : null;
+        if (!s.aborted) $('[data-goal-target]').textContent=targetLabel(target);
+        return target;
+      });
+    const estimatePromise=monthlyEstimate(dates,s).then(data=>{
+      if (!s.aborted) {
+        actualNumber.set(fmt(data.profit,'$'));
+        $('[data-goal-status]').textContent=(data.cutoff?'北京时间截至 '+data.cutoff+'，':'')+'正在核对月目标';
+      }
+      return data;
+    });
+    function targetLabel(target) {return Number.isFinite(target) && target>0 ? '月目标 '+fmt(target,'$') : '当月目标缺失';}
+    const [config, result] = await Promise.allSettled([configPromise, estimatePromise]);
     if (s.aborted) return;
-    const cfg=config.value;
-    const targets=cfg?.models?.FC27?.l1?.filter(t=>t.id==='prof') || [];
-    const t=targets.length===1?targets[0]:null;
-    const target=cfg?.period===p.month && t && (t.sourceValue==null || t.sourceValue==='') ? t.val : null;
-    const targetText=Number.isFinite(target) && target>0 ? '月目标 '+fmt(target,'$') : '当月目标缺失';
+    goalPending=false;
+    const target=config.value, targetText=targetLabel(target);
     $('[data-goal-target]').textContent=targetText;
     const data=result.value, actualUsd=data?.profit;
     const progress=homeGoalProgress(p.month,data?.cutoff,actualUsd,target);
@@ -230,21 +252,73 @@ function mountMotionHome({signal, policy, mainSite, LiveSummary, halt}) {
     $('[data-period]').textContent=period+' 北京时间，'+note;
     report('metrics',[count<4?'经营指标可用 '+count+'/4':'',warn].filter(Boolean).join('，'));
   }
-  async function showDetail(d, p, s) {
+  function showDetail(d) {
     const fc=d.fc_dashboard, rows=fc.trend || [];
     const points=rows.map(row=>({date:row.date,value:Number.isFinite(row.gross_profit_cny)?row.gross_profit_cny:null}));
     chart(points);
     const n=points.filter(row=>row.value!==null).length;
     const coverage=fc.coverage || {};
-    const caveats=[!d.source_period?.end?'来源截止待核':'',d.stale?'已过期':'',d.refreshing?'缓存更新中':'',coverage.status && coverage.status!=='available'?'发货覆盖 '+coverage.status:'',
+    const coverageNote=coverage.status==='partial'?'发货数据仅部分覆盖':coverage.status && coverage.status!=='available'?'发货覆盖 '+coverage.status:'';
+    const caveats=[!d.source_period?.end?'来源截止待核':'',d.stale?'已过期':'',d.refreshing?'缓存更新中':'',coverageNote,
       coverage.reconciliation_status==='mismatch'?'发货对账不一致':'', d.coverage?.missing_days?.length?'缺失 '+d.coverage.missing_days.join('、'):''].filter(Boolean);
     const countText='毛利有值 '+n+'/'+points.length+' 个时点';
     $('[data-chart-status]').textContent=[countText,...caveats].join('，');
     report('chart',!n||n!==points.length||caveats.length?[countText,...caveats].join('，'):'');
-    await platforms.show(d,p,s);
   }
-  function load(key) {
-    selection=key; const p=projection(key), token=++generation;
+  let fcJob;
+  const retryFc=$('[data-retry-fc]');
+  function loadFc(p, retry=false) {
+    const key=JSON.stringify(p.fc);
+    if (fcJob?.key===key && fcJob.pending) return;
+    fcJob?.controller.abort();
+    const previous=fcJob?.key===key && fcJob.hasBase;
+    const job={key,controller:new AbortController(),pending:true,hasBase:previous};
+    fcJob=job;
+    const s=AbortSignal.any([signal,job.controller.signal]);
+    retryFc.hidden=true;
+    if (!previous) {
+      chart([]);platforms.clear();
+      $('[data-chart-period]').textContent=p.period;
+      $('[data-platform-period]').textContent=p.period;
+    } else {
+      $('[data-retry-platform]').hidden=true;
+    }
+    const action=retry?'正在重试':'正在读取';
+    $('[data-chart-status]').textContent=previous?'正在复核全站发货走势，仍可查看上次读取的同区间数据。':action+'全站 FC27 发货走势，主站指标和月目标独立更新。';
+    $('[data-platform-status]').textContent=previous?'复核期间可查看上次读取的同区间平台明细。':'等待本区间的 FC 发货快照，再读取各平台明细。';
+    report('chart','正在读取全站发货走势');report('platform','平台明细等待发货快照');
+    function fail(error) {
+      if (s.aborted) return;
+      job.controller.abort();
+      job.pending=false;job.hasBase=false;
+      chart([]);platforms.clear();
+      $('[data-chart-period]').textContent=p.period;
+      $('[data-platform-period]').textContent=p.period;
+      $('[data-chart-status]').textContent=error.message;
+      $('[data-platform-status]').textContent='平台明细未取得：'+error.message;
+      report('chart','发货走势：'+error.message);report('platform','平台明细：'+error.message);
+      retryFc.hidden=error.status===403;
+    }
+    detail(p.fc,'all',s).then(d=>{
+      if (s.aborted) return;
+      job.hasBase=true;
+      $('[data-chart-period]').textContent=homeSourcePeriod(d)+'，全站发货毛利（人民币）';
+      showDetail(d);
+      platforms.clear();
+      platforms.show(d,p,s,fail,busy=>{job.pending=busy;});
+    }).catch(fail);
+  }
+  retryFc.addEventListener('click',()=>{
+    const p=projection(selection);
+    if (fcJob?.key===JSON.stringify(p.fc)) loadFc(p,true);
+    else load(selection,true);
+  },{signal});
+  let mainKey='', mainPending=false;
+  function loadMain(key,p) {
+    const requested=key+p.period;
+    if (mainPending && mainKey===requested) return;
+    mainKey=requested;mainPending=true;
+    const token=++generation;
     fetchRange?.abort();summary?.stop();
     fetchRange=new AbortController();
     const s=AbortSignal.any([signal,fetchRange.signal]);
@@ -253,11 +327,7 @@ function mountMotionHome({signal, policy, mainSite, LiveSummary, halt}) {
     // While waiting, the old figures retain their own dates. Copy is enabled only for fresh selection.
     const previous=$('[data-period]').dataset.period;
     $('[data-period]').textContent='正在读取 '+p.period+(previous?'，指标仍为 '+previous:'');
-    const oldChart=$('[data-chart-period]').textContent, oldPlatform=$('[data-platform-period]').textContent;
-    $('[data-chart-status]').textContent='正在读取 '+p.period;
-    $('[data-platform-status]').textContent='正在读取 '+p.period;
-    $('[data-platform-rows]').inert=true;
-    report('metrics','正在核对所选区间');report('chart','正在核对走势');report('platform','正在核对平台明细');
+    report('metrics','正在核对所选区间');
     const accept=(m,note,warn='')=>{
       if (!current()) return;
       $('[data-period]').dataset.period=p.period;
@@ -271,7 +341,7 @@ function mountMotionHome({signal, policy, mainSite, LiveSummary, halt}) {
         const matches=source=>source?.period?.start===d.period.start && source?.period?.end===d.period.end;
         const m=mainSite({supplement:matches(d.supplement)?d.supplement:null,primary:matches(d.source)?d.source:null}).metrics;
         accept(m,'今日快照截至 '+d.period.end+(d.stale?'，已过期':''), d.stale?'今日快照已过期':d.status==='partial'?'今日快照部分覆盖':'');
-      }).catch(e=>accept(null,e.message));
+      }).catch(e=>accept(null,e.message)).finally(()=>{if (current()) mainPending=false;});
     } else {
       summary=new LiveSummary(()=>({profile:'MMOEXP',...p.dates}),d=>{
         const m=mainSite(d.profile).metrics, sources=d.sources || {};
@@ -283,23 +353,14 @@ function mountMotionHome({signal, policy, mainSite, LiveSummary, halt}) {
         else if (['denied','unavailable'].includes(state.phase)) accept(null,state.message);
         else if (state.phase==='stale') report('metrics',state.message);
       });
-      summary.read=path=>read(path,s);summary.check();
+      summary.read=path=>read(path,s);
+      summary.check().finally(()=>{if (current()) mainPending=false;});
     }
-    const detailPromise=detail(p.fc,'all',s);
-    detailPromise.then(d=>{
-      if (!current()) return;
-      $('[data-chart-period]').textContent=homeSourcePeriod(d)+'，全站发货毛利（人民币）';
-      return showDetail(d,p,s);
-    }).catch(e=>{
-      if (!current()) return;
-      chart([]);platforms.clear();$('[data-platform-rows]').inert=true;
-      $('[data-chart-period]').textContent=p.period;$('[data-platform-period]').textContent=p.period;
-      $('[data-chart-status]').textContent=e.message;$('[data-platform-status]').textContent=e.message;
-      report('chart','发货走势：'+e.message);report('platform','平台明细：'+e.message);
-    });
-    if (!oldChart) $('[data-chart-period]').textContent=p.period;
-    if (!oldPlatform) $('[data-platform-period]').textContent=p.period;
-    if (goalKey!==p.day) {goalKey=p.day;goal(p);}
+  }
+  function load(key, refresh=false) {
+    selection=key;
+    const p=projection(key);
+    loadMain(key,p);loadFc(p);goal(p,refresh);
   }
   FSMotion.Seg($('.fs-seg'),load,signal);
   copy.addEventListener('click',async()=>{
@@ -316,5 +377,5 @@ function mountMotionHome({signal, policy, mainSite, LiveSummary, halt}) {
     generation++;copyEpoch++;clearTimeout(copyTimer);fetchRange?.abort();summary?.stop();goalController?.abort();ring.stop();
     root.hidden=true;root.innerHTML=template;
   },{once:true});
-  return () => {goalKey=null;load(selection);};
+  return () => load(selection,true);
 }
