@@ -24,6 +24,11 @@ GAMES = [{'adminGameId': 1327, 'name': 'FC 27', 'orders': 400, 'revenueUsd': 300
          {'adminGameId': 456, 'name': 'Diablo 4', 'orders': 300, 'revenueUsd': 20000.0},
          {'adminGameId': 506, 'name': 'RS', 'orders': 50, 'revenueUsd': 24550.0},
          {'adminGameId': 777, 'name': 'Zero', 'orders': 0, 'revenueUsd': 0.0}]
+# These regressions were written for the #1544 cells; the rest of the page then fell back to
+# 接入中 or the management view. Tests open further cells with Multigame.ready; the shipped
+# table is reviewed in home_ready_review.py.
+LEGACY_CELLS = ['ALL|yesterday|cards', 'ALL|week|cards', 'ALL|yesterday|ranking', 'ALL|week|ranking',
+                'FC27|week|trend', 'ALL|month|goal', 'ALL|month|board']
 
 
 def management(end='2026-12-30'):
@@ -55,6 +60,7 @@ class Multigame(Fixture):
         super().__init__(browser, directory)
         self.extra, self.fail, self.delay, self.snapshot_reads, self.once = {}, {}, {}, [], {}
         self.view_delay, self.errors, self.view = 0, [], management
+        self.cells = LEGACY_CELLS
         self.page.on('pageerror', lambda e: self.errors.append(str(e)))
 
     def serve(self, route):
@@ -92,6 +98,8 @@ class Multigame(Fixture):
         for path in (UI / 'components/fs-motion.js', NATIVE / 'home-motion-games.js', NATIVE / 'home-motion-chart.js',
                      NATIVE / 'home-motion-platforms.js', NATIVE / 'home-multigame.js'):
             self.page.add_script_tag(content=path.read_text('utf-8'))
+        if self.cells is not None:
+            self.page.evaluate('cells => {HOME_READY.clear(); cells.forEach(c => HOME_READY.set(c, "ready"));}', self.cells)
         self.page.evaluate("""() => {
           document.documentElement.dataset.fsMotion='off';
           window.session=new AbortController();
@@ -159,8 +167,24 @@ class Multigame(Fixture):
         self.extra[(period, part, route or profile)] = dict(status='available', period=period, part=part, stale=False,
                                                          ageSeconds=480, sourceAgeSeconds=900, data=summary_projection(q, a, o))
 
+    def open_before_mount(self, *cells):
+        # The same cells as ready(), set before the page mounts: no earlier read is in flight.
+        self.cells = self.cells + self.keys(*cells)
+
     def ready(self, *cells):
-        self.page.evaluate('cells => cells.forEach(c => HOME_SNAPSHOT_READY.add(c))', list(cells))
+        self.page.evaluate('cells => cells.forEach(c => HOME_READY.set(c, "ready"))', self.keys(*cells))
+
+    @staticmethod
+    def keys(*cells):
+        # part|range|profile → the page modules that document feeds.
+        keys = []
+        for cell in cells:
+            part, range_, profile = cell.split('|')
+            game = 'ALL' if part == 'main' else profile
+            modules = {'main': ['cards', 'ranking'], 'detail': ['trend'],
+                       'summary': ['cards'] + (['sites'] if profile != 'FC27' else []) + (['goal'] if range_ == 'month' else [])}[part]
+            keys += [game + '|' + range_ + '|' + m for m in modules]
+        return keys
 
     def cards(self):
         return [c.get_attribute('aria-label') for c in self.page.locator('.metrics article strong').all()]
@@ -650,14 +674,14 @@ class MultigameReview(unittest.TestCase):
         expect(f.page.locator('[data-goal-prev]')).to_be_visible()
         self.assertIn('b_start=2026-12-01&b_end=2026-12-31', f.page.locator('[data-goal-prev]').get_attribute('href'))
 
-    def test_kept_fc_month_cards_and_goal_share_amount_and_cutoff_until_withdrawal(self):
+    def test_kept_month_cards_and_goal_share_amount_and_cutoff_until_withdrawal(self):
         from datetime import timedelta
         f = self.fixture()
         f.at = f.at.replace(day=28)
         f.page.clock.set_fixed_time(f.at)
-        f.summary('month-closed','FC27','2026-12-01','2026-12-27',90,30,'2026-12-28 00:00')
-        f.visit('?game=FC27&range=month')
-        f.ready('summary|month|FC27')
+        f.summary('month-closed','D4','2026-12-01','2026-12-27',90,30,'2026-12-28 00:00')
+        f.open_before_mount('summary|month|D4')
+        f.visit('?game=D4&range=month')
         f.page.evaluate('refreshHome()')
         profit = f.page.locator('.metrics article strong').nth(2)
         actual = f.page.locator('[data-goal-actual]')
@@ -665,7 +689,7 @@ class MultigameReview(unittest.TestCase):
             expect(profit).to_have_attribute('aria-label',amount)
             expect(actual).to_have_attribute('aria-label',amount)
         both('$27.00')
-        key = ('month-closed','summary','FC27')
+        key = ('month-closed','summary','D4')
         del f.extra[key]
         f.at += timedelta(days=1)
         f.page.clock.set_fixed_time(f.at)
@@ -681,12 +705,33 @@ class MultigameReview(unittest.TestCase):
         expect(f.page.locator('[data-capsule-text]')).to_have_text('等待收口')
         both('—')
 
+    def test_fc27_month_never_keeps_an_earlier_version(self):
+        # Same steps as above for FC27: after midnight the kept 12-27 month is not shown (吴律 12/10).
+        from datetime import timedelta
+        f = self.fixture()
+        f.at = f.at.replace(day=28)
+        f.page.clock.set_fixed_time(f.at)
+        f.summary('month-closed','FC27','2026-12-01','2026-12-27',90,30,'2026-12-28 00:00')
+        f.open_before_mount('summary|month|FC27')
+        f.visit('?game=FC27&range=month')
+        f.page.evaluate('refreshHome()')
+        profit = f.page.locator('.metrics article strong').nth(2)
+        expect(profit).to_have_attribute('aria-label','$27.00')
+        del f.extra[('month-closed','summary','FC27')]
+        f.at += timedelta(days=1)
+        f.page.clock.set_fixed_time(f.at)
+        f.page.evaluate('refreshHome()')
+        expect(f.page.locator('[data-capsule-text]')).to_have_text('数据准备中')
+        expect(profit).to_have_attribute('aria-label','—')
+        expect(f.page.locator('[data-goal-actual]')).to_have_attribute('aria-label','—')
+        expect(f.page.locator('[data-goal-status]')).to_contain_text('数据准备中')
+
     def test_month_retention_after_midnight_requires_the_same_calendar_month(self):
         from datetime import timedelta
         f = self.fixture()
-        f.summary('month-closed','FC27','2026-12-01','2026-12-30',14828.30,30,'2026-12-31 00:00')
-        f.visit('?game=FC27&range=month')
-        f.ready('summary|month|FC27')
+        f.summary('month-closed','D4','2026-12-01','2026-12-30',14828.30,30,'2026-12-31 00:00')
+        f.open_before_mount('summary|month|D4')
+        f.visit('?game=D4&range=month')
         f.page.evaluate('refreshHome()')
         sale = f.page.locator('.metrics article strong').first
         expect(sale).to_have_attribute('aria-label','$14,828.30')
@@ -701,7 +746,7 @@ class MultigameReview(unittest.TestCase):
         expect(f.page.locator('[data-capsule-text]')).to_have_text('等待收口')
         self.assertNotIn('$14,828.30', f.cards())
         expect(f.page.locator('[data-goal-actual]')).to_have_attribute('aria-label','—')
-        f.summary('month-closed','FC27','2027-01-01','2027-01-01',90,30,'2027-01-02 00:00')
+        f.summary('month-closed','D4','2027-01-01','2027-01-01',90,30,'2027-01-02 00:00')
         f.page.evaluate('refreshHome()')
         expect(sale).to_have_attribute('aria-label','$90.00')
         f.extra.clear()

@@ -2,7 +2,25 @@
 
 更新：2026-12-10，按吴律 12/10 定的「首页一律收口到昨天」。基线 `origin/main` 661220e5（含 #1544）。
 
-前端只读已发布快照，不发任何现算请求，也不读「今天」。代码里的同一张表在 `ui-system/modules/native/home-motion-games.js`：`HOME_SNAPSHOT_PERIOD`（区间名）、`HOME_SNAPSHOT_READY`（已上线的格）、`homeSnapshotSpec`（模块 → part）。G0-2 某格发布后，往 `HOME_SNAPSHOT_READY` 加一行 `part|区间|profile`，页面逻辑不用改。
+前端只读已发布快照，不发任何现算请求，也不读「今天」。代码里的同一张表在 `ui-system/modules/native/home-motion-games.js`：`HOME_SNAPSHOT_PERIOD`（区间名）、`HOME_READY`（就绪表）、`homeSnapshotSpec`（模块 → part）。
+
+### 就绪表 `HOME_READY`
+
+键为 `视图|区间|模块`，值为 `ready` 或 `preparing`；不在表里即「接入中」。切换某格只改这一行，页面逻辑不用改。
+
+| 模块 | 页面位置 | 区间 | 读的来源 |
+|---|---|---|---|
+| `cards` | 四卡 | 昨天／近 7 天／本月 | 全站 `main`，单游戏 `summary` |
+| `ranking` | 全站贡献排行 | 同上 | 与四卡同一份 `main` 的 `games` |
+| `sites` | 单游戏站点销售（非 FC） | 同上 | 与四卡同一份 `summary` 的 `channels` |
+| `trend` | FC27 走势和平台 | 同上 | `detail` |
+| `goal` | 目标环 | 只有 `month` | 全站：管理台总览；单游戏：`summary month-closed` |
+| `board` | 全站进度板 | 只有 `month` | 管理台总览 |
+
+- `ready`：读已发布来源并显示。`preparing`：显示「数据准备中」，不发请求，文案与 FC27 本月准备态相同。不在表里：显示「接入中」，不发请求；单游戏目标环和全站本月排行此时改用经营管理台口径。
+- `ranking`、`sites` 跟四卡读同一份文档，需四卡为 `ready`。
+- 当前全为 `ready`：全站和 FC27、POE2、D4、Aion2、WoW Forever 的 `cards` × 三档（单游戏非 FC 另有 `sites`，全站另有 `ranking`，FC27 另有 `trend`），以及 `ALL|month|goal`、`ALL|month|board` 和五款热门游戏的 `游戏|month|goal`。这正是 #1549 `home_closed.build_cells` 发布、#1550 `home_closed_store.read` 提供的格；`days` 未发布，不在表里。
+- 动态准备态（不靠表）：FC27 本月 `summary`／`detail` 为 `not_ready` 或冷开退回的前一日包（`retained`）时显示「数据准备中」，不沿用旧版；全站排行的回包没有 `games`（或有销售额但 `games` 为空）时排行显示「数据准备中」，四卡、目标环、进度板照常。「本区间暂无成交」只在总额为 0 时出现。
 
 ## 0. 去掉「今天」后删了什么
 
@@ -53,7 +71,8 @@ GET /dashboard/fs-home/range.json?mode=fc-detail&profile={P}&home={period}&part=
 
 | 情况 | 页面 |
 |---|---|
-| 该格不在 `HOME_SNAPSHOT_READY` | 数值「—」，卡内写「该游戏／区间的后台快照接入中（G0-2）」，不发请求 |
+| 该格不在 `HOME_READY` | 数值「—」，卡内写「该游戏／区间的后台快照接入中（G0-2）」，不发请求 |
+| 该格为 `preparing`，或上文的动态准备态 | 数值「—」，写「数据准备中：合格的整段数据到位后自动显示，不用半日或旧数顶替。」，不用上一版顶替 |
 | 切换游戏或区间 | 新回包到达前，旧范围的四卡、说明里的主站拆分、排行和复制内容立即清空 |
 | `status:'not_ready'`（等待收口） | 有同游戏、同区间、已收口的上一版时显示它，并标「已过期」。四卡标签、说明、排行副标题、复制摘要都用这一版实际的起止日期（例如「昨天（2026-12-30）」），不用当前选择的日期。没有上一版时显示「—」和「本区间快照尚未生成」 |
 | `stale:true` | 照常显示数值，标「已过期」和收口日期 |

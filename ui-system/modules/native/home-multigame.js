@@ -270,7 +270,7 @@ function mountMotionHome({signal, policy, mainSite, halt}) {
       fcKept.set(fcKey(publishedPeriod(published, p)), published);
       return published;
     }, error => {
-      const ordinary = !error.homeSourceDenied && error.status !== 403 && error.status !== 401 && !error.dateChanged && error.name !== 'AbortError';
+      const ordinary = !error.preparing && !error.homeSourceDenied && error.status !== 403 && error.status !== 401 && !error.dateChanged && error.name !== 'AbortError';
       const kept = fcKept.get(fcKey(p));
       if (ordinary && kept) return {...kept, stale:true, retained:error.message};
       throw error;
@@ -481,6 +481,12 @@ function mountMotionHome({signal, policy, mainSite, halt}) {
     const spec = homeSnapshotSpec(g.key, view.range, 'cards');
     const key = [g.key, p.range, p.range === 'month' ? p.month : ''].join('|');
     hint('cards');
+    if (spec?.state === 'preparing') {
+      clearCards(HOME_PREPARING); paintSplitWaiting(HOME_PREPARING);
+      if (view.range === 'month' && view.game !== HOME_ALL) feedGoal(null, p);
+      setCapsule('数据准备中', scope + rangeName + '：' + HOME_PREPARING, 'busy');
+      return;
+    }
     if (!spec?.ready) {
       clearCards(WAITING);
       setCapsule('快照接入中', scope + rangeName + '的收口快照还没上线，首页不现算，接上后自动显示。', 'busy');
@@ -520,7 +526,8 @@ function mountMotionHome({signal, policy, mainSite, halt}) {
       const prev = last.get(key);
       // Waiting for closure: the previous closed version, with its own dates. Any other
       // failure: only a version with the same dates (the same cutoff).
-      if (prev && (e.notReady || sameDates(prev.values.dates, p.dates))) {
+      // FC27 本月 「数据准备中」 never falls back to a kept version.
+      if (prev && !e.preparing && (e.notReady || sameDates(prev.values.dates, p.dates))) {
         const values = {...prev.values, stale:true};
         hint('cards', (e.notReady ? scope + periodText(p.dates, p) + '还在等待收口，先显示 ' : '暂时没读到最新快照，先显示 ') +
           periodText(values.dates, p) + '（收口至 ' + (closedDay(values.cutoff) || '上次') + '）的上一版。', e.message);
@@ -529,8 +536,8 @@ function mountMotionHome({signal, policy, mainSite, halt}) {
       }
       clearCards(e.notReady ? e.message : '暂无数据'); paintSplitWaiting(e.notReady ? e.message : '暂无数据');
       if (view.range === 'month' && view.game !== HOME_ALL) feedGoal(null, p);
-      hint('cards', e.notReady ? scope + '本区间快照尚未生成，生成后自动显示。' : '暂时没拉到' + scope + '数据，点右上角「刷新」重试。', e.message);
-      setCapsule(e.notReady ? '等待收口' : '更新失败', e.message, e.notReady ? 'busy' : 'error');
+      hint('cards', e.preparing ? e.message : e.notReady ? scope + '本区间快照尚未生成，生成后自动显示。' : '暂时没拉到' + scope + '数据，点右上角「刷新」重试。', e.message);
+      setCapsule(e.preparing ? '数据准备中' : e.notReady ? '等待收口' : '更新失败', e.message, e.notReady ? 'busy' : 'error');
     });
   }
   function paintSplitWaiting(text=WAITING, sub) {
@@ -565,9 +572,14 @@ function mountMotionHome({signal, policy, mainSite, halt}) {
   function paintRanking(supplement, t, text, values) {
     if (!t.accept(HOME_ALL)) return;
     $('[data-rank-explain]').textContent = ADMIN_RANK_EXPLAIN;
-    const games = supplement?.dimensions?.games;
+    const games = supplement?.dimensions?.games, state = homeReady(HOME_ALL, view.range, 'ranking');
+    // Absent on 本月: the management ranking paints instead.
+    if (!state && view.range === 'month') return;
+    if (state !== 'ready') {paintSplitWaiting(state === 'preparing' ? HOME_PREPARING : WAITING, text); return;}
     if (!values.usd || values.sales === null) {paintSplitWaiting('本区间全站销售额暂缺，排行不显示。', text); return;}
-    if (!Array.isArray(games)) {paintSplitWaiting('分游戏销售额接入中（main 快照待补 games 维度，G0-2）', text); return;}
+    // No games rows in this reply (an older version): 数据准备中, never an empty list or rows
+    // from another version. 「本区间暂无成交」 is only for a zero total.
+    if (!Array.isArray(games) || (!games.length && values.sales !== 0)) {paintSplitWaiting(HOME_PREPARING, text); return;}
     const c = homeContribution(games, values.sales, hotOrder);
     const rows = c.rows.map(r => ({key:r.key, value:r.value, share:r.share,
       label: r.key ? gameLabel(r.key) : c.complete ? '其他游戏（' + r.n + ' 款）' : '其他游戏（明细不完整）'}));
@@ -596,7 +608,8 @@ function mountMotionHome({signal, policy, mainSite, halt}) {
   }
   function paintSites(supplement, t, text, values) {
     if (!t.accept(view.game) || view.game === HOME_ALL) return;
-    const channels = supplement?.dimensions?.channels;
+    const channels = supplement?.dimensions?.channels, state = homeReady(view.game, view.range, 'sites');
+    if (state !== 'ready') {paintSplitWaiting(state === 'preparing' ? HOME_PREPARING : WAITING, text); return;}
     if (!values.closed) {paintSplitWaiting('快照的来源截止不是收口时刻，站点销售额不显示。', text); return;}
     if (!values.usd) {paintSplitWaiting('快照金额不是美元，站点销售额不显示。', text); return;}
     if (!Array.isArray(channels)) {paintSplitWaiting('站点拆分暂缺', text); return;}
@@ -676,8 +689,12 @@ function mountMotionHome({signal, policy, mainSite, halt}) {
     const month = homeDates('month', p.day, policy);
     if (month.empty) {job.pending = false; return monthEmpty(month);}
     if (game === HOME_ALL) return loadOverview(month, refresh, job, s, current);
-    const g = homeGame(game), spec = homeSnapshotSpec(game, 'month', 'cards');
-    const source = spec?.ready ? 'snapshot' : 'management';
+    const g = homeGame(game), spec = homeSnapshotSpec(game, 'month', 'cards'), state = homeReady(game, 'month', 'goal');
+    if (state === 'preparing') {
+      job.pending = false; goalState = null;
+      return clearGoal(g.name + ' 本月预计毛利（美元）', '全部网站口径，截至昨天，北京时间', HOME_PREPARING);
+    }
+    const source = state === 'ready' && spec ? 'snapshot' : 'management';
     goalState = {game, month:month.month, values:null, target:null, salesTarget:null, source};
     clearGoal(g.name + ' 本月预计毛利（美元）', '全部网站口径，截至昨天，北京时间', '正在读取本月目标与累计进度…');
     const config = managementView(month.month, refresh).then(b => {
@@ -706,7 +723,8 @@ function mountMotionHome({signal, policy, mainSite, halt}) {
       if (e.dateChanged) {dateChanged(p.day); return;}
       if (e.homeSourceDenied || e.status === 403) {withdraw(e.message, e.homeSourceDenied); return;}
       // On the month tab the cards apply the retention rule to this same shared response.
-      if (!(view.range === 'month' && e.notReady)) goalState.error = goalState.error || '累计预计毛利暂时没读到：' + e.message;
+      if (e.preparing) goalState.error = e.message;
+      else if (!(view.range === 'month' && e.notReady)) goalState.error = goalState.error || '累计预计毛利暂时没读到：' + e.message;
     }) : Promise.resolve();
     Promise.allSettled([config, estimate]).then(() => {
       if (!current()) return;
@@ -722,9 +740,13 @@ function mountMotionHome({signal, policy, mainSite, halt}) {
   }
   function loadOverview(p, refresh, job, s, current) {
     goalState = null;
-    clearGoal('全站本月预计毛利（美元）', '管理台口径：各游戏预计毛利合计', '正在读取本月目标与累计进度…');
+    const ringState = homeReady(HOME_ALL, 'month', 'goal'), boardState = homeReady(HOME_ALL, 'month', 'board');
+    // The management view is still read for the hot order and the menu; a module that is not
+    // ready keeps its 准备中／接入中 text instead of figures.
+    const off = state => state === 'preparing' ? HOME_PREPARING : WAITING;
+    clearGoal('全站本月预计毛利（美元）', '管理台口径：各游戏预计毛利合计', ringState === 'ready' ? '正在读取本月目标与累计进度…' : off(ringState));
     $('[data-board-rows]').replaceChildren();
-    $('[data-board-status]').textContent = '正在读取各游戏本月进度…';
+    $('[data-board-status]').textContent = boardState === 'ready' ? '正在读取各游戏本月进度…' : off(boardState);
     managementView(p.month, refresh).then(b => {
       if (!current()) return;
       job.pending = false;
@@ -734,10 +756,12 @@ function mountMotionHome({signal, policy, mainSite, halt}) {
       const cutoff = policy.shift(o.end, 1) + ' 00:00';
       const missing = o.total - o.count;
       const status = '实绩覆盖 ' + o.count + '/' + o.total + ' 款 · 数据截至 ' + o.end.slice(5) + (missing > 0 ? '。还有 ' + missing + ' 款本月暂无实绩，未计入' : '') + '。与右侧四卡口径不同，见「这块怎么读」。';
-      const pace = paintRing({month:p.month, actual:o.profit, target:o.target, cutoff, targetLabel:'本月目标 ' + fmt(o.target,'$'), status,
-        explain:'这里和经营管理台首页总览卡是同一组数：每个游戏用自己的全部网站销售额乘以自己的 Order 参考利润率，再把各游戏加起来，算到昨天为止。右侧四卡的预估毛利是全站销售额整体乘以全站整体参考利润率，并按所选区间计算，所以两边数字不同。'});
-      copyGoal = {key:HOME_ALL + '|' + p.month, text:p.month + ' 全站预计毛利（管理台口径）' + fmt(o.profit,'$') + '，本月目标 ' + fmt(o.target,'$') + '，' + pace};
-      paintBoard(o);
+      if (ringState === 'ready') {
+        const pace = paintRing({month:p.month, actual:o.profit, target:o.target, cutoff, targetLabel:'本月目标 ' + fmt(o.target,'$'), status,
+          explain:'这里和经营管理台首页总览卡是同一组数：每个游戏用自己的全部网站销售额乘以自己的 Order 参考利润率，再把各游戏加起来，算到昨天为止。右侧四卡的预估毛利是全站销售额整体乘以全站整体参考利润率，并按所选区间计算，所以两边数字不同。'});
+        copyGoal = {key:HOME_ALL + '|' + p.month, text:p.month + ' 全站预计毛利（管理台口径）' + fmt(o.profit,'$') + '，本月目标 ' + fmt(o.target,'$') + '，' + pace};
+      }
+      if (boardState === 'ready') paintBoard(o);
       const notes = hotOrder.flatMap(k => homeCuratedNotes(k, {start:p.month + '-01', end:o.end}).map(n => ({...n, key:k})));
       if (notes.length) hint('rate', notes[0].main, notes.map(n => gameLabel(n.key) + ' ' + n.date.slice(5) + '：' + n.detail).join('；'));
       else hint('rate');
@@ -745,8 +769,8 @@ function mountMotionHome({signal, policy, mainSite, halt}) {
       if (!current()) return;
       job.pending = false;
       const text = e.status === 403 ? '当前账号暂无经营管理台查看权限，全站目标暂不显示。' : '全站目标暂时没读到：' + e.message;
-      $('[data-goal-status]').textContent = text;
-      $('[data-board-status]').textContent = text;
+      if (ringState === 'ready') $('[data-goal-status]').textContent = text;
+      if (boardState === 'ready') $('[data-board-status]').textContent = text;
     });
   }
   function paintBoard(o) {
@@ -831,8 +855,9 @@ function mountMotionHome({signal, policy, mainSite, halt}) {
       chart([]); platforms.clear();
       $('[data-chart-period]').textContent = p.period;
       $('[data-platform-period]').textContent = p.period;
-      $('[data-chart-status]').textContent = p.empty ? '本月刚开始，昨天属于上月。' : WAITING;
-      $('[data-platform-status]').textContent = p.empty ? '' : WAITING;
+      const waiting = spec?.state === 'preparing' ? HOME_PREPARING : WAITING;
+      $('[data-chart-status]').textContent = p.empty ? '本月刚开始，昨天属于上月。' : waiting;
+      $('[data-platform-status]').textContent = p.empty ? '' : waiting;
       return;
     }
     if (!beginReview) {
@@ -859,10 +884,12 @@ function mountMotionHome({signal, policy, mainSite, halt}) {
       $('[data-chart-period]').textContent = p.period;
       $('[data-platform-period]').textContent = p.period;
       $('[data-chart-status]').textContent = error.message;
-      $('[data-platform-status]').textContent = '平台明细未取得：' + error.message;
-      hint('chart', error.homeSourceDenied ? error.message : '暂时没拉到 FC27 发货毛利，可点卡片里的「重试发货数据」。', '发货走势：' + error.message);
+      $('[data-platform-status]').textContent = error.preparing ? error.message : '平台明细未取得：' + error.message;
+      // 准备中 is already said by the cards' hint and the card itself; nothing to retry.
+      if (error.preparing) hint('chart');
+      else hint('chart', error.homeSourceDenied ? error.message : '暂时没拉到 FC27 发货毛利，可点卡片里的「重试发货数据」。', '发货走势：' + error.message);
       hint('platform');
-      retryFc.hidden = error.status === 403;
+      retryFc.hidden = error.status === 403 || !!error.preparing;
     }
     detail(p, 'all', s).then(d => {
       if (s.aborted) return;
@@ -935,7 +962,7 @@ function mountMotionHome({signal, policy, mainSite, halt}) {
     loadGoal(q, refresh);
     // Month ranking before G0-2 comes from the management bundle on every switch to 本月,
     // not only when the overview reloads (a range switch keeps the same goal ticket).
-    if (view.game === HOME_ALL && view.range === 'month' && !q.empty && !homeSnapshotSpec(HOME_ALL, 'month', 'ranking')?.ready) {
+    if (view.game === HOME_ALL && view.range === 'month' && !q.empty && !homeReady(HOME_ALL, 'month', 'ranking')) {
       const t = ticket;
       managementView(q.month, false).then(b => { if (t.current() && t.accept(HOME_ALL)) paintManagementRanking(b, projection()); }).catch(() => {});
     }
