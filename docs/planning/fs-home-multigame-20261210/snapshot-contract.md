@@ -137,3 +137,16 @@ G0-2 前的临时显示（协调方已确认）：本月用管理台 `facts.proj
 | `days` | 热门 5 款 | month-closed | 本月每个闭合日一行 | 不需，异常扫描暂停，可后置 |
 
 「更多游戏」逐款：NFL27、CFB27、MLB26、NBA2K27、MapleStory Classic、Arc Raiders、Dark and Darker 在 range 缓存里有 12/1 起的闭合日汇总；POE、Last Epoch、Skull and Bones、ArcheAge Chronicles、D2R、Odin、COD MW4、Monopoly Go 没有 range 缓存，只有管理台月值；GTA 5/6、Rob Run 未接入实时数据。它们的四卡和站点销售都按 `summary` 同一约定接，接入前显示「快照接入中」。
+
+## 4. #1544 上线后的线上读回（只读）
+
+2026-12-10 14:26 首轮。用 `mode=ro` 只读打开 187 `/var/lib/fs-business-ranges/fc-home/published.sqlite3`，只看汇总值。
+
+| 格 | 读回 | 与 range 缓存对照 |
+|---|---|---|
+| 全站 · 昨天（`main yesterday`） | 12-09：$28,183.25 / 899 笔 / 39.30%，来源截止 2026-12-10 00:00，dims 只有 channels | 与 range 缓存 12-09 完全一致 |
+| 全站 · 近 7 天（`main week`） | 12-03..12-09：$228,084.18 / 7,055 笔 / 36.58%，来源截止 2026-12-10 00:00 | range 缓存（夜间采集）为 $228,089.62 / 7,056 笔；差 $5.44 和 1 笔，是两次采集之间的已付款变动，页面按快照自己的截止显示 |
+| FC27 · 近 7 天（`detail week`） | 首轮仍在采集按日输入，读回时未发布 | 待首版发布 |
+| `main month` / `goal month` / `detail today` | 已发布，含当天（截止 14:26） | 多游戏页不读 |
+
+`main` 的 `dimensions` 目前只有 `channels`，全站贡献排行的昨天、近 7 天要等 G0-2 加 `games`。
