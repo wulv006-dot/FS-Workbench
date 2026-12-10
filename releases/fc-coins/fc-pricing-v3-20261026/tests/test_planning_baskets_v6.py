@@ -97,6 +97,7 @@ class PlanningBaskets(unittest.TestCase):
             ([dict(refund, order_no='   ')], 'source_order_identity_invalid'),
             ([dict(refund, status_format='退款中')], 'source_order_scope_invalid'),
             ([dict(refund, status_format=None)], 'source_order_scope_invalid'),
+            ([dict(refund, pay_status=0)], 'source_order_scope_invalid'),
             ([dict(refund, pay_status='3')], 'source_order_scope_invalid'),
             ([refund, admin_order(1, pay_status=None)], 'source_order_scope_invalid'),
             ([refund, admin_order(1, gid='1')], 'source_order_scope_invalid'),
