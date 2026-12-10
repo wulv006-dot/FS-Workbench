@@ -13,6 +13,8 @@ SHELL = ("/var/lib/fs-navigation-formal-static/business-split-f7f6ebf56f04e7d9/"
          "shell-15e8003abca30f9f/homepage-shell.js")
 HOME_SHA = "b0489f221ebba91413119332ff413d37c43512ef1bbae18a122ec32c8990bb46"
 SHELL_SHA = "15e8003abca30f9f61cf3222685b9ce1edc550d377055b6fcd625824fea299f1"
+BUSINESS = "/var/www/dashboard/index.html"
+BUSINESS_SHA = "5ec1ac5ca2204f913f27f9b68a414d72e764e9c9bb3d563ee5a4aabdf4091475"
 TAG = ('<script type="module" src="/dashboard/workspace-assets/'
        'workspace-native-20261006-37fe775358df/shell.js?v=ai-console-20261115"></script>')
 
@@ -31,14 +33,12 @@ def render(home, shell):
     if digest(home) != HOME_SHA or digest(shell) != SHELL_SHA:
         raise ValueError("Active home or shell digest changed. Reconcile the new inputs.")
     page, module = home.decode(), shell.decode()
-    module = once(module, "function homeData(){", "let refreshMotionHome;\nfunction homeData(){")
     module = once(module, "const id=++epoch;\n const heading=", """const id=++epoch;
- refreshMotionHome=mountMotionHome({signal:homeController.signal,policy:fsPeriodPolicy(),mainSite:fsMainSite,LiveSummary,halt});
+ const refreshMotionHome=mountMotionHome({signal:homeController.signal,policy:fsPeriodPolicy(),mainSite:fsMainSite,LiveSummary,halt});
  const heading=""")
-    # Run on the same successful, verified refresh as the existing home summary.
-    module = once(module, "if(home)await watcher?.check();", "if(home){refreshMotionHome?.();await watcher?.check();}")
-    module = once(module, "if(home){if(watcher)await watcher.check();else homeData();}",
-                  "if(home){if(watcher){refreshMotionHome?.();await watcher.check();}else homeData();}")
+    # Initial load, scheduled checks, visibility and verified manual refresh all select here.
+    module = once(module, "watcher=new LiveSummary(()=>{const day=",
+                  "watcher=new LiveSummary(()=>{refreshMotionHome?.();const day=")
     sources = (UI / "components/fs-motion.js", NATIVE / "home-motion-chart.js",
                NATIVE / "home-motion-platforms.js", NATIVE / "home-motion.js")
     js = "\n".join(p.read_text(encoding="utf-8") for p in sources)
@@ -57,8 +57,10 @@ def prepare(capture, output):
     name = "index.html"
     (output / "candidate" / name).write_bytes(html)
     manifest = dict(schemaVersion=1, scope="traffic-source-tabs-ui-finish-20261019", releaseReady=True,
-                    businessWrites=False, timersChanged=False, runtimeRequired={"nginx.service": {"ActiveState": "active"}},
-                    unchangedRequired=[{"path": SHELL, "sha256": SHELL_SHA}],
+                    businessWrites=False, timersChanged=False,
+                    runtimeRequired={service: {"ActiveState": "active"} for service in
+                                     ("nginx.service", "fs-marketing-range.service")},
+                    unchangedRequired=[{"path": SHELL, "sha256": SHELL_SHA}, {"path": BUSINESS, "sha256": BUSINESS_SHA}],
                     files=[dict(candidate=name, target=HOME, beforeSha256=HOME_SHA, sha256=digest(html))])
     (output / "targets.json").write_text(json.dumps({name: HOME}), encoding="utf-8")
     (output / "manifest.json").write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")

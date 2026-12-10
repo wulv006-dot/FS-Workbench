@@ -1,3 +1,41 @@
+// Compare both progress measures at the estimate's Beijing cutoff, including partial days.
+function homeGoalProgress(month, cutoff, actualUsd, targetUsd) {
+  const percent = Number.isFinite(actualUsd) && Number.isFinite(targetUsd) && targetUsd > 0
+    ? actualUsd / targetUsd * 100 : null;
+  const start = Date.parse(month + '-01T00:00:00+08:00');
+  const next = new Date(month + '-01T00:00:00Z');
+  next.setUTCMonth(next.getUTCMonth() + 1);
+  const end = next.getTime() - 8 * 3600000;
+  const at = /^\d{4}-\d{2}-\d{2}[ T]\d{2}:\d{2}(:\d{2})?$/.test(cutoff)
+    ? Date.parse(cutoff.replace(' ', 'T') + '+08:00') : NaN;
+  const timed = at >= start && at <= end;
+  const remainingDays = timed ? (end - at) / 86400000 : null;
+  const timePercent = timed ? (at - start) / (end - start) * 100 : null;
+  const gap = timed && percent !== null ? percent - timePercent : null;
+  let dailyUsd = null;
+  if (gap !== null) {
+    if (actualUsd >= targetUsd) dailyUsd = 0;
+    else if (remainingDays > 0) dailyUsd = (targetUsd - actualUsd) / remainingDays;
+  }
+  return {percent, remainingDays, timePercent, gap, dailyUsd};
+}
+
+function homeMonthlyEstimate(d, dates, mainSite) {
+  if (!['available','stale'].includes(d.status) || d.profile?.key!=='FC27' ||
+      !['admin-paid-order-labelled-supplement-v2','admin-paid-order-labelled-supplement-v3-scope-repeat'].includes(d.scopeContractId) ||
+      d.query?.start!==dates.start || d.query?.end!==dates.end) throw Error('FC27 全部网站预计毛利润区间或来源待核');
+  const {supplement:admin,primary:order}=d.profile;
+  // The active home and management modules share fsMainSite: true selects all sites.
+  const {metrics,period}=mainSite(d.profile,true), metric=metrics.estimatedProfitUsd;
+  const after=new Date(Date.parse(dates.end+'T00:00:00Z')+86400000).toISOString().slice(0,10);
+  const inPeriod=period?.start===dates.start+' 00:00' &&
+    (period.end?.slice(0,10)===dates.end || period.end===after+' 00:00');
+  const sourceMatches=inPeriod && admin.filters?.pay_status===1 && admin.metrics?.revenueUsd?.unit==='USD' &&
+    order?.normalisedScope==='all-websites' && order.metrics?.profitMarginPct?.unit==='percent';
+  const stale=!!(d.stale || d.status==='stale' || metric.stale);
+  return {profit:sourceMatches && !stale?metric.value:null,stale,cutoff:inPeriod?period.end:null};
+}
+
 /* Only mounted by the verified home shell. The shell still owns identity and refresh. */
 function mountMotionHome({signal, policy, mainSite, LiveSummary, halt}) {
   const root = document.querySelector('#fs-overview');
@@ -22,12 +60,15 @@ function mountMotionHome({signal, policy, mainSite, LiveSummary, halt}) {
     $('[data-attention]').replaceChildren(...(messages.length ? messages : ['已读取的来源没有待核提示。']).map(m=>dom('li',m)));
   };
   const metricSpecs = [
-    ['预估利润','estimatedProfitUsd','$','',2],['主站销售额','revenueUsd','$','',2],
+    ['主站预估利润','estimatedProfitUsd','$','',2],['主站销售额','revenueUsd','$','',2],
     ['参考利润率','profitMarginPct','','%',2],['主站订单数','orders','','',0]
   ];
-  const cards = metricSpecs.map(([label]) => {
+  const cards = metricSpecs.map(([label,key]) => {
     const box = dom('article',null,'metric'), val = dom('strong'), note = dom('small');
-    box.append(dom('h3',label),val,note); $('.metrics').append(box);
+    const heading = dom('h3',label);
+    heading.id='home-metric-'+key;
+    box.setAttribute('aria-labelledby',heading.id);
+    box.append(heading,val,note); $('.metrics').append(box);
     return {value:FSMotion.Odo(val),note};
   });
   const chart = homeMotionChart(root,signal);
@@ -58,16 +99,19 @@ function mountMotionHome({signal, policy, mainSite, LiveSummary, halt}) {
       s.addEventListener('abort',abort,{once:true});
     });
   }
-  async function readRange(query, s) {
-    const path = '/dashboard/fs-home/range.json?'+new URLSearchParams(query);
-    const deadline = Date.now()+920000;
+  async function readReady(path, s, budget, pendingDelay=()=>0) {
+    const deadline = Date.now()+budget;
     while (Date.now()<deadline) {
       const r = await read(path,s), d = await r.json();
-      if (r.status===202 || r.status===429) {await pause(Math.max(3,Math.min(30,Number(d.retryAfter)||3))*1000,s);continue;}
-      return d;
+      const delay=r.status===202 || r.status===429 ? Math.max(3,Math.min(30,Number(d.retryAfter)||3))*1000 : pendingDelay(d);
+      if (!delay) return d;
+      if (Date.now()+delay>=deadline) break;
+      await pause(delay,s);
     }
-    throw Error('区间明细读取超时');
+    throw Error('数据读取超时');
   }
+  const rangePath=query=>'/dashboard/fs-home/range.json?'+new URLSearchParams(query);
+  const readRange=(query,s)=>readReady(rangePath(query),s,920000);
   async function detail(dates, platform, s) {
     const query = {mode:'fc-detail',profile:'FC27',...dates,platform,site_group:'all',customer:'all',product:'all',bucket:'all',pool:'paid'};
     const d = await readRange(query,s);
@@ -77,17 +121,14 @@ function mountMotionHome({signal, policy, mainSite, LiveSummary, halt}) {
         !keys.every(k=>(d.query?.[k]??(k==='grain'?'day':'all'))===query[k])) throw Error('返回区间或明细版本不一致');
     return d;
   }
-  async function monthlyShipping(dates,s) {
-    const d=await readRange({mode:'summary',profile:'FC27',...dates,profit_site:'all',profit_category:'-1'},s);
-    const ship=d.profile?.shipping, period=d.profile?.supplement?.period;
-    if (!['available','stale'].includes(d.status) || d.profile?.key!=='FC27' ||
-        !['admin-paid-order-labelled-supplement-v2','admin-paid-order-labelled-supplement-v3-scope-repeat'].includes(d.scopeContractId) ||
-        d.query?.start!==dates.start || d.query?.end!==dates.end || ship?.sourceContract!=='order-shipping-v1' ||
-        ship.profileKey!=='FC27' || ship.shippingSelection?.site!=='all' || ship.shippingSelection?.cid!=='-1' ||
-        ship.status!=='available' || ship.currency!=='CNY' || !period?.start || !period.end ||
-        ship.period?.start!==period.start || ship.period?.end!==period.end) throw Error('全站发货毛利范围或来源待核');
-    const metric=ship.metrics?.profitCny;
-    return {profit:metric?.status==='available'?metric.value:null,stale:!!(ship.stale || d.stale),cutoff:period.end};
+  async function monthlyEstimate(dates,s) {
+    const path=rangePath({mode:'summary',profile:'FC27',...dates});
+    const d=await readReady(path,s,100000,d=>{
+      const order=d.sources?.Order;
+      if ([d.sources?.Admin,order,d.profile?.supplement,d.profile?.primary].some(src=>src?.status==='pending')) return 2000;
+      return order?.phase==='deferred' && ['collector_busy','scheduled_collection_due'].includes(order.error)?30000:0;
+    });
+    return homeMonthlyEstimate(d,dates,mainSite);
   }
   function toggle(button, panel, open) {
     button.setAttribute('aria-expanded',String(open));
@@ -101,42 +142,65 @@ function mountMotionHome({signal, policy, mainSite, LiveSummary, halt}) {
   });
   const platforms=homeMotionPlatforms(root,{dom,fmt,toggle,detail,report,signal});
   let goalSummary = '';
+  function describePace({gap, dailyUsd, remainingDays, percent}) {
+    if (gap === null) return '进度判断缺失。';
+    const magnitude = Math.abs(gap);
+    const difference = magnitude < 1e-9 ? '与同期时间进度持平'
+      : '比同期时间进度' + (gap > 0 ? '快 ' : '慢 ') +
+        (magnitude < 0.05 ? '不足 0.1' : fmt(magnitude,'','',1)) + ' 个百分点';
+    const days = remainingDays > 0 && remainingDays < 0.005 ? '不足 0.01' : fmt(remainingDays,'','',2);
+    let need;
+    if (percent >= 100) need = '已达标，每天还需 $0.00';
+    else if (remainingDays === 0) need = '本月已结束，未达标';
+    else need = '平均每天还需 ' + fmt(dailyUsd,'$');
+    return difference + '。剩余 ' + days + ' 天，' + need + '。';
+  }
   async function goal(p) {
     goalController?.abort();
     goalController = new AbortController();
     const s = AbortSignal.any([signal,goalController.signal]);
     const first = p.month+'-01', dates={start:first,end:p.day,grain:'day'};
-    const now = Date.now(), start = Date.parse(first+'T00:00:00+08:00');
-    const next = new Date(first+'T00:00:00Z'); next.setUTCMonth(next.getUTCMonth()+1);
-    const elapsed = (now-start)/(next.getTime()-28800000-start);
-    const tick = $('.tick'); tick.removeAttribute('hidden');tick.style.transform='rotate('+360*elapsed+'deg)';
-    $('[data-goal-time]').textContent='时间进度 '+fmt(elapsed*100,'','%',1);
-    function missing() {goalNumber.set('—',true);actualNumber.set('—',true);ring.jump(0);$('.arc').style.visibility='hidden';goalSummary='';}
-    missing();
+    const tick = $('.tick');
+    tick.setAttribute('hidden','');
+    goalNumber.set('—',true);actualNumber.set('—',true);ring.jump(0);$('.arc').style.visibility='hidden';
+    goalSummary=p.month+' FC27 全部网站预计毛利润（美元）及月目标正在读取';
+    $('[data-goal-time]').textContent='';
+    $('[data-goal-pace]').textContent='';
     $('[data-goal-target]').textContent='正在读取 '+p.month+' 目标';
-    $('[data-goal-status]').textContent='正在核对累计发货毛利…';
-    const configPromise = read('/dashboard/management/config/api/targets?period='+p.month,s).then(r=>r.json());
-    const [config, result] = await Promise.allSettled([configPromise, monthlyShipping(dates,s)]);
+    $('[data-goal-status]').textContent='正在核对全站累计预计毛利润…';
+    const configPromise = readReady('/dashboard/management/config/api/targets?period='+p.month,s,100000,
+      d=>d.status==='pending'?2000:0);
+    const [config, result] = await Promise.allSettled([configPromise, monthlyEstimate(dates,s)]);
     if (s.aborted) return;
     const cfg=config.value;
     const targets=cfg?.models?.FC27?.l1?.filter(t=>t.id==='prof') || [];
-    const target=cfg?.period===p.month && targets.length===1 && !targets[0].sourceValue ? targets[0].val : null;
-    $('[data-goal-target]').textContent=Number.isFinite(target) && target>0 ? '目标 '+fmt(target,'$') : '当月目标缺失';
-    const data=result.value, total=data?.profit;
-    actualNumber.set(fmt(total,'¥'));
-    // December's approved FC27 assessment uses 6.7 CNY/USD. Future periods need their own approved rate.
-    const fx=p.month==='2026-12'?6.7:null;
-    const reason=[config.reason?.message,result.reason?.message,!fx?'当月换算汇率待确认':'',
-      !(Number.isFinite(target)&&target>0)?'当月目标尚未核实':'',!Number.isFinite(total)?'累计发货毛利缺失':''].filter(Boolean);
-    if (!reason.length) {
-      const pct=total/(target*fx)*100;
-      $('.arc').style.visibility='visible';ring.to(pct);goalNumber.set(fmt(pct,'','%',1));
-      goalSummary=p.month+' FC27 全站发货毛利 '+fmt(total,'¥')+'，目标完成 '+fmt(pct,'','%',1);
+    const t=targets.length===1?targets[0]:null;
+    const target=cfg?.period===p.month && t && (t.sourceValue==null || t.sourceValue==='') ? t.val : null;
+    const targetText=Number.isFinite(target) && target>0 ? '月目标 '+fmt(target,'$') : '当月目标缺失';
+    $('[data-goal-target]').textContent=targetText;
+    const data=result.value, actualUsd=data?.profit;
+    const progress=homeGoalProgress(p.month,data?.cutoff,actualUsd,target);
+    const {percent,timePercent}=progress;
+    actualNumber.set(fmt(actualUsd,'$'));
+    const reason=[config.reason?.message,result.reason?.message,
+      data && timePercent===null?'北京时间截止待核':'',
+      !(Number.isFinite(target)&&target>0)?'当月目标尚未核实':'',!Number.isFinite(actualUsd)?'累计预计毛利润缺失':''].filter(Boolean);
+    if (percent!==null) {
+      $('.arc').style.visibility='visible';ring.to(percent);goalNumber.set(fmt(percent,'','%',1));
     }
-    const state = data?.stale?'过期快照':'';
-    const msg=reason.join('，') || ('截至 '+data.cutoff+'，按 '+fx+' 元人民币兑 1 美元');
-    $('[data-goal-status]').textContent=[msg,state].filter(Boolean).join('，');
-    report('goal',reason.length||state?'月度目标：'+[msg,state].filter(Boolean).join('，'):'');
+    if (timePercent!==null) {
+      tick.removeAttribute('hidden');tick.style.transform='rotate('+3.6*timePercent+'deg)';
+    }
+    const time='时间进度 '+fmt(timePercent,'','%',1);
+    $('[data-goal-time]').textContent=time;
+    const pace=describePace(progress);
+    $('[data-goal-pace]').textContent=pace;
+    const status=[data?.cutoff?'北京时间截至 '+data.cutoff:'',
+      ...reason,data?.stale?'过期快照':''].filter(Boolean).join('，');
+    $('[data-goal-status]').textContent=status;
+    goalSummary=[p.month+' FC27 全部网站预计毛利润（美元） '+fmt(actualUsd,'$'),targetText,'完成率 '+fmt(percent,'','%',1),
+      time,pace,status].join('，');
+    report('goal',reason.length||data?.stale?'月度目标：'+status:'');
   }
   function showMetrics(metrics, period, note, warn='') {
     const summaryLines=[];
@@ -152,18 +216,18 @@ function mountMotionHome({signal, policy, mainSite, LiveSummary, halt}) {
     $('[data-period]').textContent=period+' 北京时间，'+note;
     report('metrics',[count<4?'经营指标可用 '+count+'/4':'',warn].filter(Boolean).join('，'));
   }
-  function showDetail(d, p, s) {
+  async function showDetail(d, p, s) {
     const fc=d.fc_dashboard, rows=fc.trend || [];
     const points=rows.map(row=>({date:row.date,value:Number.isFinite(row.gross_profit_cny)?row.gross_profit_cny:null}));
     chart(points);
     const n=points.filter(row=>row.value!==null).length;
     const coverage=fc.coverage || {};
-    const caveats=[d.stale?'已过期':'',d.refreshing?'缓存更新中':'',coverage.status && coverage.status!=='available'?'发货覆盖 '+coverage.status:'',
+    const caveats=[!d.source_period?.end?'来源截止待核':'',d.stale?'已过期':'',d.refreshing?'缓存更新中':'',coverage.status && coverage.status!=='available'?'发货覆盖 '+coverage.status:'',
       coverage.reconciliation_status==='mismatch'?'发货对账不一致':'', d.coverage?.missing_days?.length?'缺失 '+d.coverage.missing_days.join('、'):''].filter(Boolean);
     const countText='毛利有值 '+n+'/'+points.length+' 个时点';
     $('[data-chart-status]').textContent=[countText,...caveats].join('，');
     report('chart',!n||n!==points.length||caveats.length?[countText,...caveats].join('，'):'');
-    platforms.show(d,p,s);
+    await platforms.show(d,p,s);
   }
   function load(key) {
     selection=key; const p=projection(key), token=++generation;
@@ -210,11 +274,11 @@ function mountMotionHome({signal, policy, mainSite, LiveSummary, halt}) {
     const detailPromise=detail(p.fc,'all',s);
     detailPromise.then(d=>{
       if (!current()) return;
-      $('[data-chart-period]').textContent=p.fc.start+' 至 '+p.fc.end+'，全站 CNY';
-      showDetail(d,p,s);
+      $('[data-chart-period]').textContent=homeSourcePeriod(d)+'，全站发货毛利（人民币）';
+      return showDetail(d,p,s);
     }).catch(e=>{
       if (!current()) return;
-      chart([]);platforms.clear();
+      chart([]);platforms.clear();$('[data-platform-rows]').inert=true;
       $('[data-chart-period]').textContent=p.period;$('[data-platform-period]').textContent=p.period;
       $('[data-chart-status]').textContent=e.message;$('[data-platform-status]').textContent=e.message;
       report('chart','发货走势：'+e.message);report('platform','平台明细：'+e.message);
@@ -238,6 +302,5 @@ function mountMotionHome({signal, policy, mainSite, LiveSummary, halt}) {
     generation++;copyEpoch++;clearTimeout(copyTimer);fetchRange?.abort();summary?.stop();goalController?.abort();ring.stop();
     root.hidden=true;root.innerHTML=template;
   },{once:true});
-  load(selection);
   return () => {goalKey=null;load(selection);};
 }

@@ -25,6 +25,8 @@
 .dial>div{position:absolute;inset:0;display:grid;align-content:center;justify-items:center}
 .dial strong{font-size:clamp(20px,2vw,28px)}
 .goal-values{display:grid;gap:4px;min-width:0}
+.goal-values [data-goal-target]{font-size:16px;color:var(--fs-text);overflow-wrap:anywhere}
+.fs-overview [data-goal-pace]{color:var(--fs-text);font-size:14px;margin-bottom:5px}
 .goal-values strong,.trend-readout strong{font-size:clamp(19px,2.2vw,30px);line-height:1.25}
 .fs-overview .metrics{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px}
 .metrics-guide{grid-column:1/-1;order:1}.fs-overview .metrics-guide .explain{margin:0}
