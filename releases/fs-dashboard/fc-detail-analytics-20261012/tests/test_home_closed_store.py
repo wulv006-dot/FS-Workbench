@@ -95,6 +95,45 @@ class ClosedEntryTests(unittest.TestCase):
         self.assertEqual(got['data'],newer)
         self.assertNotIn('sourceVersion', got)
 
+    def test_ranked_native_main_is_selected_whole_for_both_closed_periods(self):
+        old = Publications(self.root / 'fc-home')
+        for period, start, sales, orders, other in (
+            ('yesterday', '2026-05-08', 28183.25, 899, 28183.25),
+            ('week', '2026-05-02', 228089.62, 7056, 228084.18),
+        ):
+            with self.subTest(period=period):
+                query = {**self.data['query'], 'start':start, 'period':{
+                    'start':start+' 00:00', 'end':'2026-05-09 00:00'}}
+                games = [dict(adminGameId=4, orders=orders-1, revenueUsd=sales-10),
+                         dict(adminGameId=27, orders=1, revenueUsd=10)]
+                admin = {**self.source['supplement'], 'dimensions':{'games':games},
+                         'metrics':{'revenueUsd':{'value':sales}, 'orders':{'value':orders}}}
+                native = {**self.data, 'query':query, 'profile':{**self.source,'supplement':admin}}
+                newer = {**self.data, 'query':query, 'profile':{**self.source,'supplement':{
+                    'capturedAt':self.at.isoformat(), 'dimensions':{}, 'metrics':{
+                        'revenueUsd':{'value':other}, 'orders':{'value':orders-int(period=='week')}}}}}
+                packet = {**self.packet, 'profile':'MMOEXP', 'part':'main', 'period':period, 'data':native}
+                key = selector(period,'main',self.at,self.revision)
+                old.publish(key,newer,self.at)
+                q = {**self.q,'profile':['FC27'],'part':['main'],'home':[period]}
+                self.store(packet)
+                code, chosen = read(self.root,q,self.revision,self.at)
+                self.assertEqual((code,chosen['data']), (200,native))
+                self.assertEqual((chosen['sourceVersion'],chosen['sourceCutoff']), ('exact-1','2026-05-09 00:00'))
+                for rows in (None, [], [{**games[0],'revenueUsd':None}], games[:1],
+                             [games[0],{**games[1],'orders':0}]):
+                    with self.subTest(rows=rows):
+                        incomplete = {**admin,'dimensions':{'games':rows}}
+                        self.store({**packet,'data':{**native,'profile':{**self.source,'supplement':incomplete}}})
+                        self.assertEqual(read(self.root,q,self.revision,self.at)[1]['data'],newer)
+                for change in ({'failure':'source_timeout'}, {'sourceVersion':'another-native-version'}):
+                    self.store({**packet,**change})
+                    self.assertEqual(read(self.root,q,self.revision,self.at)[1]['data'],newer)
+                self.store(packet)
+                old.deny([key],self.at,'order_login_lost')
+                self.assertEqual(read(self.root,q,self.revision,self.at)[0],403)
+                old.publish(key,newer,self.at)
+
     def test_next_day_packet_cannot_reset_a_withdrawal_and_recovery_requires_the_source(self):
         old = Publications(self.root/'fc-home')
         old.deny([selector('yesterday','main',self.at,self.revision)], self.at, 'order_login_lost')

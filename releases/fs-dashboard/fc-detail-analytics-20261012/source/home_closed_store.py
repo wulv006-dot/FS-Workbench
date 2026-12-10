@@ -1,6 +1,7 @@
 """Publish and read only the completed G0-2 homepage projections."""
 from contextlib import closing
 from datetime import date, datetime, timedelta
+from decimal import Decimal
 import hashlib
 import json
 from pathlib import Path
@@ -90,6 +91,33 @@ def snapshot_file(path):
         return None
 
 
+def ranked_main(packet):
+    """The published native packet must account for its own all-site Admin totals."""
+    data = packet['data']
+    version = packet.get('sourceVersion')
+    if packet.get('failure') or not version or data.get('sourceArchive', {}).get('version') != version:
+        return False
+    admin = data['profile']['supplement']
+    games = admin.get('dimensions', {}).get('games')
+    metrics = admin.get('metrics', {})
+    sales = metrics.get('revenueUsd', {}).get('value')
+    orders = metrics.get('orders', {}).get('value')
+    if not isinstance(games, list) or type(sales) not in (int, float) or type(orders) is not int:
+        return False
+    row_sales = Decimal(0)
+    row_orders = 0
+    for row in games:
+        if (not isinstance(row, dict) or row.get('adminGameId') is None or
+                type(row.get('orders')) is not int or type(row.get('revenueUsd')) not in (int, float)):
+            return False
+        value = Decimal(str(row['revenueUsd']))
+        if not value.is_finite():
+            return False
+        row_sales += value
+        row_orders += row['orders']
+    return row_sales == Decimal(str(sales)) and row_orders == orders
+
+
 def publish(root, definitions, config, archive, at, log, guard):
     from fc_detail import atomic
     revision = signature(config)
@@ -169,9 +197,11 @@ def read(root, params, revision, at=None, denied_detail=None):
                 return baseline
             if preferred is None:
                 return 200, {**missing[1], 'failure':'home_detail_source_revision_conflict'}
-        # Never splice ranking rows from an earlier Admin capture into a later card.
-        elif any(datetime.fromisoformat(data['profile'][s]['capturedAt']) <
-                 datetime.fromisoformat(prior['profile'][s]['capturedAt']) for s in ('supplement','primary')):
+        # Yesterday/week main can select the complete native archive, including its
+        # original capture times. Never attach ranking rows to a different denominator.
+        elif not ranked_main(packet) and any(datetime.fromisoformat(data['profile'][s]['capturedAt']) <
+                                             datetime.fromisoformat(prior['profile'][s]['capturedAt'])
+                                             for s in ('supplement','primary')):
             return baseline
     actual = dates(period, emitted)
     if part == 'detail' and emitted != anchor and denied_detail and denied_detail(*actual):
