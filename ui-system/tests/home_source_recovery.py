@@ -111,7 +111,7 @@ class Fixture:
         shell=(NATIVE/'shell.js').read_text('utf-8')
         self.page.add_script_tag(content=shell[:shell.index('import {lifecycle')])
         self.page.add_script_tag(content=shell[shell.index('function fsMainSite('):shell.index('const $=id')])
-        for path in (UI/'components/fs-motion.js',NATIVE/'home-motion-chart.js',NATIVE/'home-motion-platforms.js',NATIVE/'home-motion.js'):
+        for path in (UI/'components/fs-motion.js',NATIVE/'g1/home-motion-chart.js',NATIVE/'home-motion-platforms.js',NATIVE/'home-motion.js'):
             self.page.add_script_tag(content=path.read_text('utf-8'))
         self.page.evaluate("""() => {
           window.session=new AbortController();

@@ -67,7 +67,7 @@ class Multigame(Fixture):
         url = urlsplit(route.request.url)
         q = parse_qs(url.query)
         if url.path == '/dashboard/fs-home/':
-            return route.fulfill(content_type='text/html; charset=utf-8', body=(NATIVE / 'home-multigame.html').read_text('utf-8'))
+            return route.fulfill(content_type='text/html; charset=utf-8', body=(NATIVE / 'g1/home-multigame.html').read_text('utf-8'))
         if url.path.endswith('/management/config/api/view'):
             if self.view_delay:
                 self.page.wait_for_timeout(self.view_delay)
@@ -95,8 +95,8 @@ class Multigame(Fixture):
         shell = (NATIVE / 'shell.js').read_text('utf-8')
         self.page.add_script_tag(content=shell[:shell.index('import {lifecycle')])
         self.page.add_script_tag(content=shell[shell.index('function fsMainSite('):shell.index('const $=id')])
-        for path in (UI / 'components/fs-motion.js', NATIVE / 'home-motion-games.js', NATIVE / 'home-motion-chart.js',
-                     NATIVE / 'home-motion-platforms.js', NATIVE / 'home-multigame.js'):
+        for path in (UI / 'components/fs-motion.js', NATIVE / 'g1/home-motion-games.js', NATIVE / 'g1/home-motion-chart.js',
+                     NATIVE / 'home-motion-platforms.js', NATIVE / 'g1/home-multigame.js'):
             self.page.add_script_tag(content=path.read_text('utf-8'))
         if self.cells is not None:
             self.page.evaluate('cells => {HOME_READY.clear(); cells.forEach(c => HOME_READY.set(c, "ready"));}', self.cells)

@@ -5,7 +5,7 @@ const assert = require('node:assert/strict');
 const {test} = require('node:test');
 const fs = require('node:fs');
 const path = require('node:path');
-const G = require('../modules/native/home-motion-games.js');
+const G = require('../modules/native/g1/home-motion-games.js');
 
 const UI = path.join(__dirname, '..');
 // December 2026 published management projects (profile keys only; no business values).
@@ -185,7 +185,7 @@ test('④ incomplete game rows: unknown stays empty, coverage is stated, cents a
   assert.equal(cents.complete, true);
   assert.equal(cents.rows[0].value, 95.49);
   assert.equal(cents.rows.at(-1).value, 5.5);
-  const src = fs.readFileSync(path.join(UI, 'modules/native/home-multigame.js'), 'utf8');
+  const src = fs.readFileSync(path.join(UI, 'modules/native/g1/home-multigame.js'), 'utf8');
   assert.ok(!src.includes("fmt(r.value,'$','',0)"), 'ranking amounts keep cents');
 });
 
@@ -299,7 +299,7 @@ test('cards and goal ring share one estimate, rounded half-up to the cent like p
 });
 
 test('home-multigame.js: one profit formula, closed snapshots only, copy text tagged with its view', () => {
-  const src = fs.readFileSync(path.join(UI, 'modules/native/home-multigame.js'), 'utf8');
+  const src = fs.readFileSync(path.join(UI, 'modules/native/g1/home-multigame.js'), 'utf8');
   assert.ok(!/sales\s*\*\s*rate/.test(src), 'no second profit formula in the page');
   assert.ok(src.includes('homeSummaryValues(d, g.profile, publishedPeriod(published, p).dates, mainSite)'), 'cards');
   assert.ok(src.includes('homeSummaryValues(published.data, g.profile, publishedPeriod(published, month).dates, mainSite)'), 'goal ring');
@@ -307,7 +307,7 @@ test('home-multigame.js: one profit formula, closed snapshots only, copy text ta
   for (const banned of ['today.json', "mode:'summary'", 'mode=summary', 'readReady', 'pollSummary', "data-range=\"today\""])
     assert.ok(!src.includes(banned), banned + ' must not be read by the multi-game page');
   assert.ok(src.includes('copyCards?.key === cardsKey') && src.includes("copyGoal?.key === view.game + '|'"), 'copy guard');
-  const html = fs.readFileSync(path.join(UI, 'modules/native/home-multigame.html'), 'utf8');
+  const html = fs.readFileSync(path.join(UI, 'modules/native/g1/home-multigame.html'), 'utf8');
   assert.ok(!html.includes('data-range="today"'));
   assert.ok(html.includes('data-range="yesterday" aria-pressed="true"'));
 });
