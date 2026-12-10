@@ -161,7 +161,7 @@ function mountMotionHome({signal, policy, mainSite, LiveSummary, halt}) {
     b.setAttribute('aria-controls',panel.id);
     b.addEventListener('click',()=>toggle(b,panel,b.getAttribute('aria-expanded')!=='true'),{signal});
   });
-  const platforms=homeMotionPlatforms(root,{dom,fmt,toggle,detail,report,signal});
+  const platforms=homeMotionPlatforms(root,{dom,fmt,toggle,detail,report,signal,retrySelection});
   let goalSummary = '', goalPending=false;
   function describePace({gap, dailyUsd, remainingDays, shortfallUsd}) {
     if (gap === null) return '进度判断缺失。';
@@ -271,26 +271,26 @@ function mountMotionHome({signal, policy, mainSite, LiveSummary, halt}) {
     const key=JSON.stringify(p.fc);
     if (fcJob?.key===key && fcJob.pending) return;
     fcJob?.controller.abort();
-    const previous=fcJob?.key===key && fcJob.hasBase;
-    const job={key,controller:new AbortController(),pending:true,hasBase:previous};
+    const beginReview=fcJob?.key===key && fcJob.beginPlatformReview;
+    const job={key,controller:new AbortController(),pending:true};
     fcJob=job;
     const s=AbortSignal.any([signal,job.controller.signal]);
     retryFc.hidden=true;
-    if (!previous) {
+    if (!beginReview) {
       chart([]);platforms.clear();
       $('[data-chart-period]').textContent=p.period;
       $('[data-platform-period]').textContent=p.period;
     } else {
-      $('[data-retry-platform]').hidden=true;
+      beginReview();
     }
     const action=retry?'正在重试':'正在读取';
-    $('[data-chart-status]').textContent=previous?'正在复核全站发货走势，仍可查看上次读取的同区间数据。':action+'全站 FC27 发货走势，主站指标和月目标独立更新。';
-    $('[data-platform-status]').textContent=previous?'复核期间可查看上次读取的同区间平台明细。':'等待本区间的 FC 发货快照，再读取各平台明细。';
+    $('[data-chart-status]').textContent=beginReview?'正在复核全站发货走势，仍可查看上次读取的同区间数据。':action+'全站 FC27 发货走势，主站指标和月目标独立更新。';
+    $('[data-platform-status]').textContent=beginReview?'正在复核本区间的平台明细，保留的上次读数已标为复核中。':'等待本区间的 FC 发货快照，再读取各平台明细。';
     report('chart','正在读取全站发货走势');report('platform','平台明细等待发货快照');
     function fail(error) {
       if (s.aborted) return;
       job.controller.abort();
-      job.pending=false;job.hasBase=false;
+      job.pending=false;job.beginPlatformReview=null;
       chart([]);platforms.clear();
       $('[data-chart-period]').textContent=p.period;
       $('[data-platform-period]').textContent=p.period;
@@ -301,18 +301,17 @@ function mountMotionHome({signal, policy, mainSite, LiveSummary, halt}) {
     }
     detail(p.fc,'all',s).then(d=>{
       if (s.aborted) return;
-      job.hasBase=true;
       $('[data-chart-period]').textContent=homeSourcePeriod(d)+'，全站发货毛利（人民币）';
       showDetail(d);
-      platforms.clear();
-      platforms.show(d,p,s,fail,busy=>{job.pending=busy;});
+      job.beginPlatformReview=platforms.show(d,p,s,fail,busy=>{job.pending=busy;});
     }).catch(fail);
   }
-  retryFc.addEventListener('click',()=>{
+  function retrySelection(retryCurrent) {
     const p=projection(selection);
-    if (fcJob?.key===JSON.stringify(p.fc)) loadFc(p,true);
+    if (fcJob?.key===JSON.stringify(p.fc)) retryCurrent(p);
     else load(selection,true);
-  },{signal});
+  }
+  retryFc.addEventListener('click',()=>retrySelection(p=>loadFc(p,true)),{signal});
   let mainKey='', mainPending=false;
   function loadMain(key,p) {
     const requested=key+p.period;

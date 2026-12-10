@@ -7,9 +7,18 @@ function homeSourcePeriod(data) {
   return period.start+' 至 '+period.end+' 北京时间'+(partial?'（末小时部分覆盖）':'');
 }
 
-function homeMotionPlatforms(root, {dom, fmt, toggle, detail, report, signal}) {
+function homeMotionPlatforms(root, {dom, fmt, toggle, detail, report, signal, retrySelection}) {
   const list=root.querySelector('[data-platform-rows]'), status=root.querySelector('[data-platform-status]');
   const views=new Map(), platforms=['PS','XBOX','PC'];
+  const results=new Map();
+  let previousBase;
+  function sameSource(a,b) {
+    return !!a?.snapshot_id && a.snapshot_id===b.snapshot_id && !!a.source_period?.start && !!a.source_period.end &&
+      a.source_period.start===b.source_period?.start && a.source_period.end===b.source_period?.end;
+  }
+  function keepMatching(base) {
+    for (const [key,d] of results) if (!sameSource(d,base)) results.delete(key);
+  }
   function row(key) {
     if (views.has(key)) return views.get(key);
     const box=dom('div',null,'platform-row'), button=dom('button'), panel=dom('div',null,'fs-fold');
@@ -17,16 +26,18 @@ function homeMotionPlatforms(root, {dom, fmt, toggle, detail, report, signal}) {
     const id='home-platform-'+views.size;
     bar.setAttribute('aria-hidden','true');bar.append(ink);
     button.type='button';button.setAttribute('aria-expanded','false');button.setAttribute('aria-controls',id);
-    button.append(dom('span',key==='unknown'?'未识别平台':key),bar,amount);
+    const review=dom('small');review.hidden=true;
+    button.append(dom('span',key==='unknown'?'未识别平台':key),review,bar,amount);
     panel.id=id;panel.hidden=true;panel.append(note);box.append(button,panel);
     button.addEventListener('click',()=>toggle(button,panel,button.getAttribute('aria-expanded')!=='true'),{signal});
-    const view={box,bar,ink,amount:FSMotion.Odo(amount),note,
+    const view={box,bar,ink,amount:FSMotion.Odo(amount),note,review,
       scale:new FSMotion.Sp(0,x=>ink.style.transform='scaleX('+Math.max(0,x)+')',{k:180,c:24,precision:0.002})};
     view.scale.jump(0);
     views.set(key,view);list.append(box);return view;
   }
   const retry=root.querySelector('[data-retry-platform]');
   function clear() {
+    results.clear();previousBase=null;
     retry.hidden=true;retry.onclick=null;
     for (const v of views.values()) {v.box.hidden=true;v.amount.set('—',true);v.scale.jump(0);v.note.textContent='';}
     list.inert=true;
@@ -34,11 +45,13 @@ function homeMotionPlatforms(root, {dom, fmt, toggle, detail, report, signal}) {
   signal.addEventListener('abort',clear,{once:true});
   function show(base, p, s, denied, busy) {
     const paid=base.dimensions?.platform || [], keys=[...new Set([...platforms,...paid.map(r=>r.key)])];
-    const results=new Map(), failures=new Map(), periods=new Map();
-    let retrying=false;
-    function paint() {
-      const waiting=platforms.filter(k=>!results.has(k)&&!failures.has(k));
-      const notes=new Set();
+    if (!sameSource(previousBase,base)) clear();
+    previousBase={snapshot_id:base.snapshot_id,source_period:base.source_period};
+    keepMatching(base);
+    for (const [key,v] of views) v.box.hidden=!keys.includes(key);
+    const pending=new Set(), retrying=new Set(), failures=new Map();
+    function paint(notifyBusy=true) {
+      const notes=new Set(), periods=new Map();
       if (base.coverage?.paid_complete!==true) notes.add('付款覆盖待核');
       if (base.fc_dashboard.coverage?.platform_status==='partial') notes.add('存在未识别平台');
       if (base.stale) notes.add('区间快照已过期');
@@ -50,6 +63,9 @@ function homeMotionPlatforms(root, {dom, fmt, toggle, detail, report, signal}) {
       for (const key of keys) {
         const v=row(key), d=results.get(key), t=d?.fc_dashboard.totals, c=d?.fc_dashboard.coverage;
         const value=t?.gross_profit_cny, item=paid.find(r=>r.key===key);
+        const review=d && (pending.has(key)?'复核中':failures.has(key)?'复核失败':'');
+        v.review.hidden=!review;
+        v.review.textContent=review || '';
         v.box.hidden=false;v.amount.set(fmt(value,'¥'));
         v.ink.dataset.direction=value<0?'negative':'positive';
         v.scale.to(max && Number.isFinite(value)?Math.abs(value)/max:0);
@@ -58,9 +74,9 @@ function homeMotionPlatforms(root, {dom, fmt, toggle, detail, report, signal}) {
             '此分组未提供独立发货毛利，付款单量 '+fmt(item?.orders,'','',0));
           continue;
         }
-        const denom=base.fc_dashboard.totals?.gross_profit_cny, paired=d.snapshot_id===base.snapshot_id;
+        const denom=base.fc_dashboard.totals?.gross_profit_cny, paired=sameSource(d,base);
         const pct=paired && Number.isFinite(value) && Number.isFinite(denom) && denom!==0 ? value/denom*100 : null;
-        if (!paired) notes.add(key+' 与全站快照版本不同，占比待核');
+        if (!paired) notes.add(key+' 与全站快照版本或来源时段未对齐，占比待核');
         const period=homeSourcePeriod(d);
         periods.set(key,period);
         const coverage=c?.status==='partial'?'发货数据仅部分覆盖':c?.status && c.status!=='available'?'发货覆盖 '+c.status:'';
@@ -75,7 +91,8 @@ function homeMotionPlatforms(root, {dom, fmt, toggle, detail, report, signal}) {
           else reason='来源未提供该平台发货毛利';
           notes.add(reason);
         }
-        v.note.textContent=[reason,'发货毛利率 '+fmt(t?.gross_margin_pct,'','%'),'付款单量 '+fmt(t?.orders,'','',0),
+        const retained=review?'显示上次同快照读取结果'+(failures.has(key)?'，'+failures.get(key):''):'';
+        v.note.textContent=[retained,reason,'发货毛利率 '+fmt(t?.gross_margin_pct,'','%'),'付款单量 '+fmt(t?.orders,'','',0),
           '占全站 FC27 发货毛利 '+(paired?fmt(pct,'','%',1):'待核'),'付款销售额 '+fmt(t?.revenue_usd,'$'),period,...warnings].filter(Boolean).join('，');
       }
       list.inert=false;
@@ -84,15 +101,20 @@ function homeMotionPlatforms(root, {dom, fmt, toggle, detail, report, signal}) {
         : [...periods].map(([k,v])=>k+' '+v).join('；');
       root.querySelector('[data-platform-period]').textContent=(label||p.period)+'，全站发货毛利（人民币）';
       if (failures.size) notes.add('读取失败：'+[...failures.keys()].join('、'));
-      const action=retrying?'正在重试 ':'正在读取 ';
-      const text=[waiting.length?action+waiting.join('、')+'，走势已可查看':'','平台毛利有值 '+count+'/'+platforms.length,...notes].filter(Boolean).join('。');
+      const waiting=[...pending].filter(k=>!retrying.has(k));
+      const text=[waiting.length?'正在读取 '+waiting.join('、'):'',
+        retrying.size?'正在重试 '+[...retrying].join('、'):'',pending.size?'走势已可查看':'',
+        '平台毛利有值 '+count+'/'+platforms.length,...notes].filter(Boolean).join('。');
       status.textContent=text;
-      report('platform',waiting.length||notes.size||count!==platforms.length?text:'');
-      retry.hidden=waiting.length>0 || failures.size===0;
-      busy(waiting.length>0);
+      report('platform',pending.size||notes.size||count!==platforms.length?text:'');
+      retry.hidden=failures.size===0;
+      if (notifyBusy) busy(pending.size>0);
     }
     function run(batch) {
-      for (const k of batch) failures.delete(k);
+      for (const k of batch) {
+        pending.add(k);
+        if (failures.delete(k)) retrying.add(k);
+      }
       paint();
       // Start the next filter when this one returns or reports pending. A direct denial
       // stops the chain. An already pending sibling is cancelled by the cohort signal.
@@ -103,17 +125,28 @@ function homeMotionPlatforms(root, {dom, fmt, toggle, detail, report, signal}) {
         const advance=()=>{if (!advanced) {advanced=true;next();}};
         detail(p.fc,k,s,advance).then(d=>{
           if (s.aborted) return;
+          pending.delete(k);retrying.delete(k);
           results.set(k,d);paint();advance();
         }).catch(e=>{
           if (s.aborted) return;
           if (e.status===403) {denied(e);return;}
+          pending.delete(k);retrying.delete(k);
           failures.set(k,e.message);paint();advance();
         });
       }
       next();
     }
-    retry.onclick=()=>{retrying=true;run([...failures.keys()]);};
+    retry.onclick=()=>{
+      if (!s.aborted && failures.size) retrySelection(()=>run([...failures.keys()]));
+    };
     run([...platforms]);
+    // The next normal check may wait for its base. Keep only rows already paired with this base.
+    return () => {
+      keepMatching(base);failures.clear();retrying.clear();
+      for (const k of platforms) pending.add(k);
+      retry.onclick=null;
+      paint(false);
+    };
   }
   return {show,clear};
 }

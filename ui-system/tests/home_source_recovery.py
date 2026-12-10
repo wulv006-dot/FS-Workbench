@@ -148,7 +148,7 @@ def run():
         state["mode"]="ok"
         retry_fc.click()
         wait("document.querySelector('[data-platform-status]').textContent.includes('平台毛利有值 2/3')")
-        print("Full 920 s cold replay:", attempts, "all-platform requests, zero filter reads before base.")
+        print("920 s poll-start budget, continuing 202 responses:", attempts, "all-platform requests, zero filter reads before base.")
         print("Passed cold polling, independent render, partial/zero/mixed snapshot, scoped retries and denial.")
         browser.close()
 
