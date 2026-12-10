@@ -29,7 +29,7 @@ class Fixture:
         self.page.clock.set_fixed_time(self.at)
         self.page.route('**/*', self.serve)
 
-    def publish(self, name, part, values=None, version='v1', missing=None):
+    def publish(self, name, part, values=None, version='v1', missing=None, platform_shipping=None):
         lo, hi = periods(self.at)[name]
         cutoff = (self.at-timedelta(minutes=15)).strftime('%Y-%m-%d %H:%M') if hi == self.at.date().isoformat() else (
             datetime.fromisoformat(hi)+timedelta(days=1)).strftime('%Y-%m-%d 00:00')
@@ -42,10 +42,14 @@ class Fixture:
             data={}
             for k, value in (values or {'all':600,'PS':100,'XBOX':200,'PC':300}).items():
                 if k==missing: continue
+                subtotal = (platform_shipping or {}).get(k, dict(total_rows=3,unassigned_rows=0,
+                    assigned_rows=3 if k=='all' else 1,assigned_gross_profit_cny=None if k=='all' else value,
+                    reason='missing_shipping_money' if value is None else None))
                 data[k]=dict(query=dict(q,platform=k,**DETAIL_FILTERS),snapshot_id=version,source_period=span,
                              contractId='fc27-detail-analytics-v1',coverage={'paid_complete':True},
                              fc_dashboard=dict(contractId='fc-dashboard-category-v1-20261106',
                                                coverage={'status':'available' if value is not None else 'partial'},
+                                               platform_shipping=subtotal,
                                                totals={'gross_profit_cny':value},trend=[{'date':lo,'gross_profit_cny':600}]))
         else:
             def metric(v,u): return dict(value=v,unit=u,status='available')

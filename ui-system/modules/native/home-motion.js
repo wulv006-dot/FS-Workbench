@@ -338,9 +338,12 @@ function mountMotionHome({signal, policy, mainSite, halt}) {
     const s=AbortSignal.any([signal,fetchRange.signal]);
     copyEpoch++;clearTimeout(copyTimer);copy.textContent='复制摘要';delete copy.dataset.state;copy.disabled=true;copyText='';
     const current=()=>!s.aborted && token===generation;
-    // While waiting, the old figures retain their own dates. Copy is enabled only for fresh selection.
-    const previous=$('[data-period]').dataset.period;
-    $('[data-period]').textContent='正在读取 '+p.period+(previous?'，指标仍为 '+previous:'');
+    const periodLabel=$('[data-period]');
+    if (periodLabel.dataset.period!==p.period) {
+      cards.forEach(card=>{card.value.set('—',true);card.note.textContent='';});
+      periodLabel.dataset.period='';
+    }
+    periodLabel.textContent='正在读取 '+p.period;
     report('metrics','正在核对所选区间');
     const accept=(m,note,warn='')=>{
       if (!current()) return;

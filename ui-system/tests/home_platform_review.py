@@ -131,6 +131,28 @@ class PlatformReview(unittest.TestCase):
         self.f.ready('month')
         expect(self.row('PC').locator('strong')).to_have_attribute('aria-label','¥300.00')
 
+    def test_waiting_for_another_period_cannot_show_prior_period_cards(self):
+        for name in ('today','week'):
+            self.f.publish(name,'detail')
+        self.f.publish('week','main')
+        self.refresh()
+        self.f.ready('today')
+        self.page.evaluate("""() => {
+          const fetchNow=window.fetch;
+          window.fetch=async (...args) => {
+            const r=await fetchNow(...args);
+            if (String(args[0]).includes('home=week') && String(args[0]).includes('part=main'))
+              await new Promise(resolve=>{window.releaseCards=resolve;});
+            return r;
+          };
+        }""")
+        self.page.locator('[data-range="week"]').click()
+        self.page.wait_for_function("typeof window.releaseCards==='function'")
+        self.assertEqual([row.get_attribute('aria-label') for row in self.page.locator('.metrics article strong').all()],
+                         ['—']*4)
+        self.page.evaluate('window.releaseCards()')
+        self.f.ready('week')
+
     def test_same_day_old_source_warns_only_after_90_minutes_and_does_not_enqueue(self):
         self.f.at=self.f.at.replace(hour=12,minute=0)
         self.page.clock.install(time=self.f.at-timedelta(minutes=1))
