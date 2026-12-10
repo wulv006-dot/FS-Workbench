@@ -54,12 +54,16 @@ GET /dashboard/fs-home/range.json?mode=fc-detail&profile={P}&home={period}&part=
 | 情况 | 页面 |
 |---|---|
 | 该格不在 `HOME_SNAPSHOT_READY` | 数值「—」，卡内写「该游戏／区间的后台快照接入中（G0-2）」，不发请求 |
-| `status:'not_ready'` | 「—」＋「本区间快照尚未生成」 |
+| 切换游戏或区间 | 新回包到达前，旧范围的四卡、说明里的主站拆分、排行和复制内容立即清空 |
+| `status:'not_ready'`（等待收口） | 有同游戏、同区间、已收口的上一版时显示它，并标「已过期」。四卡标签、说明、排行副标题、复制摘要都用这一版实际的起止日期（例如「昨天（2026-12-30）」），不用当前选择的日期。没有上一版时显示「—」和「本区间快照尚未生成」 |
 | `stale:true` | 照常显示数值，标「已过期」和收口日期 |
-| HTTP 503、普通超时、网络失败 | 保留同一游戏、同一区间的上一版数值和它原来的收口日期，标「已过期」；没有同键上一版时显示「—」。不用别的游戏或区间的旧值顶替 |
-| `403 {status:'denied', reason:'order_login_lost'}` | 清空该游戏四卡和拆分，提示「Order 来源登录已失效，需要重新登录」；之后再遇 503 也不恢复已清空的值 |
+| HTTP 503、普通超时、网络失败 | 只沿用同游戏、同区间、同起止（同截止）的成功版，标「已过期」。日期已变或没有同键版本时显示「—」。不用别的游戏或区间的旧值顶替 |
+| 来源截止不是收口时刻 | `profile.supplement.period` 必须是 `{起始日 00:00, 结束日次日 00:00}`；不是的话（例如截至 13:00）四个数都留空，并提示「来源截止不是收口时刻」 |
+| 金额不是美元 | `supplement.currency` 和 `metrics.revenueUsd.unit` 必须为 `USD`；不符时销售额、预估毛利、主站拆分、站点金额和排行都留空，订单数照常显示 |
+| `403 {status:'denied', reason:'order_login_lost'}` 或无权限 | 清空所有游戏、所有区间已保留的版本、FC 走势和平台，以及说明和复制内容，提示「Order 来源登录已失效，需要重新登录」；之后再遇 503 也不恢复 |
 | HTTP 401 | 交给首页壳：清空并提示重新登录 |
-| 409 `date_changed` | 按新的北京日期重读 |
+| 409 `date_changed` | 本机北京日期已变时立即按新日期重读。未变时等到本机跨日（等待 5–60 秒），同一日期最多重试 3 次，之后停止并提示检查本机时间。不会立即反复请求同一日期（`homeDateRetry`） |
+| FC27 走势／平台 503 或超时 | 同区间、同截止已有成功版时，保留走势和三个平台，标「已过期，收口至 MM-DD」；撤权时清除，不再复用 |
 
 复制摘要只取当前游戏、当前区间的数；没有收口数时按钮不可用，不带上一个游戏的数。
 
@@ -103,13 +107,24 @@ FC27 本月：四卡和目标环读同一份 `summary month-closed` 文档，数
 
 **口径（总司令 12/10 裁定）**：标题「热门游戏贡献排行（销售额）」，按销售额排。占比 = 该游戏全部网站已付款销售额 ÷ 全部网站销售额合计，来自同一次 Admin 响应。热门 5 款各一行，按销售额排序；其余合并成「其他游戏（N 款）」放在最后、不参与排序，N = 同一次 Admin 响应里销售额大于 0 的非热门游戏数，金额是这 N 款之和。合计为 0 时占比留空，写「本区间暂无成交」。前端 `homeContribution` 实现并有测试。
 
+**对平（首审 ④）**：明细各行按美分相加，必须等于同一次响应的 `supplement.metrics.revenueUsd.value`，且每行都要有值，才算完整。不完整时：
+- 明细里有的游戏照常显示；
+- 明细里没有的热门游戏和「其他游戏」留空（「—」），不显示 $0；
+- 状态行写「分游戏明细不完整：明细合计 $X，占全站 Y%」，不给「销售额最高」的结论。
+
+金额保留到美分。
+
 | 区间 | part / 来源 | 字段 | 现有接口证据 | 结论 |
 |---|---|---|---|---|
 | 昨天、近 7 天、本月 | `main` / FC27（扩字段） | `data.profile.supplement.dimensions.games[] {adminGameId, name, orders, revenueUsd}`；合计 `data.profile.supplement.metrics.revenueUsd.value` | range 缓存 MMOEXP 有 games：12-09 28 款（合计 $28,183.25），12-03..12-09 53 款，12-01..12-09 56 款；#1544 的 `summary_projection` 目前只保留 channels | 需在 main 投影里加上 games 维度，不需新采 |
 
-按游戏匹配用 `adminGameId`（FC27 1327、POE2 552、D4 456、Aion2 891、WoW Forever 1367）。金额美元，2 位小数；占比取整到 1%。
+按游戏匹配用 `adminGameId`（FC27 1327、POE2 552、D4 456、Aion2 891、WoW Forever 1367）。金额美元，2 位小数；占比保留 1 位小数。
 
-G0-2 前的临时显示（协调方已确认）：本月用管理台 `facts.projects[].month.values.rev`，排行下方注明「暂按经营管理台 N 个立项游戏计，截至 MM-DD」；昨天、近 7 天显示「分游戏销售额接入中」。
+G0-2 前的临时显示（协调方已确认）：
+- 本月用管理台 `facts.projects[].month.values.rev`（`homeProjectRanking`）。
+- 分母是已知项目销售额之和，副标题写明「分母为经营管理台 k/M 个立项游戏的已知销售额合计 $X，不是全站销售额」。
+- 没有本月值的项目留空；非热门项目合成一行「其他立项游戏（有值/总数 款有值）」。
+- 昨天、近 7 天显示「分游戏销售额接入中」。
 
 ### 2.5 逐日参考利润率（单独一列：异常提示用）
 
@@ -124,7 +139,7 @@ G0-2 前的临时显示（协调方已确认）：本月用管理台 `facts.proj
 | 视图 | 来源 | 字段 | 证据 |
 |---|---|---|---|
 | 全站 | 直接取经营管理台首页总览卡：`GET /dashboard/management/config/api/view?period=YYYY-MM`（187 auth_portal → `/opt/fs-access-policy/management_config_http.py`）。需要经营管理台查看权限：RBAC 允许 `GET /dashboard/management/config`，且账号有该月份的 view grant；没有时返回 403，环上写「当前账号暂无经营管理台查看权限」 | `config.period`、`config.models[P].l1[id='prof'].val`；`facts.targetPeriod`、`facts.contract`、`facts.dataScope`、`facts.period.{start,end,observed,month_days}`、`facts.projects[].{profile,targets.prof,month.values.prof}`。累计 = 已知 `month.values.prof` 之和；覆盖 = 已知项目数 / 全部项目数；目标 = 全部项目 `targets.prof` 之和；截止 = `facts.period.end`。标题「全站本月预计毛利（美元）」，状态行「实绩覆盖 N/M 款 · 数据截至 MM-DD」。前端不重算口径 | 12-09 截止读回：累计 $95,780.56、目标 $642,795.00、覆盖 21/22 款，与总览卡一致到分 |
-| 单游戏（含 FC27，G0-2 前） | 同一个管理台接口 | 目标 `config.models[P].l1[id='prof'].val`；累计 `facts.projects[profile=P].month.values.prof`，标「管理台口径，截至 MM-DD」 | Aion2 -$4,277.96 / 目标 $25,000.00，截至 12-09，与 range 缓存 12-01..12-09 的销售额 × 参考率核至美分 |
+| 单游戏（含 FC27，G0-2 前） | 同一个管理台接口 | 目标 `config.models[P].l1[id='prof'].val`；累计 `facts.projects[profile=P].month.values.prof`，标「管理台口径，截至 MM-DD」。**版本配对（首审 ⑤）**：与管理台相同，`SHA-256(按键排序的 config JSON)` 必须等于 `facts.targetVersion`（`homeTargetVersionMatches`），不等时不算进度，写「目标与实绩的配置版本不一致，等待同版数据，暂不计算进度」。12-09 读回两者相同（`6f9ffd91…`） | Aion2 -$4,277.96 / 目标 $25,000.00，截至 12-09，与 range 缓存 12-01..12-09 的销售额 × 参考率核至美分 |
 | 单游戏（`summary month-closed` 上线后） | 本月四卡同一份快照 | 见 2.1 | 口径不变（已付款销售额 × Order 参考率，截至昨天），环与本月四卡相同到分 |
 
 ## 3. G0-2 需要新增或放开的 part（汇总）

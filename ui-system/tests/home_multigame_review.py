@@ -19,9 +19,10 @@ from home_runtime import summary_projection  # noqa: E402
 from home_snapshot import periods  # noqa: E402
 
 DAY = '2026-12-31'
+# Adds up to the main snapshot's all-site total ($74,550.00) to the cent.
 GAMES = [{'adminGameId': 1327, 'name': 'FC 27', 'orders': 400, 'revenueUsd': 30000.0},
          {'adminGameId': 456, 'name': 'Diablo 4', 'orders': 300, 'revenueUsd': 20000.0},
-         {'adminGameId': 506, 'name': 'RS', 'orders': 50, 'revenueUsd': 4550.0},
+         {'adminGameId': 506, 'name': 'RS', 'orders': 50, 'revenueUsd': 24550.0},
          {'adminGameId': 777, 'name': 'Zero', 'orders': 0, 'revenueUsd': 0.0}]
 
 
@@ -36,7 +37,15 @@ def management():
              'projects': [project('FC27', 400000.0, 30.0, 120000.0, 235600), project('D4', 300000.0, 50.0, 150000.0, 135000),
                           project('AION2', 14828.3, -28.85, -4277.96, 25000), project('POE2', 2000.0, 50.0, 1000.0, 165600),
                           project('WOW_FOREVER', 7000.0, 30.0, 2100.0, 9000), project('ROB_RUN', None, None, None, 3500)]}
-    return {'revision': 1, 'config': {'period': '2026-12', 'models': models}, 'facts': facts}
+    config = {'period': '2026-12', 'models': models}
+    facts['targetVersion'] = target_version(config)
+    return {'revision': 1, 'config': config, 'facts': facts}
+
+
+def target_version(config):
+    # The management page's targetVersion: SHA-256 of the key-sorted compact JSON of the config.
+    import hashlib
+    return hashlib.sha256(json.dumps(config, sort_keys=True, separators=(',', ':'), ensure_ascii=False).encode()).hexdigest()
 
 
 class Multigame(Fixture):
@@ -44,8 +53,8 @@ class Multigame(Fixture):
     def __init__(self, browser, directory, context=None):
         self.context = context
         super().__init__(browser, directory)
-        self.extra, self.fail, self.delay, self.snapshot_reads = {}, {}, {}, []
-        self.view_delay, self.errors = 0, []
+        self.extra, self.fail, self.delay, self.snapshot_reads, self.once = {}, {}, {}, [], {}
+        self.view_delay, self.errors, self.view = 0, [], management
         self.page.on('pageerror', lambda e: self.errors.append(str(e)))
 
     def serve(self, route):
@@ -56,10 +65,13 @@ class Multigame(Fixture):
         if url.path.endswith('/management/config/api/view'):
             if self.view_delay:
                 self.page.wait_for_timeout(self.view_delay)
-            return route.fulfill(json=management())
+            return route.fulfill(json=self.view())
         if url.path.endswith('/range.json') and 'home' in q:
             key = (q['home'][0], q['part'][0], q['profile'][0])
             self.snapshot_reads.append(key)
+            if key in self.once:
+                status, body = self.once.pop(key)
+                return route.fulfill(status=status, json=body)
             if key in self.fail:
                 status, body = self.fail[key]
                 return route.fulfill(status=status, json=body)
@@ -70,7 +82,7 @@ class Multigame(Fixture):
         return super().serve(route)
 
     def visit(self, query=''):
-        self.page.goto('http://home.test/dashboard/fs-home/' + query)
+        self.page.goto('https://home.test/dashboard/fs-home/' + query)
         for css in (UI / 'tokens/fs-tokens.css', UI / 'components/fs-ui.css', UI / 'components/fs-motion.css', NATIVE / 'home-multigame.css'):
             if css.exists():
                 self.page.add_style_tag(content=css.read_text('utf-8'))
@@ -101,18 +113,18 @@ class Multigame(Fixture):
             data['profile']['supplement']['dimensions']['games'] = games
             db.execute('UPDATE snapshots SET payload=? WHERE selector=?', (json.dumps(data), key))
 
-    def summary(self, period, profile, start, end, sales, rate, cutoff):
+    def summary(self, period, profile, start, end, sales, rate, cutoff, currency='USD', part='summary', route=None):
         span = {'start': start + ' 00:00', 'end': cutoff}
         q = dict(start=start, end=end, profile=profile, grain='day', period=span,
                  contractId='admin-paid-order-labelled-supplement-v3-scope-repeat')
         metric = lambda v, u: dict(value=v, unit=u, status='available')
-        a = dict(status='available', period=span, currency='USD', normalisedScope='all-websites', capturedAt=cutoff,
-                 filters={'site': '', 'pay_status': 1}, metrics={'revenueUsd': metric(sales, 'USD'), 'orders': metric(42, 'orders')},
+        a = dict(status='available', period=span, currency=currency, normalisedScope='all-websites', capturedAt=cutoff,
+                 filters={'site': '', 'pay_status': 1}, metrics={'revenueUsd': metric(sales, currency), 'orders': metric(42, 'orders')},
                  dimensions={'channels': [{'code': 'www.mmoexp.com', 'name': 'MMOEXP', 'orders': 40, 'revenueUsd': sales - 10},
                                           {'code': 'www.iggm.com', 'name': 'IGGM', 'orders': 2, 'revenueUsd': 10.0}]})
         o = dict(status='available', period=span, currency='USD', normalisedScope='all-websites', capturedAt=cutoff,
                  metrics={'profitMarginPct': metric(rate, 'percent')})
-        self.extra[(period, 'summary', profile)] = dict(status='available', period=period, part='summary', stale=False,
+        self.extra[(period, part, route or profile)] = dict(status='available', period=period, part=part, stale=False,
                                                          ageSeconds=480, sourceAgeSeconds=900, data=summary_projection(q, a, o))
 
     def ready(self, *cells):
@@ -160,7 +172,7 @@ class MultigameReview(unittest.TestCase):
         expect(rows).to_have_count(6)
         expect(rows.nth(0)).to_contain_text('FC27')
         expect(rows.last).to_contain_text('其他游戏（1 款）')
-        expect(rows.nth(0)).to_contain_text('40%')
+        expect(rows.nth(0)).to_contain_text('$30,000.00 · 40.2%')
         self.assertFalse(any(k[0] == 'today' or k[0] == 'month' for k in f.snapshot_reads), f.snapshot_reads)
         assert not f.forbidden and not f.range.jobs
 
@@ -217,10 +229,154 @@ class MultigameReview(unittest.TestCase):
         expect(f.page.locator('[data-goal-actual]')).to_have_attribute('aria-label', '$268,822.04')
         for _ in range(2):  # switching away and back renders it again
             f.page.locator('[data-range="month"]').click()
-            expect(f.page.locator('[data-rank-status]')).to_contain_text('暂按经营管理台 6 个立项游戏计，截至 12-30')
+            expect(f.page.locator('[data-rank-status]')).to_contain_text('暂按经营管理台立项游戏计，截至 12-30')
+            expect(f.page.locator('[data-rank-sub]')).to_contain_text('分母为经营管理台 5/6 个立项游戏的已知销售额合计 $723,828.30，不是全站销售额')
             expect(f.page.locator('[data-rank-rows] .bar-row').first).to_contain_text('FC27')
             f.page.locator('[data-range="week"]').click()
             expect(f.page.locator('[data-rank-status]')).not_to_contain_text('经营管理台')
+
+    # ---------- 突击队队长首审七项的回归 ----------
+    def wait_cards(self, f, sales='$74,550.00'):
+        expect(f.page.locator('.metrics article strong').nth(0)).to_have_attribute('aria-label', sales)
+
+    def test_r1_switch_and_withdrawal_clear_explanation_copy_and_every_kept_range(self):
+        f = self.fixture()
+        f.visit()
+        self.wait_cards(f)
+        expect(f.page.locator('[data-metrics-main]')).to_contain_text('其中 MMOEXP 主站')
+        f.page.locator('[data-game-seg] [data-range="D4"]').click()
+        expect(f.page.locator('.metrics article small').first).to_contain_text('快照接入中')
+        self.assertEqual(f.page.locator('[data-metrics-main]').text_content(), '', 'the explanation keeps no 全站 amount')
+        expect(f.page.locator('.copy')).to_be_disabled()
+        # Withdrawal on 近 7 天 also drops the kept 昨天 version: a later 503 on 昨天 shows nothing.
+        f.page.locator('[data-game-seg] [data-range="ALL"]').click()
+        self.wait_cards(f)
+        f.page.locator('[data-range="week"]').click()
+        self.wait_cards(f)
+        f.fail[('week', 'main', 'FC27')] = (403, {'status': 'denied', 'reason': 'order_login_lost'})
+        f.page.locator('[data-refresh]').click()
+        expect(f.page.locator('[data-capsule-text]')).to_have_text('需重新登录')
+        self.assertEqual(f.cards(), ['—', '—', '—', '—'])
+        self.assertEqual(f.page.locator('[data-metrics-main]').text_content(), '')
+        expect(f.page.locator('[data-rank-rows] .bar-row')).to_have_count(0)
+        f.fail = {('yesterday', 'main', 'FC27'): (503, {})}
+        f.page.locator('[data-range="yesterday"]').click()
+        expect(f.page.locator('.metrics article small').first).to_contain_text('暂无数据')
+        self.assertEqual(f.cards(), ['—', '—', '—', '—'])
+
+    def test_r2_range_switch_clears_amounts_and_a_kept_version_carries_its_own_dates(self):
+        f = self.fixture()
+        f.visit()
+        self.wait_cards(f)
+        f.delay[('week', 'main', 'FC27')] = 900
+        f.page.locator('[data-range="week"]').click()
+        f.page.wait_for_timeout(200)
+        self.assertEqual(f.cards(), ['—', '—', '—', '—'], '近 7 天 selected: no 昨天 amount while waiting')
+        self.assertEqual(f.page.locator('[data-metrics-main]').text_content(), '')
+        expect(f.page.locator('.copy')).to_be_disabled()
+        self.wait_cards(f)
+        f.delay.clear()
+        f.page.locator('[data-range="yesterday"]').click()
+        self.wait_cards(f)
+        # Beijing date moves on; the new 昨天 (12-31) is not closed yet (not_ready).
+        from datetime import datetime
+        from home_snapshot import BJ
+        f.at = datetime(2027, 1, 1, 0, 5, tzinfo=BJ)
+        f.page.clock.set_fixed_time(f.at)
+        f.page.add_init_script("Object.defineProperty(navigator,'clipboard',{value:{writeText:async t=>{window.__copied=t;}}})")
+        f.page.evaluate("Object.defineProperty(navigator,'clipboard',{value:{writeText:async t=>{window.__copied=t;}}})")
+        f.page.evaluate('refreshHome()')
+        expect(f.page.locator('[data-hint-text]')).to_contain_text('还在等待收口，先显示 2026-12-30（收口至 2026-12-30）的上一版')
+        self.wait_cards(f)
+        expect(f.page.locator('[data-rank-sub]')).to_contain_text('2026-12-30')
+        self.assertNotIn('2026-12-31', f.page.locator('[data-rank-sub]').text_content())
+        f.page.locator('.copy').click()
+        f.page.wait_for_function('window.__copied')
+        copied = f.page.evaluate('window.__copied')
+        self.assertTrue(copied.startswith('全站 昨天（2026-12-30）'), copied)
+        # An ordinary 503 for the new date does not reuse the 12-30 version.
+        f.fail[('yesterday', 'main', 'FC27')] = (503, {})
+        f.page.evaluate('refreshHome()')
+        expect(f.page.locator('.metrics article small').first).to_contain_text('暂无数据')
+        self.assertEqual(f.cards(), ['—', '—', '—', '—'])
+
+    def test_r3_mid_day_cutoff_and_non_usd_leave_dollar_figures_empty(self):
+        f = self.fixture()
+        f.summary('yesterday', 'MMOEXP', '2026-12-30', '2026-12-30', 1234.56, 25, '2026-12-30 13:00', part='main', route='FC27')
+        f.visit()
+        expect(f.page.locator('[data-hint-text]')).to_contain_text('来源截止不是收口时刻')
+        self.assertEqual(f.cards(), ['—', '—', '—', '—'])
+        expect(f.page.locator('.copy')).to_be_disabled()
+        f.summary('yesterday', 'MMOEXP', '2026-12-30', '2026-12-30', 1234.56, 25, '2026-12-31 00:00', currency='CNY', part='main', route='FC27')
+        f.page.evaluate('refreshHome()')
+        expect(f.page.locator('[data-hint-text]')).to_contain_text('快照金额不是美元')
+        expect(f.page.locator('.metrics article strong').nth(1)).to_have_attribute('aria-label', '42')
+        self.assertEqual(f.cards()[0], '—')
+        self.assertEqual(f.cards()[2], '—')
+        self.assertEqual(f.page.locator('[data-metrics-main]').text_content(), '')
+
+    def test_r4_incomplete_admin_rows_and_the_interim_denominator(self):
+        folder = TemporaryDirectory(ignore_cleanup_errors=True)
+        self.addCleanup(folder.cleanup)
+        f = Multigame(self.browser, folder.name)
+        self.addCleanup(f.page.close)
+        f.publish_main('yesterday', games=[{'adminGameId': 1327, 'name': 'FC 27', 'orders': 4, 'revenueUsd': 15.99}])
+        f.visit()
+        self.wait_cards(f)
+        expect(f.page.locator('[data-rank-status]')).to_contain_text('分游戏明细不完整：明细合计 $15.99，占全站 0.0%')
+        rows = f.page.locator('[data-rank-rows] .bar-row')
+        expect(rows).to_have_count(6)
+        expect(rows.nth(0)).to_contain_text('$15.99')
+        for i in range(1, 5):
+            expect(rows.nth(i).locator('.value')).to_have_text('—')
+        expect(rows.last).to_contain_text('其他游戏（明细不完整）')
+        expect(rows.last.locator('.value')).to_have_text('—')
+        self.assertNotIn('销售额最高', f.page.locator('[data-rank-sub]').text_content())
+
+    def test_r5_target_and_actual_pair_only_on_the_same_version(self):
+        f = self.fixture()
+        def edited():
+            b = management()
+            b['config']['models']['D4']['l1'][0]['val'] = 200000  # facts still carry the old version
+            return b
+        f.view = edited
+        f.visit('?game=D4')
+        expect(f.page.locator('[data-goal-target]')).to_have_text('目标与实绩的配置版本不一致，等待同版数据，暂不计算进度')
+        expect(f.page.locator('[data-goal-actual]')).to_have_attribute('aria-label', '$150,000.00')
+        self.assertNotIn('75.0%', f.page.locator('.goal').text_content())
+        self.assertNotIn('$200,000', f.page.locator('.goal').text_content())
+
+    def test_r6_fc_keeps_trend_and_platforms_through_a_same_key_503_and_clears_on_withdrawal(self):
+        f = self.fixture()
+        f.visit('?game=FC27&range=week')
+        expect(f.page.locator('[data-platform-status]')).to_contain_text('平台毛利有值 3/3')
+        f.fail[('week', 'detail', 'FC27')] = (503, {})
+        f.page.evaluate('refreshHome()')
+        expect(f.page.locator('[data-hint-text]')).to_contain_text('先显示同区间收口至 2026-12-30 的上一版（已过期）')
+        expect(f.page.locator('[data-platform-status]')).to_contain_text('平台毛利有值 3/3')
+        expect(f.page.locator('[data-platform-status]')).to_contain_text('区间快照已过期')
+        expect(f.page.locator('[data-chart-status]')).to_contain_text('已过期，收口至 2026-12-30')
+        values = f.page.locator('[data-platform-rows] .platform-row:not([hidden]) strong')
+        expect(values).to_have_count(3)
+        self.assertEqual([v.get_attribute('aria-label') for v in values.all()], ['¥100.00', '¥200.00', '¥300.00'])
+        f.fail[('week', 'detail', 'FC27')] = (403, {'status': 'denied', 'reason': 'order_login_lost'})
+        f.page.evaluate('refreshHome()')
+        expect(f.page.locator('[data-chart-status]')).to_contain_text('Order 来源登录已失效')
+        expect(f.page.locator('[data-platform-rows] .platform-row:not([hidden])')).to_have_count(0)
+        # The kept version is gone: a later 503 shows nothing either.
+        f.fail[('week', 'detail', 'FC27')] = (503, {})
+        f.page.evaluate('refreshHome()')
+        expect(f.page.locator('[data-chart-status]')).to_contain_text('HTTP 503')
+        expect(f.page.locator('[data-platform-rows] .platform-row:not([hidden])')).to_have_count(0)
+
+    def test_r7_date_change_waits_instead_of_re_reading_the_same_date(self):
+        f = self.fixture()
+        f.once[('yesterday', 'main', 'FC27')] = (409, {'status': 'date_changed'})
+        f.visit()
+        expect(f.page.locator('[data-hint-text]')).to_contain_text('北京日期刚变化')
+        f.page.wait_for_timeout(2500)
+        reads = [k for k in f.snapshot_reads if k == ('yesterday', 'main', 'FC27')]
+        self.assertEqual(len(reads), 1, 'no immediate re-read of the same Beijing date')
 
     def test_rapid_switching_drops_late_replies_and_copy_stays_with_the_current_game(self):
         f = self.fixture()
@@ -255,7 +411,7 @@ class MultigameReview(unittest.TestCase):
         expect(f.page.locator('.metrics article strong').nth(2)).to_have_attribute('aria-label', '$14,902.54')
         f.fail[('yesterday', 'main', 'FC27')] = (503, {})
         f.page.locator('[data-refresh]').click()
-        expect(f.page.locator('[data-hint-text]')).to_contain_text('先显示收口至 2026-12-30 的上一版')
+        expect(f.page.locator('[data-hint-text]')).to_contain_text('先显示 昨天 2026-12-30（收口至 2026-12-30）的上一版')
         self.assertEqual(f.cards(), ['$74,550.00', '1,000', '$14,902.54', '19.99%'])
         expect(f.page.locator('.metrics article small').first).to_contain_text('已过期')
         expect(f.page.locator('[data-capsule-text]')).to_contain_text('已过期')

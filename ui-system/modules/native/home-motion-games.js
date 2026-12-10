@@ -121,18 +121,24 @@ function homeSummaryValues(d, profile, dates, mainSite) {
       d.query?.start !== dates.start || d.query?.end !== dates.end) throw Error('返回的游戏或区间与所选不一致');
   const {supplement: admin, primary: order} = d.profile;
   const {metrics, period} = mainSite(d.profile, true);
+  // A closed range ends exactly at Beijing 00:00 of the day after its last date. Anything
+  // else (a mid-day cutoff) is not a closed day: no figure from it is shown.
   const after = new Date(Date.parse(dates.end + 'T00:00:00Z') + 86400000).toISOString().slice(0, 10);
-  const inPeriod = period?.start === dates.start + ' 00:00' &&
-    (period.end?.slice(0, 10) === dates.end || period.end === after + ' 00:00');
-  const sourceMatches = inPeriod && admin?.filters?.pay_status === 1 && admin.metrics?.revenueUsd?.unit === 'USD' &&
+  const closed = period?.start === dates.start + ' 00:00' && period.end === after + ' 00:00';
+  // Dollar figures need a USD source; another currency leaves every dollar value empty.
+  const usd = admin?.currency === 'USD' && admin.metrics?.revenueUsd?.unit === 'USD';
+  const sourceMatches = closed && usd && admin?.filters?.pay_status === 1 &&
     order?.normalisedScope === 'all-websites' && order.metrics?.profitMarginPct?.unit === 'percent';
   const stale = !!(d.stale || d.status === 'stale' || metrics.profitMarginPct?.stale);
-  const sales = metrics.revenueUsd?.value ?? null, rate = metrics.profitMarginPct?.value ?? null;
-  const orders = metrics.orders?.value ?? null;
+  const sales = closed && usd ? metrics.revenueUsd?.value ?? null : null;
+  const rate = closed ? metrics.profitMarginPct?.value ?? null : null;
+  const orders = closed ? metrics.orders?.value ?? null : null;
   return {
     sales, orders, rate: sales === 0 ? null : rate,
     profit: sourceMatches ? homeEstimatedProfit(sales, rate) : null,
-    stale, cutoff: inPeriod ? period.end : null, sourceMatches,
+    stale, cutoff: closed ? period.end : null, sourceMatches, closed, usd,
+    // The range the figures really cover, for labels, ranking and copy text.
+    dates: {start: d.query.start, end: d.query.end},
     metrics, mainSite: all => mainSite(d.profile, all)
   };
 }
@@ -185,18 +191,78 @@ function homeSnapshotAge(snapshot) {
 
 /* 全站 contribution by sales (总司令 12/10): share = game sales ÷ all-site sales from the same
    Admin reply. Hot games keep one row each, sorted by sales; the rest form 「其他游戏（N 款）」
-   last, unsorted, where N counts non-hot games with sales > 0. */
+   last, unsorted, where N counts non-hot games with sales > 0.
+   The game rows must add up to the reply's total to the cent. When they do not, or a row
+   has no value, the list is incomplete: a game missing from it is unknown (null), never
+   $0, and 「其他游戏」 is unknown. `covered` is the sum of the known rows. */
+const homeCents = v => Math.round(v * 100);
 function homeContribution(games, total, hot) {
-  const rows = (games || []).map(x => ({id: Number(x.adminGameId), value: Number(x.revenueUsd) || 0}));
+  const N = v => typeof v === 'number' && Number.isFinite(v);
+  const rows = (games || []).map(x => ({id: Number(x.adminGameId), value: N(x.revenueUsd) ? x.revenueUsd : null}));
+  const known = rows.filter(r => r.value !== null);
+  const covered = known.reduce((a, r) => a + homeCents(r.value), 0) / 100;
+  const sum = N(total) ? total : null;
+  const complete = sum !== null && known.length === rows.length && homeCents(covered) === homeCents(sum);
   const hotIds = new Map(hot.map(key => [homeGame(key)?.adminGameId, key]));
-  const hotRows = hot.map((key, i) => ({key, i, value: rows.filter(r => r.id === homeGame(key)?.adminGameId).reduce((a, r) => a + r.value, 0)}))
-    .sort((a, b) => b.value - a.value || a.i - b.i);
+  const hotRows = hot.map((key, i) => {
+    const mine = rows.filter(r => r.id === homeGame(key)?.adminGameId);
+    const value = mine.length && mine.every(r => r.value !== null)
+      ? mine.reduce((a, r) => a + homeCents(r.value), 0) / 100 : complete ? 0 : null;
+    return {key, i, value};
+  }).sort((a, b) => (b.value ?? -Infinity) - (a.value ?? -Infinity) || a.i - b.i);
   const others = rows.filter(r => !hotIds.has(r.id) && r.value > 0);
-  const other = {key: null, n: others.length, value: others.reduce((a, r) => a + r.value, 0)};
-  const sum = Number.isFinite(total) ? total : null;
-  const share = v => sum > 0 ? v / sum * 100 : null;
+  const other = complete
+    ? {key: null, n: others.length, value: others.reduce((a, r) => a + homeCents(r.value), 0) / 100}
+    : {key: null, n: null, value: null};
+  const share = v => sum > 0 && v !== null ? v / sum * 100 : null;
   return {rows: [...hotRows, other].map(r => ({key: r.key, n: r.n, value: r.value, share: share(r.value)})),
-    total: sum, note: sum > 0 ? '' : sum === 0 ? '本区间暂无成交' : '全站销售额暂缺'};
+    total: sum, covered, complete, coverage: sum > 0 ? covered / sum * 100 : null,
+    note: sum === null ? '全站销售额暂缺' : !complete ? 'incomplete' : sum > 0 ? '' : '本区间暂无成交'};
+}
+
+/* Interim month ranking from management project sales (before G0-2). This is not the
+   all-site total: the denominator is the sum of the projects whose sales are known, and a
+   project without a value stays unknown. Projects outside the hot list form one row. */
+function homeProjectRanking(facts, hot) {
+  const N = v => typeof v === 'number' && Number.isFinite(v);
+  const projects = Array.isArray(facts?.projects) ? facts.projects : [];
+  const value = p => N(p.month?.values?.rev) ? p.month.values.rev : null;
+  const known = projects.filter(p => value(p) !== null);
+  const denominator = known.reduce((a, p) => a + homeCents(value(p)), 0) / 100;
+  const hotRows = hot.map((key, i) => {
+    const p = projects.find(x => x.profile === key);
+    return {key, i, value: p ? value(p) : null, listed: !!p};
+  }).sort((a, b) => (b.value ?? -Infinity) - (a.value ?? -Infinity) || a.i - b.i);
+  const rest = projects.filter(p => !hot.includes(p.profile));
+  const restKnown = rest.filter(p => value(p) !== null);
+  const other = {key: null, n: rest.length, known: restKnown.length,
+    value: restKnown.length ? restKnown.reduce((a, p) => a + homeCents(value(p)), 0) / 100 : null};
+  const share = v => denominator > 0 && v !== null ? v / denominator * 100 : null;
+  return {rows: [...hotRows, other].map(r => ({...r, share: share(r.value)})),
+    denominator, known: known.length, total: projects.length};
+}
+
+/* Targets pair with actuals only when the config is the version the facts were built with,
+   the same check as the management page (SHA-256 of the canonical config = facts.targetVersion). */
+function homeCanonical(v) {
+  return Array.isArray(v) ? v.map(homeCanonical)
+    : v && typeof v === 'object' ? Object.fromEntries(Object.keys(v).sort().map(k => [k, homeCanonical(v[k])])) : v;
+}
+async function homeTargetVersionMatches(bundle) {
+  const required = bundle?.facts?.targetVersion, subtle = globalThis.crypto?.subtle;
+  if (typeof required !== 'string' || !required || !subtle || !bundle.config) return false;
+  const digest = await subtle.digest('SHA-256', new TextEncoder().encode(JSON.stringify(homeCanonical(bundle.config))));
+  return Array.from(new Uint8Array(digest), x => x.toString(16).padStart(2, '0')).join('') === required;
+}
+
+/* 409 date_changed: the server's Beijing date moved on. Reload at once only when this
+   browser's date has moved too; otherwise wait (until local midnight, 5–60 s) and stop
+   after three tries on the same date, so one date is never re-requested in a loop. */
+function homeDateRetry(requestDay, browserDay, tries, nowMs) {
+  if (browserDay !== requestDay) return {action: 'reload', tries: 0};
+  if (tries >= 3) return {action: 'stop', tries};
+  const midnight = Date.parse(requestDay + 'T00:00:00+08:00') + 86400000;
+  return {action: 'wait', tries: tries + 1, wait: Math.min(60000, Math.max(5000, midnight - nowMs + 1000))};
 }
 
 /* Same subtotal as the management overview card: known month profits summed, counted
@@ -306,6 +372,6 @@ class HomeRequests {
 }
 
 if (typeof module !== 'undefined') module.exports = {HOME_GAMES, HOME_HOT, HOME_RANGES, HOME_TOOLS, HOME_TEAMS, HOME_RATE_NOTES,
-  HOME_SNAPSHOT_READY, homeGame, homeParseView, homeViewSearch, homeViewKey, homeDates, homeEstimatedProfit, homeSummaryValues,
+  HOME_SNAPSHOT_READY, homeGame, homeProjectRanking, homeTargetVersionMatches, homeCanonical, homeDateRetry, homeParseView, homeViewSearch, homeViewKey, homeDates, homeEstimatedProfit, homeSummaryValues,
   homeSnapshotSpec, homeSnapshotQuery, homeEnvelope, homeSnapshotAge, homeContribution, homeOverview, homeHotOrder, homeTarget,
   homeRateAnomalies, homeCuratedNotes, homeProjectMonth, homePreviousMonthHref, homeDashboardHref, HomeRequests};

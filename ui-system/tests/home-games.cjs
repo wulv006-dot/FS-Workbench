@@ -114,11 +114,12 @@ test('contribution by sales: hot five sorted, the rest last as 其他游戏（N 
   const hot = ['FC27','POE2','D4','AION2','WOW_FOREVER'];
   const games = [{adminGameId: 456, revenueUsd: 5015.74}, {adminGameId: 1327, revenueUsd: 4627.59}, {adminGameId: 506, revenueUsd: 2070.06},
     {adminGameId: 891, revenueUsd: 100}, {adminGameId: 999, revenueUsd: 0}, {adminGameId: 998, revenueUsd: 30}];
-  const c = G.homeContribution(games, 12000, hot);
+  const c = G.homeContribution(games, 11843.39, hot);
+  assert.equal(c.complete, true);
   assert.deepEqual(c.rows.map(r => r.key), ['D4','FC27','AION2','POE2','WOW_FOREVER', null]);
   assert.equal(c.rows[5].n, 2, 'zero-sales games are not counted');
   assert.equal(c.rows[5].value, 2100.06);
-  assert.equal(c.rows[0].share, 5015.74 / 12000 * 100);
+  assert.equal(c.rows[0].share, 5015.74 / 11843.39 * 100);
   assert.equal(c.rows[3].value, 0);
   assert.equal(c.note, '');
   // The other row stays last even when it is the largest.
@@ -128,6 +129,84 @@ test('contribution by sales: hot five sorted, the rest last as 其他游戏（N 
   const none = G.homeContribution([], 0, hot);
   assert.equal(none.note, '本区间暂无成交');
   assert.ok(none.rows.every(r => r.share === null));
+});
+
+test('④ incomplete game rows: unknown stays empty, coverage is stated, cents are kept', () => {
+  const hot = ['FC27','POE2','D4','AION2','WOW_FOREVER'];
+  // The Admin total is $100.99 but the rows only add up to $15.99.
+  const part = G.homeContribution([{adminGameId: 1327, revenueUsd: 15.99}], 100.99, hot);
+  assert.equal(part.complete, false);
+  assert.equal(part.note, 'incomplete');
+  assert.equal(part.covered, 15.99);
+  assert.equal(Math.round(part.coverage * 100) / 100, 15.83);
+  assert.equal(part.rows.find(r => r.key === 'FC27').value, 15.99);
+  assert.ok(part.rows.filter(r => r.key && r.key !== 'FC27').every(r => r.value === null && r.share === null), 'missing hot games are unknown, not $0');
+  assert.deepEqual(part.rows.at(-1), {key: null, n: null, value: null, share: null});
+  // A row without a value makes the list incomplete even when the rest add up.
+  const hole = G.homeContribution([{adminGameId: 1327, revenueUsd: 10}, {adminGameId: 456, revenueUsd: null}], 10, hot);
+  assert.equal(hole.complete, false);
+  assert.equal(hole.rows.find(r => r.key === 'D4').value, null);
+  // Complete rows keep cents: $95.49 and $5.50, not $95 and $6.
+  const cents = G.homeContribution([{adminGameId: 1327, revenueUsd: 95.49}, {adminGameId: 998, revenueUsd: 5.5}], 100.99, hot);
+  assert.equal(cents.complete, true);
+  assert.equal(cents.rows[0].value, 95.49);
+  assert.equal(cents.rows.at(-1).value, 5.5);
+  const src = fs.readFileSync(path.join(UI, 'modules/native/home-multigame.js'), 'utf8');
+  assert.ok(!src.includes("fmt(r.value,'$','',0)"), 'ranking amounts keep cents');
+});
+
+test('④ interim management ranking: known projects only, the real denominator, unknown stays empty', () => {
+  const hot = ['FC27','POE2','D4','AION2','WOW_FOREVER'];
+  const rev = v => ({month: {values: {rev: v}}});
+  const facts = {projects: [{profile: 'FC27', ...rev(300)}, {profile: 'D4', ...rev(100)}, {profile: 'AION2', ...rev(null)},
+    {profile: 'NFL27', ...rev(50.25)}, {profile: 'ROB_RUN', ...rev(null)}]};
+  const r = G.homeProjectRanking(facts, hot);
+  assert.equal(r.denominator, 450.25);
+  assert.equal(r.known, 3);
+  assert.equal(r.total, 5);
+  assert.equal(r.rows.find(x => x.key === 'AION2').value, null);
+  assert.equal(r.rows.find(x => x.key === 'POE2').value, null, 'not a project this month: unknown, not $0');
+  assert.equal(r.rows[0].share, 300 / 450.25 * 100);
+  assert.deepEqual({n: r.rows.at(-1).n, known: r.rows.at(-1).known, value: r.rows.at(-1).value}, {n: 2, known: 1, value: 50.25});
+  const empty = G.homeProjectRanking({projects: [{profile: 'FC27', ...rev(null)}]}, hot);
+  assert.ok(empty.rows.every(x => x.value === null && x.share === null), 'all unknown: no $0 rows');
+});
+
+test('③ closed day and currency: a mid-day cutoff or a non-USD source leaves the dollar figures empty', () => {
+  const dates = {start: '2026-12-29', end: '2026-12-29'};
+  const ok = G.homeSummaryValues(summary('D4', dates.start, dates.end, 1234.56, 25), 'D4', dates, mainSite);
+  assert.equal(ok.sales, 1234.56);
+  assert.equal(ok.profit, 308.64);
+  assert.equal(ok.cutoff, '2026-12-30 00:00');
+  const partial = summary('D4', dates.start, dates.end, 1234.56, 25);
+  partial.profile.period = {start: '2026-12-29 00:00', end: '2026-12-29 13:00'};
+  const p = G.homeSummaryValues(partial, 'D4', dates, mainSite);
+  assert.deepEqual([p.sales, p.orders, p.rate, p.profit, p.cutoff, p.closed], [null, null, null, null, null, false]);
+  const cny = summary('D4', dates.start, dates.end, 1234.56, 25);
+  cny.profile.supplement.currency = 'CNY';
+  cny.profile.supplement.metrics.revenueUsd.unit = 'CNY';
+  const c = G.homeSummaryValues(cny, 'D4', dates, mainSite);
+  assert.deepEqual([c.sales, c.profit, c.usd], [null, null, false]);
+  assert.equal(c.orders, 297, 'counts are not money');
+});
+
+test('⑤ targets pair with actuals only for the same management target version', async () => {
+  const config = {period: '2026-12', models: {D4: {l1: [{id: 'prof', val: 135000}]}}};
+  const crypto = require('crypto');
+  const version = crypto.createHash('sha256').update(JSON.stringify(G.homeCanonical(config))).digest('hex');
+  assert.equal(await G.homeTargetVersionMatches({config, facts: {targetVersion: version}}), true);
+  const edited = {...config, models: {D4: {l1: [{id: 'prof', val: 200000}]}}};
+  assert.equal(await G.homeTargetVersionMatches({config: edited, facts: {targetVersion: version}}), false);
+  assert.equal(await G.homeTargetVersionMatches({config, facts: {}}), false, 'no version: not paired');
+  // The real 12-09 readback: config hash equals facts.targetVersion (6f9ffd91…), checked offline.
+});
+
+test('⑦ 409 date change: reload only on a new browser date, otherwise a bounded wait, then stop', () => {
+  const now = Date.parse('2026-12-31T23:58:00+08:00');
+  assert.deepEqual(G.homeDateRetry('2026-12-31', '2027-01-01', 2, now), {action: 'reload', tries: 0});
+  assert.deepEqual(G.homeDateRetry('2026-12-31', '2026-12-31', 0, now), {action: 'wait', tries: 1, wait: 60000});
+  assert.equal(G.homeDateRetry('2026-12-31', '2026-12-31', 1, Date.parse('2026-12-31T23:59:58+08:00')).wait, 5000);
+  assert.deepEqual(G.homeDateRetry('2026-12-31', '2026-12-31', 3, now), {action: 'stop', tries: 3});
 });
 
 test('isolation: a late reply from the previous game or generation is discarded and its request aborted', async () => {
@@ -153,10 +232,11 @@ test('isolation: a late reply from the previous game or generation is discarded 
 });
 
 function summary(profile, start, end, sales, rate, extra = {}) {
-  const period = {start: start + ' 00:00', end: end + ' 23:59'};
+  const next = new Date(Date.parse(end + 'T00:00:00Z') + 86400000).toISOString().slice(0, 10);
+  const period = {start: start + ' 00:00', end: next + ' 00:00'};
   return {status: 'available', scopeContractId: 'admin-paid-order-labelled-supplement-v3-scope-repeat', query: {start, end},
     profile: {key: profile, period,
-      supplement: {filters: {pay_status: 1}, metrics: {revenueUsd: {unit: 'USD', value: sales}, orders: {value: 297}}},
+      supplement: {currency: 'USD', filters: {pay_status: 1}, metrics: {revenueUsd: {unit: 'USD', value: sales}, orders: {value: 297}}},
       primary: {normalisedScope: 'all-websites', metrics: {profitMarginPct: {unit: 'percent', value: rate}}}}, ...extra};
 }
 const mainSite = profile => ({period: profile.period, metrics: {
