@@ -1,12 +1,14 @@
 """Publish and read only the completed G0-2 homepage projections."""
+from contextlib import closing
 from datetime import date, datetime, timedelta
 import hashlib
 import json
 from pathlib import Path
+import sqlite3
 from time import monotonic
 
 from home_closed import PERIODS, PROFILES, build_cells, dates
-from home_snapshot import BJ, read as read_legacy, signature
+from home_snapshot import BJ, SCOPE, WITHDRAWN, read as read_legacy, signature
 
 # Keep the existing worker, its native input revision and its open-period publications intact.
 def projection_revision(native_revision):
@@ -20,13 +22,61 @@ def location(root, profile, period, part):
     return root / 'fc-home' / 'closed' / (profile + '.' + period + '.' + part + '.json')
 
 
-def source_reference(root, part, profile, anchor, revision, at):
-    # Native home aggregates share the authenticated range scope. Carry the existing
-    # source withdrawal through to the new cells, even if their files still exist.
-    reference_part = 'detail' if part == 'detail' else 'goal' if profile == 'FC27' else 'main'
-    reference_period = {'detail':'today', 'goal':'month', 'main':'yesterday'}[reference_part]
-    return read_legacy(root / 'fc-home', dict(mode=['fc-detail'], profile=['FC27'], home=[reference_period],
-                       anchor=[anchor.isoformat()], part=[reference_part]), revision, at)
+def source_receipts(root, revision):
+    """Read source withdrawals and recoveries across Beijing dates, independently of closed packets."""
+    directory = root / 'fc-home'
+    file = directory / 'closed' / 'source-receipts.json'
+    saved = snapshot_file(file) or {}
+    receipts = dict(saved.get('sources', {})) if saved.get('revision') == revision else {}
+    db_file = directory / 'published.sqlite3'
+    if db_file.is_file():
+        with closing(sqlite3.connect(db_file.resolve().as_uri()+'?mode=ro',uri=True,timeout=1)) as db:
+            for key, published, failure, touched in db.execute(
+                    'SELECT selector,published,failure,touched FROM snapshots WHERE published IS NOT NULL OR failure IN (?,?)',
+                    WITHDRAWN):
+                selection = json.loads(key)
+                part = selection['part']
+                if selection.get('scope') != SCOPE or selection.get('revision') != revision:
+                    continue
+                denied = failure if failure in WITHDRAWN else None
+                if not denied and selection.get('period') != {'main':'yesterday','detail':'today','goal':'month'}.get(part):
+                    continue
+                stamp = touched if denied else published
+                old = receipts.get(part, {})
+                if stamp > old.get('at', 0) or stamp == old.get('at') and denied:
+                    receipts[part] = dict(at=stamp, denied=denied)
+    return file, saved, dict(revision=revision, sources=receipts)
+
+
+def detail_preference(new, old, bounds):
+    """Compare actual native observation times on every subinterval of the selected period."""
+    start, end = bounds[0]+' 00:00', (date.fromisoformat(bounds[1])+timedelta(days=1)).isoformat()+' 00:00'
+    def vector(data):
+        cursor = start
+        rows = []
+        for row in data['all'].get('inputCoverage', []):
+            if row['start'] != cursor or row['end'] <= cursor:
+                return []
+            rows.append((row['end'],datetime.fromisoformat(row['readAt'])))
+            cursor = row['end']
+        return rows if cursor == end else []
+    candidate, baseline = vector(new), vector(old)
+    if not candidate or not baseline:
+        return None
+    i = j = 0
+    newer = older = False
+    while i < len(candidate) and j < len(baseline):
+        new_end, new_read = candidate[i]
+        old_end, old_read = baseline[j]
+        newer |= new_read > old_read
+        older |= new_read < old_read
+        if new_end <= old_end:
+            i += 1
+        if old_end <= new_end:
+            j += 1
+    if newer and older:
+        return None
+    return 'new' if newer else 'baseline'
 
 
 def snapshot_file(path):
@@ -42,6 +92,10 @@ def publish(root, definitions, config, archive, at, log, guard):
     revision = signature(config)
     version = projection_revision(revision)
     anchor = at.astimezone(BJ).date()
+    guard()
+    file, saved, receipts = source_receipts(root, revision)
+    if receipts['sources'] and receipts != saved:
+        atomic(file, receipts)
     for (profile, period, part), data, failure in build_cells(root, archive, definitions, config, revision, anchor):
         guard()
         key = dict(profile=profile, period=period, part=part)
@@ -84,11 +138,15 @@ def read(root, params, revision, at=None, denied_detail=None):
     if baseline and baseline[0] == 403:
         return baseline
     missing = (200, dict(status='not_ready', period=period, part=part))
-    if dates(period, anchor) is None:
+    requested = dates(period, anchor)
+    if requested is None:
         return missing
-    code, value = source_reference(root, part, profile, anchor, revision, at)
-    if code == 403:
-        return code, value
+    source = 'detail' if part == 'detail' else 'goal' if profile == 'FC27' else 'main'
+    reason = source_receipts(root, revision)[2]['sources'].get(source, {}).get('denied')
+    if reason:
+        return 403, {'status':'denied', 'reason':reason}
+    if part == 'detail' and denied_detail and denied_detail(*requested):
+        return 403, {'status':'denied'}
     packet = snapshot_file(location(root, profile, period, part))
     if not packet or packet.get('revision') != projection_revision(revision):
         return baseline or missing
@@ -97,25 +155,25 @@ def read(root, params, revision, at=None, denied_detail=None):
             or anchor-emitted > timedelta(days=9)
             or period == 'month-closed' and emitted.replace(day=1) != anchor.replace(day=1)):
         return baseline or missing
-    # Check the selected day and, for an older retained version, its original source scope.
-    for offset in range(1, (anchor-emitted).days + 1):
-        day = anchor - timedelta(days=offset)
-        code, value = source_reference(root, part, profile, day, revision, at - timedelta(days=offset))
-        if code == 403:
-            return code, value
     data = packet['data']
-    if part == 'detail' and denied_detail and denied_detail(*dates(period, emitted)):
-        return 403, {'status':'denied'}
     if baseline and baseline[1]['status'] == 'available':
-        if part == 'detail' or emitted != anchor:
+        if emitted != anchor:
             return baseline
-        old = baseline[1]['data']['profile']
-        new = data['profile']
+        prior = baseline[1]['data']
+        if part == 'detail':
+            preferred = detail_preference(data, prior, requested)
+            if preferred == 'baseline':
+                return baseline
+            if preferred is None:
+                return 200, {**missing[1], 'failure':'home_detail_source_revision_conflict'}
         # Never splice ranking rows from an earlier Admin capture into a later card.
-        if any(datetime.fromisoformat(new[s]['capturedAt']) < datetime.fromisoformat(old[s]['capturedAt'])
-               for s in ('supplement','primary')):
+        elif any(datetime.fromisoformat(data['profile'][s]['capturedAt']) <
+                 datetime.fromisoformat(prior['profile'][s]['capturedAt']) for s in ('supplement','primary')):
             return baseline
-    _, end = dates(period, emitted)
+    actual = dates(period, emitted)
+    if part == 'detail' and emitted != anchor and denied_detail and denied_detail(*actual):
+        return 403, {'status':'denied'}
+    _, end = actual
     stop = (date.fromisoformat(end) + timedelta(days=1)).isoformat() + ' 00:00'
     age = (at - datetime.fromisoformat(packet['publishedAt'])).total_seconds()
     return 200, dict(status='available', part=part, period=period, data=data, publishedAt=packet['publishedAt'],

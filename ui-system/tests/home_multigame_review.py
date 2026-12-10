@@ -650,6 +650,33 @@ class MultigameReview(unittest.TestCase):
         expect(f.page.locator('[data-goal-prev]')).to_be_visible()
         self.assertIn('b_start=2026-12-01&b_end=2026-12-31', f.page.locator('[data-goal-prev]').get_attribute('href'))
 
+    def test_month_retention_after_midnight_requires_the_same_calendar_month(self):
+        from datetime import timedelta
+        f = self.fixture()
+        f.summary('month-closed','FC27','2026-12-01','2026-12-30',14828.30,30,'2026-12-31 00:00')
+        f.visit('?game=FC27&range=month')
+        f.ready('summary|month|FC27')
+        f.page.evaluate('refreshHome()')
+        sale = f.page.locator('.metrics article strong').first
+        expect(sale).to_have_attribute('aria-label','$14,828.30')
+        def tomorrow():
+            f.at += timedelta(days=1)
+            f.page.clock.set_fixed_time(f.at)
+            f.page.evaluate('refreshHome()')
+        f.extra.clear()
+        tomorrow()
+        expect(f.page.locator('.metrics article small').first).to_contain_text('本月刚开始')
+        tomorrow()
+        expect(f.page.locator('[data-capsule-text]')).to_have_text('等待收口')
+        self.assertNotIn('$14,828.30', f.cards())
+        f.summary('month-closed','FC27','2027-01-01','2027-01-01',90,30,'2027-01-02 00:00')
+        f.page.evaluate('refreshHome()')
+        expect(sale).to_have_attribute('aria-label','$90.00')
+        f.extra.clear()
+        tomorrow()
+        expect(f.page.locator('[data-capsule-text]')).to_contain_text('已过期')
+        expect(sale).to_have_attribute('aria-label','$90.00')
+
     def test_five_switches_have_no_long_task_and_leave_no_animation_running(self):
         f = self.fixture()
         f.page.add_init_script("""

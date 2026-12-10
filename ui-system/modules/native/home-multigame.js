@@ -438,9 +438,6 @@ function mountMotionHome({signal, policy, mainSite, halt}) {
   function scopeName() { return view.game === HOME_ALL ? '全站' : gameLabel(view.game); }
   function layoutFor(game) { return game === HOME_ALL ? 'all' : homeGame(game)?.split === 'platform' ? 'fc' : 'site'; }
   const WAITING = '该游戏／区间的后台快照接入中（G0-2）';
-  // Kept versions are keyed by game|range (not day): a version may only be shown again for
-  // the same game and range, and the dates it really covers travel with it.
-  const memo = (game, module) => game + '|' + view.range + '|' + module;
   const sameDates = (a, b) => !!a && !!b && a.start === b.start && a.end === b.end;
   // The text for the range a version really covers; the current selection's wording only
   // when it is the current range.
@@ -477,7 +474,7 @@ function mountMotionHome({signal, policy, mainSite, halt}) {
   function loadCards(t, p) {
     const g = homeGame(view.game), scope = scopeName(), rangeName = HOME_RANGES.find(r => r[0] === view.range)[1];
     const spec = homeSnapshotSpec(g.key, view.range, 'cards');
-    const key = memo(g.key, 'cards');
+    const key = [g.key, p.range, p.range === 'month' ? p.month : ''].join('|');
     hint('cards');
     if (!spec?.ready) {
       clearCards(WAITING);

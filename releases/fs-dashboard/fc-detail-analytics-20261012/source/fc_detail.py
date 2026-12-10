@@ -94,11 +94,14 @@ class FCDetails:
                 with self.lock:
                     if not self.denied:
                         return False
-                    if detail_key(start, end, self.config) in self.denied:
+                    def withdrawn(first, last):
+                        return (detail_key(first, last, self.config) in self.denied or
+                                detail_key(first+' 00:00', last+' 23:00', self.config) in self.denied)
+                    if withdrawn(start, end):
                         return True
                     day, last = date.fromisoformat(start), date.fromisoformat(end)
                     while day <= last:
-                        if detail_key(day.isoformat(), day.isoformat(), self.config) in self.denied:
+                        if withdrawn(day.isoformat(), day.isoformat()):
                             return True
                         day += timedelta(days=1)
                     return False
