@@ -110,6 +110,8 @@ class Channels:
                 day TEXT NOT NULL, code TEXT NOT NULL, requests INTEGER NOT NULL, PRIMARY KEY(day, code))''')
             db.execute('''CREATE TABLE IF NOT EXISTS mamba_callback_status_value_daily (
                 value TEXT NOT NULL, day TEXT NOT NULL, requests INTEGER NOT NULL, PRIMARY KEY(value, day))''')
+            db.execute('''CREATE TABLE IF NOT EXISTS mamba_callback_ignored_status_value_daily (
+                value TEXT NOT NULL, day TEXT NOT NULL, requests INTEGER NOT NULL, PRIMARY KEY(value, day))''')
         os.chmod(self.db, 0o600)
 
     @contextmanager
@@ -290,25 +292,29 @@ class Channels:
                     codes.append('status_null')
                 elif not isinstance(status, str):
                     codes.append('status_non_string')
-                elif not status:
-                    codes.append('status_empty')
                 else:
-                    codes.append('status_unrecognized')
-                    self._count_status_value(db, day, status)
+                    codes.append('status_empty')
             self._count_detail(db, codes, day)
 
     @staticmethod
-    def _count_status_value(db, day, status):
-        value = status if re.fullmatch('[a-z_]{1,32}', status) else ''
-        if value:
-            # The rejected counter already holds the SQLite write lock for this transaction.
-            retained = {row[0] for row in db.execute(
-                "SELECT DISTINCT value FROM mamba_callback_status_value_daily WHERE value > ''")}
-            if len(retained) >= 20 and value not in retained:
-                value = ''
-        db.execute('INSERT OR IGNORE INTO mamba_callback_status_value_daily VALUES(?,?,0)', (value, day))
-        db.execute('UPDATE mamba_callback_status_value_daily SET requests=requests+1 WHERE value=? AND day=?',
-                   (value, day))
+    def _count_ignored_statuses(db, day, statuses):
+        # Both this handler and #1537 read retained values from the original ledger.
+        retained = {row[0] for row in db.execute(
+            "SELECT DISTINCT value FROM mamba_callback_status_value_daily WHERE value > ''")}
+        buckets = set()
+        for status in statuses:
+            if re.fullmatch('[a-z_]{1,32}', status) and (status in retained or len(retained) < 20):
+                if status not in retained:
+                    # Reserve under BEGIN IMMEDIATE without adding a rejected request.
+                    db.execute('INSERT INTO mamba_callback_status_value_daily VALUES(?,?,0)', (status, day))
+                    retained.add(status)
+                buckets.add(status)
+            else:
+                buckets.add('')
+        keys = [(value, day) for value in buckets]
+        db.executemany('INSERT OR IGNORE INTO mamba_callback_ignored_status_value_daily VALUES(?,?,0)', keys)
+        db.executemany('UPDATE mamba_callback_ignored_status_value_daily SET requests=requests+1 WHERE value=? AND day=?',
+                       keys)
 
     @staticmethod
     def callback_daily(db):
@@ -386,8 +392,12 @@ class Channels:
         with self.connect() as db:
             db.execute('BEGIN IMMEDIATE')
             db.create_function('mailbox_key', 1, str.casefold)
+            ignored_statuses = []
             for index, event in enumerate(results):
                 batch, recipient, status, stamp = self._callback_event(event, index)
+                if status not in allowed:
+                    ignored_statuses.append(status)
+                    continue
                 registered = db.execute("SELECT recipient FROM sends WHERE provider='mamba' AND provider_id=?",
                                         (batch,)).fetchall()
                 if (recipient,) not in registered:
@@ -401,12 +411,13 @@ class Channels:
                     if status in SUPPRESSION_METRIC:
                         outcome = 'blocked'
                     continue
-                if status not in allowed:
-                    raise InvalidStatus(index)
                 key = hashlib.sha256(json.dumps([batch,recipient,status,stamp]).encode()).hexdigest()
                 db.execute('INSERT OR IGNORE INTO events VALUES (?,?,?,?,?)', (key,batch,recipient,status,int(stamp)))
                 if outcome == 'ignored':
                     outcome = 'accepted'
+            if ignored_statuses:
+                self._count_ignored_statuses(db, day, ignored_statuses)
+                self._count_detail(db, ['status_ignored'], day)
             self._count_callback(db, outcome, day)
         return {'success': True}
 
