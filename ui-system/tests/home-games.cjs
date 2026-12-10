@@ -267,8 +267,8 @@ test('cards and goal ring share one estimate, rounded half-up to the cent like p
 test('home-multigame.js: one profit formula, closed snapshots only, copy text tagged with its view', () => {
   const src = fs.readFileSync(path.join(UI, 'modules/native/home-multigame.js'), 'utf8');
   assert.ok(!/sales\s*\*\s*rate/.test(src), 'no second profit formula in the page');
-  assert.ok(src.includes('homeSummaryValues(d, g.profile, p.dates, mainSite)'), 'cards');
-  assert.ok(src.includes('homeSummaryValues(published.data, g.profile, month.dates, mainSite)'), 'goal ring');
+  assert.ok(src.includes('homeSummaryValues(d, g.profile, publishedPeriod(published, p).dates, mainSite)'), 'cards');
+  assert.ok(src.includes('homeSummaryValues(published.data, g.profile, publishedPeriod(published, month).dates, mainSite)'), 'goal ring');
   assert.ok(src.includes('feedGoal(values, p)'), 'month cards feed the same document to the ring');
   for (const banned of ['today.json', "mode:'summary'", 'mode=summary', 'readReady', 'pollSummary', "data-range=\"today\""])
     assert.ok(!src.includes(banned), banned + ' must not be read by the multi-game page');
