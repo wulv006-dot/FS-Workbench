@@ -136,28 +136,30 @@ class HomeSnapshotTests(unittest.TestCase):
         rows = [order(1), order(2, paytime='2026-10-12 09:00:00')]
         shipments = [ship(1), ship(2,'900','450','TEST2',at='2026-10-12 10:00:00')]
         pieces = []
+        contract = dataset([],[])['shipping_coverage'].get('membership_contract','native-membership-test')
         for i, (lo, hi) in enumerate(spans):
             src = dataset([rows[i]], [shipments[i]])
             src['coverage'].update(period={'start':lo,'end':hi}, paid_complete=True)
             src['shipping_coverage'].update(native_summary_reconciled=True, period=src['coverage']['period'],
-                                            membership_contract='native-membership-test')
+                                            membership_contract=contract)
             pieces.append(src)
         when = {'start':spans[0][0], 'end':spans[-1][1]}
         q = dict(mode='fc-detail', profile='FC27', start='2026-10-11', end='2026-10-12', grain='day',
                  platform='all', period=when, **DETAIL_FILTERS)
         expected = dataset(rows, shipments)
         expected['coverage'].update(period=when, paid_complete=True)
-        expected['shipping_coverage'].update(native_summary_reconciled=True, period=when)
+        expected['shipping_coverage'].update(native_summary_reconciled=True, period=when,membership_contract=contract)
         with patch('home_source.aggregate',wraps=aggregate) as native_aggregate:
             result = project(pieces, q, CFG)
             self.assertEqual(native_aggregate.call_args.args[0]['shipping_coverage']['membership_contract'],
-                             'native-membership-test')
+                             contract)
             del pieces[-1]['shipping_coverage']['membership_contract']
             project(pieces,q,CFG)
             self.assertNotIn('membership_contract',native_aggregate.call_args.args[0]['shipping_coverage'])
         for platform, detail in result.items():
             native = aggregate(expected, {**q,'platform':platform}, CFG)['fc_dashboard']
             self.assertEqual(detail['fc_dashboard']['totals'], native['totals'])
+            self.assertEqual(detail['fc_dashboard'].get('platform_shipping'),native.get('platform_shipping'))
             self.assertEqual([r['gross_profit_cny'] for r in detail['fc_dashboard']['trend']],
                              [r['gross_profit_cny'] for r in native['trend']])
             self.assertNotIn('orders', detail)
