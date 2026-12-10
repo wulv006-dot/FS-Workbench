@@ -1,0 +1,4 @@
+.overview-grid[data-layout="management-all"] .trend { grid-column: 1 / -1; }
+.overview-grid[data-layout="management-game"] .trend { grid-column: span 5; }
+.fs-overview .rank-rows { max-block-size: 24rem; overflow-y: auto; }
+.fs-overview [data-refund] { grid-column: 1 / -1; order: 2; margin: 0; color: var(--fs-muted); }

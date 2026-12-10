@@ -42,11 +42,12 @@ def closed_source_error(name,src,meta,period,profile):
  if actual!=[period['start'],period['end']]:return 'native_period_mismatch'
  return None
 
-def project_summary(raw,profile,start,end,*,closed_month=False):
+def project_summary(raw,profile,start,end,*,closed_month=False,platform_refund=False):
  q=raw.get('query') or {};p=raw.get('profile') or {};a=p.get('supplement') or {};o=p.get('primary') or {}
  period={'start':start+' 00:00','end':(date.fromisoformat(end)+timedelta(days=1)).isoformat()+' 00:00'}
  if raw.get('scopeContractId')!=SOURCE_CONTRACT or p.get('key')!=profile or q.get('start')!=start or q.get('end')!=end or q.get('timezone')!='Asia/Shanghai' or q.get('profile')!=profile or q.get('period')!=period:raise ValueError('source_contract_mismatch')
  result=dict.fromkeys(METRICS);notes={};sources={};admin_game=None;not_applicable=[]
+ if platform_refund:result['refund']=None
  if closed_month:result['paying']=None
  for name,src in [('Admin',a),('Order',o)]:
   meta=(raw.get('sources') or {}).get(name) or {}
@@ -70,6 +71,8 @@ def project_summary(raw,profile,start,end,*,closed_month=False):
   if type(game) in (int,str) and (str(game).isdecimal() or game=='') and all(filters.get(k) in ('',None) for k in ('country_code','client','pay_type','discount_code','product_type','cid')):
    admin_game=str(game)
   result.update(rev=metric(a,'revenueUsd'),ord=metric(a,'orders'))
+  if platform_refund and profile=='MMOEXP' and admin_game=='' and (a.get('metrics',{}).get('refundAmountUsd') or {}).get('unit')=='USD':
+   result['refund']=metric(a,'refundAmountUsd')
   if not numeric(result['rev']) or result['rev']<0:result['rev']=None
   if type(result['ord']) is not int or result['ord']<0:result['ord']=None
   result.update(new=metric(a,'newCustomers'),rep=metric(a,'repeatRatePct'),ful=metric(a,'fulfillmentRatePct'))
@@ -154,7 +157,7 @@ def calculate(values,targets,observed,total):
   out['gapPoints'][k]=round2(a/t*100-observed/total*100) if ok else None
  return out
 
-def read_query(reader,profile,start,end,deadline,*,required=('rev','ord','prof'),sleep=time.sleep,monotonic=time.monotonic,closed_month=False):
+def read_query(reader,profile,start,end,deadline,*,required=('rev','ord','prof'),sleep=time.sleep,monotonic=time.monotonic,closed_month=False,platform_refund=False):
  from urllib.parse import urlencode
  path='/dashboard/fs-home/range.json?'+urlencode({'mode':'summary','profile':profile,'start':start,'end':end})
  local=min(deadline,monotonic()+100);best=None;contract_error=None
@@ -166,7 +169,7 @@ def read_query(reader,profile,start,end,deadline,*,required=('rev','ord','prof')
   code=reply.get('http_status');raw=reply.get('body') or {}
   if code in (401,403):raise ValueError('source_denied')
   if code==200:
-   try:row=project_summary(raw,profile,start,end,closed_month=closed_month)
+   try:row=project_summary(raw,profile,start,end,closed_month=closed_month,platform_refund=platform_refund)
    except ValueError as error:
     if str(error) not in ('source_contract_mismatch','admin_all_sites_contract_mismatch'):raise
     # Retry a warming source, but never accept its mismatched scope.
@@ -201,7 +204,7 @@ def collect(at,targets,reader,*,cache=None,deadline_seconds=1800,closed_month=Fa
  at=at.astimezone(SH);day=at.date();deadline=time.monotonic()+deadline_seconds
  period=(closed_month_period if closed_month else periods)(day,targets['period'])
  cache=cache if cache is not None else {};errors=[]
- def query(profile,start,end,pin=False,required=('rev','ord','prof'),_source=False):
+ def query(profile,start,end,pin=False,required=('rev','ord','prof'),_source=False,platform_refund=False):
   model=targets['models'].get(profile,{})
   components=model.get('components') if not _source else None
   if components is not None:
@@ -212,7 +215,7 @@ def collect(at,targets,reader,*,cache=None,deadline_seconds=1800,closed_month=Fa
   if pin and key in cache and cache[key].get('cacheCheckedOn')==day.isoformat() and all(numeric(cache[key]['values'].get(k)) for k in required):return cache[key]
   if time.monotonic()>=deadline:return {'values':dict.fromkeys(METRICS),'status':'unavailable','error':'collection_deadline','period':{'start':start,'end':end}}
   try:
-   row=read_query(reader,profile,start,end,deadline,required=required,closed_month=closed_month)
+   row=read_query(reader,profile,start,end,deadline,required=required,closed_month=closed_month,platform_refund=platform_refund)
    if pin and row['status']=='available' and row['freshness']=='fresh':cache[key]=dict(row,cacheCheckedOn=day.isoformat())
    return row
   except (ValueError,TimeoutError,OSError) as error:
@@ -264,7 +267,9 @@ def collect(at,targets,reader,*,cache=None,deadline_seconds=1800,closed_month=Fa
   jobs=[(g['profile'],date.fromisoformat(period['end'])-timedelta(days=offset)) for offset in range(period['observed']) for g in games]
   def day_job(item):
    key,d=item;row=query(key,d.isoformat(),d.isoformat(),pin=True,required=('rev','ord'))
-   return key,{'d':d.isoformat(),'w':d.weekday(),'rev':row['values']['rev'],'ord':row['values']['ord'],'status':row['status'],'sources':row.get('sources',{})}
+   values=row['values']
+   return key,{'d':d.isoformat(),'w':d.weekday(),'rev':values['rev'],'ord':values['ord'],'status':row['status'],'sources':row.get('sources',{}),
+               'prof':values['prof'],'mar':values['mar'],'profitStatus':'available' if numeric(values['prof']) else 'unavailable'}
   for key,row in mapped(day_job,jobs):by_key[key]['daily'].append(row)
  for result in projects:
   result['daily'].sort(key=lambda x:x['d']);model=targets['models'][result['profile']]
@@ -290,4 +295,22 @@ def collect(at,targets,reader,*,cache=None,deadline_seconds=1800,closed_month=Fa
  result={'contract':CONTRACT,'dataScope':DATA_SCOPE,'businessDate':day.isoformat(),'generatedAt':at.isoformat(),'validUntil':datetime.combine(day+timedelta(days=1),datetime.min.time(),SH).isoformat(),'timezone':'Asia/Shanghai','targetPeriod':targets['period'],'targetVersion':fingerprint(targets),'period':period,'projects':projects,'platformHistory':history,'forecastMethod':'累计实际÷已过完整日×目标月天数；线性情景，不是承诺','profitPolicy':'Admin 全站金额×Order 参考利润率；预估非实结','status':'available' if all(p['month']['status']=='available' and p['month'].get('freshness')=='fresh' for p in projects) else 'partial'}
  result['otherGames']=other
  if period['active'] and period['observed'] and other['status']!='available':result['status']='partial'
+ # Use only the remaining collection budget for the home. Legacy totals and their status are already final.
+ end=period['end'];start7=(day-timedelta(days=7)).isoformat()
+ for project,row in zip(projects,mapped(lambda g:query(g['profile'],start7,end),games)):
+  project['last7']=row
+ platform={}
+ for name,start in [('yesterday',end),('last7',start7),('month',period['start'])]:
+  if name=='month' and not (period['active'] and period['observed']):
+   row={'values':dict.fromkeys(METRICS),'status':'unavailable'}
+  else:
+   row=query('MMOEXP',start,end,platform_refund=True)
+  refund=row['values'].get('refund')
+  platform[name]=dict(row,values=dict(row['values'],refund=refund),refundStatus='available' if numeric(refund) else 'unavailable')
+ def platform_day(d):
+  row=query('MMOEXP',d,d,required=('rev','ord'))
+  values=row['values']
+  return {'d':d,'rev':values['rev'],'ord':values['ord'],'prof':values['prof'],'status':row['status']}
+ platform['daily']=mapped(platform_day,[(date.fromisoformat(period['start'])+timedelta(days=i)).isoformat() for i in range(period['observed'])])
+ result['platform']=platform
  result['snapshotId']='management-'+fingerprint(result)[:24];return result

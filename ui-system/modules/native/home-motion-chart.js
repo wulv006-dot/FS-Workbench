@@ -8,12 +8,13 @@ function homeChartTicks(values) {
   return Array.from({length:last-first+1},(_,i) => (first+i)*step);
 }
 
-function homeMotionChart(root, signal) {
+function homeMotionChart(root, signal, currencyCode = 'CNY', label = 'FC27 全站发货人民币毛利走势') {
   const plot = root.querySelector('.plot'), svg = plot.querySelector('svg');
   const line = svg.querySelector('.trend-line'), fill = svg.querySelector('.trend-fill');
   const marker = svg.querySelector('.marker'), guide = marker.querySelector('line'), dot = marker.querySelector('circle');
   const readDate = root.querySelector('[data-read-date]'), readValue = FSMotion.Odo(root.querySelector('[data-read-value]'));
-  const money = n => Number.isFinite(n) ? '¥' + n.toLocaleString('en-US', {minimumFractionDigits:2,maximumFractionDigits:2}) : '缺失';
+  const dollars = new Intl.NumberFormat('en-US', {style:'currency', currency:currencyCode, currencyDisplay:'narrowSymbol'});
+  const money = n => Number.isFinite(n) ? dollars.format(n) : '缺失';
   let points = [], knots = [], displayed = [], from = [], to = [], fromAxis = [0,1], targetAxis = [0,1], axis = [0,1], index = 0;
   let width = 0, height = 0, left = 59;
   const right = 13, top = 12, bottom = 24;
@@ -30,7 +31,7 @@ function homeMotionChart(root, signal) {
   const Y = v => top + (axis[1] - v) / (axis[1] - axis[0]) * (height - top - bottom);
   const fraction = (i,n) => n > 1 ? i / (n - 1) : 0.5;
   function setTicks(values) {
-    const currency = new Intl.NumberFormat('en-US',{style:'currency',currency:'CNY',currencyDisplay:'narrowSymbol',maximumFractionDigits:0});
+    const currency = new Intl.NumberFormat('en-US',{style:'currency',currency:currencyCode,currencyDisplay:'narrowSymbol',maximumFractionDigits:0});
     amounts.replaceChildren();
     ticks = values.map(value=>{
       const group=node('g',{}), rule=node('line',{}), label=node('text',{'text-anchor':'end'});
@@ -119,7 +120,7 @@ function homeMotionChart(root, signal) {
     const row = points[index];
     readDate.textContent = row?.date || '';
     readValue.set(row ? money(row.value) : '—');
-    plot.setAttribute('aria-label','FC27 全站发货人民币毛利走势，左右方向键查看。' + (row ? row.date + ' ' + money(row.value) : '暂无数据'));
+    plot.setAttribute('aria-label',label + '，左右方向键查看。' + (row ? row.date + ' ' + money(row.value) : '暂无数据'));
     placeMarker();
   }
   function pointer(e) {

@@ -1352,6 +1352,7 @@ def main():
         if group=="management-november":
             folder=ROOT/"releases/fs-dashboard/management-november-20261103"
             units("releases/fs-dashboard/management-november-20261103",["test_november"])
+            units("releases/fs-dashboard/management-november-20261103/tests",["test_management_facts"])
             subprocess.run(["node","test_sandbox.cjs"],cwd=folder,check=True,timeout=30)
             subprocess.run(["node","test_home_display.cjs"],cwd=folder,check=True,timeout=30)
             subprocess.run(["node","test_target_hash.cjs",sys.executable],cwd=folder,check=True,timeout=30)
@@ -2059,6 +2060,8 @@ def main():
             node("ui-system/tests/syntax.cjs")
             node("ui-system/tests/motion.cjs")
             node("ui-system/tests/home-games.cjs")
+            node("ui-system/tests/home-management.cjs")
+            units("ui-system/tests",["test_home_motion_manifest"])
             node("ui-system/tests/theme.cjs")
             node("ui-system/tests/navigation.cjs")
             node("ui-system/tests/performance.cjs")
