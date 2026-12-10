@@ -9,6 +9,8 @@ BJ = timezone(timedelta(hours=8))
 SCOPE = 'authenticated-range/home-aggregate-v1'
 DETAIL_FILTERS = dict(site_group='all', customer='all', product='all', bucket='all', pool='paid')
 TTL = 75 * 60
+ORDER_LOGIN_LOST = 'order_login_lost'
+WITHDRAWN = ('denied', ORDER_LOGIN_LOST)
 
 
 def legacy_pending(details, summary):
@@ -76,8 +78,9 @@ def read(directory, params, revision, at=None):
                          (key,)).fetchone()
     finally:
         db.close()
-    if row and row[2] == 'denied':
-        return 403, {'status':'denied'}
+    if row and row[2] in WITHDRAWN:
+        reason = {'reason':ORDER_LOGIN_LOST} if row[2] == ORDER_LOGIN_LOST else {}
+        return 403, {'status':'denied', **reason}
     if not row or row[0] is None:
         return 200, {**cold, 'failure': row[2] if row else None}
     failure = row[2]

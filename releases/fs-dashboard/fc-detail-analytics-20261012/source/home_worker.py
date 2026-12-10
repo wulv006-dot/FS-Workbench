@@ -7,7 +7,7 @@ from pathlib import Path
 import sqlite3
 import tempfile
 
-from home_snapshot import BJ, DETAIL_FILTERS, periods, selector, signature
+from home_snapshot import BJ, DETAIL_FILTERS, ORDER_LOGIN_LOST, WITHDRAWN, periods, selector, signature
 
 
 class Publications:
@@ -40,19 +40,19 @@ class Publications:
             db.execute('DELETE FROM snapshots WHERE touched < ?', (stamp - 9 * 86400,))
 
     def failed(self, key, code, at):
-        if code == 'denied':
-            self.deny([key],at)
+        if code in WITHDRAWN:
+            self.deny([key],at,code)
             return
         with closing(sqlite3.connect(self.path)) as db, db:
             db.execute('INSERT OR IGNORE INTO snapshots(selector,touched) VALUES(?,?)', (key, at.timestamp()))
-            db.execute("UPDATE snapshots SET failure=CASE WHEN failure='denied' THEN failure ELSE ? END,"
-                       "touched=? WHERE selector=?", (code, at.timestamp(), key))
+            db.execute("UPDATE snapshots SET failure=CASE WHEN failure IN (?,?) THEN failure ELSE ? END,"
+                       "touched=? WHERE selector=?", (*WITHDRAWN, code, at.timestamp(), key))
 
-    def deny(self, keys, at):
+    def deny(self, keys, at, reason='denied'):
         # REPLACE drops both stored versions and commits the affected selectors together.
         with closing(sqlite3.connect(self.path)) as db, db:
-            db.executemany("INSERT OR REPLACE INTO snapshots(selector,touched,failure) VALUES(?,?,'denied')",
-                           ((key,at.timestamp()) for key in keys))
+            db.executemany("INSERT OR REPLACE INTO snapshots(selector,touched,failure) VALUES(?,?,?)",
+                           ((key,at.timestamp(),reason) for key in keys))
 
     def current(self, key, at, max_age):
         with closing(sqlite3.connect(self.path)) as db:
@@ -91,10 +91,11 @@ def run(directory, config, source, timing, at, guard):
                 else str(exc) if isinstance(exc, ValueError) and str(exc).startswith('home_') else 'source_failed')
         store.failed(key(period,part),code,at)
         timing.log('unavailable', period=period, part=part, reason=code)
-    def deny(periods,part):
-        store.deny([key(period,part) for period in periods],at)
+    def deny(periods,part,error):
+        reason = ORDER_LOGIN_LOST if error.args == (ORDER_LOGIN_LOST,) else 'denied'
+        store.deny([key(period,part) for period in periods],at,reason)
         for period in periods:
-            timing.log('unavailable',period=period,part=part,reason='denied')
+            timing.log('unavailable',period=period,part=part,reason=reason)
 
     # These are native whole-period inputs. Averaging daily margin or summing daily buyer counts is invalid.
     denied_parts = set()
@@ -110,7 +111,7 @@ def run(directory, config, source, timing, at, guard):
         except (ValueError, OSError, RuntimeError) as exc:
             if isinstance(exc,PermissionError):
                 denied_parts.add(part)
-                deny(('week','month','yesterday') if part=='main' else (period,),part)
+                deny(('week','month','yesterday') if part=='main' else (period,),part,exc)
             else:
                 mark(period,part,exc)
 
@@ -152,7 +153,7 @@ def run(directory, config, source, timing, at, guard):
                 q.update(start=start+' 00:00', end=cutoff[:13]+':00', grain='hour')
             try:
                 try:
-                    if state and state[1] == 'denied':
+                    if state and state[1] in WITHDRAWN:
                         raise ValueError('home_recheck_authorization')
                     value = project(inputs.pieces(start,end),q,config)
                 except ValueError as exc:
@@ -184,8 +185,8 @@ def run(directory, config, source, timing, at, guard):
                     if ranges[p][0] <= day <= ranges[p][1]:
                         mark(p,'detail',exc)
             publish_ready()
-        except PermissionError:
-            deny(('today','week','month'),'detail')
+        except PermissionError as exc:
+            deny(('today','week','month'),'detail',exc)
             break
     return sorted(published)
 

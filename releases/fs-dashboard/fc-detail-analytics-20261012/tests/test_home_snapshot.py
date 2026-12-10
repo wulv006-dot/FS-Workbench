@@ -13,6 +13,23 @@ BJ = timezone(timedelta(hours=8))
 NOW = datetime(2026, 12, 10, 12, 25, tzinfo=BJ)
 
 
+def offline_order_response(case):
+    """Exercise the native Order parser against an offline transport."""
+    from unittest.mock import MagicMock, Mock
+    from urllib.error import HTTPError
+    from order_http import OrderHTTP
+    if case == 'login_form':
+        return OrderHTTP(lambda path, timeout: ('https://order.p2pah.cn'+path,b'<form><input type="password" name="password"></form>'))
+    if case in ('login_redirect_302','login_redirect_307'):
+        pool = MagicMock()
+        response = pool.get.return_value.__enter__.return_value
+        response.status_code = int(case[-3:])
+        response.headers = {'Location':'/login.html'}
+        return OrderHTTP.from_order_session(pool)
+    error = TimeoutError() if case == 'timeout' else HTTPError('offline',case,'',{},None)
+    return OrderHTTP(Mock(side_effect=error))
+
+
 class HomeSnapshotTests(unittest.TestCase):
     def test_native_source_timing_separates_pages_summary_and_attribution_without_rows(self):
         import io
@@ -276,6 +293,76 @@ class HomeSnapshotTests(unittest.TestCase):
                     with self.assertRaisesRegex(YieldSlot,'pricing_occupied'), priority_watch():
                         pool.send()
 
+    def test_partial_platform_takeover_publishes_after_each_active_natural_cycle(self):
+        import json
+        from unittest.mock import Mock, patch
+        from home_runtime import admit, YieldSlot
+        from home_snapshot import read, signature
+        from home_worker import run
+        from test_fc_dashboard import CFG, dataset
+        pricing = SOURCE.parents[3]/'releases/fc-coins/fc-pricing-v3-20261026/source'
+        sys.path.insert(0,str(pricing))
+        self.addCleanup(sys.path.remove,str(pricing))
+        from fc_pricing_v3 import runtime, scheduler
+        from fc_pricing_v3.dispatch import CURVE_WRITE_PROTOCOL
+        from fc_pricing_v3.financial import FINANCIAL_CONTRACT_VERSION
+        from fc_pricing_v3.ledger import Ledger
+        source = Mock()
+        def capture(span):
+            ds = dataset([],[])
+            ds['coverage'].update(period=span,paid_complete=True)
+            ds['shipping_coverage'].update(period=span,native_summary_reconciled=True)
+            return ds
+        source.capture.side_effect = capture
+        source.summary.side_effect = lambda p,ds,t: {'query':{'period':{'end':t.strftime('%Y-%m-%d %H:%M')}}}
+        start = NOW.replace(minute=26)
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp)/'pricing.db'
+            home = Path(tmp)/'home'
+            ledger = Ledger(path)
+            plan = dict(plan_id='old-pair',revision=1,state='ACTIVE',mode='smart',generation='g',
+                        starts_at='2026-11-05T08:43:09+08:00',smart_started_at='2026-11-11T00:36:56+08:00',
+                        smart_strategy_version='market-anchor-v1',write_protocol=CURVE_WRITE_PROTOCOL,
+                        last_cycle_at='2026-12-10T11:15:00+08:00',resources=['base:PS','base:PC'],resume_count=1)
+            ledger.put('metadata','generation',{'id':'g'})
+            ledger.put('pricing_plans','old-pair',plan)
+            with ledger.transaction() as db:
+                db.executemany("INSERT INTO plan_ownership VALUES (?,'old-pair',1,'g')",[(r,) for r in plan['resources']])
+            ledger.put('pricing_plans','plan',dict(plan,plan_id='plan',state='DRAFT',ends_at=None,resources=['base:PC'],
+                       takeover_owners={'base:PC':['old-pair',1,'g']},financial_contract_version=FINANCIAL_CONTRACT_VERSION))
+            ledger.activate_plan('plan',now=start)
+            self.assertEqual([p['plan_id'] for p in ledger.active_plans()],['plan'])
+            lanes = {k:Mock() for k in ('collection','control','observation','outcomes')}
+            for delta in (1,2):
+                at = start+timedelta(hours=delta)
+                def build():
+                    guard = lambda:admit(at,path)
+                    guard()
+                    with patch('home_worker.datetime') as clock:
+                        clock.now.return_value = at
+                        return run(home,CFG,source,Mock(),at,guard)
+                with patch.object(scheduler,'ledger',return_value=ledger),patch.object(scheduler,'clock',return_value=at), \
+                     patch.object(scheduler,'export_shadow_snapshot'),patch.object(runtime,'write_json'), \
+                     patch('automation_policy.load_policy',return_value={'interval_minutes':60}):
+                    source.reset_mock()
+                    with self.assertRaises(YieldSlot): build()
+                    scheduler.tick(lanes,{})
+                    with self.assertRaisesRegex(YieldSlot,'pricing_occupied'): build()
+                    source.capture.assert_not_called()
+                    source.summary.assert_not_called()
+                    with ledger.connect() as db:
+                        job = dict(db.execute("SELECT * FROM durable_jobs WHERE kind='cycle' AND state='running'").fetchone())
+                    self.assertEqual(json.loads(job['body'])['plan_id'],'plan')
+                    with patch.object(scheduler,'cycle',return_value={'status':'NO_PRICE_CHANGE','write_performed':False}), \
+                         patch('fc_pricing_v3.weekly_ladder.run'):
+                        scheduler.run_job(job)
+                    with ledger.transaction() as db:
+                        db.execute("UPDATE durable_jobs SET state='done' WHERE kind IN ('outcomes','daily')")
+                    self.assertIn('today',build())
+                    status,body = read(home,dict(mode=['fc-detail'],profile=['FC27'],home=['today'],part=['detail'],
+                                                 anchor=[at.date().isoformat()]),signature(CFG),at)
+                    self.assertEqual((status,body['status'],body['sourceCutoff']),(200,'available',at.strftime('%Y-%m-%d %H:%M')))
+
     def test_open_day_resume_and_authoritative_repair_distinguish_late_rows(self):
         from home_source import Inputs
         from test_fc_dashboard import dataset, order, ship
@@ -366,11 +453,12 @@ class HomeSnapshotTests(unittest.TestCase):
             source.capture.assert_not_called()
 
     def test_native_order_403_withdraws_cached_summary_and_transient_error_keeps_cutoff(self):
+        import sqlite3
+        from contextlib import closing
         from unittest.mock import Mock, patch
-        from urllib.error import HTTPError
         from home_runtime import Sources
         from home_worker import run
-        from home_snapshot import read, signature
+        from home_snapshot import read, selector, signature
         from test_fc_dashboard import CFG, dataset
         root = SOURCE.parents[3]
         paths = [root/'order_global_session_20261021',root/'fs_transaction_snapshot_20260930',
@@ -390,27 +478,40 @@ class HomeSnapshotTests(unittest.TestCase):
         source.capture.side_effect = capture
         def summary(profile,dates,at):
             return {'query':{'period':{'end':at.strftime('%Y-%m-%d %H:%M')}}}
-        source.summary.side_effect = summary
         at = NOW.replace(minute=26)
         def native(profile,dates,when):
             return upstream.order_call('', '', [dict(key='range',gid='1322',start=dates[0]+' 00:00',
                                                      end=dates[1]+' 12:26')],210)
-        with tempfile.TemporaryDirectory() as tmp, patch('home_runtime.admit'):
-            home = Path(tmp)
-            run(home,CFG,source,Mock(),at,lambda:None)
-            source.summary.side_effect = native
-            for code in (503,403):
-                with patch.object(OrderHTTP,'_document',side_effect=HTTPError('fixture',code,'',{},None)):
+        for case in (503,'timeout',401,403,'login_redirect_302','login_redirect_307','login_form'):
+            with self.subTest(case=case), tempfile.TemporaryDirectory() as tmp, patch('home_runtime.admit'):
+                home = Path(tmp)
+                source.summary.side_effect = summary
+                run(home,CFG,source,Mock(),at-timedelta(minutes=1),lambda:None)
+                run(home,CFG,source,Mock(),at,lambda:None)
+                queries = {(period,part):dict(mode=['fc-detail'],profile=['FC27'],home=[period],part=[part],
+                                              anchor=[at.date().isoformat()]) for period,part in
+                           [('month','goal'),('month','main'),('week','main'),('yesterday','main')]}
+                previous = {key:read(home,q,signature(CFG),at)[1] for key,q in queries.items()}
+                source.summary.side_effect = native
+                reader = offline_order_response(case)
+                with patch.dict(sys.modules,fs_order_client=Mock()),patch.object(OrderHTTP,'from_order_session',return_value=reader):
                     run(home,CFG,source,Mock(),at+timedelta(hours=1),lambda:None)
-                for period,part in [('month','goal'),('month','main'),('week','main'),('yesterday','main')]:
-                    status, result = read(home,dict(mode=['fc-detail'],profile=['FC27'],home=[period],part=[part],
-                                                    anchor=[at.date().isoformat()]),signature(CFG),at+timedelta(hours=1))
-                    if code == 403:
+                for (period,part), q in queries.items():
+                    status,result = read(home,q,signature(CFG),at+timedelta(hours=1))
+                    if case in (401,403):
                         self.assertEqual((status,result),(403,{'status':'denied'}))
+                    elif str(case).startswith('login_'):
+                        self.assertEqual((status,result),(403,{'status':'denied','reason':'order_login_lost'}))
                     else:
                         self.assertEqual(status,200)
-                        self.assertEqual(result['sourceCutoff'],at.strftime('%Y-%m-%d %H:%M'))
+                        self.assertEqual(result['sourceCutoff'],previous[period,part]['sourceCutoff'])
+                        self.assertEqual(result['data'],previous[period,part]['data'])
                         if period == 'month': self.assertTrue(result['stale'])
+                    if status == 403:
+                        with closing(sqlite3.connect(home/'published.sqlite3')) as db:
+                            row = db.execute('SELECT payload,previous FROM snapshots WHERE selector=?',
+                                             (selector(period,part,at,signature(CFG)),)).fetchone()
+                        self.assertEqual(row,(None,None))
 
     def test_closed_and_incremental_inputs_use_native_projection_and_refuse_gaps(self):
         from home_source import project

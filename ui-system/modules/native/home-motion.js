@@ -65,9 +65,25 @@ function homeSnapshotAge(snapshot) {
     Number.isFinite(snapshot?.ageSeconds)?'快照发布于 '+Math.floor(snapshot.ageSeconds/60)+' 分钟前':''].filter(Boolean).join('，');
 }
 
-async function homeYesterdayResponse(day, read) {
-  const response=await read(homeSnapshotPath('yesterday','main',day));
-  const published=homePublished(await response.json(),'yesterday','main');
+async function homeAccessError(response) {
+  const body=await response.json().catch(()=>null);
+  const sourceDenied=body?.status==='denied';
+  const message=sourceDenied && body.reason==='order_login_lost'?'Order 来源登录已失效，需要重新登录。':'当前账号无此来源权限';
+  return Object.assign(Error(message),{status:403,homeSourceDenied:sourceDenied});
+}
+
+async function homeYesterdayResponse(day, read, verify) {
+  let published;
+  try {
+    const response=await read(homeSnapshotPath('yesterday','main',day));
+    if (response.status===401) return response;
+    if (response.status===403) throw await homeAccessError(response);
+    if (!response.ok) throw Error('经营快照读取失败');
+    published=homePublished(await response.json(),'yesterday','main');
+  } catch (error) {
+    if (error.name!=='AbortError' && !error.status) await verify();
+    throw error;
+  }
   return new Response(JSON.stringify({...published.data,stale:published.stale,
     status:published.stale?'stale':'available', expiresInSeconds:900, refreshSeconds:3600}),
     {headers:{'Content-Type':'application/json'}});
@@ -124,7 +140,7 @@ function mountMotionHome({signal, policy, mainSite, halt}) {
     const r = await fetch(path,{method:'GET',credentials:'same-origin',cache:'no-store',redirect:'error',
       signal:AbortSignal.any([requestSignal,AbortSignal.timeout(65000)])});
     if (r.status===401) {halt(401);throw Error('登录已失效');}
-    if (r.status===403) throw Object.assign(Error('当前账号无此来源权限'),{status:403});
+    if (r.status===403) throw await homeAccessError(r);
     if (!r.ok && r.status!==429) throw Error('读取失败（HTTP '+r.status+'）');
     return r;
   }

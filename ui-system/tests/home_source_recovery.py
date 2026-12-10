@@ -1,12 +1,14 @@
 """Chromium replay through the real read-only snapshot store; optional staged full homepage."""
 from datetime import datetime, timedelta
+from contextlib import nullcontext
+import hashlib
 from pathlib import Path
 from tempfile import TemporaryDirectory
 import json
 import sys
 import time
 from urllib.parse import parse_qs, urlsplit
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 from playwright.sync_api import expect, sync_playwright
 
@@ -89,11 +91,12 @@ class Fixture:
             return route.fulfill(json=dict(date=lo,period=span,currency='USD',metricScope='ALL_WEBSITES',timezone='Asia/Shanghai',
                 status='available',supplement=src,source={**src,'metrics':{'profitMarginPct':{'value':19.99,'status':'available'}}}))
         if path.path.endswith('/runtime.js'):
-            return route.fulfill(content_type='text/javascript',body="""
-export const lifecycle=()=>({}), moduleAvailable=async()=>true;
-export const sessionIdentity=async()=>({name:'fixture',groups:[],role:'member'});
-export const protectedRead=(uri,opts)=>fetch(uri,opts);
-""")
+            runtime=UI.parent/'releases/fs-dashboard/actual-profit-20261024/tests/fixtures/runtime.js'
+            data=runtime.read_bytes().replace(b'\r\n',b'\n')
+            assert hashlib.sha256(data).hexdigest() in path.path
+            return route.fulfill(content_type='text/javascript',body=data)
+        if path.path=='/__auth/verify':
+            return route.fulfill(status=200,headers={'X-Auth-User':'fixture','X-Auth-Groups':'dashboard'})
         if path.path.endswith('/navigation.json'):
             return route.fulfill(json={'schemaVersion':1,'tools':[],'sections':[]})
         if path.path.endswith('/metrics.js'):
@@ -131,6 +134,83 @@ export const protectedRead=(uri,opts)=>fetch(uri,opts);
         assert not self.range.jobs
 
 
+def check_order_recovery(browser, candidate):
+    from home_runtime import Sources, Timings, YieldSlot
+    from home_worker import run
+    repo = UI.parent
+    for path in (SOURCE.parent/'tests',repo/'order_global_session_20261021',repo/'fs_transaction_snapshot_20260930',
+                 repo/'releases/fs-dashboard/shipping-profit-20261024/source',
+                 repo/'releases/fs-dashboard/dashboard-refresh-20261025/source'):
+        sys.path.insert(0,str(path))
+    from order_http import OrderHTTP
+    from test_home_snapshot import offline_order_response
+    for case in ('login_redirect_302','login_redirect_307','login_form',403,503,'timeout'):
+        with TemporaryDirectory() as directory:
+            f=Fixture(browser,directory,candidate)
+            for period in ('today','week','month'): f.publish(period,'detail')
+            for period in ('week','month','yesterday'): f.publish(period,'main')
+            f.publish('month','goal')
+            f.visit()
+            f.page.locator('[data-range="month"]').click()
+            f.ready('month')
+            expect(f.page.locator('#orders')).to_have_text('11')
+            # Pass the response through Order -> native reader -> worker -> SQLite -> actual page refresh.
+            reader=offline_order_response(case)
+            native=Sources.__new__(Sources)
+            native.session=Mock()
+            native.timing=Timings()
+            native.config=f.range.config
+            def summary(profile,dates,when):
+                return native.order_call('','',[dict(key='range',gid='1322',start=dates[0]+' 00:00',
+                                                      end=dates[1]+' 12:26')],210)
+            source=Mock()
+            source.summary.side_effect=summary
+            source.capture.side_effect=native.capture if case=='login_form' else YieldSlot('end_of_summary_fixture')
+            def shipping_only(admin,q,config,*,shipping_reader,**kwargs):
+                return shipping_reader(q['period'])
+            with patch('home_runtime.admit',return_value=float('inf')),patch('home_runtime.range_idle'), \
+                 patch('home_runtime.signal'),patch('home_runtime.order_slot',nullcontext), \
+                 patch('fc_detail_reader.collect',shipping_only),patch.dict(sys.modules,fs_order_client=Mock()), \
+                 patch.object(OrderHTTP,'from_order_session',return_value=reader):
+                try: run(f.root,f.range.config,source,Mock(),f.at,lambda:None)
+                except YieldSlot as exc: assert str(exc)=='end_of_summary_fixture'
+            f.page.locator('#refresh').click()
+            cards=f.page.locator('.metrics article strong')
+            if case in (503,'timeout'):
+                expect(f.page.locator('[data-period]')).to_contain_text('已过期')
+                expect(f.page.locator('[data-goal-status]')).to_contain_text('过期快照')
+                for field in ('[data-period]','[data-goal-status]'):
+                    expect(f.page.locator(field)).to_contain_text('2026-12-31 23:43')
+                expect(f.page.locator('[data-goal-actual]')).to_have_attribute('aria-label','$14,902.54')
+                assert [c.get_attribute('aria-label') for c in cards.all()]==['$20.09','$100.50','19.99%','11']
+                expect(f.page.locator('#orders')).to_have_text('11')
+            else:
+                message='当前账号无此来源权限' if case==403 else 'Order 来源登录已失效，需要重新登录'
+                for field in ('#status','[data-period]','[data-goal-status]'):
+                    expect(f.page.locator(field)).to_contain_text(message)
+                for field in ('#orders','#revenueUsd','#newCustomers'):
+                    expect(f.page.locator(field)).to_have_text('—')
+                for field in [*cards.all(),f.page.locator('[data-goal-actual]')]:
+                    expect(field).to_have_attribute('aria-label','—')
+                    expect(field).to_have_text('—')
+            if case=='login_form':
+                for field in ('[data-platform-status]','[data-chart-status]'):
+                    expect(f.page.locator(field)).to_contain_text(message)
+                expect(f.page.locator('[data-platform-rows] .platform-row:visible')).to_have_count(0)
+                expect(f.page.locator('[data-retry-fc]')).to_be_hidden()
+            else:
+                expect(f.page.locator('[data-platform-status]')).to_contain_text('平台毛利有值')
+            assert not f.forbidden and not f.range.jobs
+            print(case, f.page.locator('[data-period]').inner_text(), f.page.locator('#status').inner_text())
+            if case=='login_redirect_307':
+                # A dashboard access denial still takes the shell's original account/session path.
+                f.page.route('**/range.json?**',lambda route:route.fulfill(status=403,body='Forbidden'))
+                f.page.locator('#refresh').click()
+                expect(f.page.locator('#status')).to_contain_text('当前账号未获授权')
+                expect(f.page.locator('#status a')).to_have_text('重新登录')
+            f.page.close()
+
+
 def measure(candidate=None):
     with TemporaryDirectory() as directory,sync_playwright() as pw:
         browser=pw.chromium.launch(channel='chrome',headless=True)
@@ -150,6 +230,8 @@ def measure(candidate=None):
                 assert f.requests.count((preset,'detail'))==1, f.requests
         for preset,times in elapsed.items():
             print(preset,times,'seconds; snapshot age 480 s')
+        if candidate:
+            check_order_recovery(browser,candidate)
         browser.close()
 
 

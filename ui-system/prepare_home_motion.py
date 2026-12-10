@@ -46,8 +46,11 @@ def render(home, shell):
     script = '<script type="module" data-fs-motion-home>\n'
     old_js = page.split(script, 1)[1].split("\n" + module + "\n</script>", 1)[0]
     readonly_module = once(module, "watcher.read=path=>readonly(path,'application/json','GET',homeController.signal)",
-                           "watcher.read=()=>homeYesterdayResponse(fsPeriodPolicy().day(),"
-                           "path=>readonly(path,'application/json','GET',homeController.signal))")
+                           "const readSnapshot=watcher.read.bind(watcher);"
+                           "watcher.read=()=>homeYesterdayResponse(fsPeriodPolicy().day(),readSnapshot,verify)")
+    readonly_module = once(readonly_module, "if(e.status===401||e.status===403){this.current=null;",
+                           "if(e.homeSourceDenied){this.current=null;this.state({phase:'denied',clear:true,message:e.message});return;}\n"
+                           "   if(e.status===401||e.status===403){this.current=null;")
     page = once(page, script + old_js + "\n" + module + "\n</script>", script + js + "\n" + readonly_module + "\n</script>")
     old_css = page.split("</style></head>", 1)[0].rsplit("<style>\n", 1)[1]
     page = once(page, "<style>\n" + old_css + "</style></head>", "<style>\n" + css + "\n</style></head>")

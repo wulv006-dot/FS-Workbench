@@ -21,7 +21,8 @@ class HomeMotionManifest(unittest.TestCase):
     def test_replaces_only_the_deployed_home_fragments(self):
         home = load_module(UI / "prepare_home_motion.py")
         read = "watcher.read=path=>readonly(path,'application/json','GET',homeController.signal)"
-        shell = "const id=++epoch;\n const heading=0;\nwatcher=new LiveSummary(()=>{const day=0;});"+read
+        shell = ("if(e.status===401||e.status===403){this.current=null;}\nconst id=++epoch;\n const heading=0;\n"
+                 "watcher=new LiveSummary(()=>{const day=0;});"+read)
         shipped = shell.replace(" const heading=", " const refreshMotionHome=mountMotionHome({signal:homeController.signal,policy:fsPeriodPolicy(),mainSite:fsMainSite,LiveSummary,halt});\n const heading=")
         shipped = shipped.replace("()=>{const day=", "()=>{refreshMotionHome?.();const day=")
         page = ('<head><style>KEEP</style><style>\nOLD_STYLE\n</style></head>'

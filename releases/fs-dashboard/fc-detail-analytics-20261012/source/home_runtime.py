@@ -11,7 +11,7 @@ import time
 from urllib.error import HTTPError
 from urllib.request import urlopen
 
-from home_snapshot import BJ
+from home_snapshot import BJ, ORDER_LOGIN_LOST
 
 WEB = Path('/var/www/dashboard/fs-home/transactions')
 PRICING_DB = Path('/var/lib/fc27-cloud/v3/control.sqlite3')
@@ -22,7 +22,23 @@ class YieldSlot(BaseException):
     """Stop even inside a native reader's partial-coverage exception handler."""
 
 
+@contextmanager
+def order_authorization():
+    try:
+        yield
+    except (ValueError, PermissionError) as exc:
+        cause = exc.__cause__
+        if cause is not None:
+            from order_http import OrderReadError
+            if isinstance(cause, OrderReadError) and str(cause) == 'login_lost':
+                raise PermissionError(ORDER_LOGIN_LOST) from exc
+            if isinstance(cause, HTTPError) and cause.code in (401,403):
+                raise PermissionError('home_order_denied') from exc
+        raise
+
+
 def admit(at=None, ledger=PRICING_DB):
+    from fc_pricing_v3.ledger import fully_owned_plans
     started = time.monotonic()
     at = at or datetime.now(BJ)
     if not OPEN_MINUTE <= at.minute < CLOSE_MINUTE:
@@ -36,14 +52,11 @@ def admit(at=None, ledger=PRICING_DB):
             if active or db.execute('SELECT 1 FROM resource_leases LIMIT 1').fetchone():
                 raise YieldSlot('pricing_occupied')
             # The scheduler can enqueue a late :15 even when the queue was empty at :26.
-            # Check the exact natural job of every owned plan in this same read transaction.
+            # Use the scheduler's full resource-set ownership test in this same ledger view.
             slot = at.replace(minute=15,second=0,microsecond=0)
-            plans = db.execute('SELECT DISTINCT p.body FROM plan_ownership o '
-                               'JOIN pricing_plans p ON p.id=o.plan_id').fetchall()
-            if not plans:
-                raise YieldSlot('pricing_cycle_unconfirmed')
-            for raw, in plans:
-                plan = json.loads(raw)
+            for plan in fully_owned_plans(db):
+                if plan['state'] != 'ACTIVE':
+                    continue
                 ident = 'cycle:%s:%d:r%d' % (plan['plan_id'],slot.timestamp(),plan.get('resume_count',0))
                 row = db.execute("SELECT body FROM durable_jobs WHERE id=? AND kind='cycle' AND state='done'",
                                  (ident,)).fetchone()
@@ -52,7 +65,7 @@ def admit(at=None, ledger=PRICING_DB):
                 complete = (result.get('status') in ('confirmed','no_price_change','NO_CHANGE')
                             or result.get('status') in ('NO_PRICE_CHANGE','PROOF_INCOMPLETE')
                             and result.get('write_performed') is False)
-                if (plan.get('state') != 'ACTIVE' or body.get('plan_id') != plan['plan_id']
+                if (body.get('plan_id') != plan['plan_id']
                         or body.get('revision') != plan['revision'] or body.get('manual_requested')
                         or body.get('manual_preview_id') or not body.get('scheduled_at')
                         or datetime.fromisoformat(body['scheduled_at']) != slot
@@ -159,19 +172,12 @@ class Sources:
         self.summary_readers.close()
 
     def order_call(self, container, script, requests, timeout):
-        from order_http import OrderHTTP, OrderReadError
+        from order_http import OrderHTTP
         from range_primary_reader import collect
         admit()
         reader = OrderHTTP.from_order_session(self.session.order)
-        try:
+        with order_authorization():
             return collect(requests, reader)
-        except ValueError as exc:
-            cause = exc.__cause__
-            if ((isinstance(cause, HTTPError) and cause.code in (401,403))
-                    or (isinstance(cause, OrderReadError) and str(cause)=='login_lost'
-                        and cause.status in (301,302,401,403))):
-                raise PermissionError('home_order_denied') from exc
-            raise
 
     @priority_watch()
     def capture(self, period):
@@ -218,7 +224,8 @@ class Sources:
                         pending_page = number + 1
                     since = time.monotonic()
                 try:
-                    result = collect_shipping(Shipping(), span, progress=page)
+                    with order_authorization():
+                        result = collect_shipping(Shipping(), span, progress=page)
                 except (Exception, YieldSlot) as exc:
                     if pending_page is not None:
                         outcome = 'yielded' if isinstance(exc,YieldSlot) else 'denied' if isinstance(exc,PermissionError) else 'failed'

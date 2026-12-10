@@ -24,7 +24,7 @@ BASE = HERE.parent / 'deploy/release_navigation.py'
 TIMER = 'fs-home-precompute.timer'
 SERVICE = 'fs-home-precompute.service'
 HOME_PAGE = Path('/var/www/dashboard/fs-home/index.html')
-UI_SHA = '5362d4744fd6ef3a61c8c7aa85768e58feefe4d3e0d4901d52a3461faddcee6c'
+UI_SHA = '39711cee2b2be1dc59fda215a789dbdbc350b6a5dea7bef879c8b0bf4da25ebb'
 
 
 def publisher():
