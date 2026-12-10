@@ -127,9 +127,9 @@ class Multigame(Fixture):
     def fc_envelope(self, period, start, end, grain, source, scale=1):
         # A G0-2 FC detail envelope for another range, built from the published week bundle.
         from unittest.mock import patch
-        from home_snapshot import read
+        from home_closed_store import read
         q = {'mode': ['fc-detail'], 'profile': ['FC27'], 'home': ['week'], 'part': ['detail'], 'anchor': [self.at.strftime('%Y-%m-%d')]}
-        with patch('home_snapshot.read', side_effect=lambda path, params, rev: read(path, params, rev, self.at)):
+        with patch('home_closed_store.read', side_effect=lambda path,params,rev,**kw:read(path,params,rev,self.at,**kw)):
             _, body = self.range.get(q)
         body = json.loads(json.dumps(body))
         body['period'] = period
@@ -331,6 +331,20 @@ class MultigameReview(unittest.TestCase):
         f.page.evaluate('refreshHome()')
         expect(f.page.locator('.metrics article small').first).to_contain_text('暂无数据')
         self.assertEqual(f.cards(), ['—', '—', '—', '—'])
+
+    def test_cold_entry_uses_published_previous_closed_date_in_cards_ranking_and_copy(self):
+        f = self.fixture()
+        f.summary('yesterday','MMOEXP','2026-12-29','2026-12-29',100,10,'2026-12-30 00:00',part='main',route='FC27')
+        f.extra[('yesterday','main','FC27')].update(retained=True, stale=True, sourceAnchor='2026-12-30',
+                                                  sourceCutoff='2026-12-30 00:00')
+        f.visit()
+        expect(f.page.locator('.metrics article strong').first).to_have_attribute('aria-label','$100.00')
+        expect(f.page.locator('[data-capsule-text]')).to_contain_text('已过期 · 收口至 12-29')
+        expect(f.page.locator('[data-rank-sub]')).to_contain_text('2026-12-29')
+        f.page.evaluate("Object.defineProperty(navigator, 'clipboard', {value:{writeText:t=>{window.__copied=t; return Promise.resolve();}}})")
+        f.page.locator('.copy').click()
+        f.page.wait_for_function('window.__copied')
+        self.assertIn('昨天（2026-12-29）', f.page.evaluate('window.__copied'))
 
     def test_r3_mid_day_cutoff_and_non_usd_leave_dollar_figures_empty(self):
         f = self.fixture()
@@ -635,6 +649,65 @@ class MultigameReview(unittest.TestCase):
         expect(f.page.locator('.metrics article small').first).to_contain_text('本月刚开始，昨天属于上月')
         expect(f.page.locator('[data-goal-prev]')).to_be_visible()
         self.assertIn('b_start=2026-12-01&b_end=2026-12-31', f.page.locator('[data-goal-prev]').get_attribute('href'))
+
+    def test_kept_fc_month_cards_and_goal_share_amount_and_cutoff_until_withdrawal(self):
+        from datetime import timedelta
+        f = self.fixture()
+        f.at = f.at.replace(day=28)
+        f.page.clock.set_fixed_time(f.at)
+        f.summary('month-closed','FC27','2026-12-01','2026-12-27',90,30,'2026-12-28 00:00')
+        f.visit('?game=FC27&range=month')
+        f.ready('summary|month|FC27')
+        f.page.evaluate('refreshHome()')
+        profit = f.page.locator('.metrics article strong').nth(2)
+        actual = f.page.locator('[data-goal-actual]')
+        def both(amount):
+            expect(profit).to_have_attribute('aria-label',amount)
+            expect(actual).to_have_attribute('aria-label',amount)
+        both('$27.00')
+        key = ('month-closed','summary','FC27')
+        del f.extra[key]
+        f.at += timedelta(days=1)
+        f.page.clock.set_fixed_time(f.at)
+        f.page.evaluate('refreshHome()')
+        both('$27.00')
+        expect(f.page.locator('[data-capsule-text]')).to_contain_text('收口至 12-27')
+        expect(f.page.locator('[data-goal-status]')).to_contain_text('收口至 2026-12-27，已过期')
+        f.fail[key] = (403,{'status':'denied','reason':'order_login_lost'})
+        f.page.evaluate('refreshHome()')
+        both('—')
+        del f.fail[key]
+        f.page.evaluate('refreshHome()')
+        expect(f.page.locator('[data-capsule-text]')).to_have_text('等待收口')
+        both('—')
+
+    def test_month_retention_after_midnight_requires_the_same_calendar_month(self):
+        from datetime import timedelta
+        f = self.fixture()
+        f.summary('month-closed','FC27','2026-12-01','2026-12-30',14828.30,30,'2026-12-31 00:00')
+        f.visit('?game=FC27&range=month')
+        f.ready('summary|month|FC27')
+        f.page.evaluate('refreshHome()')
+        sale = f.page.locator('.metrics article strong').first
+        expect(sale).to_have_attribute('aria-label','$14,828.30')
+        def tomorrow():
+            f.at += timedelta(days=1)
+            f.page.clock.set_fixed_time(f.at)
+            f.page.evaluate('refreshHome()')
+        f.extra.clear()
+        tomorrow()
+        expect(f.page.locator('.metrics article small').first).to_contain_text('本月刚开始')
+        tomorrow()
+        expect(f.page.locator('[data-capsule-text]')).to_have_text('等待收口')
+        self.assertNotIn('$14,828.30', f.cards())
+        expect(f.page.locator('[data-goal-actual]')).to_have_attribute('aria-label','—')
+        f.summary('month-closed','FC27','2027-01-01','2027-01-01',90,30,'2027-01-02 00:00')
+        f.page.evaluate('refreshHome()')
+        expect(sale).to_have_attribute('aria-label','$90.00')
+        f.extra.clear()
+        tomorrow()
+        expect(f.page.locator('[data-capsule-text]')).to_contain_text('已过期')
+        expect(sale).to_have_attribute('aria-label','$90.00')
 
     def test_five_switches_have_no_long_task_and_leave_no_animation_running(self):
         f = self.fixture()

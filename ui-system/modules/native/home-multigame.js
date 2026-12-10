@@ -236,6 +236,17 @@ function mountMotionHome({signal, policy, mainSite, halt}) {
     }
     return docs.get(path);
   }
+  function publishedPeriod(published, requested) {
+    if (published.retained !== true) return requested;
+    const day = published.sourceAnchor;
+    if (published.stale !== true || !/^\d{4}-\d{2}-\d{2}$/.test(day) || day >= requested.day ||
+        published.sourceCutoff !== day + ' 00:00' ||
+        requested.range === 'month' && day.slice(0, 7) !== requested.month)
+      throw Error('上一版快照的收口日期无效');
+    const actual = homeDates(requested.range, day, policy);
+    if (actual.empty) throw Error('本月暂无已收口日期');
+    return actual;
+  }
   // FC27 platform projections share one published document (#1544). The last success for
   // the same range and cutoff stays on screen through an ordinary 503 or timeout, marked
   // stale with its own cutoff; a source denial or another cutoff never reuses it.
@@ -253,10 +264,10 @@ function mountMotionHome({signal, policy, mainSite, halt}) {
   async function detail(p, platform, s) {
     const spec = homeSnapshotSpec('FC27', p.range, 'fc');
     if (!bundles.has(p)) bundles.set(p, snapshot(spec, p.day, s).then(published => {
-      checkClosed(published.data?.all?.source_period, p);
+      checkClosed(published.data?.all?.source_period, publishedPeriod(published, p));
       return published;
     }).then(published => {
-      fcKept.set(fcKey(p), published);
+      fcKept.set(fcKey(publishedPeriod(published, p)), published);
       return published;
     }, error => {
       const ordinary = !error.homeSourceDenied && error.status !== 403 && error.status !== 401 && !error.dateChanged && error.name !== 'AbortError';
@@ -264,8 +275,9 @@ function mountMotionHome({signal, policy, mainSite, halt}) {
       if (ordinary && kept) return {...kept, stale:true, retained:error.message};
       throw error;
     }));
-    const published = await bundles.get(p), d = published.data[platform], q = d?.query, dates = p.fc;
-    checkClosed(d?.source_period, p);
+    const published = await bundles.get(p), actual = publishedPeriod(published, p);
+    const d = published.data[platform], q = d?.query, dates = actual.fc;
+    checkClosed(d?.source_period, actual);
     if (d?.contractId !== 'fc27-detail-analytics-v1' || !d.snapshot_id || q?.end !== dates.end ||
         d.fc_dashboard?.contractId !== 'fc-dashboard-category-v1-20261106' || q?.profile !== 'FC27' ||
         q.start !== dates.start || q.grain !== dates.grain || q.platform !== platform ||
@@ -426,9 +438,6 @@ function mountMotionHome({signal, policy, mainSite, halt}) {
   function scopeName() { return view.game === HOME_ALL ? '全站' : gameLabel(view.game); }
   function layoutFor(game) { return game === HOME_ALL ? 'all' : homeGame(game)?.split === 'platform' ? 'fc' : 'site'; }
   const WAITING = '该游戏／区间的后台快照接入中（G0-2）';
-  // Kept versions are keyed by game|range (not day): a version may only be shown again for
-  // the same game and range, and the dates it really covers travel with it.
-  const memo = (game, module) => game + '|' + view.range + '|' + module;
   const sameDates = (a, b) => !!a && !!b && a.start === b.start && a.end === b.end;
   // The text for the range a version really covers; the current selection's wording only
   // when it is the current range.
@@ -440,6 +449,11 @@ function mountMotionHome({signal, policy, mainSite, halt}) {
   // every range and game, together with kept versions and the FC trend.
   function withdraw(message, denied) {
     last.clear(); fcKept.clear(); docs = new Map(); copyGoal = null;
+    requests.stop(); ticket = null;
+    if (goalState?.source === 'snapshot') {
+      goalTicket?.controller.abort(); goalTicket = null; goalState = null;
+      clearGoal(gameLabel(view.game) + ' 本月预计毛利（美元）', '', message);
+    }
     clearCards(message); paintSplitWaiting(message);
     hint('cards', message);
     setCapsule(denied ? '需重新登录' : '无权限', message, 'error');
@@ -465,7 +479,7 @@ function mountMotionHome({signal, policy, mainSite, halt}) {
   function loadCards(t, p) {
     const g = homeGame(view.game), scope = scopeName(), rangeName = HOME_RANGES.find(r => r[0] === view.range)[1];
     const spec = homeSnapshotSpec(g.key, view.range, 'cards');
-    const key = memo(g.key, 'cards');
+    const key = [g.key, p.range, p.range === 'month' ? p.month : ''].join('|');
     hint('cards');
     if (!spec?.ready) {
       clearCards(WAITING);
@@ -484,11 +498,11 @@ function mountMotionHome({signal, policy, mainSite, halt}) {
       $('[data-metrics-main]').textContent = values.main || '';
       if (view.game === HOME_ALL) paintRanking(data?.profile?.supplement, t, text, values);
       else paintSites(data?.profile?.supplement, t, text, values);
-      if (view.range === 'month' && view.game !== HOME_ALL && sameDates(values.dates, p.dates)) feedGoal(values, p);
+      if (view.range === 'month' && view.game !== HOME_ALL) feedGoal(values, p);
     };
     snapshot(spec, p.day, t.signal).then(published => {
       if (!t.accept(g.key)) return;
-      const d = published.data, v = homeSummaryValues(d, g.profile, p.dates, mainSite);
+      const d = published.data, v = homeSummaryValues(d, g.profile, publishedPeriod(published, p).dates, mainSite);
       const main = view.game === HOME_ALL && v.sales !== null ? v.mainSite(false)?.metrics : null;
       const values = {sales:v.sales, orders:v.orders, rate:v.rate, profit:v.profit, cutoff:v.cutoff, sourceMatches:v.sourceMatches,
         stale:v.stale || !!published.stale, age:homeSnapshotAge(published), dates:v.dates, usd:v.usd, closed:v.closed,
@@ -514,6 +528,7 @@ function mountMotionHome({signal, policy, mainSite, halt}) {
         return;
       }
       clearCards(e.notReady ? e.message : '暂无数据'); paintSplitWaiting(e.notReady ? e.message : '暂无数据');
+      if (view.range === 'month' && view.game !== HOME_ALL) feedGoal(null, p);
       hint('cards', e.notReady ? scope + '本区间快照尚未生成，生成后自动显示。' : '暂时没拉到' + scope + '数据，点右上角「刷新」重试。', e.message);
       setCapsule(e.notReady ? '等待收口' : '更新失败', e.message, e.notReady ? 'busy' : 'error');
     });
@@ -618,7 +633,8 @@ function mountMotionHome({signal, policy, mainSite, halt}) {
     box.dataset.mode = 'ring';
     $('[data-goal-link]').hidden = true;
     $('#home-goal-title').textContent = name + ' 本月预计毛利（美元）';
-    $('[data-goal-sub]').textContent = s.source === 'management' ? '管理台口径，截至 ' + (s.values?.end?.slice(5) || '昨天') : '全部网站口径，截至昨天，北京时间';
+    $('[data-goal-sub]').textContent = s.source === 'management' ? '管理台口径，截至 ' + (s.values?.end?.slice(5) || '昨天')
+      : s.values?.stale && s.values.cutoff ? '全部网站口径，收口至 ' + closedDay(s.values.cutoff) + '，北京时间' : '全部网站口径，截至昨天，北京时间';
     const actual = s.values?.profit ?? null, target = s.target, sales = s.values?.sales ?? null;
     const status = () => [s.values?.cutoff ? '收口至 ' + closedDay(s.values.cutoff) : '', s.values?.stale ? '已过期' : '',
       s.error || '', !s.values && !s.error ? '正在读取本月累计预计毛利…' : ''].filter(Boolean).join('，');
@@ -682,14 +698,15 @@ function mountMotionHome({signal, policy, mainSite, halt}) {
     }).finally(() => { if (current()) {goalState.configDone = true; renderGoal();} });
     const estimate = source === 'snapshot' ? snapshot(spec, p.day, s).then(published => {
       if (!current()) return;
-      const v = homeSummaryValues(published.data, g.profile, month.dates, mainSite);
+      const v = homeSummaryValues(published.data, g.profile, publishedPeriod(published, month).dates, mainSite);
       goalState.values = {...v, stale:v.stale || !!published.stale};
       renderGoal();
     }).catch(e => {
       if (!current()) return;
       if (e.dateChanged) {dateChanged(p.day); return;}
-      if (e.homeSourceDenied) {goalState.values = null; goalState.error = e.message;}
-      else goalState.error = goalState.error || '累计预计毛利暂时没读到：' + e.message;
+      if (e.homeSourceDenied || e.status === 403) {withdraw(e.message, e.homeSourceDenied); return;}
+      // On the month tab the cards apply the retention rule to this same shared response.
+      if (!(view.range === 'month' && e.notReady)) goalState.error = goalState.error || '累计预计毛利暂时没读到：' + e.message;
     }) : Promise.resolve();
     Promise.allSettled([config, estimate]).then(() => {
       if (!current()) return;
@@ -756,6 +773,7 @@ function mountMotionHome({signal, policy, mainSite, halt}) {
   }
   // On the 1st, 本月 has no closed day yet: yesterday belongs to last month.
   function monthEmpty(m) {
+    goalState = null;
     clearGoal((view.game === HOME_ALL ? '全站' : gameLabel(view.game)) + ' 本月预计毛利（美元）', '本月刚开始，昨天属于上月', '本月刚开始，昨天属于上月。');
     $('[data-goal-prev]').href = homePreviousMonthHref(view.game, m.previous);
     $('[data-goal-prev]').hidden = false;
@@ -793,7 +811,7 @@ function mountMotionHome({signal, policy, mainSite, halt}) {
     else if (n !== points.length && points.length) main = '有 ' + (points.length - n) + ' 个时点暂缺发货毛利，曲线已在缺口处断开。';
     // Every range is closed, so nothing here is marked 盘中.
     $('[data-chart-status]').textContent = d.stale ? '已过期，收口至 ' + (closedDay(d.source_period?.end) || '上次') : '';
-    hint('chart', main, [details, d.retained ? '本次读取：' + d.retained : ''].filter(Boolean).join('，'));
+    hint('chart', main, [details, typeof d.retained === 'string' ? '本次读取：' + d.retained : ''].filter(Boolean).join('，'));
   }
   let fcJob;
   const retryFc = $('[data-retry-fc]');

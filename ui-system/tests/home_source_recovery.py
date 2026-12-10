@@ -17,7 +17,8 @@ NATIVE = UI/'modules/native'
 SOURCE = UI.parent/'releases/fs-dashboard/fc-detail-analytics-20261012/source'
 sys.path.insert(0, str(SOURCE))
 from fc_detail import FCDetails
-from home_snapshot import BJ, DETAIL_FILTERS, periods, read, selector, signature
+from home_snapshot import BJ, DETAIL_FILTERS, periods, selector, signature
+from home_closed_store import read
 from home_worker import Publications
 from home_runtime import summary_projection
 
@@ -79,7 +80,7 @@ class Fixture:
                 return route.fulfill(status=500,json={'error':'upstream_on_home_read'})
             self.requests.append((q['home'][0],q['part'][0]))
             # Freeze the Beijing clock, including rollovers, while retaining the service's router and contract digest.
-            with patch('home_snapshot.read',side_effect=lambda path,params,rev:read(path,params,rev,self.at)):
+            with patch('home_closed_store.read', side_effect=lambda path,params,rev,**kw:read(path,params,rev,self.at,**kw)):
                 code,body=self.range.get(q)
             return route.fulfill(status=code,json=body)
         if path.path.endswith('/targets'):

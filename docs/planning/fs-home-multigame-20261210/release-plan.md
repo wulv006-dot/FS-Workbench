@@ -84,6 +84,15 @@
 
 ## 首发范围（协调方 12/10）
 
+### G0-2 后台增量
+
+`home_closed.py` 对已发布 native 原件、FC 已闭日分片及同区间整份原件作只读预检。单游戏三档使用本游戏的整段 Admin / Order 数据。全站排行只使用同份 Admin 的 games，原已发布主卡任一来源读时较新就保留该份主卡；此时排行可能仍缺。FC 缺冲突后的完整整段时保留具体缺口。#1548 负责默认 MMOEXP 单日 summary 归档的统一与迁移，增量不运行其候选或清理旧件。
+
+1. 独审、CI 和合并完成后，由既有发布会话运行 `python releases/fs-dashboard/fc-detail-analytics-20261012/home-deploy/home_closed_release.py prepare STAGE`。清单含 3 个后端 Python 文件及现役 oneshot 的服务文件，保护现役首页和 #1544 worker。上线前用旧发布 journal 核 187 的当前文件摘要，按 #1544 流程私有传输并运行 `home_closed_release.py inspect`。
+2. 在共享 range 空闲时按既有发布锁运行 `home_closed_release.py apply --approved-manifest-sha SHA --release-id ID`。待 range 空闲再重载 systemd 和重启 `fs-business-range.service`。保留现役 timer 的时点和启用状态，由原 :26 作业先检查改价准入并本地发布，随后运行原 #1544 作业。预热使用同一把单实例锁、维护读锁及准入复查，业务上游请求为 0；从日志记录 `closed_cycle`、`closed_waiting` 和 `closed_published`。
+3. 已登录的普通 range 入口只读按游戏、期间、part 原子替换的聚合包。先核 `sourceVersion`、实际起止、`sourceCutoff`，再逐格对同版。冷开跨日退回上一份合格包时返回 `retained=true` 及其原北京 `sourceAnchor`。月初本月空白。沿用原页面读取当时的权限与撤回结果。逐格发布与正常入口对账完成后再更新候选前端的就绪格。G1 正式开关仍按本方案单独验收。
+4. 如需回退，由同一发布会话用原备份和批准清单运行 `home_closed_release.py rollback --backup BACKUP --approved-manifest-sha SHA`，按上述空闲条件重载 systemd、重启 range 并核原入口。已落盘私有分片、原版发布库及调度时间维持原状。
+
 - 热门 5 款 × 昨天／近 7 天／本月四卡：全站昨天、近 7 天已有快照；单游戏和全站本月等 G0-2 的 `summary`、`month-closed`，接上前显示「—」和「该游戏／区间的后台快照接入中（G0-2）」，不发请求。
 - 非 FC 游戏站点销售：随 `summary` 上线。
 - FC27 走势和平台：近 7 天已有；昨天（24 个整点）和本月等 G0-2 放开。

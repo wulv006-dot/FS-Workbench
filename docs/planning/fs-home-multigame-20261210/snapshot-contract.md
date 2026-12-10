@@ -80,7 +80,7 @@ GET /dashboard/fs-home/range.json?mode=fc-detail&profile={P}&home={period}&part=
 |---|---|---|---|---|---|
 | 全站 | 昨天 | `main` / FC27（装 MMOEXP） | `data.profile.supplement.metrics`、`data.profile.primary.metrics`、`data.query.period` | #1544 已定义；range 缓存 MMOEXP 12-09：$28,183.25 / 899 笔 / 39.30%，截止 2026-12-10 00:00 | 可复用，已标 ready |
 | 全站 | 近 7 天 | `main` / FC27 | 同上 | range 缓存 MMOEXP 12-03..12-09：$228,089.62 / 7,056 笔 / 36.58%，截止 12-10 00:00 | 可复用，已标 ready |
-| 全站 | 本月 | `main` / FC27，`month-closed`（新） | 同上 | range 缓存 MMOEXP 12-01..12-09：$278,545.72 / 36.58% | 需 G0-2 放开 `month-closed`，不需新采 |
+| 全站 | 本月 | `main` / FC27，`month-closed`（新） | 同上 | 12/10 在 187 复核 native 归档与 range 缓存，MMOEXP 12-01..12-09 为 $278,545.72 / 8,135 笔 / 35.36%，native 版本 `ed69c2afa56d…` | 需 G0-2 放开 `month-closed`，不需新采 |
 | FC27 | 昨天、近 7 天、本月 | `summary` / FC27（新） | 同上 | range 缓存 FC27 12-09：$11,824.46 / 223 笔 / 34.59%；12-03..12-09：$88,301.87 / 35.42%；12-01..12-09：$118,676.82 / 2,187 笔 / 34.27% | 可复用（闭合区间） |
 | POE2 / D4 / Aion2 / WoW Forever | 昨天 | `summary` / 各自 profile（新） | 同上 | range 缓存 12-09：POE2 $34.52 / 63.70%；D4 $9,590.03 / 58.00%；Aion2 $907.64 / 27.76%；WoW $561.94 / 31.69% | 可复用 |
 | 同上 | 近 7 天 | `summary`（新） | 同上 | range 缓存 12-03..12-09：POE2 $1,514.40 / 51.22%；D4 $78,555.42 / 56.57%；Aion2 $12,009.97 / -39.62%；WoW $5,452.22 / 30.02% | 可复用 |
