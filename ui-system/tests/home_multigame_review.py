@@ -45,6 +45,8 @@ class Multigame(Fixture):
         self.context = context
         super().__init__(browser, directory)
         self.extra, self.fail, self.delay, self.snapshot_reads = {}, {}, {}, []
+        self.view_delay, self.errors = 0, []
+        self.page.on('pageerror', lambda e: self.errors.append(str(e)))
 
     def serve(self, route):
         url = urlsplit(route.request.url)
@@ -52,6 +54,8 @@ class Multigame(Fixture):
         if url.path == '/dashboard/fs-home/':
             return route.fulfill(content_type='text/html; charset=utf-8', body=(NATIVE / 'home-multigame.html').read_text('utf-8'))
         if url.path.endswith('/management/config/api/view'):
+            if self.view_delay:
+                self.page.wait_for_timeout(self.view_delay)
             return route.fulfill(json=management())
         if url.path.endswith('/range.json') and 'home' in q:
             key = (q['home'][0], q['part'][0], q['profile'][0])
@@ -180,6 +184,35 @@ class MultigameReview(unittest.TestCase):
         g = self.fixture(context)
         g.visit()
         expect(g.page.locator('[data-game-seg] [data-range="ALL"]')).to_have_attribute('aria-pressed', 'true')
+
+    def test_linked_non_hot_game_mounts_with_its_own_button(self):
+        f = self.fixture()
+        f.visit('?game=NFL27')
+        expect(f.page.locator('[data-game-seg] [data-range="NFL27"]')).to_have_attribute('aria-pressed', 'true')
+        expect(f.page.locator('.metrics article small').first).to_contain_text('快照接入中')
+        f.visit()  # session restore of the same non-hot game
+        expect(f.page.locator('[data-game-seg] [data-range="NFL27"]')).to_have_attribute('aria-pressed', 'true')
+        self.assertEqual(f.errors, [])
+
+    def test_game_switch_during_a_pending_management_read_still_loads_the_new_ring(self):
+        f = self.fixture()
+        f.view_delay = 700
+        f.visit()
+        f.page.wait_for_timeout(100)
+        f.page.locator('[data-game-seg] [data-range="D4"]').click()
+        expect(f.page.locator('[data-goal-actual]')).to_have_attribute('aria-label', '$150,000.00')
+        expect(f.page.locator('[data-goal-sub]')).to_have_text('管理台口径，截至 12-30')
+
+    def test_switching_to_month_paints_the_management_ranking(self):
+        f = self.fixture()
+        f.visit()
+        expect(f.page.locator('[data-goal-actual]')).to_have_attribute('aria-label', '$268,822.04')
+        for _ in range(2):  # switching away and back renders it again
+            f.page.locator('[data-range="month"]').click()
+            expect(f.page.locator('[data-rank-status]')).to_contain_text('暂按经营管理台 6 个立项游戏计，截至 12-30')
+            expect(f.page.locator('[data-rank-rows] .bar-row').first).to_contain_text('FC27')
+            f.page.locator('[data-range="week"]').click()
+            expect(f.page.locator('[data-rank-status]')).not_to_contain_text('经营管理台')
 
     def test_rapid_switching_drops_late_replies_and_copy_stays_with_the_current_game(self):
         f = self.fixture()

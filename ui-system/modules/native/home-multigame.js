@@ -241,10 +241,12 @@ function mountMotionHome({signal, policy, mainSite, halt}) {
     return {...d, stale:published.stale, ageSeconds:published.ageSeconds, sourceAgeSeconds:published.sourceAgeSeconds,
       publishedAt:published.publishedAt};
   }
-  // Published targets and management facts for one month; shared by every view.
-  async function managementView(month, s, refresh) {
+  // Published targets and management facts for one month; shared by every view. The shared
+  // request lives as long as the page, not a single game's goal ticket: a game switch must
+  // not hand the next game an aborted promise. Callers drop stale results themselves.
+  async function managementView(month, refresh) {
     if (!refresh && bundleCache?.month === month && Date.now() - bundleCache.at < 300000) return bundleCache.promise;
-    const promise = read('/dashboard/management/config/api/view?period=' + month, s).then(r => r.json());
+    const promise = read('/dashboard/management/config/api/view?period=' + month, signal).then(r => r.json());
     bundleCache = {month, at: Date.now(), promise};
     promise.catch(() => { if (bundleCache?.promise === promise) bundleCache = null; });
     return promise;
@@ -257,6 +259,8 @@ function mountMotionHome({signal, policy, mainSite, halt}) {
   function buildGameSeg() {
     gameSegController?.abort();
     gameSegController = new AbortController();
+    // A restored or linked non-hot game (?game=NFL27, session restore) needs its own pressed button.
+    if (view.game !== HOME_ALL && !hotOrder.includes(view.game)) extraGame = view.game;
     const keys = [HOME_ALL, ...hotOrder, ...(extraGame ? [extraGame] : [])];
     const pill = dom('i', null, 'fs-pill'); pill.setAttribute('aria-hidden','true');
     gameSegBox.replaceChildren(pill, ...keys.map(key => {
@@ -563,7 +567,7 @@ function mountMotionHome({signal, policy, mainSite, halt}) {
     const source = spec?.ready ? 'snapshot' : 'management';
     goalState = {game, month:month.month, values:null, target:null, salesTarget:null, source};
     clearGoal(g.name + ' 本月预计毛利（美元）', '全部网站口径，截至昨天，北京时间', '正在读取本月目标与累计进度…');
-    const config = managementView(month.month, s, refresh).then(b => {
+    const config = managementView(month.month, refresh).then(b => {
       if (!current()) return;
       goalState.target = homeTarget(b.config, game, month.month);
       goalState.salesTarget = goalState.target == null ? homeTarget(b.config, game, month.month, 'rev') : null;
@@ -604,7 +608,7 @@ function mountMotionHome({signal, policy, mainSite, halt}) {
     clearGoal('全站本月预计毛利（美元）', '管理台口径：各游戏预计毛利合计', '正在读取本月目标与累计进度…');
     $('[data-board-rows]').replaceChildren();
     $('[data-board-status]').textContent = '正在读取各游戏本月进度…';
-    managementView(p.month, s, refresh).then(b => {
+    managementView(p.month, refresh).then(b => {
       if (!current()) return;
       job.pending = false;
       adoptConfig(b);
@@ -617,7 +621,6 @@ function mountMotionHome({signal, policy, mainSite, halt}) {
         explain:'这里和经营管理台首页总览卡是同一组数：每个游戏用自己的全部网站销售额乘以自己的 Order 参考利润率，再把各游戏加起来，算到昨天为止。右侧四卡的预估毛利是全站销售额整体乘以全站整体参考利润率，并按所选区间计算，所以两边数字不同。'});
       copyGoal = {key:HOME_ALL + '|' + p.month, text:p.month + ' 全站预计毛利（管理台口径）' + fmt(o.profit,'$') + '，本月目标 ' + fmt(o.target,'$') + '，' + pace};
       paintBoard(o);
-      if (view.range === 'month' && !homeSnapshotSpec(HOME_ALL, 'month', 'ranking')?.ready) paintManagementRanking(b, projection());
       const notes = hotOrder.flatMap(k => homeCuratedNotes(k, {start:p.month + '-01', end:o.end}).map(n => ({...n, key:k})));
       if (notes.length) hint('rate', notes[0].main, notes.map(n => gameLabel(n.key) + ' ' + n.date.slice(5) + '：' + n.detail).join('；'));
       else hint('rate');
@@ -804,6 +807,12 @@ function mountMotionHome({signal, policy, mainSite, halt}) {
       hint('cards', '本月刚开始，昨天属于上月；可点右上角「进入数据看板」看上月。');
     } else loadCards(ticket, q);
     loadGoal(q, refresh);
+    // Month ranking before G0-2 comes from the management bundle on every switch to 本月,
+    // not only when the overview reloads (a range switch keeps the same goal ticket).
+    if (view.game === HOME_ALL && view.range === 'month' && !q.empty && !homeSnapshotSpec(HOME_ALL, 'month', 'ranking')?.ready) {
+      const t = ticket;
+      managementView(q.month, false).then(b => { if (t.current() && t.accept(HOME_ALL)) paintManagementRanking(b, projection()); }).catch(() => {});
+    }
     if (layout === 'fc') loadFc(q); else if (fcJob) stopFc();
     if (view.game !== HOME_ALL) rateHint(view.game, q);
   }
