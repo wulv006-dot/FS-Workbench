@@ -1968,6 +1968,34 @@ class CurveRuntime(unittest.TestCase):
         self.assertEqual(inputs.call_count, proof_builds)
         self.assertEqual(self.transport.posts, [])
 
+    def test_three_platforms_freeze_the_shared_recent_admin_refund_counts(self):
+        from test_curve_writer_v6 import goods
+        from test_planning_baskets_v6 import AS_OF, CUTOFF, admin_order, closed_source, read_admin_pages
+
+        self.prepare()
+        platforms = ('PS', 'XBOX', 'PC')
+        recent = read_admin_pages([[admin_order(1), admin_order(2, pay_status='2', status_format='已退款')]])
+        evidence = dict(run_id='00000000-0000-4000-8000-000000000083', checked_at=CUTOFF.isoformat(),
+                        competitor_policy=POLICY)
+
+        def read(_, platform, site, observer):
+            all_id, main_id, aid = writer.PRODUCTS[platform]
+            observer({'response_sha256': f'fixture-{platform}-{site}'})
+            return dict(goods(main_id if site == 266 else all_id, site), aid=aid)
+
+        with patch.object(writer, 'read_row', side_effect=read), patch.object(writer, 'read_curve_routes', return_value={}), \
+                patch.object(runtime, 'clock', return_value=AS_OF), patch('fc_shared_admin.SessionManager'), \
+                patch.object(runtime, '_shared_curve_inputs', return_value=(closed_source([]), None, None)), \
+                patch('fc_pricing_v3.business_source.collect_recent_curve_population', return_value=recent) as collect:
+            platforms_read = runtime.collect_curve_catalogues(evidence, platforms)
+        collect.assert_called_once()
+        runtime.store_curve_proof_inputs(self.db, evidence, platforms_read)
+        frozen = self.db.get('metadata', 'curve-proof-inputs:' + evidence['run_id'])['platforms']
+        for platform in platforms:
+            self.assertEqual(frozen[platform]['recent_population_coverage'], recent['historical_orders_coverage'])
+            self.assertNotIn('recent_source_gap', frozen[platform])
+        self.assertEqual(self.transport.posts, [])
+
     def test_native_catalogue_retries_only_the_failed_get(self):
         from socket import timeout as SocketTimeout
         from urllib.error import URLError

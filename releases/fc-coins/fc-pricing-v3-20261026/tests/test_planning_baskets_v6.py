@@ -12,10 +12,12 @@ from types import SimpleNamespace
 import unittest
 from unittest.mock import Mock, patch
 from urllib.error import HTTPError, URLError
+from urllib.parse import parse_qs, urlsplit
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'source'))
 from fc_pricing_v3 import business_source
 from fc_pricing_v3.planning_baskets_v6 import PAID_SCOPE, build_planning_baskets
+from fc_pricing_v3.pricing_proof_v6 import validate_curve
 
 
 CUTOFF = datetime.fromisoformat('2026-11-13T10:00:00+08:00')
@@ -58,7 +60,108 @@ def recent_source(rows, days=3, **extra):
     return attachment(rows, CUTOFF - timedelta(days=days), CUTOFF, revision='recent', **extra)
 
 
+def admin_order(ident, **changes):
+    row = dict(id=ident, order_no=f'fixture-{ident}', site_id='266', gid='1327', aid='21587',
+               pay_status='1', status_format='已完成', paytime='2026-11-13 09:00:00',
+               before_discount='100', amount_usd_format='100', is_region_price='0', discount='100',
+               points='0', content='<span class="item">1000K Coins + 30K Free x1 = $100</span>')
+    return dict(row, **changes)
+
+
+def read_admin_pages(pages, *, total=None):
+    def request(path):
+        params = parse_qs(urlsplit(path).query)
+        assert params['pay_status'] == ['1']
+        rows = pages[int(params['page'][0]) - 1]
+        return 200, json.dumps(dict(code=1, data=dict(total=total, list=rows)))
+
+    if total is None:
+        total = sum(map(len, pages))
+    channel = SimpleNamespace(search=lambda filters: {key: value for key, _, value in filters},
+        apply_cost_overrides=lambda _: {'sources': {'accounting': {'status': 'available'}}, 'testOrders': {}})
+    with patch.dict(sys.modules, channel_source=channel, channel_effects=SimpleNamespace(fraud=lambda _: False)), \
+            patch.object(business_source, '_historical_provider_now', return_value=AS_OF):
+        return business_source.collect_recent_curve_population(SimpleNamespace(request=request), closed_source([]), CUTOFF)
+
+
 class PlanningBaskets(unittest.TestCase):
+    def test_refund_never_excuses_invalid_scope_identity_status_or_incomplete_pages(self):
+        refund = admin_order(2, pay_status='2', status_format='已退款')
+        cases = (
+            ([dict(refund, site_id='999')], 'source_order_scope_invalid'),
+            ([dict(refund, gid='1')], 'source_order_scope_invalid'),
+            ([dict(refund, paytime='2026-11-13 11:00:00')], 'source_order_scope_invalid'),
+            ([dict(refund, paytime='2026-11-13 08:99:00')], 'source_order_scope_invalid'),
+            ([dict(refund, id=None)], 'source_order_identity_invalid'),
+            ([dict(refund, order_no='')], 'source_order_identity_invalid'),
+            ([dict(refund, order_no='   ')], 'source_order_identity_invalid'),
+            ([dict(refund, status_format='退款中')], 'source_order_scope_invalid'),
+            ([dict(refund, status_format=None)], 'source_order_scope_invalid'),
+            ([dict(refund, pay_status=0)], 'source_order_scope_invalid'),
+            ([dict(refund, pay_status='3')], 'source_order_scope_invalid'),
+            ([refund, admin_order(1, pay_status=None)], 'source_order_scope_invalid'),
+            ([refund, admin_order(1, gid='1')], 'source_order_scope_invalid'),
+        )
+        for rows, reason in cases:
+            with self.subTest(rows=rows), self.assertRaisesRegex(business_source.RecentCurveReadFailure, '^' + reason + '$'):
+                read_admin_pages([rows])
+        with self.assertRaisesRegex(business_source.RecentCurveReadFailure, '^source_pagination_invalid$'):
+            read_admin_pages([[refund], []], total=2)
+        with self.assertRaisesRegex(business_source.RecentCurveReadFailure, '^source_order_identity_invalid$'):
+            read_admin_pages([[refund, admin_order(1)], [dict(refund, pay_status='1')]])
+
+    def test_all_refunds_follow_existing_empty_population_rules(self):
+        from test_pricing_proof_v6 import fixture
+
+        source = read_admin_pages([[admin_order(1, pay_status='2', status_format='已退款'),
+                                    admin_order(2, pay_status='1', status_format='已退款')]])
+        self.assertEqual(source['historical_orders'], [])
+        self.assertEqual(source['historical_orders_coverage']['native_status2_refunds_excluded'], 1)
+        curve, _, evidence, domain = fixture()
+        baskets = build_planning_baskets('PS', evidence['curve_key'], closed_source([]), source, {},
+                                         paid_cutoff=CUTOFF, as_of=AS_OF)
+        recent = baskets['recent']
+        self.assertEqual(recent['selection'], 'main_fallback')
+        self.assertEqual(recent['previous_attempt']['paid_orders'], 0)
+        self.assertEqual(recent['members'], [])
+        result = validate_curve(curve, baskets, evidence, domain)
+        self.assertIn('basket_empty', result['baskets']['recent']['gaps'])
+        self.assertEqual(result['status'], 'PROOF_INCOMPLETE')
+
+    def test_recent_refund_on_joined_pages_does_not_change_paid_baskets_or_amounts(self):
+        from test_pricing_proof_v6 import fixture
+
+        aids = ['21587'] * 30 + ['21585'] * 31 + ['21589'] * 32
+        paid_rows = [admin_order(i, aid=aid) for i, aid in enumerate(aids, 1)]
+        refund = admin_order(94, pay_status=2, status_format='已退款', amount_usd_format='9000')
+        reference = read_admin_pages([paid_rows])
+        mixed = read_admin_pages([[refund, *paid_rows[:45]], [refund, *paid_rows[45:]]])
+        self.assertEqual(mixed['historical_orders'], reference['historical_orders'])
+        self.assertEqual(len(mixed['historical_orders']), 93)
+        coverage = mixed['historical_orders_coverage']
+        self.assertEqual(coverage['native_raw_rows'], 95)
+        self.assertEqual(coverage['native_rows'], 94)
+        self.assertEqual(coverage['native_status2_refunds_excluded'], 1)
+        self.assertEqual(reference['historical_orders_coverage']['native_status2_refunds_excluded'], 0)
+
+        curve, _, evidence, domain = fixture()
+        key = evidence['curve_key']
+        mapped = matches(reference['historical_orders'], path='ordinary')
+        for match in mapped.values():
+            match.update(curve_key=key, quote_ref=evidence['paths'][0]['quote_ref'])
+        for platform, count in (('PS', 30), ('XBOX', 31), ('PC', 32)):
+            with self.subTest(platform=platform):
+                for source in (reference, mixed):
+                    baskets = build_planning_baskets(platform, key, closed_source([]), source, mapped,
+                                                     paid_cutoff=CUTOFF, as_of=AS_OF)
+                    recent = baskets['recent']
+                    self.assertEqual((recent['selection'], recent['paid_orders'], recent['matched_orders']),
+                                     ('latest_24h', count, count))
+                    if platform == 'PS':
+                        result = validate_curve(curve, baskets, evidence, domain)['baskets']['recent']
+                        self.assertEqual((result['net_receipt_usd'], result['safe_cost_usd'],
+                                          result['safe_procurement_margin']), ('3000', '2280', '0.24'))
+
     def test_shared_attachment_uses_pinned_projection_and_preserves_future_or_missing_fields(self):
         names = ['old-order', 'future-order', 'discount-order', 'coupon-order', 'mixed-coupon-order', 'stacked-order']
         hashes = [hashlib.sha256(name.encode()).hexdigest() for name in names]
@@ -161,8 +264,6 @@ class PlanningBaskets(unittest.TestCase):
         calls = []
 
         def request(path):
-            from urllib.parse import parse_qs, urlsplit
-
             target = urlsplit(path)
             calls.append((target.path, parse_qs(target.query)))
             if len(calls) == 1:
@@ -286,7 +387,7 @@ class PlanningBaskets(unittest.TestCase):
             return business_source._recent_curve_native_rows(session, [], limit=2)
 
         with patch.dict(sys.modules, channel_source=channel):
-            self.assertEqual(read([[b, a], [dict(a, non_pricing_join_field='other')]]), [b,a])
+            self.assertEqual(read([[b, a], [dict(a, non_pricing_join_field='other')]]), ([b,a], 3))
             with self.assertRaisesRegex(ValueError,'recent_curve_native_identity_conflict'):
                 read([[b,a], [dict(a,content='200K Coins')]])
             with self.assertRaisesRegex(ValueError,'recent_curve_native_identity_conflict'):

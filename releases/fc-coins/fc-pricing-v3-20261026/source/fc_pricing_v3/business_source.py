@@ -2433,7 +2433,7 @@ def _recent_curve_native_rows(session, filters, *, limit=1000):
         seen_pages.add(page_identity)
         for row in rows:
             ident, order = str(row.get('id') or ''), row.get('order_no')
-            if not ident.isdecimal() or int(ident) <= 0 or not isinstance(order, str) or not order:
+            if not ident.isdecimal() or int(ident) <= 0 or not isinstance(order, str) or not order.strip():
                 raise ValueError('recent_curve_native_identity_missing')
             if identities.setdefault(order, ident) != ident:
                 raise ValueError('recent_curve_native_identity_conflict')
@@ -2442,7 +2442,7 @@ def _recent_curve_native_rows(session, filters, *, limit=1000):
                 raise ValueError('recent_curve_native_identity_conflict')
         fetched += len(rows)
         if fetched == total:
-            return list(originals.values())
+            return list(originals.values()), fetched
         if not rows or fetched > total:
             break
     raise ValueError('admin_incomplete_pages')
@@ -2476,27 +2476,39 @@ def collect_recent_curve_population(manager, closed, paid_cutoff):
     rows, unknown, seen = [], 0, set()
     latest = cutoff.strftime('%Y-%m-%d %H:%M:%S')
     earliest = midnight.strftime('%Y-%m-%d %H:%M:%S')
-    batch = _read_recent_curve_batch(manager, [('site_id', '=', '266'), ('gid', '=', '1327'),
+    batch, raw_count = _read_recent_curve_batch(manager, [('site_id', '=', '266'), ('gid', '=', '1327'),
                   ('pay_status', '=', '1'), ('paytime', 'RANGE', earliest + ',' + latest),
-                  ('cid', '=', '1')]) if cutoff > midnight else []
+                  ('cid', '=', '1')]) if cutoff > midnight else ([], 0)
     observed = _historical_provider_now()
     if observed < cutoff:
         raise RecentCurveReadFailure('source_observation_precedes_cutoff')
+    status2_refunds = 0
     for raw in batch:
         sn, paytime = raw.get('order_no'), raw.get('paytime')
         if (not isinstance(sn, str) or not sn or sn in seen or str(raw.get('site_id')) != '266'
-                or str(raw.get('gid')) != '1327' or str(raw.get('pay_status')) != '1'
+                or str(raw.get('gid')) != '1327'
                 or not isinstance(paytime, str) or not earliest <= paytime <= latest):
             raise RecentCurveReadFailure('source_order_scope_invalid')
         seen.add(sn)
+        try:
+            paid_at = instant(paytime)
+        except ValueError:
+            raise RecentCurveReadFailure('source_order_scope_invalid') from None
+        if not midnight <= paid_at <= cutoff:
+            raise RecentCurveReadFailure('source_order_scope_invalid')
         status = str(raw.get('status_format') or '')
+        pay_status = str(raw.get('pay_status'))
+        if pay_status == '2' and status.startswith('已退款'):
+            status2_refunds += 1
+            continue
+        if pay_status != '1':
+            raise RecentCurveReadFailure('source_order_scope_invalid')
         test = tests.get(sn)
         paid = amount(raw.get('amount_usd_format'))
         if (status.startswith('已退款') or fraud({'status': status}) or
                 test and str(test.get('gid')) == '1327' and amount(test.get('salesUsd')) == paid):
             continue
-        paid_at = instant(paytime)
-        if not midnight <= paid_at < cutoff:
+        if paid_at == cutoff:
             continue
         quantity = _quantity(raw)
         if quantity is None:
@@ -2519,6 +2531,7 @@ def collect_recent_curve_population(manager, closed, paid_cutoff):
     coverage = dict(population_scope=PAID_SCOPE, population_status='complete' if complete else 'partial',
                     window_complete=complete, paid_window_start=start.isoformat(), paid_window_end_exclusive=cutoff.isoformat(),
                     closed_archive_revision=(closed or {}).get('source_sha256'), native_rows=len(batch),
+                    native_raw_rows=raw_count, native_status2_refunds_excluded=status2_refunds,
                     native_quantity_unparsed=unknown, native_today_only=True)
     rows = [*closed_rows, *rows]
     source_revision = fingerprint(dict(rows=rows, coverage=coverage))
