@@ -390,7 +390,15 @@ class Archive:
         db=self.database()
         if db is None:return None
         with closing(db):
+            db.execute('BEGIN')
             if self._native_denial(db,day,selector['authorization_scope']):return None
+            # Publishing consumes the handoff and advances latest in one transaction.
+            # If it committed after the gzip read, compare against that new pointer.
+            canonical_key=self.identity('summary',whole_site_key(day))
+            row=db.execute('SELECT version FROM latest WHERE key=?',(canonical_key,)).fetchone()
+            if row and row['version']!=current['archive']['version']:
+                current=self.get_summary(selector)
+                if current is None:return None
             pending=self._pending_refresh(db,day)
         if pending:
             stamps,refresh=pending

@@ -503,6 +503,20 @@ class WholeSiteSummary(unittest.TestCase):
         self.assertEqual(len(list(self.store.root.rglob('*.gz'))),1)
         self.assertEqual((f.read.call_count,len(f.sources)),(0,3))
 
+    def test_reader_spanning_refresh_publication_observes_the_correction(self):
+        f=self.route_and_jobs()
+        ka=archive.summary_key(self.a)
+        self.store.publish_summary(ka,self.payload(self.a,1))
+        f.route('fixture-two',refresh='true')
+        read=self.store.refreshed_summary
+        def publish_before_handoff_lookup(selector,current):
+            self.store.publish_refreshes(time.monotonic()+5,set())
+            return read(selector,current)
+        with patch.object(self.store,'refreshed_summary',side_effect=publish_before_handoff_lookup):
+            code,body=f.route('fixture-another')
+        self.assertEqual((code,body['profile']['supplement']['metrics']['orders']['value']),(200,2))
+        self.assertEqual(len(f.sources),3)
+
     def test_same_time_conflicting_refreshes_wait_for_newer_native_evidence(self):
         ka=archive.summary_key(self.a)
         old=self.store.publish_summary(ka,self.payload(self.a,1))
