@@ -80,6 +80,13 @@ def key_of(q):
     # Query cutoff advances without changing the shared selection key.
     return hashlib.sha256(json.dumps({k: v for k, v in q.items() if k not in ('period', 'refresh')}, sort_keys=True).encode()).hexdigest()
 
+def shared_archive_day(q):
+    if q.get('profile') != 'MMOEXP' or q.get('cachePolicy') != 'historical':
+        return False
+    from daily_archive import summary_key, whole_site_reader
+    return whole_site_reader(summary_key(q))
+
+
 def missing(system, period, status='unavailable'):
     return {'system': system, 'status': status, 'period': period, 'currency': 'USD',
             'orders': None, 'revenueUsd': None, 'metrics': {}, 'dimensions': {},
@@ -114,8 +121,7 @@ class SummaryCache:
                 slot.update(at=self.clock(),finishedAt=self.clock(),state='unavailable',phase='failed',error='source_read_failed')
 
     def _capture(self, name, q, slot):
-        from daily_archive import summary_key, whole_site_reader
-        shared = q.get('cachePolicy') == 'historical' and whole_site_reader(summary_key(q))
+        shared = shared_archive_day(q)
         with self.lock:
             started = self.clock()
             slot.update(startedAt=started, phase='reading')
@@ -167,9 +173,8 @@ class SummaryCache:
             return 422,dict(status='unsupported',requested_scope=copy.deepcopy(q),effective_scope=None,
                             unsupported_filters=q['unsupported_filters'],coverage={'status':'not_requested'})
         from daily_archive import read, save, summary_key, complete_summary, derive_summary
-        from daily_archive import read_shared_summary, whole_site_reader
         selector = summary_key(q)
-        shared = whole_site_reader(selector) and q.get('cachePolicy') == 'historical'
+        shared = shared_archive_day(q)
         with self.lock:
             failures = self.summary_denials.get(q['start'],{}) if shared else {}
             denied = bool(failures)
@@ -183,7 +188,11 @@ class SummaryCache:
                         entry[name].update(state='denied',value=None,at=failures[name])
         archived = None
         if not q.get('refresh') and not denied:
-            archived = read_shared_summary(selector) if shared else read('summary', selector)
+            if shared:
+                from daily_archive import read_shared_summary
+                archived = read_shared_summary(selector)
+            else:
+                archived = read('summary', selector)
             if archived is not None:
                 archived['origin'] = 'dated-archive'
                 archived['query'] = copy.deepcopy(q)

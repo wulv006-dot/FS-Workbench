@@ -57,6 +57,21 @@ class Jobs(unittest.TestCase):
         self.assertNotIn('admin_site',selector)
         read.assert_called_once()
 
+    def test_source_denial_requires_a_new_complete_native_capture(self):
+        self.definitions['MMOEXP']=('MMOEXP','aggregate',0,'','mmoexp')
+        args=dict(self.business,profile='MMOEXP')
+        self.work=[args]
+        observed=Clock.at-timedelta(hours=1)
+        self.seed(args,status='failed',reason='permission_denied',retryable=False,failures=1,at=observed.isoformat())
+        with patch.object(jobs,'read_route') as read:
+            for minutes,expected in ((-5,0),(5,1)):
+                stamp=(observed+timedelta(minutes=minutes)).isoformat()
+                self.store.get_summary.return_value=dict(fixture_complete=True,generatedAt=stamp,
+                    sources={name:dict(capturedAt=stamp) for name in ('Admin','Order','Shipping')})
+                self.assertEqual(jobs.run_once(True,5)['reused'],expected)
+        read.assert_not_called()
+        self.store.prepare_summary.assert_not_called()
+
     def test_history_reuses_summary_archived_for_wulv(self):
         from live_summary import query
         self.work=[self.business]

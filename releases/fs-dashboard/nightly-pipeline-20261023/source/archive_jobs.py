@@ -16,7 +16,7 @@ import time
 
 sys.path.append('/opt/fs-hermes-fc')
 
-from daily_archive import Archive, ROOT, TZ, cutoff, encoded, complete_native, complete_summary, native_key, summary_key, whole_site_reader
+from daily_archive import Archive, ROOT, TZ, cutoff, encoded, complete_native, complete_summary, native_key, summary_key, whole_site_reader, capture_time
 
 ARCHIVE_ACTOR = 'wulv'
 
@@ -239,8 +239,14 @@ def run_once(daily=False,budget=480):
                 atomic(state_path,state);deferred[port]='failed';continue
             try:
                 shared_summary=not native and whole_site_reader(selector)
-                if shared_summary and prior.get('reason')=='permission_denied' and prior.get('retryable') is False:continue
-                cached=store.prepare_summary(selector) if shared_summary else store.get(family,selector)
+                if shared_summary and prior.get('reason')=='permission_denied' and prior.get('retryable') is False:
+                    # Only independent native evidence obtained after the denial can clear the receipt.
+                    cached=store.get_summary(selector)
+                    observed=observed_at(prior)
+                    if not cached or not observed or not complete_summary(cached):continue
+                    if any(capture_time(cached['sources'][name]['capturedAt'])<=observed for name in ('Admin','Order','Shipping')):continue
+                else:
+                    cached=store.prepare_summary(selector) if shared_summary else store.get(family,selector)
                 cached_complete=cached is not None and (complete_native(cached) if native else (complete_summary(cached) and summary_fresh(cached,summary_q,now)))
             except (OSError,sqlite3.Error) as error:
                 state[key]=dict(base,status='unavailable',reason='summary_archive_io:'+type(error).__name__,retryable=True,
