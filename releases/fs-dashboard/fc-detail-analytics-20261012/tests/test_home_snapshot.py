@@ -8,7 +8,7 @@ import sys
 SOURCE = Path(__file__).resolve().parents[1] / 'source'
 sys.path.insert(0, str(SOURCE))
 from fc_detail import FCDetails
-from home_day_repair_cases import DayRepairTests  # Included in the existing offline pr-fast group.
+from home_day_repair_cases import DayRepairTests, ReceiptMigrationTests  # Included in the existing offline pr-fast group.
 
 BJ = timezone(timedelta(hours=8))
 NOW = datetime(2026, 12, 10, 12, 25, tzinfo=BJ)

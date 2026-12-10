@@ -11,6 +11,7 @@ import sys
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]/'source'))
 from fc_detail import atomic
 from home_closed import closed_detail, dates
+from home_closed_store import source_receipts
 from home_snapshot import SCOPE
 
 # Exact #1544 signature input order, including the three modules installed outside the range directory.
@@ -61,6 +62,9 @@ def stage(source, output, before, after, rollback=False):
     home = source/'fc-home'
     if not home.is_dir() or output.resolve().is_relative_to(source.resolve()):
         raise ValueError('separate_staging_directory_required')
+    receipt_file, saved, effective = source_receipts(source, old)
+    if receipt_file.exists() and saved.get('revision') != old:
+        raise ValueError('source_receipt_revision_mismatch')
     output.mkdir(mode=0o700, parents=True, exist_ok=False)
     counts = dict(days=0, snapshots=0, packets=0, withheld=0, receipts=0)
     # All reads use a quiesced consistent copy. A failed staging directory is discarded whole.
@@ -103,25 +107,25 @@ def stage(source, output, before, after, rollback=False):
                            'VALUES(?,?,?,?,?,?,?,?)',(json.dumps(spec,sort_keys=True,separators=(',',':')),
                            payload,stamp,previous,prev_at,reason,touched,inputs))
                 counts['snapshots'] += 1
+    if saved or effective['sources']:
+        # Pin the original witness state before ordinary SQLite retention expires it.
+        atomic(output/'closed'/receipt_file.name, {**saved, **effective, 'revision':new})
+        counts['receipts'] += 1
     for path in (home/'closed').glob('*.json'):
-        packet = json.loads(path.read_bytes())
-        if path.name == 'source-receipts.json':
-            if packet['revision'] != old:
-                raise ValueError('source_receipt_revision_mismatch')
-            packet['revision'] = new
-            counts['receipts'] += 1
-        elif packet.get('revision') == old_closed:
-            period = packet['period']
-            if packet['part'] == 'detail' and period in ('week','month-closed'):
-                bounds = dates(period,date.fromisoformat(packet['anchor']))
-                proof = replay(source,period,*bounds,config,old) if bounds else None
-                if proof != packet['data'] or not proof:
-                    counts['withheld'] += 1
-                    continue
-            packet['revision'] = new_closed
-            counts['packets'] += 1
-        else:
+        if path == receipt_file:
             continue
+        packet = json.loads(path.read_bytes())
+        if packet.get('revision') != old_closed:
+            continue
+        period = packet['period']
+        if packet['part'] == 'detail' and period in ('week','month-closed'):
+            bounds = dates(period,date.fromisoformat(packet['anchor']))
+            proof = replay(source,period,*bounds,config,old) if bounds else None
+            if proof != packet['data'] or not proof:
+                counts['withheld'] += 1
+                continue
+        packet['revision'] = new_closed
+        counts['packets'] += 1
         atomic(output/'closed'/path.name, packet)
     if not any(counts[k] for k in ('days','snapshots','packets','receipts')):
         raise ValueError('no_matching_source_revision')

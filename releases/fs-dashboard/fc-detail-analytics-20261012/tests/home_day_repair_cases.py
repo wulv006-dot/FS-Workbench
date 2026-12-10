@@ -337,6 +337,114 @@ class DayRepairTests(ClosedFixture):
             self.assertEqual(self.home(p)[1]['data']['all']['fc_dashboard']['totals']['gross_profit_cny'],41)
 
 
+class ReceiptMigrationTests(unittest.TestCase):
+    def test_database_witness_without_a_receipt_file_and_unreviewed_receipt_revision(self):
+        from fc_detail import atomic
+        from home_closed_store import source_receipts
+        from home_snapshot import selector
+        from home_worker import Publications
+        from test_home_snapshot import SOURCE
+
+        migrate = module(SOURCE.parent/'home-deploy'/'closed_day_migration.py')
+        at = datetime(2026,10,30,12,26,tzinfo=BJ)
+        ids = [('old','old-closed'),('new','new-closed')]
+        with TemporaryDirectory() as tmp, patch.object(migrate,'revisions',return_value=(CFG,ids)):
+            root, candidate = (Path(tmp)/p for p in ('source','candidate'))
+            store = Publications(root/'fc-home')
+            keys = [selector(p,part,at,'old') for p,part in
+                    [('yesterday','main'),('today','detail'),('month','goal')]]
+            store.deny(keys,at,'order_login_lost')
+            path, _, effective = source_receipts(root,'old')
+            self.assertFalse(path.exists())
+            self.assertEqual(set(effective['sources']),{'main','detail','goal'})
+            report = migrate.stage(root,candidate/'fc-home',None,None)
+            self.assertEqual(report['receipts'],1)
+            self.assertEqual(source_receipts(candidate,'new')[1],dict(revision='new',sources=effective['sources']))
+            self.assertFalse(path.exists())
+            atomic(path,dict(revision='unknown',sources=effective['sources']))
+            with self.assertRaisesRegex(ValueError,'source_receipt_revision_mismatch'):
+                migrate.stage(root,Path(tmp)/'bad',None,None)
+
+    def test_cross_date_withdrawals_and_recovery_survive_migration_retention_and_rollback(self):
+        import sqlite3
+        from contextlib import closing
+        from fc_detail import atomic
+        from home_closed_store import location, projection_revision, source_receipts
+        from home_snapshot import selector
+        from home_worker import Publications
+        from test_home_snapshot import SOURCE
+
+        migrate = module(SOURCE.parent/'home-deploy'/'closed_day_migration.py')
+        anchor = datetime(2026,10,30,12,26,tzinfo=BJ)
+        oldest = anchor-timedelta(days=20)
+        newer = anchor-timedelta(days=7)
+        next_day = anchor+timedelta(days=1)
+        old, new = 'old-native', 'reviewed-native'
+        ids = [(r,projection_revision(r)) for r in (old,new)]
+        parts = ('main','detail','goal')
+        witness = dict(main='yesterday',detail='today',goal='month')
+        selectors = dict(main=('D4','summary'),detail=('FC27','detail'),goal=('FC27','summary'))
+
+        def read_all(root, revision, when):
+            return {key:read(root,dict(mode=['fc-detail'],profile=[profile],part=[part],home=['yesterday'],
+                                       anchor=[when.date().isoformat()]),revision,when)
+                    for key,(profile,part) in selectors.items()}
+
+        # The manifest transition itself is exercised with original release bytes in MigrationTests.
+        with TemporaryDirectory() as tmp, patch.object(migrate,'revisions',return_value=(CFG,ids)):
+            for index, disk_only in enumerate(parts):
+                db_only, recovered = parts[(index+1)%3], parts[(index+2)%3]
+                with self.subTest(disk_only=disk_only,db_only=db_only,recovered=recovered):
+                    directory = Path(tmp)/disk_only
+                    source, candidate, restored = (directory/n for n in ('source','candidate','restored'))
+                    store = Publications(source/'fc-home')
+                    for name in (disk_only,recovered):
+                        store.deny([selector(witness[name],name,oldest,old)],oldest,'order_login_lost')
+                    # Persist the old source-wide withdrawals through the original writer.
+                    with patch('home_closed_store.signature',return_value=old), patch('home_closed_store.build_cells',return_value=[]):
+                        publish(source,{},CFG,None,oldest,Mock(),lambda:None)
+                    receipt_path = source/'fc-home/closed/source-receipts.json'
+                    original_receipt = receipt_path.read_bytes()
+                    store.publish(selector(witness[recovered],recovered,newer,old),{'authorized':True},newer)
+                    store.deny([selector(witness[db_only],db_only,newer,old)],newer,'denied')
+                    with closing(sqlite3.connect(store.path)) as db:
+                        self.assertEqual(db.execute('SELECT COUNT(*) FROM snapshots').fetchone()[0],2)
+                    for profile,part in selectors.values():
+                        packet = dict(profile=profile,period='yesterday',part=part,anchor=anchor.date().isoformat(),
+                                      publishedAt=anchor.isoformat(),revision=ids[0][1],sourceVersion='fixture-original-id',
+                                      data={'fixture':'last published projection'},failure='home_closed_archive_missing')
+                        atomic(location(source,profile,'yesterday',part),packet)
+                    before = read_all(source,old,next_day)
+                    self.assertEqual(before[disk_only],(403,dict(status='denied',reason='order_login_lost')))
+                    self.assertEqual(before[db_only],(403,dict(status='denied',reason='denied')))
+                    self.assertEqual((before[recovered][0],before[recovered][1]['status'],
+                                      before[recovered][1]['retained'],before[recovered][1]['stale']),
+                                     (200,'available',True,True))
+                    self.assertEqual(before[recovered][1]['publishedAt'],anchor.isoformat())
+                    self.assertEqual(before[recovered][1]['sourceVersion'],'fixture-original-id')
+                    facts = source_receipts(source,old)[2]['sources']
+                    migrate.stage(source,candidate/'fc-home',None,None)
+                    self.assertEqual(read_all(candidate,new,next_day),before)
+                    staged = json.loads((candidate/'fc-home/closed/source-receipts.json').read_bytes())
+                    self.assertEqual(receipt_path.read_bytes(),original_receipt)
+                    self.assertEqual(read_all(source,old,next_day),before)
+
+                    # A non-witness publication runs ordinary nine-day SQLite retention.
+                    # The old packet is still within retention when these later witnesses expire.
+                    expired = newer+timedelta(days=12)
+                    Publications(candidate/'fc-home').publish(selector('week','main',expired,new),{},expired)
+                    later = read_all(candidate,new,expired)
+                    self.assertEqual((later[disk_only],later[db_only]),(before[disk_only],before[db_only]))
+                    self.assertEqual((later[recovered][0],later[recovered][1]['status']), (200,'available'))
+                    expired_packet = read_all(candidate,new,anchor+timedelta(days=10))
+                    self.assertEqual(expired_packet[recovered][1]['status'],'not_ready')
+                    self.assertEqual(expired_packet[db_only],before[db_only])
+                    self.assertEqual(staged,dict(revision=new,sources=facts))
+                    migrate.stage(candidate,restored/'fc-home',None,None,rollback=True)
+                    self.assertEqual(read_all(restored,old,expired),later)
+                    self.assertEqual(source_receipts(restored,old)[2]['sources'],facts)
+
+
 class MigrationTests(ClosedFixture):
     def test_reviewed_signature_transition_preserves_old_keys_denials_and_inflight_ids(self):
         import home_closed_store
@@ -399,6 +507,13 @@ class MigrationTests(ClosedFixture):
         export = {**params,'snapshot_id':[pinned],'format':['csv']}
         original_range = old_service.get(export)
         self.assertEqual(original_range[0],200)
+        Publications(self.directory).deny([home_snapshot.selector('month','goal',self.at,old_id)],
+                                          self.at,'order_login_lost')
+        with runtime(before):
+            original = all_reads(self.root,old_id)
+            self.assertEqual(original['month','goal'],(403,{'status':'denied','reason':'order_login_lost'}))
+            self.assertEqual(sum(status==200 and r['status']=='available' for status,r in original.values()),8)
+            goal_witness = home_closed_store.source_receipts(self.root,old_id)[2]['sources']['goal']
         dest_tmp = TemporaryDirectory()
         self.addCleanup(dest_tmp.cleanup)
         new_root = Path(dest_tmp.name)/'candidate'
@@ -411,6 +526,7 @@ class MigrationTests(ClosedFixture):
             self.assertNotEqual(new_id,old_id)
             self.assertEqual(report['targetClosed'],home_closed_store.projection_revision(new_id))
             self.assertEqual(all_reads(new_root,new_id),original)
+            self.assertEqual(home_closed_store.source_receipts(new_root,new_id)[1]['sources']['goal'],goal_witness)
             # First update with the new revision keeps the old rows and resumes today's cutoff.
             calls = []
             next_at = self.at+timedelta(hours=1)
@@ -419,6 +535,7 @@ class MigrationTests(ClosedFixture):
                               lambda span:(calls.append(span),self.chunk(span))[1])
             self.assertEqual(calls,[{'start':'2026-10-31 12:26','end':'2026-10-31 13:26'}])
             self.assertEqual(Inputs(staged,old_id).watermarks(),self.inputs.watermarks())
+            self.assertEqual(new_inputs.pieces('2026-10-01','2026-10-30'),self.inputs.pieces('2026-10-01','2026-10-30'))
             new_service = module(after/'fc_detail.py').FCDetails(pool,self.root/'fc-detail',config=CFG)
             self.assertEqual(new_service.get(export),original_range)
             pool.submit.assert_called_once()
@@ -430,6 +547,7 @@ class MigrationTests(ClosedFixture):
             got = all_reads(restored,old_id)
             self.assertTrue(all(status==403 for (period,part),(status,_) in got.items() if part=='detail'))
             self.assertEqual(got['month','goal'], original['month','goal'])
+            self.assertEqual(got['month','main'], original['month','main'])
         (after/'fc_detail_reader.py').write_bytes(b'other reader')
         with self.assertRaisesRegex(ValueError,'incompatible_input'):
             migrate.stage(self.root,Path(dest_tmp.name)/'bad',before,after)
