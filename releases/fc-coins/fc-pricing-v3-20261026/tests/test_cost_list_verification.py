@@ -1,5 +1,6 @@
 """Offline Order HTML coverage of the V6 cost collector."""
 import json
+import os
 import re
 import runpy
 import unittest
@@ -72,6 +73,77 @@ class CostListVerification(unittest.TestCase):
         for platform in result['costs']:
             self.assertTrue(platform['v6_delivery_samples']['window_complete'])
         return {r['record_id']: r for cost in result['costs'] for r in cost['v6_delivery_samples']['records']}
+
+    def test_v6_list_timeout_rereads_only_the_same_absolute_page(self):
+        # Four data pages, with enough qualifying rows for both bands on every platform.
+        for i, row in enumerate(self.rows.copy()):
+            self.rows.append(dict(row, id=str(810000 + i), order=str(910000 + i),
+                                  quantity='1030', gift='30', total='412'))
+        args = dict(curve_v6=True, confirmed_costs=dict.fromkeys(PLATFORMS, '.4'))
+        with patch.dict(os.environ, FC_V6_COST_DEADLINE='1000'), \
+                patch('order_http.monotonic', return_value=850), \
+                patch.object(self.collector, 'OrderHTTP', return_value=OrderHTTP(self.fetch)):
+            normal = self.collector.collect(**args)
+        self.assertEqual(self.page_reads, [1, 2, 3, 4, 5])
+        for target in (2, 5):
+            for response_already_read in (False, True):
+                with self.subTest(target=target, response_already_read=response_already_read):
+                    requests = []
+                    def fetch(path, timeout):
+                        number = int(parse_qs(urlsplit(path).query)['page'][0])
+                        requests.append((number, path))
+                        if number == target and len(requests) == target:
+                            if response_already_read:
+                                self.fetch(path, timeout)
+                            raise TimeoutError()
+                        return self.fetch(path, timeout)
+
+                    with patch.dict(os.environ, FC_V6_COST_DEADLINE='1000'), \
+                            patch('order_http.monotonic', return_value=850), \
+                            patch.object(self.collector, 'OrderHTTP', return_value=OrderHTTP(fetch)):
+                        actual = self.collector.collect(**args)
+                    self.assertEqual([n for n, _ in requests], list(range(1, target + 1)) + list(range(target, 6)))
+                    self.assertEqual(requests[target - 1], requests[target])
+                    self.assertEqual([r['v6_delivery_samples']['records'] for r in actual['costs']],
+                                     [r['v6_delivery_samples']['records'] for r in normal['costs']])
+                    pages = actual['page_observations']
+                    self.assertEqual([p['requested_page'] for p in pages], [1, 2, 3, 4, 5])
+                    self.assertEqual([p.get('attempts', 1) for p in pages].count(2), 1)
+                    self.assertEqual(pages[target - 1]['attempts'], 2)
+
+    def test_v6_list_retry_spends_remaining_budget_and_preserves_failure(self):
+        for remaining, second, expected, calls in (
+                (12, TimeoutError(), 'order_page_navigation_timeout:2', 2),
+                (0, None, 'order_page_navigation_timeout:2', 1),
+                (12, 'stale', 'filter_or_rows_unverified:2', 2),
+                (12, 'transport', 'order_page_transport_error:2', 1)):
+            with self.subTest(remaining=remaining, second=second):
+                clock = [1000 - remaining - 35]
+                timeouts = []
+                def fetch(path, timeout):
+                    if parse_qs(urlsplit(path).query)['page'] == ['2']:
+                        timeouts.append(timeout)
+                        if second == 'transport':
+                            raise ConnectionResetError()
+                        if len(timeouts) == 1:
+                            clock[0] = 1000 - remaining
+                            raise TimeoutError()
+                        if second == 'stale':
+                            return self.fetch(path.replace('page=2', 'page=1'), timeout)
+                        raise second
+                    return self.fetch(path, timeout)
+
+                with patch.dict(os.environ, FC_V6_COST_DEADLINE='1000'), \
+                        patch('order_http.monotonic', side_effect=lambda: clock[0]), \
+                        patch.object(self.collector, 'OrderHTTP', return_value=OrderHTTP(fetch)), \
+                        self.assertRaises(self.collector.CostPageError) as error:
+                    self.collector.collect(curve_v6=True)
+                self.assertEqual(str(error.exception), expected)
+                self.assertEqual(len(timeouts), calls)
+                self.assertAlmostEqual(timeouts[0], 35, delta=.1)
+                if calls == 2:
+                    self.assertAlmostEqual(timeouts[1], remaining, delta=.1)
+                self.assertEqual(error.exception.diagnostic.get('attempts', 1), calls)
 
     def test_existing_three_hour_pages_attest_zero_price_own_without_more_requests(self):
         self.rows.append(dict(self.rows[0],id='888888',order='999999',price='0',total='0',list_qq='own'))

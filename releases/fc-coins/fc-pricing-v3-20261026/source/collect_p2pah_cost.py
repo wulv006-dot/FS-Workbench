@@ -1,7 +1,7 @@
 """Read current FC27 Game Coins procurement records over Order HTTP."""
 from __future__ import annotations
 from concurrent.futures import ThreadPoolExecutor
-from order_http import OrderHTTP, OrderReadError, is_timeout
+from order_http import OrderHTTP, OrderReadError, is_timeout, remaining_time
 
 from datetime import datetime, timedelta, timezone
 from decimal import Decimal, InvalidOperation
@@ -196,13 +196,29 @@ class CostPageError(ValueError):
         self.diagnostic = diagnostic
 
 
+def fetch_cost_page(reader, query, deadline, diagnostic):
+    if deadline is None:
+        return reader.delivery_page(query, timeout=35)
+    timeout = min(35, remaining_time(deadline))
+    try:
+        return reader.delivery_page(query, timeout=timeout)
+    except OSError as exc:
+        if isinstance(exc, HTTPError) or not is_timeout(exc):
+            raise
+    # delivery_page issues an absolute GET and verifies the returned page number.
+    timeout = min(35, remaining_time(deadline))
+    diagnostic['attempts'] = 2
+    return reader.delivery_page(query, timeout=timeout)
+
+
 def read_page(reader, number, observations=None, window=None):
     diagnostic = {"requested_page": number, "http_status": None,
                   "checked_at": datetime.now(timezone.utc).isoformat()}
     if window is not None:
         diagnostic['ps_window'] = {key: window[key].isoformat() for key in ('start', 'end')}
     try:
-        page = reader.delivery_page(cost_query(number, window), timeout=35)
+        deadline = window.get('list_deadline') if window else None
+        page = fetch_cost_page(reader, cost_query(number, window), deadline, diagnostic)
     except (OSError, HTTPException) as exc:
         if isinstance(exc, HTTPError):
             diagnostic['http_status'] = exc.code
@@ -514,6 +530,8 @@ def fill_delivery_history(reader, platform, records, candidates, order_cache, li
 def collect_v6_delivery_samples(reader, observations, order_cache, confirmed_costs=None, supplier_filter=None):
     """Verify three hours of deliveries and fill recent sample gaps by quantity band."""
     end = datetime.now(SHANGHAI).replace(microsecond=0)
+    launcher_deadline = os.environ.get('FC_V6_COST_DEADLINE')
+    deadline = float(launcher_deadline) if launcher_deadline is not None else None
     recent_start = end - timedelta(hours=3)
     result = {p: dict(records=[], window_complete=False, history_complete=False) for p in PLATFORMS}
     reference_inputs = confirmed_costs or {}
@@ -528,7 +546,7 @@ def collect_v6_delivery_samples(reader, observations, order_cache, confirmed_cos
     needs_more = set(PLATFORMS)
     for hours in (3, 6, 12, 24, 48, 96, 192):
         start = end - timedelta(hours=hours)
-        window = dict(start=start, end=end, area='0')
+        window = dict(start=start, end=end, area='0', list_deadline=deadline)
         if supplier_filter:
             window['check_supplier'] = True
             if hours == 3:

@@ -128,12 +128,19 @@ class CollectionRelease(unittest.TestCase):
         original=Mock(side_effect=AssertionError('other business fence'))
         base=SimpleNamespace(hermes_admission_fence=original, model_release_lock=original)
         environment=dict(scope='collection',COLLECTION_SCOPE='collection',LOOTBAR_CALLER_SCOPE=target_map.LOOTBAR_CALLER_SCOPE,base=base,nullcontext=nullcontext)
+        environment['CURVE_RECOVERY_SCOPES'] = target_map.CURVE_RECOVERY_SCOPES
         module=ast.Module(body=[branch],type_ignores=[])
         exec(compile(module,'collection-fences','exec'),environment)
         for fence in (base.hermes_admission_fence,base.model_release_lock):
             with fence({},Path('/')) as held:
                 self.assertIsNone(held)
         original.assert_not_called()
+        base=SimpleNamespace(hermes_admission_fence=original,model_release_lock=original)
+        environment.update(scope=target_map.CURVE_RECOVERY_SCOPES['order-list-retry'],base=base)
+        exec(compile(module,'order-list-fences','exec'),environment)
+        with base.hermes_admission_fence({},Path('/')) as held:
+            self.assertIsNone(held)
+        self.assertIs(base.model_release_lock,original)
         base=SimpleNamespace(hermes_admission_fence=original,model_release_lock=original)
         environment.update(scope='operating',base=base)
         exec(compile(module,'collection-fences','exec'),environment)
