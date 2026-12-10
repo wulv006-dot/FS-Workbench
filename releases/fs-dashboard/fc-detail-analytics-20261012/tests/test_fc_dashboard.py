@@ -55,6 +55,63 @@ class TaxonomyTest(unittest.TestCase):
 class FinancialTest(unittest.TestCase):
     def view(self,value,**q):return aggregate(value,{**Q,**q},CFG)['fc_dashboard']
 
+    def test_platform_shipping_subtotal_counts_selected_unique_deliveries_once(self):
+        deliveries = [ship(i, '10', '12') for i in range(1,20)]
+        deliveries.append(ship(20, '1', '4', sn='UNMATCHED'))
+        value = dataset([order(1)], [*deliveries, deliveries[-1],
+                        ship(21, sn='OTHER-DAY', at='2026-10-10 22:00:00')])
+        value['shipping_coverage'].update(status='partial', membership_failures=1,
+                                         native_summary_reconciled=True)
+        for platform in ('all','PC','PS','XBOX'):
+            result = self.view(value, platform=platform)
+            subtotal = result['platform_shipping']
+            self.assertEqual((subtotal['unassigned_rows'], subtotal['total_rows']), (1,20))
+            if platform == 'PC':
+                self.assertEqual(subtotal['assigned_gross_profit_cny'], -38)
+                self.assertEqual(subtotal['assigned_rows'], 19)
+            elif platform != 'all':
+                self.assertIsNone(subtotal['assigned_gross_profit_cny'])
+                self.assertEqual(subtotal['reason'], 'no_assigned_rows')
+        self.assertEqual(self.view(value)['totals']['gross_profit_cny'], -41)
+
+    def test_platform_threshold_uses_unrounded_fraction_and_preserves_other_missing_states(self):
+        assigned = [ship(i, '20', '20') for i in range(208)]
+        unknown = [ship(i+208, sn='NO-INDEX-RECORD') for i in range(11)]
+        value = dataset([order(1)], assigned+unknown)
+        coverage = value['shipping_coverage']
+        coverage.update(status='partial', native_summary_reconciled=True)
+        def view():
+            return self.view(value, platform='PC')['platform_shipping']
+        # 11/219 rounds to 5.0% at one decimal place.
+        self.assertEqual(view()['reason'], 'unassigned_over_limit')
+        self.assertEqual(self.view(value)['platform_shipping']['reason'], 'unassigned_over_limit')
+        self.assertIsNone(view()['assigned_gross_profit_cny'])
+        value['shipping'] = assigned
+        self.assertEqual((view()['unassigned_rows'],view()['assigned_gross_profit_cny']), (0,0))
+        assigned[0]['cost_total'] = None
+        self.assertEqual(view()['reason'], 'missing_shipping_money')
+        self.assertIsNone(view()['assigned_gross_profit_cny'])
+        coverage.update(status='unavailable')
+        self.assertIsNone(view()['assigned_gross_profit_cny'])
+        self.assertIsNone(view()['total_rows'])
+        coverage.update(status='partial', reason='shipping_membership_failed')
+        self.assertEqual(view()['reason'], 'shipping_source_unverified')
+
+    def test_multi_platform_orders_count_once_and_an_id_collision_withholds_money(self):
+        unknown = order(2)
+        unknown.update(platform='unknown',platform_status='multiple')
+        unresolved = ship(20, sn='TEST2')
+        value = dataset([order(1),unknown], [ship(i) for i in range(1,20)] + [unresolved, unresolved])
+        value['shipping_coverage']['native_summary_reconciled'] = True
+        for platform in ('all','PS','XBOX','PC'):
+            with self.subTest(platform=platform):
+                summary = self.view(value,platform=platform)['platform_shipping']
+                self.assertEqual((summary['unassigned_rows'],summary['total_rows']), (1,20))
+        value['shipping'].append(ship(20, source='different.example', sn='TEST1'))
+        summary = self.view(value, platform='PC')['platform_shipping']
+        self.assertEqual(summary['reason'], 'shipping_identity_unverified')
+        self.assertIsNone(summary['assigned_gross_profit_cny'])
+
     def test_current_order_form_reconciles_only_unrestricted_shipping(self):
         period = {'start':'2026-11-16 00:00', 'end':'2026-11-17 00:00'}
         fields = dict(genre='1', gid='1322', aid='0', cid='-1', status='-1', op_id='0',

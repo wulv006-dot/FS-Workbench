@@ -9,6 +9,7 @@ function homeSourcePeriod(data) {
 
 function homeMotionPlatforms(root, {dom, fmt, toggle, detail, report, signal, retrySelection}) {
   const list=root.querySelector('[data-platform-rows]'), status=root.querySelector('[data-platform-status]');
+  const gap=root.querySelector('[data-platform-gap]');
   const views=new Map(), platforms=['PS','XBOX','PC'];
   const results=new Map();
   let previousBase;
@@ -39,13 +40,22 @@ function homeMotionPlatforms(root, {dom, fmt, toggle, detail, report, signal, re
   function clear() {
     results.clear();previousBase=null;
     retry.hidden=true;retry.onclick=null;
+    gap.hidden=true;gap.textContent='';
     for (const v of views.values()) {v.box.hidden=true;v.amount.set('—',true);v.scale.jump(0);v.note.textContent='';}
     list.inert=true;
   }
   signal.addEventListener('abort',clear,{once:true});
   function show(base, p, s, denied, busy) {
-    const paid=base.dimensions?.platform || [], keys=[...new Set([...platforms,...paid.map(r=>r.key)])];
     if (!sameSource(previousBase,base)) clear();
+    const cohort=base.fc_dashboard.platform_shipping;
+    const assignedAmount=d=>cohort?.reason ? null : d?.fc_dashboard.platform_shipping?.assigned_gross_profit_cny;
+    gap.hidden=true;gap.textContent='';
+    if (cohort?.unassigned_rows>0 && cohort.total_rows>0) {
+      const percent=(100*cohort.unassigned_rows/cohort.total_rows).toLocaleString('zh-CN',{maximumFractionDigits:2});
+      gap.textContent='另有 '+cohort.unassigned_rows+' 行发货未归属，约占 '+percent+'%';
+      gap.hidden=false;
+    }
+    const paid=base.dimensions?.platform || [], keys=[...new Set([...platforms,...paid.map(r=>r.key)])];
     previousBase={snapshot_id:base.snapshot_id,source_period:base.source_period};
     keepMatching(base);
     for (const [key,v] of views) v.box.hidden=!keys.includes(key);
@@ -57,12 +67,13 @@ function homeMotionPlatforms(root, {dom, fmt, toggle, detail, report, signal, re
       if (base.stale) notes.add('区间快照已过期');
       let max=0,count=0;
       for (const d of results.values()) {
-        const value=d.fc_dashboard.totals?.gross_profit_cny;
+        const value=assignedAmount(d);
         if (Number.isFinite(value)) {max=Math.max(max,Math.abs(value));count++;}
       }
       for (const key of keys) {
         const v=row(key), d=results.get(key), t=d?.fc_dashboard.totals, c=d?.fc_dashboard.coverage;
-        const value=t?.gross_profit_cny, item=paid.find(r=>r.key===key);
+        const subtotal=d?.fc_dashboard.platform_shipping;
+        const value=assignedAmount(d), item=paid.find(r=>r.key===key);
         const review=d && (pending.has(key)?'复核中':failures.has(key)?'复核失败':'');
         v.review.hidden=!review;
         v.review.textContent=review || '';
@@ -79,13 +90,19 @@ function homeMotionPlatforms(root, {dom, fmt, toggle, detail, report, signal, re
         if (!paired) notes.add(key+' 与全站快照版本或来源时段未对齐，占比待核');
         const period=homeSourcePeriod(d);
         periods.set(key,period);
-        const coverage=c?.status==='partial'?'发货数据仅部分覆盖':c?.status && c.status!=='available'?'发货覆盖 '+c.status:'';
+        const coverage=c?.status==='partial' ? (subtotal?.total_rows==null?'发货数据仅部分覆盖':'')
+          : c?.status && c.status!=='available'?'发货覆盖 '+c.status:'';
         const warnings=[d.stale?'已过期':'',d.refreshing?'缓存更新中':'',coverage].filter(Boolean);
         if (!d.source_period?.end) notes.add(key+' 来源截止待核');
         if (warnings.length) notes.add(warnings.join('，'));
         let reason='';
         if (!Number.isFinite(value)) {
-          if (c?.financial_basis==='classified_order_join' && c.unmatched_shipping_rows>0)
+          const reasons={unassigned_over_limit:'未归属行占比超过 5%，平台金额留空',
+            no_assigned_rows:'此平台尚无已归属发货行',missing_shipping_money:'已归属行缺少发货金额',
+            shipping_identity_unverified:'全站发货行身份待核',shipping_source_unverified:'发货来源或原生对账待核'};
+          const sourceReason=reasons[cohort?.reason || subtotal?.reason];
+          if (sourceReason) reason=sourceReason;
+          else if (c?.financial_basis==='classified_order_join' && c.unmatched_shipping_rows>0)
             reason='部分发货记录未能关联订单，平台归属不完整';
           else if (c?.unknown_platform_shipping_rows>0) reason='部分发货记录的平台未识别';
           else reason='来源未提供该平台发货毛利';
@@ -99,7 +116,7 @@ function homeMotionPlatforms(root, {dom, fmt, toggle, detail, report, signal, re
       const distinct=new Set(periods.values());
       const label=periods.size===platforms.length && distinct.size===1 ? [...distinct][0]
         : [...periods].map(([k,v])=>k+' '+v).join('；');
-      root.querySelector('[data-platform-period]').textContent=(label||p.period)+'，全站发货毛利（人民币）';
+      root.querySelector('[data-platform-period]').textContent='已归属发货毛利（人民币），'+(label||p.period);
       if (failures.size) notes.add('读取失败：'+[...failures.keys()].join('、'));
       const waiting=[...pending].filter(k=>!retrying.has(k));
       const text=[waiting.length?'正在读取 '+waiting.join('、'):'',

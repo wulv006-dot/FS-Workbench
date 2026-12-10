@@ -24,8 +24,9 @@ def stamp(value):
     except ValueError:
         return None
 
-def normalize(raw, config, site_ids):
-    if str(raw.get('gid')) != str(config['game_id']) or str(raw.get('pay_status')) != '1': return None
+def normalize(raw, config, site_ids, *, shipping_membership=False):
+    allowed_statuses = ('1', '2') if shipping_membership else ('1',)
+    if str(raw.get('gid')) != str(config['game_id']) or str(raw.get('pay_status')) not in allowed_statuses: return None
     order_id = str(raw.get('order_no') or '')
     if not re.fullmatch(r'[A-Za-z0-9_-]{1,80}', order_id): raise ValueError('unstable_order_id')
     site = int(raw.get('site_id') or 0)

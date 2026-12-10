@@ -49,6 +49,6 @@ class HomeMotionManifest(unittest.TestCase):
             publisher = bridge.publisher()
             files = publisher.validate(manifest, stage)
             self.assertEqual([row["target"] for row in files], [home.HOME])
-            self.assertEqual(manifest["files"][0]["beforeSha256"], "b7735969023664265f468155552409081e399770a3050df6cfe26143e845a10b")
+            self.assertEqual(manifest["files"][0]["beforeSha256"], "d8e3bc86925cf8db2b86214486c2af3835690cbf243bf4af46e3e8789d795e5a")
             protected = {row["path"]: row["sha256"] for row in manifest["unchangedRequired"]}
             self.assertEqual(protected, {home.BUSINESS: home.BUSINESS_SHA, home.SHELL: home.SHELL_SHA})

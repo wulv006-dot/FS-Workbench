@@ -1,5 +1,6 @@
 """Run the existing bounded reader through the shared direct Admin API client."""
 import hashlib, json, sys, time
+from collections import defaultdict
 from datetime import datetime, timezone, timedelta
 from urllib.parse import urlencode
 from urllib.error import URLError
@@ -163,10 +164,20 @@ def collect(request, query, config, shipping_reader=None):
                 'status':'partial', 'membership_status':'pending'}
             shipping_read_complete = True
             # Payment membership is insufficient for transaction-time deliveries; resolve their exact whole orders.
-            known = {(r.get('site'), r['id']): r for r in backlog + in_period if r.get('site') and r.get('category_status')=='verified'}
-            missing = [r for r in shipping if (r['source'], r['sn']) not in known]
+            # Paid metrics deduplicate merchant order numbers. For delivery membership,
+            # distinct Admin records under one merchant key are ambiguous even after that deduplication.
+            admin_ids = defaultdict(set)
+            for row in paid + active:
+                key = ((row.get('site') or {}).get('full_title'), str(row.get('order_no')))
+                admin_ids[key].add(str(row.get('id')))
+            ambiguous = {key for key, ids in admin_ids.items() if len(ids) > 1}
+            known = {(r['site'], r['id']): r for r in backlog + in_period if r.get('site') and
+                     r.get('category_status')=='verified' and (r['site'],r['id']) not in ambiguous}
+            missing = [r for r in shipping if (r['source'],r['sn']) not in known and (r['source'],r['sn']) not in ambiguous]
             raw_resolved = []
-            resolved, failures = shipping_membership(request, missing, config, site_ids, normalize, raw_results=raw_resolved)
+            resolved, failures = shipping_membership(request, missing, config, site_ids, normalize,
+                                                     raw_results=raw_resolved, read_coverage=reconciliation)
+            failures += len(ambiguous.intersection((r['source'],r['sn']) for r in shipping))
             # Shipping time and payment time are separate cohorts. Resolve older payments on their actual dates.
             groups = {}
             for row in raw_resolved:
