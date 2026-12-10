@@ -7,7 +7,7 @@ function homeSourcePeriod(data) {
   return period.start+' 至 '+period.end+' 北京时间'+(partial?'（末小时部分覆盖）':'');
 }
 
-function homeMotionPlatforms(root, {dom, fmt, toggle, detail, report, signal, retrySelection}) {
+function homeMotionPlatforms(root, {dom, fmt, toggle, detail, report, signal, retryDetail}) {
   const list=root.querySelector('[data-platform-rows]'), status=root.querySelector('[data-platform-status]');
   const views=new Map(), platforms=['PS','XBOX','PC'];
   const results=new Map();
@@ -49,7 +49,7 @@ function homeMotionPlatforms(root, {dom, fmt, toggle, detail, report, signal, re
     previousBase={snapshot_id:base.snapshot_id,source_period:base.source_period};
     keepMatching(base);
     for (const [key,v] of views) v.box.hidden=!keys.includes(key);
-    const pending=new Set(), retrying=new Set(), failures=new Map();
+    const pending=new Set(platforms), failures=new Map();
     function paint(notifyBusy=true) {
       const notes=new Set(), periods=new Map();
       if (base.coverage?.paid_complete!==true) notes.add('付款覆盖待核');
@@ -101,46 +101,31 @@ function homeMotionPlatforms(root, {dom, fmt, toggle, detail, report, signal, re
         : [...periods].map(([k,v])=>k+' '+v).join('；');
       root.querySelector('[data-platform-period]').textContent=(label||p.period)+'，全站发货毛利（人民币）';
       if (failures.size) notes.add('读取失败：'+[...failures.keys()].join('、'));
-      const waiting=[...pending].filter(k=>!retrying.has(k));
-      const text=[waiting.length?'正在读取 '+waiting.join('、'):'',
-        retrying.size?'正在重试 '+[...retrying].join('、'):'',pending.size?'走势已可查看':'',
+      const text=[pending.size?'正在读取 '+[...pending].join('、'):'',pending.size?'走势已可查看':'',
         '平台毛利有值 '+count+'/'+platforms.length,...notes].filter(Boolean).join('。');
       status.textContent=text;
       report('platform',pending.size||notes.size||count!==platforms.length?text:'');
       retry.hidden=failures.size===0;
       if (notifyBusy) busy(pending.size>0);
     }
-    function run(batch, recheck=false) {
-      const request=recheck ? {...p} : p;
-      for (const k of batch) {
-        pending.add(k);
-        if (failures.delete(k)) retrying.add(k);
+    paint();
+    // The three projections share the base publication. Render their result together.
+    Promise.allSettled(platforms.map(k=>detail(p,k,s))).then(batch=>{
+      if (s.aborted) return;
+      for (const [i,r] of batch.entries()) {
+        const k=platforms[i];
+        if (r.status==='fulfilled') results.set(k,r.value);
+        else if (r.reason.status===403) {denied(r.reason);return;}
+        else failures.set(k,r.reason.message);
       }
-      paint();
-      // Each row reads the same published bundle for this check. Denial clears the cohort.
-      function next() {
-        if (s.aborted || !batch.length) return;
-        const k=batch.shift();
-        detail(request,k,s).then(d=>{
-          if (s.aborted) return;
-          pending.delete(k);retrying.delete(k);
-          results.set(k,d);paint();next();
-        }).catch(e=>{
-          if (s.aborted) return;
-          if (e.status===403) {denied(e);return;}
-          pending.delete(k);retrying.delete(k);
-          failures.set(k,e.message);paint();next();
-        });
-      }
-      next();
-    }
+      pending.clear();paint();
+    });
     retry.onclick=()=>{
-      if (!s.aborted && failures.size) retrySelection(()=>run([...failures.keys()],true));
+      if (!s.aborted && failures.size) retryDetail();
     };
-    run([...platforms]);
     // The next normal check may wait for its base. Keep only rows already paired with this base.
     return () => {
-      keepMatching(base);failures.clear();retrying.clear();
+      keepMatching(base);failures.clear();
       for (const k of platforms) pending.add(k);
       retry.onclick=null;
       paint(false);

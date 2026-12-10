@@ -162,7 +162,7 @@ function mountMotionHome({signal, policy, mainSite, halt}) {
     b.setAttribute('aria-controls',panel.id);
     b.addEventListener('click',()=>toggle(b,panel,b.getAttribute('aria-expanded')!=='true'),{signal});
   });
-  const platforms=homeMotionPlatforms(root,{dom,fmt,toggle,detail,report,signal,retrySelection});
+  const platforms=homeMotionPlatforms(root,{dom,fmt,toggle,detail,report,signal,retryDetail});
   let goalSummary = '', goalPending=false;
   function describePace({gap, dailyUsd, remainingDays, shortfallUsd}) {
     if (gap === null) return '进度判断缺失。';
@@ -321,12 +321,12 @@ function mountMotionHome({signal, policy, mainSite, halt}) {
       job.beginPlatformReview=platforms.show(d,p,s,fail,busy=>{job.pending=busy;});
     }).catch(fail);
   }
-  function retrySelection(retryCurrent) {
+  function retryDetail() {
     const p=projection(selection);
-    if (fcJob?.key===JSON.stringify(p.fc)) retryCurrent(p);
+    if (fcJob?.key===JSON.stringify(p.fc)) loadFc(p,true);
     else load(selection,true);
   }
-  retryFc.addEventListener('click',()=>retrySelection(p=>loadFc(p,true)),{signal});
+  retryFc.addEventListener('click',retryDetail,{signal});
   let mainKey='', mainPending=false;
   function loadMain(key,p) {
     const requested=key+p.period;
