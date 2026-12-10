@@ -25,3 +25,5 @@ releases/fc-players/single-card-normal-20261107/** -text
 
 /.agents/skills/** text=auto eol=lf
 /.claude/skills/** text=auto eol=lf
+/docs/planning/fs-motion-20261210/PLAN.md -text
+/docs/planning/fs-motion-20261210/demo.html -text whitespace=cr-at-eol

@@ -1,0 +1,10 @@
+.fs-odo{display:inline-flex;align-items:baseline;white-space:nowrap;font-variant-numeric:tabular-nums;vertical-align:baseline}
+.fs-digit{display:inline-block;width:1ch;height:1.15em;overflow:hidden;align-self:center}
+.fs-digit-strip,.fs-digit-strip>span{display:block;line-height:1.15em;height:1.15em;text-align:center}
+.fs-digit-strip{height:11.5em}
+.fs-seg{position:relative;display:inline-flex;isolation:isolate;background:var(--fs-surface-3);border:1px solid var(--fs-line);border-radius:12px;padding:4px}
+.fs-seg .fs-pill{position:absolute;z-index:-1;top:4px;bottom:4px;left:0;border-radius:8px;background:var(--fs-brand)}
+.fs-seg button{border:0;background:transparent;padding:8px 13px;font:inherit;font-weight:600;color:var(--fs-muted);border-radius:8px;cursor:pointer}
+.fs-seg button[aria-pressed="true"]{color:var(--fs-brand-on)}
+.fs-fold{overflow:hidden}
+[data-fs-motion="off"] :is(.fs-odo,.fs-pill,.fs-fold){animation:none;transition:none}

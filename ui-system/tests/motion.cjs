@@ -1,0 +1,74 @@
+const assert = require('node:assert/strict');
+const { test } = require('node:test');
+global.window = global;
+global.document = { documentElement: { dataset: {} } };
+const queue = new Map();
+let frame = 0, clock = 0;
+global.requestAnimationFrame = callback => { queue.set(++frame, callback); return frame; };
+global.cancelAnimationFrame = id => queue.delete(id);
+require('../components/fs-motion.js');
+function step() {
+  const batch = Array.from(queue.values());
+  queue.clear();
+  clock += 1000 / 60;
+  batch.forEach(callback => callback(clock));
+}
+test('a moving spring retargets in place, lands exactly and releases the shared frame', () => {
+  const values = [];
+  const spring = new FSMotion.Sp(0, x => values.push(x));
+  spring.to(100);
+  for (let i = 0; i < 5; i++) step();
+  const before = spring.x, velocity = spring.v;
+  assert.ok(before > 0 && before < 100 && velocity > 0);
+  spring.to(-10);
+  assert.equal(spring.x, before);
+  assert.equal(spring.v, velocity);
+  for (let i = 0; i < 180 && queue.size; i++) step();
+  assert.equal(values.at(-1), -10);
+  assert.equal(queue.size, 0);
+  document.documentElement.dataset.fsMotion = 'off';
+  spring.to(37);
+  assert.equal(values.at(-1), 37);
+  assert.equal(queue.size, 0);
+  delete document.documentElement.dataset.fsMotion;
+});
+
+test('a reversal before the first frame cancels the obsolete destination', () => {
+  const spring = new FSMotion.Sp(7, () => {});
+  spring.to(42).to(7);
+  for (let i=0;i<180 && queue.size;i++) step();
+  assert.equal(spring.x,7);
+  assert.equal(queue.size,0);
+});
+
+// A small DOM seam for measuring the text exposed to assistive technology.
+class Span {
+  constructor() { this.children = []; this.style = {}; this.attributes = {}; }
+  setAttribute(k, v) { this.attributes[k] = String(v); }
+  append(...children) { this.children.push(...children); }
+  replaceChildren(...children) { this.children = children; }
+  getBoundingClientRect() { return {width: this.children.length * 8}; }
+}
+test('Odo preserves currency, sign, decimals and missing values across interrupted format changes', () => {
+  document.createElement = () => new Span();
+  const host = new Span(), odo = FSMotion.Odo(host);
+  odo.set('$999.90');
+  odo.set('-$1,010.05');
+  assert.equal(host.attributes['aria-label'], '-$1,010.05');
+  for (let i=0;i<180 && queue.size;i++) step();
+  const visualText=host.children.map(cell=>{
+    const strip=cell.children[0];
+    if (!strip) return cell.textContent;
+    const percent=Number(strip.style.transform.match(/translateY\(([-.\d]+)%\)/)[1]);
+    return strip.children[Math.round(-percent/10)].textContent;
+  }).join('');
+  assert.equal(visualText,'-$1,010.05');
+  odo.set('19.7%');
+  step();
+  odo.set('—');
+  assert.equal(host.attributes['aria-label'], '—');
+  assert.equal(queue.size, 0);
+  odo.set('0.0%');
+  assert.equal(host.attributes['aria-label'], '0.0%');
+  assert.equal(queue.size, 0);
+});
