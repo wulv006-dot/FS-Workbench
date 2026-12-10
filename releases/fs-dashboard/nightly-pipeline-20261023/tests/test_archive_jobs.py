@@ -43,6 +43,35 @@ class Jobs(unittest.TestCase):
         s=self.state();s[self.key(args,daily)]=dict(query=args,cadence='daily' if daily else 'history',**values)
         (self.root/'scheduler-state.json').write_bytes(encoded(s))
 
+    def test_default_mmoexp_daily_publishes_only_from_existing_route_and_reuses_next_run(self):
+        self.definitions['MMOEXP']=('MMOEXP','aggregate',0,'','mmoexp')
+        self.work=[dict(self.business,profile='MMOEXP')]
+        value=dict(fixture_complete=True,generatedAt=Clock.now(jobs.timezone.utc).isoformat())
+        self.store.prepare_summary.side_effect=[None,value]
+        with patch.object(jobs,'read_route',return_value=(200,value)) as read:
+            self.assertEqual(jobs.run_once(True,5)['completed'],1)
+            self.assertEqual(jobs.run_once(False,5)['reused'],1)
+        self.store.publish_summary.assert_called_once()
+        selector,payload=self.store.publish_summary.call_args.args
+        self.assertEqual((selector['profit_site'],selector['profit_category'],payload),('main','-1',value))
+        self.assertNotIn('admin_site',selector)
+        read.assert_called_once()
+
+    def test_source_denial_requires_a_new_complete_native_capture(self):
+        self.definitions['MMOEXP']=('MMOEXP','aggregate',0,'','mmoexp')
+        args=dict(self.business,profile='MMOEXP')
+        self.work=[args]
+        observed=Clock.at-timedelta(hours=1)
+        self.seed(args,status='failed',reason='permission_denied',retryable=False,failures=1,at=observed.isoformat(),retryAfter=time.time()+300)
+        with patch.object(jobs,'read_route') as read:
+            for minutes,expected in ((-5,0),(5,1)):
+                stamp=(observed+timedelta(minutes=minutes)).isoformat()
+                self.store.get_summary.return_value=dict(fixture_complete=True,generatedAt=stamp,
+                    sources={name:dict(capturedAt=stamp) for name in ('Admin','Order','Shipping')})
+                self.assertEqual(jobs.run_once(True,5)['reused'],expected)
+        read.assert_not_called()
+        self.store.prepare_summary.assert_not_called()
+
     def test_history_reuses_summary_archived_for_wulv(self):
         from live_summary import query
         self.work=[self.business]

@@ -628,6 +628,73 @@ class HomeSnapshotTests(unittest.TestCase):
             self.assertFalse(read(directory,hourly,'A',NOW)[1]['stale'])
             self.assertTrue(read(directory,hourly,'A',NOW+timedelta(milliseconds=1))[1]['stale'])
 
+    def test_range_archive_upgrade_preserves_first_read_and_next_worker_uses_old_partitions(self):
+        import hashlib
+        from contextlib import closing
+        import sqlite3
+        from unittest.mock import Mock, patch
+        import home_snapshot, home_worker
+        from home_source import Inputs
+        from test_fc_dashboard import CFG, dataset
+        # The installed #1544 digest includes the full live_summary.py bytes. Model the
+        # release layout: development packages keep the signed files in separate directories.
+        summary=(SOURCE.parents[1]/'dashboard-refresh-20261025/source/live_summary.py').read_bytes().replace(b'\r\n',b'\n')
+        self.assertEqual(hashlib.sha256(summary).hexdigest(),'9e29045940c33ac2e43ee34efdd4881d1c8a6c5acea92ea4befc564f75c841c8')
+        now=NOW.replace(minute=26)
+        class Source:
+            def __init__(self):self.days,self.summaries=[],[]
+            def summary(self,profile,dates,at):
+                self.summaries.append((profile,dates))
+                return dict(query={'period':{'end':at.strftime('%Y-%m-%d %H:%M')}},fixture=7)
+            def capture(self,span):
+                self.days.append(dict(span))
+                src=dataset([],[])
+                src['coverage'].update(period=span,paid_complete=True)
+                src['shipping_coverage'].update(period=span,native_summary_reconciled=True)
+                return src
+        with tempfile.TemporaryDirectory() as temp:
+            root=Path(temp); runtime=root/'runtime';runtime.mkdir()
+            for p in SOURCE.glob('*.py'):
+                (runtime/p.name).write_bytes(p.read_bytes().replace(b'\r\n',b'\n'))
+            (runtime/'live_summary.py').write_bytes(summary)
+            home=root/'fc-home'
+            reader=FCDetails(None,root/'fc-detail',config=CFG)
+            def first_reads():
+                periods={'detail':('today','week','month'),'main':('yesterday','week','month'),'goal':('month',)}
+                return {(period,part):reader.get(dict(mode=['fc-detail'],profile=['FC27'],home=[period],
+                                                       part=[part],anchor=[now.date().isoformat()]))
+                        for part,names in periods.items() for period in names}
+            def sealed():
+                with closing(sqlite3.connect((home/'inputs.sqlite3').as_uri()+'?mode=ro',uri=True)) as db:
+                    return db.execute('SELECT * FROM days WHERE day<? ORDER BY day',(now.date().isoformat(),)).fetchall()
+            with patch.object(home_snapshot,'__file__',str(runtime/'home_snapshot.py')), \
+                 patch.object(home_snapshot,'datetime',wraps=datetime) as reader_clock, \
+                 patch.object(home_worker,'datetime',wraps=datetime) as worker_clock:
+                reader_clock.now.side_effect=worker_clock.now.side_effect=lambda zone:now.astimezone(zone)
+                source=Source()
+                home_worker.run(home,CFG,source,Mock(),now,lambda:None)
+                before=first_reads()
+                self.assertEqual(len(before),7)
+                self.assertTrue(all(code==200 and row['status']=='available' for code,row in before.values()))
+                revision=home_snapshot.signature(CFG)
+                old_days=sealed()
+                self.assertEqual([r[0] for r in old_days],['2026-12-%02d'%d for d in range(1,10)])
+                for name in ('range_api.py','daily_archive.py'):
+                    (runtime/name).write_bytes((SOURCE.parents[1]/'dashboard-refresh-20261025/source'/name).read_bytes())
+                (runtime/'archive_jobs.py').write_bytes((SOURCE.parents[1]/'nightly-pipeline-20261023/source/archive_jobs.py').read_bytes())
+                source.days.clear();source.summaries.clear()
+                self.assertEqual(home_snapshot.signature(CFG),revision)
+                self.assertEqual(first_reads(),before)
+                self.assertEqual((source.days,source.summaries),([],[]))
+                now+=timedelta(hours=1)
+                completed=home_worker.run(home,CFG,source,Mock(),now,lambda:None)
+                self.assertEqual(completed,['month','today'])
+                self.assertEqual(source.days,[{'start':'2026-12-10 12:26','end':'2026-12-10 13:26'}])
+                self.assertEqual(len(source.summaries),2)  # The two ordinary open-month summaries.
+                self.assertEqual(sealed(),old_days)
+                self.assertEqual(len(Inputs(home,revision).watermarks()),10)
+                self.assertTrue(all(code==200 and row['status']=='available' for code,row in first_reads().values()))
+
     def test_cold_home_reads_never_submit_work_or_create_files(self):
         import home_snapshot as home
         with tempfile.TemporaryDirectory() as directory:
