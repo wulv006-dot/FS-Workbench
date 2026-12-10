@@ -54,7 +54,7 @@ def prepare(output):
                                 {'path':RUNTIME+'fc_detail_model.py',
                                  'sha256':'9fc7fcfc924951d159725ac71fabe688d483bbe3f8175025746fb1d27f3c7386'}])
     publisher().validate(m,output)
-    (output/'approved-manifest.json').write_text(json.dumps(m,indent=2)+'\n',encoding='utf-8')
+    (output/'approved-manifest.json').write_bytes((json.dumps(m,indent=2)+'\n').encode('utf-8'))
     shutil.copyfile(BASE,output/'release_navigation.py')
     shutil.copyfile(__file__,output/'home_release.py')
 

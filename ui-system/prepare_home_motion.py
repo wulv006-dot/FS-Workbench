@@ -71,7 +71,7 @@ def prepare(capture, output):
                     unchangedRequired=[{"path": SHELL, "sha256": SHELL_SHA}, {"path": BUSINESS, "sha256": BUSINESS_SHA}],
                     files=[dict(candidate=name, target=HOME, beforeSha256=HOME_SHA, sha256=digest(html))])
     (output / "targets.json").write_text(json.dumps({name: HOME}), encoding="utf-8")
-    (output / "manifest.json").write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
+    (output / "manifest.json").write_bytes((json.dumps(manifest, indent=2) + "\n").encode("utf-8"))
     shutil.copyfile(PUBLISHER, output / "release_ui.py")
 
 
