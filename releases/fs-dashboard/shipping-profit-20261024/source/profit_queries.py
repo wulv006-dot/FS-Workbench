@@ -66,10 +66,10 @@ class ProfitQueries:
                     if re.fullmatch(r'[a-f0-9]{64}\.json',old.name) and not old.is_symlink():old.unlink()
 
     def save(self, row, *, background=False):
-        from fs_cleanup import checked_path
         key, day = row['profileKey'], row['date']
         if not self.closed_shipping(key):
             return self._replace(row, trim=True)
+        from fs_cleanup import checked_path
         validate_row(row, self.expected)
         checked_path(self.cache).mkdir(parents=True, exist_ok=True, mode=0o700)
         with cache_guard(self.cache, blocking=not background):

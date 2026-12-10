@@ -16,7 +16,7 @@ import uuid
 CACHE = Path('/var/lib/fs-business-ranges/profit-days')
 AUDIT = Path('/var/lib/fs-maintenance-cleanup')
 RETENTION_DAYS = 7
-WRITER_SHA = 'ff000e01b8b7466098f56b68c8995aa8c53e276d816da145ab4c3548b4050556'
+WRITER_SHA = '085934cc1d993feabeef4164fc099b848a7d5f31807d1632c1ae6ef3afc104c9'
 REFERENCES = tuple(Path(p) for p in ['/var/www/dashboard/fs-home/transactions', '/opt/mmoexp-weekly-report', '/var/lib/fs-hermes-fc', '/var/lib/fs-boss-workspaces', '/var/lib/fs-business-ranges/fc-daily'])
 SHANGHAI = timezone(timedelta(hours=8))
 HELD = local()
