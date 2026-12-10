@@ -71,7 +71,8 @@ def date_range(start, end):
         day += timedelta(days=1)
 
 
-def run(directory, config, source, timing, at, guard):
+def run(directory, config, source, timing, at, guard, *, on_repaired=None):
+    from home_closed import DayRepair, closed_detail, dates, day_conflicts
     from home_source import Inputs, project
     revision = signature(config)
     store = Publications(directory)
@@ -129,9 +130,36 @@ def run(directory, config, source, timing, at, guard):
     failed = set()
     published = set()
     attempted = {}
+    repair = DayRepair(inputs, at, source.capture, guard, on_repaired)
+    month_checked = False
+    def check_closed_month():
+        nonlocal month_checked
+        bounds = dates('month-closed', at.date())
+        if not bounds or month_checked or any(bounds[0] <= d <= bounds[1] for d in remaining | failed):
+            return
+        month_checked = True
+        try:
+            closed_detail(directory.parent, 'month-closed', *bounds, config, revision, repair=repair, check_only=True)
+        except PermissionError:
+            raise
+        except (ValueError, OSError, RuntimeError, KeyError, TypeError, sqlite3.Error) as exc:
+            timing.log('closed_waiting', period='month-closed', part='detail',
+                       reason=str(exc) if str(exc).startswith('home_') else 'source_failed')
+
+    def native_recheck(period, q, reason):
+        guard()
+        timing.log('native_period_recheck', period=period, reason=reason)
+        native = source.capture(q['period'])
+        if period == 'week' and day_conflicts({q['start']:[native]}, {q['start']})[0]:
+            raise ValueError('home_closed_revision_pending')
+        return project([native], q, config)
+
     def publish_ready():
         latest = inputs.watermarks()
         for period in ('today','week','month'):
+            if period == 'week':
+                check_closed_month()
+                latest = inputs.watermarks()
             start,end = ranges[period]
             days = list(date_range(start,end))
             if not failed.isdisjoint(days) or not remaining.isdisjoint(days):
@@ -144,25 +172,37 @@ def run(directory, config, source, timing, at, guard):
             # with the publication so the next timer can finish it without recapturing the days.
             version = json.dumps([latest[d] for d in days],separators=(',', ':'))
             state = store.detail_state(key(period,'detail'))
-            if state == (version,None) or attempted.get(period) == version:
+            if attempted.get(period) == version or period != 'week' and state == (version,None):
                 continue
             attempted[period] = version
             q = dict(mode='fc-detail', profile='FC27', start=start, end=end, grain='day', **DETAIL_FILTERS,
                      period={'start':start+' 00:00','end':stop})
             if period == 'today':
                 q.update(start=start+' 00:00', end=cutoff[:13]+':00', grain='hour')
+            withdrawn = state and state[1] in WITHDRAWN
             try:
-                try:
-                    if state and state[1] in WITHDRAWN:
-                        raise ValueError('home_recheck_authorization')
-                    value = project(inputs.pieces(start,end),q,config)
-                except ValueError as exc:
-                    if str(exc) not in ('home_delivery_revision_conflict','home_paid_revision_conflict',
-                                        'home_membership_revision_conflict','home_recheck_authorization'):
-                        raise
-                    guard()
-                    timing.log('native_period_recheck', period=period, reason=str(exc))
-                    value = project([source.capture(q['period'])],q,config)
+                if period == 'week':
+                    # A change outside the week can move a known identity into it,
+                    # even when the seven local watermarks still match the old publication.
+                    try:
+                        value = closed_detail(directory.parent,period,start,end,config,revision,
+                                              repair=repair,check_only=bool(withdrawn))
+                    except (KeyError, TypeError, sqlite3.Error) as exc:
+                        raise ValueError('home_closed_input_invalid') from exc
+                    latest = inputs.watermarks()
+                    version = json.dumps([latest[d] for d in days],separators=(',', ':'))
+                    if state == (version,None):
+                        continue
+                if withdrawn:
+                    value = native_recheck(period,q,'home_recheck_authorization')
+                elif period != 'week':
+                    try:
+                        value = project(inputs.pieces(start,end),q,config)
+                    except ValueError as exc:
+                        if str(exc) not in ('home_delivery_revision_conflict','home_paid_revision_conflict',
+                                            'home_membership_revision_conflict'):
+                            raise
+                        value = native_recheck(period,q,str(exc))
                 publish(period,'detail',value,stop,version)
                 published.add(period)
             except (ValueError, OSError, RuntimeError) as exc:
@@ -193,6 +233,7 @@ def run(directory, config, source, timing, at, guard):
 
 def main():
     import fcntl
+    from home_closed_store import publish as publish_closed
     from cache_retention import maintenance_reader
     from home_runtime import Sources, Timings, YieldSlot, admit, order_slot
     from time import monotonic
@@ -213,7 +254,8 @@ def main():
             with maintenance_reader(create=False):
                 source = Sources(config,timing)
                 try:
-                    run(directory,config,source,timing,at,admit)
+                    run(directory,config,source,timing,at,admit,on_repaired=lambda:
+                        publish_closed(directory.parent,None,config,None,at,timing.log,admit))
                     if timing.failures:
                         state = 'partial'
                 finally:

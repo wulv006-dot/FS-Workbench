@@ -1,6 +1,6 @@
 """Re-project contiguous native inputs; snapshots contain only the homepage fields."""
 from contextlib import closing
-from datetime import timedelta
+from datetime import datetime, timedelta
 import hashlib
 import json
 import sqlite3
@@ -9,6 +9,13 @@ from collections import defaultdict
 from fc_detail_model import aggregate, deduplicate
 
 MEMBERSHIP_FIELDS = ('site_id','site_group','platform','platform_status','category','category_status')
+
+def row_ids(parts):
+    keys = set()
+    for part in parts:
+        keys.update(('paid', str(row['site_id']), row['id']) for row in part['orders'])
+        keys.update(('trade', '', str(row['delivery_id'])) for row in part['shipping'])
+    return keys
 
 
 def changed_facts(before, after, cutoff):
@@ -42,6 +49,8 @@ class Inputs:
             db.execute('CREATE TABLE IF NOT EXISTS days(day TEXT NOT NULL, revision TEXT NOT NULL, '
                        'cutoff TEXT NOT NULL, full_at REAL NOT NULL, pieces TEXT NOT NULL, '
                        'PRIMARY KEY(day,revision))')
+            db.execute('CREATE TABLE IF NOT EXISTS unresolved_moves(revision TEXT, day TEXT, kind TEXT, '
+                       'site TEXT, identity TEXT, PRIMARY KEY(revision,day,kind,site,identity))')
 
     def watermarks(self):
         with closing(sqlite3.connect(self.path)) as db:
@@ -71,18 +80,37 @@ class Inputs:
         if (new['coverage']['period'] != span or proof.get('period') != span
                 or new['coverage'].get('missing_days') or proof.get('native_summary_reconciled') is not True):
             raise ValueError('home_incomplete_source')
-        # Backlog and page observations are not homepage inputs. The resolved trade cohort is.
-        chunk = {k:new[k] for k in ('orders','shipping','shipping_orders','as_of','snapshot_id','shipping_coverage')}
-        chunk['coverage'] = {k:new['coverage'][k] for k in ('period','paid_complete','missing_days','missing_payment_time')
-                             if k in new['coverage']}
+        chunk = input_piece(new)
         result = [chunk] if full else [*parts,chunk]
         changes = changed_facts(parts, result, prior[0]) if full and prior else {}
         with closing(sqlite3.connect(self.path)) as db, db:
+            if closed and changes.get('removed'):
+                db.executemany('INSERT OR IGNORE INTO unresolved_moves VALUES(?,?,?,?,?)',
+                               ((self.revision,day,*key) for key in row_ids(parts)-row_ids(result)))
             db.execute('INSERT OR REPLACE INTO days VALUES(?,?,?,?,?)', (
                 day,self.revision,cutoff,at.timestamp() if full else prior[1],json.dumps(result,allow_nan=False)))
-            db.execute('DELETE FROM days WHERE revision != ? OR day < ?',
-                       (self.revision,(at.date()-timedelta(days=38)).isoformat()))
+            oldest = (at.date()-timedelta(days=38)).isoformat()
+            db.execute('DELETE FROM days WHERE day < ?', (oldest,))
+            db.execute('DELETE FROM unresolved_moves WHERE day < ?', (oldest,))
         return changes
+
+    def replace_closed(self, repaired, at):
+        """Publish the verified repair vector together, including both ends of a moved delivery."""
+        with closing(sqlite3.connect(self.path)) as db, db:
+            db.executemany('INSERT OR REPLACE INTO days VALUES(?,?,?,?,?)', (
+                (day, self.revision, piece['coverage']['period']['end'],
+                 max(at.timestamp(), datetime.fromisoformat(piece['as_of']).timestamp()),
+                 json.dumps([piece], allow_nan=False)) for day, piece in repaired.items()))
+            db.executemany('DELETE FROM unresolved_moves WHERE revision=? AND day=?',
+                           ((self.revision,day) for day in repaired))
+
+
+def input_piece(new):
+    # Backlog and page observations are not homepage inputs. The resolved trade cohort is.
+    chunk = {k:new[k] for k in ('orders','shipping','shipping_orders','as_of','snapshot_id','shipping_coverage')}
+    chunk['coverage'] = {k:new['coverage'][k] for k in ('period','paid_complete','missing_days','missing_payment_time')
+                         if k in new['coverage']}
+    return chunk
 
 
 def project(pieces, query, config):

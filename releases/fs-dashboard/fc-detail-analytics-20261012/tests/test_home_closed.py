@@ -87,16 +87,16 @@ class ClosedHomeTests(unittest.TestCase):
             self.assertTrue(all(data is None and failure for _, data, failure in rows))
             self.assertEqual(list(Path(tmp).iterdir()), [])
 
-    def test_an_older_whole_range_cannot_override_conflicting_membership(self):
+    def test_an_older_whole_range_cannot_override_newer_unsigned_native_days(self):
         single = {'as_of':'2026-05-09T02:00:00+00:00', 'coverage':{'paid_complete':True},
                   'shipping_coverage':{'native_summary_reconciled':True}}
         older = {'as_of':'2026-05-09T09:00:00+08:00'}
         with tempfile.TemporaryDirectory() as tmp, patch('home_closed.exact_detail',
                 side_effect=[single, single, older]), patch('home_source.project',
                 side_effect=ValueError('home_membership_revision_conflict')) as project:
-            with self.assertRaisesRegex(ValueError, 'revision_conflict'):
+            with self.assertRaisesRegex(ValueError, 'home_coverage_gap'):
                 closed_detail(Path(tmp), 'week', '2026-05-07', '2026-05-08', {}, 'rev')
-            self.assertEqual(project.call_count, 1)
+            project.assert_not_called()
 
     def test_closed_week_validates_every_known_revision_paid_cohort_and_native_shipping(self):
         from fc_detail import atomic

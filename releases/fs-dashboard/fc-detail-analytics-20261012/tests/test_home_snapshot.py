@@ -8,6 +8,7 @@ import sys
 SOURCE = Path(__file__).resolve().parents[1] / 'source'
 sys.path.insert(0, str(SOURCE))
 from fc_detail import FCDetails
+from home_day_repair_cases import DayRepairTests  # Included in the existing offline pr-fast group.
 
 BJ = timezone(timedelta(hours=8))
 NOW = datetime(2026, 12, 10, 12, 25, tzinfo=BJ)
@@ -199,7 +200,8 @@ class HomeSnapshotTests(unittest.TestCase):
             def capture(self, span):
                 src = dataset([], [])
                 src['coverage'].update(period=span,paid_complete=True)
-                src['shipping_coverage'].update(period=span,native_summary_reconciled=True)
+                src['shipping_coverage'].update(period=span,native_summary_reconciled=True,
+                    native_shipping_sales_cny=0,native_cost_cny=0,native_transactions=0,detail_shipping_rows=0)
                 return src
         class Timing:
             def log(self,*args,**kwargs):
@@ -409,7 +411,9 @@ class HomeSnapshotTests(unittest.TestCase):
             ds = dataset([], [row] if present else [])
             ds['shipping_orders'] = [order(1,site=141 if changed else 266)] if present else []
             ds['coverage'].update(period=span,paid_complete=True)
-            ds['shipping_coverage'].update(period=span,native_summary_reconciled=True)
+            ds['shipping_coverage'].update(period=span,native_summary_reconciled=True,
+                native_shipping_sales_cny=int(row['sale_total']) if present else 0,native_cost_cny=80 if present else 0,
+                native_transactions=int(present),detail_shipping_rows=int(present))
             return ds
         source.capture.side_effect = capture
         old_publish = Publications.publish
@@ -423,9 +427,14 @@ class HomeSnapshotTests(unittest.TestCase):
             root = Path(tmp)
             run(root, CFG, source, Mock(), at-timedelta(days=1), lambda:None)
             changed = True
+            source.capture.reset_mock()
             with patch.object(Publications,'publish',interrupt), self.assertRaises(YieldSlot):
                 run(root, CFG, source, Mock(), at, lambda:None)
             week = {'start':'2026-12-03 00:00','end':'2026-12-10 00:00'}
+            captures = [call.args[0] for call in source.capture.call_args_list]
+            self.assertNotIn(week,captures)
+            for d in (5,9):
+                self.assertIn(dict(start=f'2026-12-{d:02d} 00:00',end=f'2026-12-{d+1:02d} 00:00'),captures)
             def fail_week(span):
                 if span == week: raise OSError('native_range_unavailable')
                 return capture(span)
@@ -435,13 +444,13 @@ class HomeSnapshotTests(unittest.TestCase):
             def view(period):
                 return read(root,dict(mode=['fc-detail'],profile=['FC27'],part=['detail'],home=[period],
                                       anchor=[at.date().isoformat()]),signature(CFG),next_at)[1]
-            self.assertEqual(view('week')['failure'],'source_failed')
+            self.assertIsNone(view('week')['failure'])
             source.capture.reset_mock()
             source.capture.side_effect = capture
             next_at += timedelta(hours=1)
             run(root, CFG, source, Mock(), next_at, lambda:None)
             spans = [call.args[0] for call in source.capture.call_args_list]
-            self.assertEqual(spans.count(week),1)
+            self.assertNotIn(week,spans)
             self.assertFalse(any(s['start'][:10] < s['end'][:10] and
                                  s['start'][:10] >= '2026-12-03' and s != week for s in spans))
             for period in ('week','month'):
@@ -650,7 +659,8 @@ class HomeSnapshotTests(unittest.TestCase):
                 self.days.append(dict(span))
                 src=dataset([],[])
                 src['coverage'].update(period=span,paid_complete=True)
-                src['shipping_coverage'].update(period=span,native_summary_reconciled=True)
+                src['shipping_coverage'].update(period=span,native_summary_reconciled=True,
+                    native_shipping_sales_cny=0,native_cost_cny=0,native_transactions=0,detail_shipping_rows=0)
                 return src
         with tempfile.TemporaryDirectory() as temp:
             root=Path(temp); runtime=root/'runtime';runtime.mkdir()
@@ -669,8 +679,9 @@ class HomeSnapshotTests(unittest.TestCase):
                     return db.execute('SELECT * FROM days WHERE day<? ORDER BY day',(now.date().isoformat(),)).fetchall()
             with patch.object(home_snapshot,'__file__',str(runtime/'home_snapshot.py')), \
                  patch.object(home_snapshot,'datetime',wraps=datetime) as reader_clock, \
+                 patch('home_closed_store.datetime',wraps=datetime) as closed_clock, \
                  patch.object(home_worker,'datetime',wraps=datetime) as worker_clock:
-                reader_clock.now.side_effect=worker_clock.now.side_effect=lambda zone:now.astimezone(zone)
+                reader_clock.now.side_effect=closed_clock.now.side_effect=worker_clock.now.side_effect=lambda zone:now.astimezone(zone)
                 source=Source()
                 home_worker.run(home,CFG,source,Mock(),now,lambda:None)
                 before=first_reads()
