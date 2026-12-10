@@ -11,12 +11,10 @@ PUBLISHER = UI.parent / "releases/fs-dashboard/hermes-navigation-range-20261019/
 HOME = "/var/www/dashboard/fs-home/index.html"
 SHELL = ("/var/lib/fs-navigation-formal-static/business-split-f7f6ebf56f04e7d9/"
          "shell-15e8003abca30f9f/homepage-shell.js")
-HOME_SHA = "b0489f221ebba91413119332ff413d37c43512ef1bbae18a122ec32c8990bb46"
+HOME_SHA = "b7735969023664265f468155552409081e399770a3050df6cfe26143e845a10b"
 SHELL_SHA = "15e8003abca30f9f61cf3222685b9ce1edc550d377055b6fcd625824fea299f1"
 BUSINESS = "/var/www/dashboard/index.html"
 BUSINESS_SHA = "5ec1ac5ca2204f913f27f9b68a414d72e764e9c9bb3d563ee5a4aabdf4091475"
-TAG = ('<script type="module" src="/dashboard/workspace-assets/'
-       'workspace-native-20261006-37fe775358df/shell.js?v=ai-console-20261115"></script>')
 
 
 def digest(data):
@@ -44,9 +42,16 @@ def render(home, shell):
     js = "\n".join(p.read_text(encoding="utf-8") for p in sources)
     css = "\n".join(p.read_text(encoding="utf-8") for p in
                     (UI / "components/fs-motion.css", NATIVE / "home-motion.css"))
-    page = once(page, TAG, '<script type="module" data-fs-motion-home>\n' + js + "\n" + module + "\n</script>")
-    page = once(page, "</head>", "<style>\n" + css + "\n</style></head>")
-    page = once(page, '<main id="main">', '<main id="main">\n' + (NATIVE / "home-motion.html").read_text(encoding="utf-8"))
+    # P1 is already installed. Replace its three owned fragments in the pinned page.
+    script = '<script type="module" data-fs-motion-home>\n'
+    old_js = page.split(script, 1)[1].split("\n" + module + "\n</script>", 1)[0]
+    page = once(page, script + old_js + "\n" + module + "\n</script>", script + js + "\n" + module + "\n</script>")
+    old_css = page.split("</style></head>", 1)[0].rsplit("<style>\n", 1)[1]
+    page = once(page, "<style>\n" + old_css + "</style></head>", "<style>\n" + css + "\n</style></head>")
+    main = '<main id="main">\n'
+    hero = '\n<section class="hero"'
+    old_home = page.split(main, 1)[1].split(hero, 1)[0]
+    page = once(page, main + old_home + hero, main + (NATIVE / "home-motion.html").read_text(encoding="utf-8") + hero)
     return page.encode()
 
 
