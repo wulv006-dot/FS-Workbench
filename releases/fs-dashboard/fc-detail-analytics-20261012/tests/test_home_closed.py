@@ -1,5 +1,5 @@
 import copy
-from datetime import date
+from datetime import date, datetime
 from pathlib import Path
 import sys
 import tempfile
@@ -88,8 +88,9 @@ class ClosedHomeTests(unittest.TestCase):
             self.assertEqual(list(Path(tmp).iterdir()), [])
 
     def test_an_older_whole_range_cannot_override_conflicting_membership(self):
-        single = {'as_of':'2026-05-09T02:00:00+00:00','coverage':{'missing_days':[]}}
-        older = {'as_of':'2026-05-09T09:00:00+08:00','coverage':{'missing_days':[]}}
+        single = {'as_of':'2026-05-09T02:00:00+00:00', 'coverage':{'paid_complete':True},
+                  'shipping_coverage':{'native_summary_reconciled':True}}
+        older = {'as_of':'2026-05-09T09:00:00+08:00'}
         with tempfile.TemporaryDirectory() as tmp, patch('home_closed.exact_detail',
                 side_effect=[single, single, older]), patch('home_source.project',
                 side_effect=ValueError('home_membership_revision_conflict')) as project:
@@ -97,14 +98,53 @@ class ClosedHomeTests(unittest.TestCase):
                 closed_detail(Path(tmp), 'week', '2026-05-07', '2026-05-08', {}, 'rev')
             self.assertEqual(project.call_count, 1)
 
-    def test_missing_first_day_cannot_hide_a_later_partition_revision(self):
-        known = {'as_of':'2026-05-09T02:00:00+00:00','coverage':{'missing_days':[]}}
-        earlier = {'as_of':'2026-05-09T01:00:00+00:00','coverage':{'missing_days':[]}}
-        with tempfile.TemporaryDirectory() as tmp, patch('home_closed.exact_detail',
-                side_effect=[None, known, earlier]), patch('home_source.project') as project:
-            with self.assertRaisesRegex(ValueError, 'coverage_gap'):
-                closed_detail(Path(tmp), 'week', '2026-05-07', '2026-05-08', {}, 'rev')
-            project.assert_not_called()
+    def test_closed_week_validates_every_known_revision_paid_cohort_and_native_shipping(self):
+        from fc_detail import atomic
+        from home_closed import detail_key
+        from home_source import Inputs
+        from test_fc_dashboard import CFG, order, ship, dataset
+        first, sunday, stop = '2026-10-05', '2026-10-11', '2026-10-12 00:00'
+        def source(start, cost, hour):
+            raw = dataset([order(1)], [ship(1, cost=cost)])
+            span = dict(start=start+' 00:00', end=stop)
+            raw.update(as_of=f'2026-10-12T{hour}:00:00+08:00', snapshot_id='fixture-'+hour)
+            raw['coverage'].update(period=span, paid_complete=True, missing_days=[])
+            raw['shipping_coverage'].update(period=span, native_summary_reconciled=True)
+            return raw
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root/'fc-home').mkdir()
+            inputs = Inputs(root/'fc-home','rev')
+            inputs.update(sunday,stop,datetime.fromisoformat('2026-10-12T02:00:00+08:00'),
+                          lambda _:source(sunday,'70','02'))
+            whole = root/'fc-detail'/(detail_key(first,sunday,CFG)+'.json')
+            def week():
+                return closed_detail(root,'week',first,sunday,CFG,'rev')
+            def gross(views, platform='all'):
+                return views[platform]['fc_dashboard']['totals']['gross_profit_cny']
+            self.assertEqual(gross(closed_detail(root,'yesterday',sunday,sunday,CFG,'rev')),30)
+            atomic(whole, source(first,'80','01'))
+            with self.assertRaisesRegex(ValueError,'home_coverage_gap'):
+                week()
+            for patch_to, fields, reason in (
+                    ('coverage',dict(paid_complete=False),'home_paid_coverage_incomplete'),
+                    ('coverage',dict(missing_days=[first]),'home_paid_coverage_incomplete'),
+                    ('shipping_coverage',dict(native_summary_reconciled=False),'home_native_reconciliation_missing')):
+                raw = source(first,'70','03')
+                raw[patch_to].update(fields)
+                atomic(whole,raw)
+                with self.subTest(fields=fields), self.assertRaisesRegex(ValueError,reason):
+                    week()
+            atomic(whole,source(first,'70','03'))
+            views = week()
+            self.assertEqual(set(views), {'all','PS','XBOX','PC'})
+            self.assertEqual((gross(views),gross(views,'PC')), (30,30))
+            # A matched native total can still have unassigned deliveries (#1545).
+            raw = source(first,'70','04')
+            raw['shipping'] = [ship(i,cost='70') for i in range(1,20)] + [ship(20,sn='UNKNOWN')]
+            raw['shipping_coverage'].update(status='partial',membership_failures=1)
+            atomic(whole,raw)
+            self.assertEqual(week()['PC']['fc_dashboard']['platform_shipping']['assigned_gross_profit_cny'],570)
 
 
 if __name__ == '__main__':
