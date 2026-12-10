@@ -1,0 +1,337 @@
+<title>FS 首页交互 demo</title>
+<meta name="claude:search" content="FS 经营看板首页的可点交互样稿：区间切换滑块、数字滚动、目标进度环、可拖动查看的毛利额走势图、平台明细展开、处理后可撤销的提示条和复制反馈。浅色深色两套主题，卡片加图表的后台仪表盘风格，数字均为示例。">
+<meta name="claude:viewport-fit-sides" content="cover">
+<style>
+/* VOICE work: FS 后台首页，同事每天看的经营台
+   IDEA 一块会“回弹”的经营仪表：每个数字、滑块、图线都用同一个弹簧函数动
+   PICTURE 12 月毛利额进度环 + 可拖动查看的毛利额走势图
+   COLOUR 沿用 FS 令牌：灰蓝底、白卡片、品牌青 #1f6f73 领头，涨红跌绿
+   TYPE 系统字体（FS 规范），数字等宽
+   LAYOUT 桌面：左导航 + 目标环|四个指标 / 走势图|平台 / 待办|交互清单；手机单列 */
+:root{color-scheme:light;--bg:#e9edf2;--sf:#fff;--sf2:#f7f9fb;--sf3:#eef2f6;--tx:#1b2632;--mu:#596980;--ln:#dce3eb;--ln2:#e8edf3;--br:#1f6f73;--brs:#e3f0ef;--bro:#fff;--ok:#1f7d61;--oks:#e2f3ec;--dg:#a8412c;--dgs:#fbeae5;--wn:#825a13;--wns:#faf0dd;--in:#2f5a86;--ins:#e7eef7;--up:#b42f24;--dn:#177647;--sh:0 1px 3px #14283c08,0 14px 34px -25px #14283c55;--focus:#147a80}
+@media(prefers-color-scheme:dark){:root:not([data-theme=light]){color-scheme:dark;--bg:#0a1424;--sf:#121d31;--sf2:#182641;--sf3:#22314c;--tx:#e8eef6;--mu:#b6c4d7;--ln:#35465f;--ln2:#293a51;--br:#4db8b0;--brs:#183a40;--bro:#07191d;--ok:#70cfa7;--oks:#17392e;--dg:#ffad99;--dgs:#402b2c;--wn:#f0c478;--wns:#3b3020;--in:#9bc5f3;--ins:#22344e;--up:#ffad99;--dn:#70cfa7;--sh:0 12px 28px -24px #000b;--focus:#7fd0c9}}
+:root[data-theme=dark]{color-scheme:dark;--bg:#0a1424;--sf:#121d31;--sf2:#182641;--sf3:#22314c;--tx:#e8eef6;--mu:#b6c4d7;--ln:#35465f;--ln2:#293a51;--br:#4db8b0;--brs:#183a40;--bro:#07191d;--ok:#70cfa7;--oks:#17392e;--dg:#ffad99;--dgs:#402b2c;--wn:#f0c478;--wns:#3b3020;--in:#9bc5f3;--ins:#22344e;--up:#ffad99;--dn:#70cfa7;--sh:0 12px 28px -24px #000b;--focus:#7fd0c9}
+*{box-sizing:border-box;min-width:0}
+body{margin:0;background:var(--bg);color:var(--tx);font:15px/1.55 system-ui,-apple-system,"Segoe UI","PingFang SC","Microsoft YaHei",sans-serif;overflow-x:clip}
+:focus-visible{outline:2px solid var(--focus);outline-offset:2px}
+button{font:inherit;color:inherit}
+.app{display:grid;grid-template-columns:236px minmax(0,1fr);min-height:100vh}
+.side{position:sticky;top:0;height:100vh;background:var(--sf);border-right:1px solid var(--ln2);padding:20px 14px 20px max(14px,env(safe-area-inset-left,0px))}
+.brand{display:flex;gap:10px;align-items:center;font-weight:700;margin:0 8px 18px}
+.logo{width:30px;height:30px;border-radius:9px;background:var(--br);color:var(--bro);display:grid;place-items:center;font-size:13px;font-weight:800}
+.nav{position:relative;list-style:none;margin:0;padding:0}
+.nav a{position:relative;z-index:1;display:flex;align-items:center;gap:10px;padding:9px 12px;border-radius:10px;color:var(--mu);text-decoration:none;font-size:14px}
+.nav a::before{content:"";width:7px;height:7px;border-radius:3px;background:currentColor;opacity:.45}
+.nav a[aria-current]{color:var(--br);font-weight:600}
+.glide{position:absolute;left:0;right:0;top:0;height:40px;border-radius:10px;background:var(--brs)}
+.main{padding:22px max(24px,env(safe-area-inset-right,0px)) 90px 24px;max-width:1340px}
+.top{display:flex;flex-wrap:wrap;gap:14px 20px;align-items:flex-end;justify-content:space-between;margin-bottom:18px}
+h1{font-size:32px;line-height:1.1;letter-spacing:-.02em;margin:0}
+.sub{display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin-top:8px;color:var(--mu);font-size:14px}
+.tag{display:inline-flex;align-items:center;gap:5px;font-size:13px;padding:2px 9px;border-radius:999px;background:var(--sf3);color:var(--mu);white-space:nowrap}
+.tag.wn{background:var(--wns);color:var(--wn)}.tag.dg{background:var(--dgs);color:var(--dg)}.tag.in{background:var(--ins);color:var(--in)}.tag.br{background:var(--brs);color:var(--br)}
+.tools{display:flex;gap:10px;flex-wrap:wrap;align-items:center}
+.seg{position:relative;display:inline-flex;padding:3px;background:var(--sf3);border:1px solid var(--ln2);border-radius:12px}
+.seg button{position:relative;z-index:1;border:0;background:none;font-size:14px;padding:0 15px;min-height:38px;color:var(--mu);border-radius:9px;cursor:pointer;white-space:nowrap;transition:color .2s}
+.seg button[aria-pressed=true]{color:var(--tx);font-weight:600}
+.pill{position:absolute;left:0;top:3px;bottom:3px;width:0;border-radius:9px;background:var(--sf);box-shadow:0 1px 2px #14283c22,0 0 0 1px var(--ln2)}
+.btn{display:inline-flex;align-items:center;gap:7px;border:1px solid var(--ln);background:var(--sf);height:40px;padding:0 14px;border-radius:10px;cursor:pointer;overflow:hidden;white-space:nowrap;font-size:14px;transition:background .2s,color .2s,transform .12s}
+.btn:hover{background:var(--sf2)}.btn:active{transform:scale(.96)}
+.btn.done{background:var(--oks);color:var(--ok);border-color:transparent}
+.btn.sq{width:40px;padding:0;justify-content:center}
+.grid{display:grid;grid-template-columns:repeat(12,minmax(0,1fr));gap:16px}
+.card{background:var(--sf);border:1px solid var(--ln2);border-radius:16px;box-shadow:var(--sh);padding:20px}
+.hd{display:flex;justify-content:space-between;gap:12px;align-items:flex-start;flex-wrap:wrap}
+.hd h2{font-size:16px;margin:0;font-weight:650}
+.say{font-size:14px;color:var(--mu);margin:6px 0 0}
+.goal{grid-column:span 5}.kpis{grid-column:span 7;display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:16px}
+.trend{grid-column:span 8}.plat{grid-column:span 4}.alerts{grid-column:span 5}.fx{grid-column:span 7}
+.odo{display:inline-flex;overflow:hidden;white-space:nowrap;font-variant-numeric:tabular-nums;vertical-align:bottom}
+.dgt{display:inline-block;height:1.12em;overflow:hidden;-webkit-mask-image:linear-gradient(transparent,#000 10%,#000 90%,transparent);mask-image:linear-gradient(transparent,#000 10%,#000 90%,transparent)}
+.col{display:block;will-change:transform}.col span,.oc{display:block;height:1.12em;line-height:1.12}.oc{display:inline-block}
+.big{font-size:32px;font-weight:700;letter-spacing:-.02em}
+.gbody{display:grid;grid-template-columns:auto minmax(0,1fr);gap:22px;align-items:center;margin-top:14px}
+.ring{position:relative;width:168px;height:168px}
+.ring svg{width:100%;height:100%;transform:rotate(-90deg)}
+.ring .mid{position:absolute;inset:0;display:grid;place-content:center;text-align:center}
+.ring .mid .big{font-size:28px}.ring .mid small{color:var(--mu);font-size:13px}
+.gnum{display:flex;align-items:baseline;gap:8px;flex-wrap:wrap}.gnum span{color:var(--mu);font-size:14px;white-space:nowrap}
+.gtags{display:flex;gap:6px;flex-wrap:wrap;margin:8px 0}
+.kpi .lab{display:flex;justify-content:space-between;gap:6px;font-size:14px;color:var(--mu)}
+.kpi .num{display:block;font-size:28px;font-weight:700;letter-spacing:-.02em;margin:8px 0 10px}
+.delta{display:inline-flex;gap:3px;align-items:center;font-size:13px;padding:2px 8px;border-radius:999px;white-space:nowrap;font-variant-numeric:tabular-nums}
+.delta.u{color:var(--up);background:color-mix(in srgb,var(--up) 11%,transparent)}.delta.d{color:var(--dn);background:color-mix(in srgb,var(--dn) 11%,transparent)}
+.kpi small{display:block;color:var(--mu);font-size:13px;margin-top:6px}
+.ro{text-align:right}.ro small{display:block;color:var(--mu);font-size:13px}
+.fig{position:relative;height:280px;margin-top:12px;touch-action:pan-y;cursor:crosshair;border-radius:10px}
+.fig svg{position:absolute;inset:0;width:100%;height:100%;overflow:visible}
+.ln{fill:none;stroke:var(--br);stroke-width:2.5;stroke-linejoin:round;stroke-linecap:round}
+.gl{stroke:var(--ln2)}.tk{fill:var(--mu);font-size:13px}
+.guide{stroke:var(--br);stroke-dasharray:3 4;opacity:.7}.dot{fill:var(--sf);stroke:var(--br);stroke-width:3}
+.tip{position:absolute;left:0;top:0;pointer-events:none;background:var(--tx);color:var(--sf);font-size:13px;font-weight:600;padding:3px 9px;border-radius:8px;white-space:nowrap;font-variant-numeric:tabular-nums}
+.how{margin-top:14px;border-top:1px dashed var(--ln)}
+.howb{display:flex;align-items:center;gap:6px;width:100%;background:none;border:0;padding:10px 0 4px;color:var(--br);font-size:14px;cursor:pointer;text-align:left}
+.chev{transition:transform .45s cubic-bezier(.3,1.5,.5,1)}[aria-expanded=true]>.chev{transform:rotate(180deg)}
+.howd,.pdet{height:0;overflow:hidden}.howd p{margin:0;padding:4px 0 6px;font-size:14px;color:var(--mu)}
+.prow+.prow{border-top:1px solid var(--ln2)}
+.phead{display:grid;grid-template-columns:46px minmax(0,1fr) auto 16px;gap:12px;align-items:center;width:100%;padding:14px 6px;background:none;border:0;cursor:pointer;text-align:left;border-radius:10px;transition:background .2s}
+.phead:hover{background:var(--sf2)}.pn{font-weight:650}
+.bar{height:10px;border-radius:6px;background:var(--sf3);overflow:hidden}.bar i{display:block;height:100%;width:0;border-radius:6px;background:var(--br)}
+.prow:nth-child(2) .bar i{background:color-mix(in srgb,var(--br) 62%,var(--sf))}.prow:nth-child(3) .bar i{background:color-mix(in srgb,var(--br) 38%,var(--sf))}
+.pv{font-weight:650}
+.pin{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px;padding:0 6px 14px}
+.mini{background:var(--sf2);border-radius:10px;padding:9px 10px}.mini b{display:block;font-size:17px;font-variant-numeric:tabular-nums}.mini span{font-size:13px;color:var(--mu)}
+.al{list-style:none;margin:10px 0 0;padding:0}.al li{overflow:hidden}
+.ai{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:12px;align-items:center;padding:12px 0;border-top:1px solid var(--ln2)}
+.ai p{margin:0 0 4px;font-size:15px}
+.ai .btn{height:36px}
+.empty{height:0;overflow:hidden}.empty div{display:grid;place-items:center;gap:6px;padding:26px 0 10px;color:var(--mu);font-size:14px}
+.empty path{stroke:var(--ok);stroke-width:3;fill:none;stroke-linecap:round;stroke-linejoin:round;stroke-dasharray:40;stroke-dashoffset:40}
+.empty.on path{transition:stroke-dashoffset .6s .15s ease-out;stroke-dashoffset:0}
+.scroll{overflow-x:auto;margin-top:10px}
+table{width:100%;border-collapse:collapse;font-size:14px}
+th{text-align:left;font-weight:600;color:var(--mu);font-size:13px;padding:8px 10px 8px 0;border-bottom:1px solid var(--ln)}
+td{padding:9px 10px 9px 0;border-bottom:1px solid var(--ln2);vertical-align:top}
+td:first-child{font-weight:600}.sz{white-space:nowrap}
+.toast{position:fixed;left:50%;bottom:calc(20px + env(safe-area-inset-bottom,0px));transform:translate(-50%,140px);opacity:0;display:flex;align-items:center;gap:14px;background:var(--tx);color:var(--sf);padding:9px 9px 9px 16px;border-radius:12px;box-shadow:0 18px 40px -18px #000a;font-size:14px;z-index:9;overflow:hidden;max-width:calc(100vw - 32px);white-space:nowrap}
+.toast span{overflow:hidden;text-overflow:ellipsis}
+.toast button{background:var(--sf);color:var(--tx);border:0;border-radius:8px;height:34px;padding:0 14px;font-weight:600;cursor:pointer;flex:none}
+.cd{position:absolute;left:0;bottom:0;height:3px;width:100%;background:var(--br);transform-origin:left}
+@media(max-width:1180px){.goal,.kpis,.trend,.plat,.alerts,.fx{grid-column:span 12}.kpis{grid-template-columns:repeat(4,minmax(0,1fr))}}
+@media(max-width:720px){.kpis{grid-template-columns:repeat(2,minmax(0,1fr))}}
+@media(max-width:900px){.app{grid-template-columns:minmax(0,1fr)}.side{display:none}.main{padding:16px max(16px,env(safe-area-inset-right,0px)) 96px max(16px,env(safe-area-inset-left,0px))}}
+@media(max-width:600px){h1{font-size:28px}.gbody{grid-template-columns:minmax(0,1fr);justify-items:center;text-align:center}.gnum,.gtags{justify-content:center}.fig{height:230px}.seg{width:100%}.seg button{flex:1;padding:0 8px}
+ .stack thead{display:none}.stack tr{display:grid;padding-block:8px;border-bottom:1px solid var(--ln2)}.stack td{display:flex;justify-content:space-between;gap:12px;border:0;padding:3px 0}.stack td::before{content:attr(data-l);color:var(--mu);font-weight:400}}
+</style>
+
+<div class="app">
+ <aside class="side" aria-label="FS 导航">
+  <div class="brand"><span class="logo">FS</span>FS 工作台</div>
+  <ul class="nav" id="nav"><span class="glide" id="glide"></span>
+   <li><a href="#home" aria-current="page">首页</a></li><li><a href="#home">数据分析</a></li><li><a href="#home">营销系统</a></li><li><a href="#home">销售部系统</a></li><li><a href="#home">球类工作区</a></li><li><a href="#home">RPG 工作区</a></li><li><a href="#home">主站活动区</a></li><li><a href="#home">Hermes 智体</a></li><li><a href="#home">机器人管理</a></li><li><a href="#home">协作工具</a></li>
+  </ul>
+ </aside>
+ <main class="main" id="home">
+  <header class="top">
+   <div><h1>今日经营</h1>
+    <div class="sub"><span>12/10 周四，数据截至 10:00</span><span class="tag wn">示例数据，只看手感</span></div></div>
+   <div class="tools">
+    <div class="seg" id="seg" role="group" aria-label="时间范围"><span class="pill"></span>
+     <button data-v="today" aria-pressed="false">今天</button><button data-v="week" aria-pressed="true">近 7 天</button><button data-v="month" aria-pressed="false">12 月至今</button></div>
+    <button class="btn" id="copy"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="8" y="8" width="12" height="12" rx="2"/><path d="M16 8V5a1 1 0 0 0-1-1H5a1 1 0 0 0-1 1v10a1 1 0 0 0 1 1h3"/></svg><span>复制摘要</span></button>
+    <button class="btn sq" id="theme" aria-label="切换深浅色"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 12.8A9 9 0 1 1 11.2 3a7 7 0 0 0 9.8 9.8z"/></svg></button>
+   </div>
+  </header>
+
+  <section class="grid">
+   <article class="card goal">
+    <div class="hd"><div><h2>12 月毛利额目标</h2><p class="say" id="g-say"></p></div><span class="tag br">考核指标</span></div>
+    <div class="gbody">
+     <div class="ring"><svg viewBox="0 0 176 176" aria-hidden="true"><circle cx="88" cy="88" r="72" fill="none" stroke="var(--sf3)" stroke-width="14"/><circle id="arc" cx="88" cy="88" r="72" fill="none" stroke="var(--br)" stroke-width="14" stroke-linecap="round"/><line id="tick" stroke="var(--wn)" stroke-width="3" stroke-linecap="round"/></svg>
+      <div class="mid"><span class="big odo" id="g-pct"></span><small>已完成</small></div></div>
+     <div>
+      <div class="gnum"><span class="big odo" id="g-mtd"></span><span>/ 目标 $235.6k</span></div>
+      <div class="gtags"><span class="tag wn">刻度 = 时间进度 <b id="g-time"></b></span><span class="tag">日均要 <b id="g-need"></b></span></div>
+     </div>
+    </div>
+    <div class="how"><button class="howb" aria-expanded="false">这块怎么读 <svg class="chev" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><path d="m6 9 6 6 6-6"/></svg></button>
+     <div class="howd"><p>青色弧是 12 月毛利额完成度，黄色刻度是时间进度（今天算到 10:00）。弧跑在刻度前面就是领先，落在后面就要补。“日均要”是剩下的天数里每天需要做到的毛利额。</p></div></div>
+   </article>
+
+   <div class="kpis">
+    <article class="card kpi"><div class="lab">毛利额<span class="tag br">考核</span></div><span class="num odo" id="k-gp"></span><span class="delta" id="d-gp"></span><small class="prev"></small></article>
+    <article class="card kpi"><div class="lab">销售额</div><span class="num odo" id="k-sales"></span><span class="delta" id="d-sales"></span><small class="prev"></small></article>
+    <article class="card kpi"><div class="lab">毛利率</div><span class="num odo" id="k-mg"></span><span class="delta" id="d-mg"></span><small class="prev"></small></article>
+    <article class="card kpi"><div class="lab">单量</div><span class="num odo" id="k-or"></span><span class="delta" id="d-or"></span><small class="prev"></small></article>
+   </div>
+
+   <article class="card trend">
+    <div class="hd"><div><h2 id="t-title">毛利额走势</h2><p class="say" id="t-say"></p></div>
+     <div class="ro"><span class="big odo" id="ro-v"></span><small id="ro-l"></small></div></div>
+    <div class="fig" id="fig" tabindex="0" role="img" aria-label="毛利额走势图，左右方向键逐点查看">
+     <svg id="svg"><defs><linearGradient id="ga" x1="0" x2="0" y1="0" y2="1"><stop offset="0" style="stop-color:var(--br);stop-opacity:.24"/><stop offset="1" style="stop-color:var(--br);stop-opacity:0"/></linearGradient></defs>
+      <g id="yg"></g><path id="area" fill="url(#ga)"/><path id="line" class="ln"/><g id="xg"></g><line id="guide" class="guide"/><circle id="dot" class="dot" r="6"/></svg>
+     <div class="tip" id="tip"></div></div>
+    <div class="how"><button class="howb" aria-expanded="false">这块怎么读 <svg class="chev" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><path d="m6 9 6 6 6-6"/></svg></button>
+     <div class="howd"><p>鼠标悬停或手指拖动看每个点（“今天”按小时，其他按天），也可以用左右方向键。切换上方时间范围，线会平滑变成新数据，不会闪一下重画。正式版接 channel-effects 同单毛利。</p></div></div>
+   </article>
+
+   <article class="card plat">
+    <div class="hd"><div><h2>三个平台的毛利额</h2><p class="say" id="p-say"></p></div></div>
+    <div class="list" id="plist" style="margin-top:8px"></div>
+    <div class="how"><button class="howb" aria-expanded="false">这块怎么读 <svg class="chev" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><path d="m6 9 6 6 6-6"/></svg></button>
+     <div class="howd"><p>条越长，这个平台在所选时间里贡献的毛利额越多（以最大的平台为满格）。点一行展开毛利率、单量和占比，再点收起；切换时间范围时条会弹到新长度。</p></div></div>
+   </article>
+
+   <article class="card alerts">
+    <div class="hd"><div><h2>要你看的 <span class="odo" id="a-n"></span> 件事</h2><p class="say">点“知道了”会收起，5 秒内可以撤销。</p></div></div>
+    <ul class="al" id="al">
+     <li data-t="PS 1000K 档毛利率低于底线"><div class="ai"><div><p>PS 1000K 档毛利率 16.8%，低于 18% 底线</p><span class="tag dg">预警</span> <span class="tag">09:15 自然轮</span></div><button class="btn">知道了</button></div></li>
+     <li data-t="XBOX 采购成本上涨"><div class="ai"><div><p>XBOX 采购成本 3 小时内涨了 6%</p><span class="tag wn">留意</span> <span class="tag">近 3 小时 41 笔</span></div><button class="btn">知道了</button></div></li>
+     <li data-t="PayPal 拒付 1 笔"><div class="ai"><div><p>PayPal 拒付 1 笔，金额 $214</p><span class="tag in">待处理</span> <span class="tag">分配 wulv</span></div><button class="btn">知道了</button></div></li>
+    </ul>
+    <div class="empty" id="empty"><div><svg width="44" height="44" viewBox="0 0 44 44"><circle cx="22" cy="22" r="20" fill="none" stroke="var(--oks)" stroke-width="3"/><path d="m13 23 6 6 12-13"/></svg>都处理完了</div></div>
+   </article>
+
+   <article class="card fx">
+    <div class="hd"><div><h2>这页能摸到的 10 种手感</h2><p class="say">全部是原生 JS 加一个约 40 行的弹簧函数，不加框架、不加依赖，可以直接放进现有 FS。</p></div></div>
+    <div class="scroll"><table class="stack"><thead><tr><th>手感</th><th>在这页哪里试</th><th>可以用到 FS 哪里</th><th>施工量</th></tr></thead><tbody id="fxb"></tbody></table></div>
+   </article>
+  </section>
+ </main>
+</div>
+<div class="toast" id="toast" role="status" aria-live="polite"><span id="t-msg"></span><button id="undo">撤销</button><i class="cd" id="cd"></i></div>
+
+<script>{
+const $=(s,r=document)=>r.querySelector(s),$$=(s,r=document)=>[...r.querySelectorAll(s)];
+/* 弹簧：可被打断，保留速度 */
+const live=new Set();let last=0,raf=0;
+function loop(t){const dt=last?Math.min(.05,(t-last)/1000):0;last=t;
+ for(const s of live){const n=Math.max(1,Math.ceil(dt*240)),h=dt/n;
+  for(let i=0;i<n;i++){const a=-s.k*(s.x-s.t)-s.c*s.v;s.v+=a*h;s.x+=s.v*h}
+  if(Math.abs(s.x-s.t)<s.p&&Math.abs(s.v)<s.p*8){s.x=s.t;s.v=0;live.delete(s)}
+  s.on(s.x)}
+ raf=live.size?requestAnimationFrame(loop):(last=0,0)}
+class Sp{constructor(x,on,o={}){this.x=this.t=x;this.v=0;this.on=on;this.k=o.k??260;this.c=o.c??28;this.p=o.p??.01}
+ to(t){this.t=t;live.add(this);if(!raf)raf=requestAnimationFrame(loop);return this}
+ jump(x){this.x=this.t=x;this.v=0;live.delete(this);this.on(x);return this}}
+const springCSS=(k=260,c=26)=>{let x=0,v=0,t=0;const p=[];const h=1/240;while(t<1.6){for(let i=0;i<4;i++){v+=(-k*(x-1)-c*v)*h;x+=v*h;t+=h}p.push(x.toFixed(3));if(Math.abs(x-1)<.002&&Math.abs(v)<.02)break}
+ return CSS.supports('animation-timing-function','linear(0, 1)')?{e:`linear(0,${p.join(',')})`,d:Math.round(t*1000)}:{e:'cubic-bezier(.2,.9,.25,1)',d:Math.round(t*1000)}};
+const SPR=springCSS();
+function toggleH(el,open){const h0=el.offsetHeight;el.getAnimations().forEach(a=>a.cancel());el.style.height=open?'auto':'0px';const h1=el.offsetHeight;
+ el.animate([{height:h0+'px'},{height:h1+'px'}],{duration:SPR.d,easing:SPR.e});
+ const c=el.firstElementChild;if(c){c.getAnimations().forEach(a=>a.cancel());c.animate([{opacity:open?0:1,transform:`translateY(${open?-6:0}px)`},{opacity:open?1:0,transform:`translateY(${open?0:-6}px)`}],{duration:open?320:200,easing:'ease-out',fill:'forwards'})}}
+/* 数字滚动 */
+const DH=1.12;
+function Odo(el){const o={shape:null,cols:[]};el.setAttribute('role','text');
+ o.set=(str,inst)=>{el.setAttribute('aria-label',str);const shape=str.replace(/\d/g,'#');
+  if(shape!==o.shape){const prev=o.cols.map(c=>c.x),w0=el.getBoundingClientRect().width;o.shape=shape;
+   el.innerHTML=[...str].map(ch=>/\d/.test(ch)?`<span class="dgt" aria-hidden="true"><span class="col">${[...'0123456789'].map(d=>`<span>${d}</span>`).join('')}</span></span>`:`<span class="oc" aria-hidden="true">${ch}</span>`).join('');
+   o.cols=$$('.col',el).map((c,i)=>new Sp(0,v=>c.style.transform=`translateY(${-v*DH}em)`,{k:200,c:23,p:.002}).jump(prev[i]??0));
+   const w1=el.getBoundingClientRect().width;if(w0&&!inst)el.animate([{width:w0+'px'},{width:w1+'px'}],{duration:SPR.d,easing:SPR.e})}
+  const ds=[...str].filter(c=>/\d/.test(c)).map(Number);
+  o.cols.forEach((s,i)=>inst?s.jump(ds[i]):setTimeout(()=>s.to(ds[i]),i*30))};return o}
+/* 示例数据 */
+let seed=11;const rnd=()=>(seed=seed*16807%2147483647)/2147483647,wk='日一二三四五六';
+const days=[...Array(9)].map((_,i)=>{const d=new Date(2026,11,i+1),gp=6600+rnd()*2100+(d.getDay()%6===0?650:0),sales=gp/(.295+rnd()*.035);return{l:`${i+1}日`,full:`12/${i+1} 周${wk[d.getDay()]}`,gp,sales,or:Math.round(sales/(160+rnd()*25))}});
+const prof=[2,1.5,1.1,.8,.7,.8,1.1,1.6,2.2,2.8];
+const hrs=prof.map((w,h)=>{const gp=7600*w/42*(.9+rnd()*.2),sales=gp/(.3+rnd()*.03),p=n=>String(n).padStart(2,'0');return{l:`${h}时`,full:`今天 ${p(h)}:00–${p(h+1)}:00`,gp,sales,or:Math.max(1,Math.round(sales/170))}});
+const dl=()=>({gp:rnd()*12-3,sales:rnd()*10-4,mg:rnd()*2-.6,or:rnd()*10-5});
+const R={today:{name:'今天',title:'今天每小时毛利额',prev:'比昨天同时段',data:hrs,dl:dl(),sh:[.55,.16,.29]},
+ week:{name:'近 7 天',title:'近 7 天每天毛利额',prev:'比前 7 天',data:days.slice(2),dl:dl(),sh:[.51,.19,.30]},
+ month:{name:'12 月至今',title:'12 月每天毛利额',prev:'比 11 月同期',data:days,dl:dl(),sh:[.52,.18,.30]}};
+const PM={PS:[34.1,1],XBOX:[33.2,1.08],PC:[29.6,.92]};
+const sum=(a,k)=>a.reduce((s,d)=>s+d[k],0),agg=a=>{const gp=sum(a,'gp'),sales=sum(a,'sales');return{gp,sales,mg:gp/sales*100,or:sum(a,'or')}};
+const money=v=>v>=1000?'$'+(v/1000).toFixed(1)+'k':'$'+Math.round(v);
+let cur=R.week;
+/* 目标环 */
+const TARGET=235600,mtd=sum(days,'gp')+sum(hrs,'gp'),el=(9+10/24),pct=mtd/TARGET,tpct=el/31,rem=31-el,need=(TARGET-mtd)/rem;
+const C=2*Math.PI*72,arc=$('#arc');arc.style.strokeDasharray=C;
+const ring=new Sp(0,v=>arc.style.strokeDashoffset=C*(1-v),{k:60,c:13,p:.0005});
+const ta=tpct*2*Math.PI,tk=$('#tick');[['x1',88+Math.cos(ta)*60],['y1',88+Math.sin(ta)*60],['x2',88+Math.cos(ta)*84],['y2',88+Math.sin(ta)*84]].forEach(([a,v])=>tk.setAttribute(a,v.toFixed(1)));
+$('#g-time').textContent=(tpct*100).toFixed(1)+'%';$('#g-need').textContent=money(need);
+const gap=(pct-tpct)*100;$('#g-say').textContent=`${gap<0?'比时间进度慢':'比时间进度快'} ${Math.abs(gap).toFixed(1)} 个点；12 月以来日均 ${money(sum(days,'gp')/9)}，后面每天要 ${money(need)}。`;
+const oPct=Odo($('#g-pct')),oMtd=Odo($('#g-mtd'));
+/* 指标 */
+const K={gp:Odo($('#k-gp')),sales:Odo($('#k-sales')),mg:Odo($('#k-mg')),or:Odo($('#k-or'))};
+function setDelta(id,v,unit){const e=$('#d-'+id),t=`${v>=0?'▲':'▼'} ${Math.abs(v).toFixed(1)}${unit}`;if(e.textContent===t)return;
+ e.textContent=t;e.className='delta '+(v>=0?'u':'d');e.animate([{opacity:0,transform:'translateY(6px)'},{opacity:1,transform:'none'}],{duration:SPR.d,easing:SPR.e})}
+/* 走势图 */
+const fig=$('#fig'),svg=$('#svg'),N=96,M={l:46,r:16,t:16,b:30};
+const cr=(a,f)=>{const j=Math.min(Math.floor(f),a.length-2),t=f-j,p0=a[Math.max(j-1,0)],p1=a[j],p2=a[j+1],p3=a[Math.min(j+2,a.length-1)];return .5*(2*p1+(-p0+p2)*t+(2*p0-5*p1+4*p2-p3)*t*t+(-p0+3*p1-3*p2+p3)*t*t*t)};
+const resample=a=>[...Array(N)].map((_,i)=>cr(a,i/(N-1)*(a.length-1)));
+const niceTop=m=>{const r=m*1.12,mg=10**Math.floor(Math.log10(r)),s=mg/5;return Math.ceil(r/s)*s};
+let from=[],to=[],yF=1,yT=1,idx=0;const ax=v=>v>=1000?'$'+(+(v/1000).toFixed(1))+'k':'$'+Math.round(v);
+const geo=()=>({W:fig.clientWidth,H:fig.clientHeight});
+const mph=new Sp(1,()=>draw(),{k:150,c:24,p:.001});
+function draw(){if(!to.length)return;const{W,H}=geo(),p=mph.x,ym=yF+(yT-yF)*p,vals=to.map((v,i)=>(from[i]??v)+(v-(from[i]??v))*p);
+ const X=i=>M.l+i/(N-1)*(W-M.l-M.r),Y=v=>M.t+(1-v/ym)*(H-M.t-M.b);
+ const pts=vals.map((v,i)=>`${X(i).toFixed(1)},${Y(Math.max(0,v)).toFixed(1)}`);
+ $('#line').setAttribute('d','M'+pts.join('L'));$('#area').setAttribute('d',`M${M.l},${H-M.b}L${pts.join('L')}L${W-M.r},${H-M.b}Z`);
+ $('#yg').innerHTML=[0,.5,1].map(f=>{const v=yT*f,y=Y(v);return y<M.t-4?'':`<line class="gl" x1="${M.l}" x2="${W-M.r}" y1="${y}" y2="${y}"/><text class="tk" x="${M.l-8}" y="${y+4}" text-anchor="end">${ax(v)}</text>`}).join('');
+ const n=cur.data.length,step=n>9&&W<640?2:1;
+ $('#xg').innerHTML=cur.data.map((d,i)=>i%step&&i!==n-1?'':`<text class="tk" x="${M.l+i/(n-1)*(W-M.l-M.r)}" y="${H-8}" text-anchor="middle">${d.l}</text>`).join('');
+ placeDot(false,ym)}
+const dx=new Sp(0,()=>pos(),{k:420,c:36,p:.05}),dy=new Sp(0,()=>pos(),{k:420,c:36,p:.05}),tip=$('#tip');
+function pos(){const{W,H}=geo();$('#guide').setAttribute('x1',dx.x);$('#guide').setAttribute('x2',dx.x);$('#guide').setAttribute('y1',M.t);$('#guide').setAttribute('y2',H-M.b);
+ $('#dot').setAttribute('cx',dx.x);$('#dot').setAttribute('cy',dy.x);const w=tip.offsetWidth;tip.style.transform=`translate(${Math.min(W-w,Math.max(0,dx.x-w/2))}px,${dy.x-40}px)`}
+function placeDot(inst,ym){if(idx<0||idx>=cur.data.length)return;const{W,H}=geo(),n=cur.data.length;ym=ym??(yF+(yT-yF)*mph.x);
+ const x=M.l+idx/(n-1)*(W-M.l-M.r),y=M.t+(1-cur.data[idx].gp/ym)*(H-M.t-M.b);inst?(dx.jump(x),dy.jump(y)):(dx.to(x),dy.to(y))}
+const oRo=Odo($('#ro-v'));
+function setIdx(i,inst){i=Math.max(0,Math.min(cur.data.length-1,i));if(i===idx&&!inst)return;idx=i;const d=cur.data[i];
+ $('#ro-l').textContent=d.full;oRo.set(money(d.gp),inst);tip.textContent=money(d.gp);placeDot(inst)}
+fig.addEventListener('pointermove',e=>{const r=fig.getBoundingClientRect(),{W}=geo();setIdx(Math.round((e.clientX-r.left-M.l)/(W-M.l-M.r)*(cur.data.length-1)))});
+fig.addEventListener('pointerleave',()=>setIdx(cur.data.length-1));
+fig.addEventListener('keydown',e=>{if(e.key==='ArrowLeft'||e.key==='ArrowRight'){e.preventDefault();setIdx(idx+(e.key==='ArrowLeft'?-1:1))}});
+new ResizeObserver(()=>{draw();placeDot(true)}).observe(fig);
+/* 平台 */
+const plist=$('#plist');
+plist.innerHTML=Object.keys(PM).map(k=>`<div class="prow"><button class="phead" aria-expanded="false"><span class="pn">${k}</span><span class="bar"><i></i></span><span class="pv odo"></span><svg class="chev" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><path d="m6 9 6 6 6-6"/></svg></button><div class="pdet"><div class="pin"><div class="mini"><b class="m1"></b><span>毛利率</span></div><div class="mini"><b class="m2"></b><span>单量</span></div><div class="mini"><b class="m3"></b><span>占毛利额</span></div></div></div></div>`).join('');
+const prows=$$('.prow',plist).map(r=>{const i=$('.bar i',r);return{r,bar:new Sp(0,v=>i.style.width=v+'%',{k:170,c:22,p:.05}),odo:Odo($('.pv',r))}});
+/* 切换范围 */
+function setRange(k,first){cur=R[k];const a=agg(cur.data);
+ K.gp.set(money(a.gp));K.sales.set(money(a.sales));K.mg.set(a.mg.toFixed(1)+'%');K.or.set(a.or.toLocaleString('en-US'));
+ setDelta('gp',cur.dl.gp,'%');setDelta('sales',cur.dl.sales,'%');setDelta('mg',cur.dl.mg,' 个点');setDelta('or',cur.dl.or,'%');
+ $$('.kpi .prev').forEach(e=>e.textContent=cur.prev);
+ const shown=to.length?to.map((v,i)=>(from[i]??v)+(v-(from[i]??v))*mph.x):null,ymNow=yF+(yT-yF)*mph.x;
+ to=resample(cur.data.map(d=>d.gp));from=shown||to.map(()=>0);yF=shown?ymNow:niceTop(Math.max(...cur.data.map(d=>d.gp)));yT=niceTop(Math.max(...cur.data.map(d=>d.gp)));
+ idx=-1;mph.jump(0);mph.to(1);
+ $('#t-title').textContent=cur.title;const best=cur.data.reduce((b,d)=>d.gp>b.gp?d:b);
+ $('#t-say').textContent=`${cur.name}合计 ${money(a.gp)}，最高是 ${best.full.replace('今天 ','')}，${money(best.gp)}。`;
+ setIdx(cur.data.length-1,first);
+ const mx=Math.max(...cur.sh);prows.forEach((p,i)=>{const kk=Object.keys(PM)[i],g=a.gp*cur.sh[i];setTimeout(()=>p.bar.to(cur.sh[i]/mx*100),i*60);p.odo.set(money(g));
+  $('.m1',p.r).textContent=(PM[kk][0]+(rnd()-.5)*.8).toFixed(1)+'%';$('.m2',p.r).textContent=Math.round(a.or*cur.sh[i]*PM[kk][1]).toLocaleString('en-US');$('.m3',p.r).textContent=Math.round(cur.sh[i]*100)+'%'});
+ $('#p-say').textContent=`${cur.name} PS 占 ${Math.round(cur.sh[0]*100)}%，点一行看明细。`}
+/* 分段滑块 */
+const seg=$('#seg'),pill=$('.pill',seg),sbtn=$$('button',seg);
+const sx=new Sp(0,v=>pill.style.transform=`translateX(${v}px)`,{k:380,c:30,p:.1}),sw=new Sp(0,v=>pill.style.width=v+'px',{k:380,c:30,p:.1});
+const curBtn=()=>sbtn.find(b=>b.getAttribute('aria-pressed')==='true');
+const place=(b,inst)=>{inst?(sx.jump(b.offsetLeft),sw.jump(b.offsetWidth)):(sx.to(b.offsetLeft),sw.to(b.offsetWidth))};
+sbtn.forEach((b,i)=>{b.onclick=()=>{if(curBtn()===b)return;sbtn.forEach(o=>o.setAttribute('aria-pressed',o===b));place(b);setRange(b.dataset.v)};
+ b.onkeydown=e=>{const j=e.key==='ArrowRight'?i+1:e.key==='ArrowLeft'?i-1:-9;if(sbtn[j]){sbtn[j].focus();sbtn[j].click()}}});
+new ResizeObserver(()=>place(curBtn(),true)).observe(seg);
+/* 导航滑块 */
+const nav=$('#nav'),glide=$('#glide'),links=$$('a',nav);let act=links[0];
+const gy=new Sp(0,v=>glide.style.transform=`translateY(${v}px)`,{k:420,c:34,p:.1});
+const go=(a,inst)=>{glide.style.height=a.offsetHeight+'px';inst?gy.jump(a.offsetTop):gy.to(a.offsetTop)};
+links.forEach(a=>{a.onpointerenter=()=>go(a);a.onfocus=()=>go(a);a.onclick=e=>{e.preventDefault();act.removeAttribute('aria-current');act=a;a.setAttribute('aria-current','page')}});
+nav.onpointerleave=()=>go(act);new ResizeObserver(()=>go(act,true)).observe(nav);
+/* 展开 */
+$$('.howb').forEach(b=>b.onclick=()=>{const o=b.getAttribute('aria-expanded')!=='true';b.setAttribute('aria-expanded',o);toggleH(b.nextElementSibling,o)});
+$$('.phead').forEach(b=>b.onclick=()=>{const o=b.getAttribute('aria-expanded')!=='true';b.setAttribute('aria-expanded',o);toggleH(b.nextElementSibling,o)});
+/* 待办 + 撤销 */
+const lis=$$('#al li'),aN=Odo($('#a-n')),toast=$('#toast'),cd=$('#cd');let batch=[],tmr;
+const tS=new Sp(140,v=>{toast.style.transform=`translate(-50%,${v}px)`;toast.style.opacity=Math.max(0,1-v/90);toast.style.pointerEvents=v<40?'auto':'none'},{k:340,c:30,p:.2});
+const count=()=>{const n=lis.filter(l=>!l.hidden&&!l._gone).length;aN.set(String(n));const em=$('#empty');const on=n===0;if(on!==!!em._on){em._on=on;em.classList.toggle('on',on);toggleH(em,on)}};
+function hideToast(){tS.to(140);batch=[]}
+lis.forEach(li=>$('.btn',li).onclick=()=>{li._gone=1;toggleH(li,false);li._t=setTimeout(()=>li.hidden=true,SPR.d);batch.push(li);count();
+ $('#t-msg').textContent=batch.length>1?`已处理 ${batch.length} 件`:`已处理：${li.dataset.t}`;tS.to(0);
+ cd.getAnimations().forEach(a=>a.cancel());cd.animate([{transform:'scaleX(1)'},{transform:'scaleX(0)'}],{duration:5000});clearTimeout(tmr);tmr=setTimeout(hideToast,5000)});
+$('#undo').onclick=()=>{batch.forEach(li=>{clearTimeout(li._t);li._gone=0;li.hidden=false;toggleH(li,true)});clearTimeout(tmr);hideToast();count()};
+/* 复制 */
+const cp=$('#copy'),cpl=$('span',cp);let cpt;
+cp.onclick=async()=>{const a=agg(cur.data);const txt=`${cur.name}毛利额 ${money(a.gp)}，毛利率 ${a.mg.toFixed(1)}%，单量 ${a.or}；12 月毛利额完成 ${(pct*100).toFixed(1)}%（目标 $235.6k）。`;
+ let ok=true;try{await navigator.clipboard.writeText(txt)}catch(e){ok=false}
+ const w0=cp.offsetWidth;cpl.textContent=ok?'已复制':'复制失败';cp.classList.toggle('done',ok);const w1=cp.offsetWidth;
+ cp.animate([{width:w0+'px'},{width:w1+'px'}],{duration:SPR.d,easing:SPR.e});clearTimeout(cpt);
+ cpt=setTimeout(()=>{const v0=cp.offsetWidth;cpl.textContent='复制摘要';cp.classList.remove('done');cp.animate([{width:v0+'px'},{width:cp.offsetWidth+'px'}],{duration:SPR.d,easing:SPR.e})},1800)};
+/* 深浅色 */
+$('#theme').onclick=e=>{const r=document.documentElement,dark=r.dataset.theme?r.dataset.theme==='dark':matchMedia('(prefers-color-scheme: dark)').matches;r.dataset.theme=dark?'light':'dark';
+ $('svg',e.currentTarget).animate([{transform:'rotate(-90deg) scale(.6)'},{transform:'none'}],{duration:SPR.d,easing:SPR.e})};
+/* 清单 */
+$('#fxb').innerHTML=[
+ ['区间切换滑块','右上角“今天 / 近 7 天 / 12 月至今”','所有看板的时间、平台切换','小'],
+ ['数字滚动','切换区间时的四个指标、走势读数','首页和各看板主数字','小'],
+ ['目标进度环','12 月毛利额目标卡','首页考核目标、活动目标','小'],
+ ['拖动查看图表','走势图上悬停、拖动或用方向键','经营、渠道、SEO 趋势图','中'],
+ ['图线平滑变形','切换区间时走势图','所有切换口径的图','中'],
+ ['行展开','点平台那一行','平台、客户、券的明细','小'],
+ ['“这块怎么读”展开','卡片底部','所有分析模块','小'],
+ ['收起 + 撤销提示条','“要你看的”里点“知道了”','告警、发券、改价确认','中'],
+ ['按钮状态变形','“复制摘要”','订单号、券码、摘要复制','小'],
+ ['侧栏悬停滑块','左侧导航（宽屏）','全站导航','小']
+].map(r=>`<tr>${r.map((c,i)=>`<td data-l="${['手感','在这页哪里试','用到 FS 哪里','施工量'][i]}"${i===3?' class="sz"':''}>${c}</td>`).join('')}</tr>`).join('');
+/* 启动 */
+count();setRange('week',true);
+requestAnimationFrame(()=>{ring.to(pct);oPct.set((pct*100).toFixed(1)+'%');oMtd.set(money(mtd));});
+}</script>
