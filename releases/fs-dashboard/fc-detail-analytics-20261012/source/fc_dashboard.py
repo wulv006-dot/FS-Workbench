@@ -11,6 +11,7 @@ import re
 from urllib.parse import urlencode
 
 CONTRACT = 'fc-dashboard-category-v1-20261106'
+SHIPPING_MEMBERSHIP_CONTRACT = 'fc-site-order-cross-status-index-v1'
 CATEGORIES = (('Players', '球员卡'), ('SBC', 'SBC'), ('Packs', 'Packs'), ('Other', '其他'), ('Coins', '金币'), ('unknown', '待分类'))
 PRIORITY = [key for key, _ in CATEGORIES[:-1]]
 
@@ -225,30 +226,104 @@ def collect_shipping(session, period):
     proof.update(reconcile_shipping(rows,native[0][1],native[0][2],native[0][5]))
     return dict(rows=rows,coverage=proof)
 
-def shipping_membership(request, rows, config, site_ids, normalize, budget=2000, raw_results=None):
-    """Resolve delivery orders outside the payment window using the native exact order filter."""
-    result, failures = [], 0
-    for index, (site, order) in enumerate(sorted({(r['source'], r['sn']) for r in rows})):
-        if index >= budget: failures += 1; continue
-        params = {'page': 1, 'limit': 100, 'order': 'id,desc'}
-        for i, (field, value) in enumerate((('gid', 1327), ('order_no', order))):
-            params.update({f'search[{i}][field]': field, f'search[{i}][val]': value, f'search[{i}][operator]': '='})
-        status, raw = request('/admin/order.Order/index?' + urlencode(params))
-        if status in (301, 302, 401, 403): raise PermissionError('fc_shipping_membership_denied')
-        data = json.loads(raw)
-        value = data.get('data') or {}
-        batch = value.get('list')
-        if status != 200 or data.get('code') != 1 or not isinstance(batch, list) or value.get('total') != len(batch):
-            failures += 1; continue
-        matches = [r for r in batch if str(r.get('order_no')) == order and str(r.get('gid')) == '1327'
-                   and (r.get('site') or {}).get('full_title') == site]
-        if len(matches) != 1: failures += 1; continue
-        row = normalize(matches[0], config, site_ids)
-        if row is None: failures += 1
+def shipping_membership(read_orders, rows, config, site_ids, normalize, observed, coverage):
+    """Verify site and merchant number against the complete cross-status, cross-date index."""
+    sites = defaultdict(set)
+    for row in rows:
+        sites[row['sn']].add(row['source'])
+    numbers = sorted(sn for sn in sites if re.fullmatch(r'[A-Za-z0-9_-]{1,80}', sn or ''))
+    matched, needs_category = {}, []
+    for offset in range(0, len(numbers), 20):
+        group = numbers[offset:offset+20]
+        candidates = defaultdict(list)
+        try:
+            for raw in read_orders(group):
+                candidates[raw['order_no']].append(raw)
+        except PermissionError: raise
+        except (ValueError, OSError, KeyError, TypeError) as error:
+            coverage['membership_read_failed'] = True
+            code = str(error)
+            coverage['membership_error'] = code if re.fullmatch(r'fc_[a-z0-9_]+',code) else type(error).__name__
+            break
+        for sn, records in candidates.items():
+            by_site = defaultdict(list)
+            for raw in records:
+                by_site[(raw.get('site') or {}).get('full_title')].append(raw)
+            if not all(by_site): continue
+            for site in sites[sn]:
+                records_at_site = by_site.get(site, [])
+                if len(records_at_site) != 1: continue
+                raw = records_at_site[0]
+                key, admin_id = (site,sn), str(raw['id'])
+                previous = observed.get(key, {})
+                if previous and previous.keys() != {admin_id}: continue
+                classified = previous.get(admin_id) or {}
+                if (str(raw.get('pay_status')) == '1' and classified.get('_fc_items_complete') is True
+                        and classified.get('content') == raw.get('content')
+                        and str(classified.get('site_id')) == str(raw.get('site_id'))):
+                    raw.update(_fc_items_complete=True, _fc_native_items=classified['_fc_native_items'])
+                identity_row = normalize(raw, config, site_ids, shipping_membership=True)
+                if identity_row is None: continue
+                matched[key] = identity_row
+                if str(raw.get('pay_status')) == '1' and identity_row['category_status'] != 'verified':
+                    needs_category.append(raw)
+    failures = sum(len(values) for values in sites.values()) - len(matched)
+    return matched, needs_category, failures
+
+def shipping_membership_issue(source):
+    if source.get('membership_read_failed') or source.get('reason') == 'shipping_membership_failed':
+        return 'shipping_membership_failed'
+    if source.get('membership_contract') != SHIPPING_MEMBERSHIP_CONTRACT:
+        return 'shipping_membership_unverified'
+    return None
+
+def platform_shipping_subtotal(rows, membership, period, source, platform):
+    """Home platform card: one all-site denominator, with signed assigned CNY only."""
+    result = dict(total_rows=None, unassigned_rows=None, assigned_rows=None,
+                  assigned_gross_profit_cny=None, reason=None)
+    if source.get('status') not in ('available','partial') or source.get('native_summary_reconciled') is not True:
+        return {**result, 'reason':'shipping_source_unverified'}
+    issue = shipping_membership_issue(source)
+    if issue:
+        return {**result, 'reason':issue}
+    unique = {}
+    for raw in rows:
+        when = str(raw.get('trade_at') or '')[:16]
+        if not when:
+            return {**result, 'reason':'shipping_identity_unverified'}
+        if not period['start'] <= when < period['end']:
+            continue
+        delivery_id = str(raw.get('delivery_id') or '')
+        if not delivery_id or delivery_id in unique and unique[delivery_id] != raw:
+            return {**result, 'reason':'shipping_identity_unverified'}
+        unique[delivery_id] = raw
+    unassigned = assigned = 0
+    gross = Decimal(0)
+    for raw in unique.values():
+        matches = membership.get((raw.get('source'), raw.get('sn')), [])
+        row = matches[0] if len(matches) == 1 else {}
+        if (row.get('site_group') not in ('main','satellite') or row.get('platform_status') != 'verified'
+                or row.get('platform') not in ('PS','XBOX','PC')):
+            unassigned += 1
+        elif platform == row['platform']:
+            assigned += 1
+            sale, cost = number(raw.get('sale_total')), number(raw.get('cost_total'))
+            if sale is None or cost is None or min(sale,cost) < 0:
+                gross = None
+            elif gross is not None:
+                gross += sale-cost
+    result.update(total_rows=len(unique), unassigned_rows=unassigned)
+    result['assigned_rows'] = assigned if platform != 'all' else len(unique)-unassigned
+    if 20 * unassigned > len(unique):
+        result['reason'] = 'unassigned_over_limit'
+    elif platform != 'all':
+        if unassigned and not assigned:
+            result['reason'] = 'no_assigned_rows'
+        elif gross is None:
+            result['reason'] = 'missing_shipping_money'
         else:
-            result.append(row)
-            if raw_results is not None: raw_results.append(matches[0])
-    return result, failures
+            result['assigned_gross_profit_cny'] = float(gross)
+    return result
 
 def project(dataset, query, config, selected):
     platform_cohort = [r for r in dataset['orders'] if selected(r,{**query,'platform':'all','product':'all'},config)]
@@ -260,6 +335,7 @@ def project(dataset, query, config, selected):
     membership = defaultdict(list)
     for row in dataset.get('shipping_orders', dataset['orders']): membership[identity(row)].append(row)
     source = dataset.get('shipping_coverage', {'status': 'unavailable', 'reason': 'shipping_not_read'})
+    platform_membership_ok = query.get('platform','all') == 'all' or shipping_membership_issue(source) is None
     deliveries, seen, duplicate, conflict, unjoined, unclassified, unknown_platform_shipping = [], {}, 0, 0, 0, 0, 0
     conflicted = set()
     for raw in dataset.get('shipping', []):
@@ -313,7 +389,10 @@ def project(dataset, query, config, selected):
         sales = [number(r.get('sale_total')) for _, r in shipped]
         costs = [number(r.get('cost_total')) for _, r in shipped]
         missing = sum(s is None or c is None or c < 0 for s, c in zip(sales, costs))
-        complete = not (unknown_platform_shipping and query.get('platform','all') in ('PS','PC','XBOX')) and source.get('status') == 'available' and source.get('native_summary_reconciled') is not False and not (conflict or unjoined or missing) and not (unclassified and (category_scope or query.get('product','all') != 'all'))
+        complete = (platform_membership_ok and source.get('status') == 'available'
+                    and source.get('native_summary_reconciled') is not False and not (conflict or unjoined or missing)
+                    and not (unknown_platform_shipping and query.get('platform','all') in ('PS','PC','XBOX'))
+                    and not (unclassified and (category_scope or query.get('product','all') != 'all')))
         sale = sum((s for s in sales if s is not None), Decimal(0))
         cost = sum((c for c in costs if c is not None and c >= 0), Decimal(0))
         customers = {r.get('customer_key') for r in orders if r.get('customer_key')}
@@ -331,7 +410,8 @@ def project(dataset, query, config, selected):
                     shipping_sales_cny=float(sale) if complete else None, cost_cny=float(cost) if complete else None,
                     gross_profit_cny=float(sale-cost) if complete else None,
                     gross_margin_pct=float(100*(sale-cost)/sale) if complete and sale else None,
-                    known_shipping_sales_cny=float(sale), known_cost_cny=float(cost), missing_money_rows=missing)
+                    known_shipping_sales_cny=float(sale) if platform_membership_ok else None,
+                    known_cost_cny=float(cost) if platform_membership_ok else None, missing_money_rows=missing)
     totals = metrics(paid, deliveries)
     if direct_financial: totals.update(raw_financial_values(raw_financial))
     categories = []
@@ -382,7 +462,12 @@ def project(dataset, query, config, selected):
                 categories=[dict(key=category, **hourly_facts([row for row in batch if row.get('category','unknown')==category],True)) for category,_ in CATEGORIES]))
             cursor += timedelta(hours=1)
         hourly['hourly_trend'] = points
-    return dict(contractId=CONTRACT, category_priority=PRIORITY, grain=grain, totals=totals, categories=categories, trend=trend, **hourly,
+    platform_view = {}
+    if (query.get('platform','all') in ('all','PS','XBOX','PC') and query.get('issue') != 'true'
+            and all(query.get(k,'all') == 'all' for k in ('site_group','product','customer','bucket','country','device','payment','hour'))):
+        platform_view['platform_shipping'] = platform_shipping_subtotal(
+            dataset.get('shipping', []), membership, period, source, query.get('platform','all'))
+    return dict(contractId=CONTRACT, category_priority=PRIORITY, grain=grain, totals=totals, categories=categories, trend=trend, **hourly, **platform_view,
                 basis=dict(orders='Admin paytime; whole-order unique category', revenue_usd='Admin paid order USD',
                            financial='Order delivery trade_at; sale_total minus cost_total CNY', margin='total gross profit / total shipping sales'),
                 coverage=dict(source, duplicate_shipping_rows=duplicate, conflicting_shipping_rows=conflict,

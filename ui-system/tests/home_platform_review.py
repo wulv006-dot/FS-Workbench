@@ -76,6 +76,8 @@ class PlatformReview(unittest.TestCase):
             "query": q, "contractId": "fc27-detail-analytics-v1",
             "snapshot_id": override.get("snapshot", self.snapshot), "source_period": period,
             "fc_dashboard": {"contractId": "fc-dashboard-category-v1-20261106", "coverage": {"status": "available"},
+                             "platform_shipping": {"total_rows": 6, "unassigned_rows": 0,
+                                                   "assigned_gross_profit_cny": override.get("value", AMOUNTS[key])},
                              "totals": {"gross_profit_cny": override.get("value", AMOUNTS[key])},
                              "trend": [{"date": q["end"], "gross_profit_cny": 600}]}})
 

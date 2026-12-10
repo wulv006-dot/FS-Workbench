@@ -11,11 +11,102 @@ with patch.dict(sys.modules,{'p2pah_session_service':dummy}):
 from test_fc_detail import raw,CFG
 from fc_detail_model import aggregate
 class ReaderTest(unittest.TestCase):
-    def shipping_failure_case(self, membership_error=None, source_error=None):
+    def test_paid_pc_and_earlier_refund_ps_share_one_shipping_key(self):
+        from test_fc_dashboard import markup, native, ship
+        site = {'full_title':'www.mmoexp.com'}
+        paid = raw(1, order_no='SHARED', site=site, content=markup('Coins'),
+                   _fc_native_items=native(['Coins']), _fc_items_complete=True)
+        refund = raw(2, order_no='SHARED', site=site, pay_status=2, status=86,
+                     paytime='2026-10-08 10:00:00', content=markup('Coins').replace('PC','PS4'))
+        exact = []
+        def request(path):
+            if 'siteList' in path:
+                return 200,json.dumps({'code':1,'data':{'list':[{'id':266}]}})
+            p = parse_qs(urlsplit(path).query)
+            fields = {v[0]:p[k.replace('[field]','[val]')][0] for k,v in p.items() if k.endswith('[field]')}
+            if 'order_no' in fields:
+                self.assertEqual(set(fields), {'gid','order_no'})
+                self.assertIn(['IN'],[v for k,v in p.items() if k.endswith('[operator]')])
+                numbers = fields['order_no'].split(',')
+                exact.append(numbers)
+                rows = [refund,paid] if 'SHARED' in numbers else []
+            else:
+                self.assertEqual(fields['pay_status'],'1')
+                rows = [] if 'progress' in fields else [paid]
+            page, limit = int(p['page'][0]), int(p['limit'][0])
+            return 200,json.dumps({'code':1,'data':{'list':rows[(page-1)*limit:page*limit],'total':len(rows)}})
+        period = {'start':'2026-10-11 00:00','end':'2026-10-12 00:00'}
+        line = ship(1, '40','10',sn='SHARED')
+        def capture(lines, **config):
+            with patch('fc_dashboard.native_membership',return_value=({'1':['1']},{})):
+                return reader.collect(request,{'period':period},{**CFG,**config}, shipping_reader=lambda _:
+                                      dict(rows=lines,coverage={'native_summary_reconciled':True}))
+        q = dict(start='2026-10-11',end='2026-10-11')
+        value = capture([line,line])
+        totals = aggregate(value,q,CFG)['fc_dashboard']['totals']
+        self.assertEqual([totals[k] for k in ('orders','revenue_usd','gross_profit_cny')], [1,20,30])
+        for platform in ('PC','PS','XBOX'):
+            subtotal = aggregate(value,{**q,'platform':platform},CFG)['fc_dashboard']['platform_shipping']
+            self.assertEqual((subtotal['unassigned_rows'],subtotal['total_rows']), (1,1))
+            self.assertIsNone(subtotal['assigned_gross_profit_cny'])
+        self.assertEqual(exact,[['SHARED']])
+        exact.clear()
+        paged = capture([line],page_size=1)
+        self.assertEqual(exact,[['SHARED'],['SHARED']])
+        self.assertEqual(paged['shipping_coverage']['membership_failures'],1)
+        self.assertFalse(paged['shipping_orders'])
+        self.assertFalse(paged['shipping_coverage'].get('membership_read_failed'))
+        exact.clear()
+        lines = [ship(i+2,sn='EXTRA-'+str(i)) for i in range(20)] + [line,line]
+        capture(lines)
+        self.assertEqual(sorted(map(len,exact)),[1,20])
+        self.assertEqual(len({sn for group in exact for sn in group}),21)
+        exact.clear()
+        limited = capture(lines,shipping_membership_request_budget=1)
+        self.assertEqual(len(exact),1)
+        subtotal = aggregate(limited,{**q,'platform':'PC'},CFG)['fc_dashboard']['platform_shipping']
+        self.assertEqual(subtotal['reason'],'shipping_membership_failed')
+        self.assertEqual(limited['shipping_coverage']['membership_error'],'fc_shipping_membership_request_budget')
+        self.assertIsNone(subtotal['unassigned_rows'])
+
+    def test_exact_refund_identity_is_only_used_for_shipping(self):
+        site = {'full_title':'www.mmoexp.com'}
+        paid = raw(1, site=site)
+        refund = raw(2, pay_status=2, site=site)
+        conflicting = raw(3, pay_status=1, order_no='TEST2', site=site)
+        period = {'start':'2026-10-11 00:00','end':'2026-10-12 00:00'}
+        lines = [dict(delivery_id='one', source=site['full_title'], sn='TEST2',
+                      trade_at='2026-10-11 15:00:00', sale_total='20', cost_total='30')]
+        for candidates, expected in (([refund], ['TEST2']), ([refund, conflicting], []),
+                                     ([{**refund, 'gid':99}], []), ([{**refund, 'pay_status':0}], []),
+                                     ([{**refund, 'site':{'full_title':'other.example'}}], []), ([], [])):
+            with self.subTest(count=len(candidates), expected=expected):
+                def request(path):
+                    if 'siteList' in path:
+                        return 200,json.dumps({'code':1,'data':{'list':[{'id':266}]}})
+                    params = parse_qs(urlsplit(path).query)
+                    filters = {v[0]:params[k.replace('[field]', '[val]')][0]
+                               for k,v in params.items() if k.endswith('[field]')}
+                    if 'order_no' in filters:
+                        rows = sorted(candidates,key=lambda row:row['id'],reverse=True)
+                    else:
+                        self.assertEqual(filters['pay_status'], '1')
+                        rows = [] if 'progress' in filters else [paid]
+                    return 200,json.dumps({'code':1,'data':{'total':len(rows),'list':rows}})
+                with patch('fc_dashboard.native_membership', return_value=({},{})):
+                    result = reader.collect(request, {'period':period}, CFG, shipping_reader=lambda _:lines)
+                self.assertEqual([r['id'] for r in result['shipping_orders']], expected)
+                self.assertEqual([r['platform'] for r in result['shipping_orders']], ['PC'] if expected else [])
+                self.assertEqual(result['shipping_coverage']['membership_failures'], int(not expected))
+                self.assertEqual([r['id'] for r in result['orders']], ['TEST1'])
+                self.assertEqual(result['backlog'], [])
+
+    def shipping_failure_case(self, membership_error=None, source_error=None, response=None):
         def request(path):
             if 'siteList' in path:return 200,json.dumps({'code':1,'data':{'list':[{'id':266}]}})
             p={k:v[0] for k,v in parse_qs(urlsplit(path).query).items()}
             if any(v=='order_no' for k,v in p.items() if k.endswith('[field]')):
+                if response is not None: return response
                 raise membership_error or TimeoutError('old_order_timeout')
             return 200,json.dumps({'code':1,'data':{'total':0,'list':[]}})
         rows=[dict(delivery_id='1',source='www.mmoexp.com',sn='OLD-ORDER',trade_at='2026-10-11 14:00:00',sale_total='100',cost_total='80')]
@@ -42,6 +133,35 @@ class ReaderTest(unittest.TestCase):
     def test_membership_permission_error_still_blocks_native_output(self):
         with self.assertRaises(PermissionError):
             self.shipping_failure_case(membership_error=PermissionError('admin_denied'))
+    def test_failed_exact_source_is_distinct_from_a_completed_lookup_with_no_match(self):
+        for status, total in ((503,0),(200,2)):
+            with self.subTest(status=status):
+                response = (status, json.dumps({'code':1,'data':{'list':[],'total':total}}))
+                result = self.shipping_failure_case(response=response)
+                q = dict(start='2026-10-11',end='2026-10-11',platform='PS')
+                subtotal = aggregate(result,q,CFG)['fc_dashboard']['platform_shipping']
+                self.assertEqual(subtotal['reason'], 'shipping_membership_failed')
+                self.assertEqual(result['shipping_coverage']['membership_error'],
+                                 'fc_shipping_index_http_503' if status == 503 else 'fc_pagination_incomplete')
+                self.assertIsNone(subtotal['assigned_gross_profit_cny'])
+
+    def test_two_verified_paid_candidates_do_not_shortcut_a_shipping_identity(self):
+        site = {'full_title':'www.mmoexp.com'}
+        candidates = [raw(n, order_no='SHARED', site=site, content='<span class="item">Coins</span> PC',
+                          _fc_native_items=[{'pid':'4','goods':{'id':'4','cid':'1'},'native_type':'1'}],
+                          _fc_items_complete=True) for n in (2,1)]
+        def request(path):
+            if 'siteList' in path:
+                return 200,json.dumps({'code':1,'data':{'list':[{'id':266}]}})
+            rows = [] if 'progress' in path else candidates
+            return 200,json.dumps({'code':1,'data':{'total':len(rows),'list':rows}})
+        line = dict(delivery_id='one',source=site['full_title'],sn='SHARED',trade_at='2026-10-11 14:00:00',
+                    sale_total='120',cost_total='100')
+        with patch('fc_dashboard.native_membership', return_value=({'1':['1']},{})):
+            result = reader.collect(request,{'period':{'start':'2026-10-11 00:00','end':'2026-10-12 00:00'}},
+                                    CFG,shipping_reader=lambda _:[line])
+        self.assertFalse(result['shipping_orders'])
+        self.assertEqual(len(result['orders']), 1)
     def test_cli_membership_denial_still_exits_77_and_closes_session(self):
         client=Mock()
         client.get_admin.side_effect=lambda path:(200,{'code':1,'data':{'list':[{'id':266}]}}) if 'siteList' in path else (200,{'code':1,'data':{'total':0,'list':[]}})

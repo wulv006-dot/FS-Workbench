@@ -53,10 +53,18 @@ def run():
                     partial = key == "PS"
                     coverage = {"status": "partial" if partial else "available",
                                 "financial_basis": "classified_order_join", "unmatched_shipping_rows": int(partial)}
+                    gap = state.get("gap", 1)
+                    subtotal = {"total_rows": 20, "unassigned_rows": gap,
+                                "reason": "unassigned_over_limit" if gap > 1 and key != "PC" else "no_assigned_rows" if partial else None,
+                                "assigned_gross_profit_cny": None if gap > 1 and key != "PC" else
+                                {"PS": None, "XBOX": 0, "PC": -12, "all": None}[key]}
+                    if state.get("old_cache"):
+                        subtotal = dict(total_rows=None, unassigned_rows=None, assigned_gross_profit_cny=None,
+                                        reason="shipping_membership_unverified")
                     body = {"query": q, "snapshot_id": "fixture-b" if key == "PC" else "fixture-a",
                             "source_period": PERIOD, "contractId": "fc27-detail-analytics-v1",
                             "coverage": {"paid_complete": True}, "fc_dashboard": {
-                                "contractId": "fc-dashboard-category-v1-20261106", "coverage": coverage,
+                                "contractId": "fc-dashboard-category-v1-20261106", "coverage": coverage, "platform_shipping": subtotal,
                                 "totals": {"gross_profit_cny": {"PS": None, "XBOX": 0, "PC": 80, "all": 200}[key]},
                                 "trend": [{"date": DAY, "gross_profit_cny": 200}]}}
             route.fulfill(status=http, content_type="application/json", body=json.dumps(body))
@@ -116,8 +124,26 @@ def run():
         assert counts - before == Counter(PC=1), (counts, before)
         def amount(key):
             return page.locator(".platform-row").filter(has=page.get_by_role("button", name=key, exact=False)).locator("strong").get_attribute("aria-label")
-        assert [amount(k) for k in ("PS", "XBOX", "PC")] == ["—", "¥0.00", "¥80.00"]
+        assert [amount(k) for k in ("PS", "XBOX", "PC")] == ["—", "¥0.00", "¥-12.00"]
+        gap = page.locator("[data-platform-gap]")
+        assert gap.inner_text() == "另有 1 行发货未归属，约占 5%"
         assert "占全站 FC27 发货毛利 待核" in page.locator(".platform-row").last.text_content()
+        for missing, expected in ((2, "—"), (0, "¥-12.00")):
+            state["gap"] = missing
+            page.evaluate("refreshHome()")
+            wait("document.querySelector('[data-platform-status]').textContent.startsWith('平台毛利有值')")
+            assert amount("PC") == expected
+            if missing:
+                assert "超过 5%" in text("[data-platform-status]")
+            else:
+                assert gap.is_hidden()
+        state["old_cache"] = True
+        page.evaluate("refreshHome()")
+        wait("document.querySelector('[data-platform-status]').textContent.startsWith('平台毛利有值 0/3')")
+        assert "此快照缺少跨付款状态和日期的订单核验" in text("[data-platform-status]")
+        assert gap.is_hidden() and all(amount(k) == "—" for k in ("PS","XBOX","PC"))
+        state["old_cache"] = False
+        state["gap"] = 1
         state["mode"] = "error"
         page.evaluate("refreshHome()")
         page.locator("[data-retry-fc]").wait_for(state="visible")
@@ -127,6 +153,7 @@ def run():
         wait("document.querySelector('[data-chart-status]').textContent.includes('权限')")
         assert counts["PC"] == saved["PC"] and counts["today.json"] == saved["today.json"]
         assert page.locator(".platform-row:visible").count() == 0
+        assert gap.is_hidden()
         assert page.locator("[data-read-value]").get_attribute("aria-label") == "—"
         assert page.locator("[data-retry-fc]").is_hidden()
         assert not page.locator(".copy").is_disabled()

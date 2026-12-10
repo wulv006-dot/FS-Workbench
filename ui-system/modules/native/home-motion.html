@@ -19,8 +19,8 @@
       <div class="plot" tabindex="0" role="group" aria-label="FC27 全站发货人民币毛利走势，左右方向键逐点查看"><svg aria-hidden="true"><g class="guides"></g><path class="trend-fill"/><path class="trend-line"/><g class="marker"><line/><circle r="4"/></g></svg></div>
       <p data-chart-status role="status"></p><button type="button" class="source-retry" data-retry-fc hidden>重试 FC 发货数据</button><button type="button" class="explain" aria-expanded="false">这块怎么读</button><div class="fs-fold" hidden><p>曲线按 Order 发货时间展示人民币毛利，缺失处断开。触摸拖动、移动鼠标或用方向键查看原值。全站走势和各平台发货明细各有 920 秒可发起轮询，期间发出的最后一次请求仍可在此后返回。</p></div>
     </article>
-    <article class="platform tile"><h2>FC27 平台明细</h2><p data-platform-period></p><div data-platform-rows></div><p data-platform-status role="status"></p><button type="button" class="source-retry" data-retry-platform hidden>重试读取失败的平台</button>
-      <button type="button" class="explain" aria-expanded="false">这块怎么读</button><div class="fs-fold" hidden><p>主行显示各平台的 Order 发货毛利（CNY），条长按绝对金额比较。展开可查毛利率、付款单量和占比；无法核对的金额显示缺失。</p></div>
+    <article class="platform tile"><h2>FC27 平台明细</h2><p data-platform-period></p><div data-platform-rows></div><p data-platform-gap hidden></p><p data-platform-status role="status"></p><button type="button" class="source-retry" data-retry-platform hidden>重试读取失败的平台</button>
+      <button type="button" class="explain" aria-expanded="false">这块怎么读</button><div class="fs-fold" hidden><p>每个平台按发货时间汇总已归属行的人民币销售额减采购额。未归属行可能有负毛利，补齐后小计可能下降。缺口按全站唯一发货 ID 计数，超过 5% 时平台金额留空。付款单量与销售额按付款时间统计。</p></div>
     </article>
     <article class="attention tile"><h2>待核事项</h2><ul data-attention></ul><button type="button" class="explain" aria-expanded="false">这块怎么读</button><div class="fs-fold" hidden><p>列出所选区间尚待核实的数据来源及覆盖，用于安排核查。</p></div></article>
   </div>
