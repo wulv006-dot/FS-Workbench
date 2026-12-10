@@ -99,7 +99,9 @@ function homeMotionPlatforms(root, {dom, fmt, toggle, detail, report, signal, re
         if (!Number.isFinite(value)) {
           const reasons={unassigned_over_limit:'未归属行占比超过 5%，平台金额留空',
             no_assigned_rows:'此平台尚无已归属发货行',missing_shipping_money:'已归属行缺少发货金额',
-            shipping_identity_unverified:'全站发货行身份待核',shipping_source_unverified:'发货来源或原生对账待核'};
+            shipping_identity_unverified:'全站发货行身份待核',shipping_source_unverified:'发货来源或原生对账待核',
+            shipping_membership_unverified:'此快照缺少跨付款状态和日期的订单核验',
+            shipping_membership_failed:'本次订单索引核验未完成，平台金额留空'};
           const sourceReason=reasons[cohort?.reason || subtotal?.reason];
           if (sourceReason) reason=sourceReason;
           else if (c?.financial_basis==='classified_order_join' && c.unmatched_shipping_rows>0)

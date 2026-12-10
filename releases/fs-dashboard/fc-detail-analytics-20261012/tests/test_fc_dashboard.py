@@ -7,11 +7,11 @@ import time
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
 from pathlib import Path
-from datetime import datetime, timezone
+from datetime import datetime, timezone, timedelta
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT/'source'))
-from fc_dashboard import classify, collect_shipping, project, shipping_membership, native_membership, export_csv, reconcile_shipping, filter_echo_matches
+from fc_dashboard import SHIPPING_MEMBERSHIP_CONTRACT, classify, collect_shipping, project, native_membership, export_csv, reconcile_shipping, filter_echo_matches
 from fc_detail_model import normalize, aggregate, deduplicate, selected
 from fc_detail import query, FCDetails, atomic
 from fc_detail_reader import collect
@@ -34,7 +34,8 @@ def ship(n, sale='100', cost='80', sn='TEST1', source='www.mmoexp.com', at='2026
 
 def dataset(rows, deliveries):
     value=data(rows,[])
-    value.update(shipping=deliveries,shipping_orders=rows,shipping_coverage={'status':'available'})
+    value.update(shipping=deliveries,shipping_orders=rows,
+                 shipping_coverage={'status':'available','membership_contract':SHIPPING_MEMBERSHIP_CONTRACT})
     return value
 
 class TaxonomyTest(unittest.TestCase):
@@ -95,7 +96,7 @@ class FinancialTest(unittest.TestCase):
         self.assertIsNone(view()['assigned_gross_profit_cny'])
         self.assertIsNone(view()['total_rows'])
         coverage.update(status='partial', reason='shipping_membership_failed')
-        self.assertEqual(view()['reason'], 'shipping_source_unverified')
+        self.assertEqual(view()['reason'], 'shipping_membership_failed')
 
     def test_multi_platform_orders_count_once_and_an_id_collision_withholds_money(self):
         unknown = order(2)
@@ -337,6 +338,85 @@ class NativeMembershipTest(unittest.TestCase):
             self.assertEqual((proof['status'],proof['scanned_native_products']),('partial',1))
 
 class ReaderWiringTest(unittest.TestCase):
+    def test_cached_legacy_membership_never_publishes_a_platform_subtotal(self):
+        params = {k:[v] for k,v in dict(mode='fc-detail',profile='FC27',start=Q['start'],end=Q['end']).items()}
+        for old_failure in ('lookup_503','collapsed_ids'):
+            with self.subTest(old_failure=old_failure), tempfile.TemporaryDirectory() as root:
+                lines = [ship(1,'40','10')]
+                if old_failure == 'lookup_503':
+                    lines = [ship(i,'40','10') for i in range(1,20)] + [ship(20,'3','8',sn='MISSING')]
+                gross = 565 if old_failure == 'lookup_503' else 30
+                old = dataset([order(1)],lines)
+                old['shipping_coverage'] = dict(status='partial' if old_failure == 'lookup_503' else 'available',
+                    native_summary_reconciled=True, membership_failures=int(old_failure == 'lookup_503'))
+                pool, loader = Mock(), Mock(return_value=old)
+                cache = FCDetails(pool,root,reader=loader,config=CFG)
+                def run_job():
+                    job, *args = pool.submit.call_args.args
+                    job(*args)
+                def check_legacy():
+                    status, panel = cache.get({**params,'platform':['PC']})
+                    self.assertEqual(status,200)
+                    evidence = panel['fc_dashboard']['platform_shipping']
+                    self.assertEqual(evidence['reason'],'shipping_membership_unverified')
+                    for field in ('assigned_gross_profit_cny','assigned_rows','unassigned_rows','total_rows'):
+                        self.assertIsNone(evidence[field])
+                    _, all_sites = cache.get(params)
+                    facts = all_sites['fc_dashboard']['totals']
+                    self.assertEqual([facts[k] for k in ('orders','revenue_usd','gross_profit_cny')],[1,20,gross])
+                    return panel
+                self.assertEqual(cache.get(params)[0],202)
+                run_job()
+                self.assertFalse(check_legacy()['stale'])
+                _, report = cache.get({**params,'mode':['fc-report']})
+                archive = Path(root)/'reports'/(report['report']['report_id']+'.json')
+                archived = archive.read_bytes()
+                cache_file, = Path(root).glob('*.json')
+                old['as_of'] = (datetime.now(timezone.utc)-timedelta(minutes=30)).isoformat()
+                atomic(cache_file,old)
+                self.assertTrue(check_legacy()['refreshing'])
+                def fail_refresh(*args):
+                    self.assertEqual(check_legacy()['refresh_phase'],'reading')
+                    raise OSError('source_failed')
+                loader.side_effect = fail_refresh
+                run_job()
+                self.assertTrue(check_legacy()['refresh_error'])
+                self.assertEqual(pool.submit.call_count,2)
+                status, pinned = cache.get({**params,'snapshot_id':[old['snapshot_id']],'format':['csv']})
+                self.assertEqual(status,200)
+                self.assertIn('TEST1',pinned['csv'])
+
+                def refreshed(q,config):
+                    def request(path):
+                        if 'siteList' in path:
+                            return 200,json.dumps({'code':1,'data':{'list':[{'id':266}]}})
+                        paid = raw(1,site={'full_title':'www.mmoexp.com'})
+                        rows = [] if 'progress' in path else [paid]
+                        if 'order_no' in path:
+                            if old_failure == 'lookup_503': return 503,'{}'
+                            rows = [{**paid,'id':2,'pay_status':2},paid]
+                        return 200,json.dumps({'code':1,'data':{'total':len(rows),'list':rows}})
+                    with patch('fc_dashboard.native_membership',return_value=({},{})):
+                        return collect(request,q,config,shipping_reader=lambda _:
+                                       dict(rows=lines,coverage={'native_summary_reconciled':True}))
+                loader.side_effect = refreshed
+                next(iter(cache.jobs.values()))['at'] -= 61
+                check_legacy()
+                run_job()
+                _, new = cache.get({**params,'platform':['PC']})
+                self.assertFalse(new['stale'])
+                self.assertNotEqual(new['snapshot_id'],old['snapshot_id'])
+                evidence = new['fc_dashboard']['platform_shipping']
+                self.assertIsNone(evidence['assigned_gross_profit_cny'])
+                if old_failure == 'lookup_503':
+                    self.assertEqual(evidence['reason'],'shipping_membership_failed')
+                    self.assertIsNone(evidence['unassigned_rows'])
+                else:
+                    self.assertEqual(evidence['reason'],'unassigned_over_limit')
+                    self.assertEqual((evidence['unassigned_rows'],evidence['total_rows']),(1,1))
+                self.assertEqual(cache.get(params)[1]['fc_dashboard']['totals']['gross_profit_cny'],gross)
+                self.assertEqual(archive.read_bytes(),archived)
+
     def test_native_source_denial_stops_the_collection(self):
         def request(path):
             if 'siteList' in path:return 200,json.dumps({'code':1,'data':{'list':[{'id':266}]}})

@@ -11,6 +11,7 @@ import re
 from urllib.parse import urlencode
 
 CONTRACT = 'fc-dashboard-category-v1-20261106'
+SHIPPING_MEMBERSHIP_CONTRACT = 'fc-site-order-cross-status-index-v1'
 CATEGORIES = (('Players', '球员卡'), ('SBC', 'SBC'), ('Packs', 'Packs'), ('Other', '其他'), ('Coins', '金币'), ('unknown', '待分类'))
 PRIORITY = [key for key, _ in CATEGORIES[:-1]]
 
@@ -225,42 +226,60 @@ def collect_shipping(session, period):
     proof.update(reconcile_shipping(rows,native[0][1],native[0][2],native[0][5]))
     return dict(rows=rows,coverage=proof)
 
-def shipping_membership(request, rows, config, site_ids, normalize, budget=2000, raw_results=None, read_coverage=None):
-    """Resolve delivery orders outside the payment window using the native exact order filter."""
-    result, failures = [], 0
-    for index, (site, order) in enumerate(sorted({(r['source'], r['sn']) for r in rows})):
-        if index >= budget: failures += 1; continue
-        params = {'page': 1, 'limit': 100, 'order': 'id,desc'}
-        for i, (field, value) in enumerate((('gid', 1327), ('order_no', order))):
-            params.update({f'search[{i}][field]': field, f'search[{i}][val]': value, f'search[{i}][operator]': '='})
-        status, raw = request('/admin/order.Order/index?' + urlencode(params))
-        if status in (301, 302, 401, 403): raise PermissionError('fc_shipping_membership_denied')
-        data = json.loads(raw)
-        value = data.get('data') or {}
-        batch = value.get('list')
-        if status != 200 or data.get('code') != 1 or not isinstance(batch, list) or value.get('total') != len(batch):
-            if read_coverage is not None:
-                read_coverage['membership_read_failed'] = True
-            failures += 1; continue
-        matches = [r for r in batch if str(r.get('order_no')) == order and str(r.get('gid')) == '1327'
-                   and (r.get('site') or {}).get('full_title') == site]
-        if len(matches) != 1: failures += 1; continue
-        row = normalize(matches[0], config, site_ids, shipping_membership=True)
-        if row is None: failures += 1
-        else:
-            result.append(row)
-            # The native PID/category lookup reads the paid pool (status 1).
-            if raw_results is not None and str(matches[0].get('pay_status')) == '1':
-                raw_results.append(matches[0])
-    return result, failures
+def shipping_membership(read_orders, rows, config, site_ids, normalize, observed, coverage):
+    """Verify site and merchant number against the complete cross-status, cross-date index."""
+    sites = defaultdict(set)
+    for row in rows:
+        sites[row['sn']].add(row['source'])
+    numbers = sorted(sn for sn in sites if re.fullmatch(r'[A-Za-z0-9_-]{1,80}', sn or ''))
+    matched, needs_category = {}, []
+    for offset in range(0, len(numbers), 20):
+        group = numbers[offset:offset+20]
+        candidates = defaultdict(list)
+        try:
+            for raw in read_orders(group):
+                candidates[raw['order_no']].append(raw)
+        except PermissionError: raise
+        except (ValueError, OSError, KeyError, TypeError) as error:
+            coverage['membership_read_failed'] = True
+            code = str(error)
+            coverage['membership_error'] = code if re.fullmatch(r'fc_[a-z0-9_]+',code) else type(error).__name__
+            break
+        for sn, records in candidates.items():
+            by_site = defaultdict(list)
+            for raw in records:
+                by_site[(raw.get('site') or {}).get('full_title')].append(raw)
+            if not all(by_site): continue
+            for site in sites[sn]:
+                records_at_site = by_site.get(site, [])
+                if len(records_at_site) != 1: continue
+                raw = records_at_site[0]
+                key, admin_id = (site,sn), str(raw['id'])
+                previous = observed.get(key, {})
+                if previous and previous.keys() != {admin_id}: continue
+                classified = previous.get(admin_id) or {}
+                if (str(raw.get('pay_status')) == '1' and classified.get('_fc_items_complete') is True
+                        and classified.get('content') == raw.get('content')
+                        and str(classified.get('site_id')) == str(raw.get('site_id'))):
+                    raw.update(_fc_items_complete=True, _fc_native_items=classified['_fc_native_items'])
+                identity_row = normalize(raw, config, site_ids, shipping_membership=True)
+                if identity_row is None: continue
+                matched[key] = identity_row
+                if str(raw.get('pay_status')) == '1' and identity_row['category_status'] != 'verified':
+                    needs_category.append(raw)
+    failures = sum(len(values) for values in sites.values()) - len(matched)
+    return matched, needs_category, failures
 
 def platform_shipping_subtotal(rows, membership, period, source, platform):
     """Home platform card: one all-site denominator, with signed assigned CNY only."""
     result = dict(total_rows=None, unassigned_rows=None, assigned_rows=None,
                   assigned_gross_profit_cny=None, reason=None)
-    if (source.get('status') not in ('available','partial') or source.get('native_summary_reconciled') is not True
-            or source.get('membership_read_failed') or source.get('reason') == 'shipping_membership_failed'):
+    if source.get('status') not in ('available','partial') or source.get('native_summary_reconciled') is not True:
         return {**result, 'reason':'shipping_source_unverified'}
+    if source.get('membership_read_failed') or source.get('reason') == 'shipping_membership_failed':
+        return {**result, 'reason':'shipping_membership_failed'}
+    if source.get('membership_contract') != SHIPPING_MEMBERSHIP_CONTRACT:
+        return {**result, 'reason':'shipping_membership_unverified'}
     unique = {}
     for raw in rows:
         when = str(raw.get('trade_at') or '')[:16]

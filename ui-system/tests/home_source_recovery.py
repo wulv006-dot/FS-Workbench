@@ -58,6 +58,9 @@ def run():
                                 "reason": "unassigned_over_limit" if gap > 1 and key != "PC" else "no_assigned_rows" if partial else None,
                                 "assigned_gross_profit_cny": None if gap > 1 and key != "PC" else
                                 {"PS": None, "XBOX": 0, "PC": -12, "all": None}[key]}
+                    if state.get("old_cache"):
+                        subtotal = dict(total_rows=None, unassigned_rows=None, assigned_gross_profit_cny=None,
+                                        reason="shipping_membership_unverified")
                     body = {"query": q, "snapshot_id": "fixture-b" if key == "PC" else "fixture-a",
                             "source_period": PERIOD, "contractId": "fc27-detail-analytics-v1",
                             "coverage": {"paid_complete": True}, "fc_dashboard": {
@@ -134,6 +137,12 @@ def run():
                 assert "超过 5%" in text("[data-platform-status]")
             else:
                 assert gap.is_hidden()
+        state["old_cache"] = True
+        page.evaluate("refreshHome()")
+        wait("document.querySelector('[data-platform-status]').textContent.startsWith('平台毛利有值 0/3')")
+        assert "此快照缺少跨付款状态和日期的订单核验" in text("[data-platform-status]")
+        assert gap.is_hidden() and all(amount(k) == "—" for k in ("PS","XBOX","PC"))
+        state["old_cache"] = False
         state["gap"] = 1
         state["mode"] = "error"
         page.evaluate("refreshHome()")
