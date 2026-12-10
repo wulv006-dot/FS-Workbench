@@ -101,34 +101,51 @@ def closed_detail(root, period, start, end, config, revision):
             for day, cutoff, pieces in db.execute(
                     'SELECT day,cutoff,pieces FROM days WHERE revision=? AND day BETWEEN ? AND ? ORDER BY day',
                     (revision, start, end)):
-                if cutoff == (date.fromisoformat(day) + timedelta(days=1)).isoformat() + ' 00:00':
-                    chunks[day] = json.loads(pieces)
+                chunks[day] = (cutoff, json.loads(pieces))
     pieces = []
+    latest = None
+    gap = False
     day, last = date.fromisoformat(start), date.fromisoformat(end)
     while day <= last:
         current = day.isoformat()
         day += timedelta(days=1)
-        daily = chunks.get(current)
-        if daily is None:
-            native = exact_detail(root / 'fc-detail', current, current, config)
-            if native is None:
-                break
+        cutoff, daily = chunks.get(current, (None, []))
+        native = exact_detail(root / 'fc-detail', current, current, config)
+        stamps = [datetime.fromisoformat(p['as_of']) for p in daily]
+        if native:
+            native_stamp = datetime.fromisoformat(native['as_of'])
+            stamps.append(native_stamp)
+        if native and native_stamp == max(stamps):
             daily = [native]
+        elif cutoff != day.isoformat() + ' 00:00':
+            gap = True
+        if stamps:
+            latest = max(stamps) if latest is None else max(latest, *stamps)
         pieces.extend(daily)
+
+    def verified(parts):
+        for piece in parts:
+            coverage = piece['coverage']
+            if (coverage.get('paid_complete') is not True or coverage.get('missing_days')
+                    or coverage.get('missing_payment_time')):
+                raise ValueError('home_paid_coverage_incomplete')
+            if piece['shipping_coverage'].get('native_summary_reconciled') is not True:
+                raise ValueError('home_native_reconciliation_missing')
+        return project(parts, q, config)
+
     try:
-        return project(pieces, q, config)
+        if gap:
+            raise ValueError('home_coverage_gap')
+        return verified(pieces)
     except ValueError as exc:
         if str(exc) not in ('home_coverage_gap', 'home_delivery_revision_conflict', 'home_paid_revision_conflict',
-                            'home_membership_revision_conflict'):
+                            'home_membership_revision_conflict', 'home_paid_coverage_incomplete',
+                            'home_native_reconciliation_missing'):
             raise
         native = exact_detail(root / 'fc-detail', start, end, config)
-        if native is None:
+        if native is None or latest is not None and datetime.fromisoformat(native['as_of']) < latest:
             raise
-        # A cached whole-range read predating a conflicting revision cannot resolve it.
-        if str(exc) != 'home_coverage_gap' and any(
-                datetime.fromisoformat(piece['as_of']) > datetime.fromisoformat(native['as_of']) for piece in pieces):
-            raise
-        return project([native], q, config)
+        return verified([native])
 
 
 def build_cells(root, archive, definitions, config, revision, anchor):
