@@ -256,25 +256,28 @@ function mountMotionHome({signal, policy, mainSite, halt}) {
   const gameSegBox = $('[data-game-seg]');
   let gameSegController = null;
   function gameLabel(key) { return homeGame(key)?.name || key; }
-  function buildGameSeg() {
+  // `target` is the game about to be shown: a linked or restored non-hot game (?game=NFL27),
+  // or the one just picked from 更多游戏. It takes the single extra slot.
+  function buildGameSeg(target = view.game) {
     gameSegController?.abort();
     gameSegController = new AbortController();
-    // A restored or linked non-hot game (?game=NFL27, session restore) needs its own pressed button.
-    if (view.game !== HOME_ALL && !hotOrder.includes(view.game)) extraGame = view.game;
+    if (target !== HOME_ALL && !hotOrder.includes(target)) extraGame = target;
     const keys = [HOME_ALL, ...hotOrder, ...(extraGame ? [extraGame] : [])];
+    const pressed = keys.includes(view.game) ? view.game : target;
     const pill = dom('i', null, 'fs-pill'); pill.setAttribute('aria-hidden','true');
     gameSegBox.replaceChildren(pill, ...keys.map(key => {
       const b = dom('button', gameLabel(key));
-      b.type = 'button'; b.dataset.range = key; b.setAttribute('aria-pressed', String(key === view.game));
+      b.type = 'button'; b.dataset.range = key; b.setAttribute('aria-pressed', String(key === pressed));
       return b;
     }));
     FSMotion.Seg(gameSegBox, key => select({game:key}), AbortSignal.any([signal, gameSegController.signal]));
   }
   function pressGame(key) {
-    if (!gameSegBox.querySelector('[data-range="' + CSS.escape(key) + '"]')) {extraGame = key; buildGameSeg();}
-    const b = gameSegBox.querySelector('[data-range="' + CSS.escape(key) + '"]');
-    if (b.getAttribute('aria-pressed') === 'true') return;
-    b.click();
+    if (key === view.game) return;
+    const button = () => gameSegBox.querySelector('[data-range="' + CSS.escape(key) + '"]');
+    if (!button()) buildGameSeg(key);
+    // A rebuilt selector already shows the new extra game pressed; select it directly.
+    if (button().getAttribute('aria-pressed') === 'true') select({game:key}); else button().click();
   }
   // Home/End complete the arrow keys that FSMotion.Seg already provides.
   for (const group of [gameSegBox, $('[data-range-seg]')]) {

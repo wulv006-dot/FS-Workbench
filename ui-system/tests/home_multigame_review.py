@@ -192,6 +192,14 @@ class MultigameReview(unittest.TestCase):
         expect(f.page.locator('.metrics article small').first).to_contain_text('快照接入中')
         f.visit()  # session restore of the same non-hot game
         expect(f.page.locator('[data-game-seg] [data-range="NFL27"]')).to_have_attribute('aria-pressed', 'true')
+        # Another non-hot game from 更多游戏 replaces it in the single extra slot.
+        f.page.locator('[data-more]').click()
+        f.page.locator('[data-more-menu] button[data-game="CFB27"]').click()
+        expect(f.page.locator('[data-game-seg] [data-range="CFB27"]')).to_have_attribute('aria-pressed', 'true')
+        expect(f.page.locator('[data-game-seg] [data-range="NFL27"]')).to_have_count(0)
+        self.assertIn('game=CFB27', f.page.url)
+        f.page.locator('[data-game-seg] [data-range="ALL"]').click()
+        expect(f.page.locator('.metrics article strong').nth(0)).to_have_attribute('aria-label', '$74,550.00')
         self.assertEqual(f.errors, [])
 
     def test_game_switch_during_a_pending_management_read_still_loads_the_new_ring(self):
