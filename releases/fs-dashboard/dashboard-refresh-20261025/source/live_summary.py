@@ -201,11 +201,11 @@ class SummaryCache:
         if not q.get('refresh') and not denied and denied_at is None:
             if shared:
                 from daily_archive import read_shared_summary
-                archived = read_shared_summary(selector)
+                archived = read_shared_summary(selector,include_refresh=True)
             else:
                 archived = read('summary', selector)
             if archived is not None:
-                archived['origin'] = 'dated-archive'
+                if not shared or 'archive' in archived: archived['origin'] = 'dated-archive'
                 archived['query'] = copy.deepcopy(q)
                 # Payment-date history can still receive refunds and native corrections.
                 try: age = (datetime.now(timezone.utc)-datetime.fromisoformat(archived['generatedAt'])).total_seconds()

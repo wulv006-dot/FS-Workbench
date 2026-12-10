@@ -195,6 +195,15 @@ def run_once(daily=False,budget=480):
     state=json.loads(state_path.read_text()) if state_path.is_file() else {}
     completed=0;reused=0;begin=time.monotonic();definition=profiles();deferred={};catalog_reply=None;limited_ports=set()
     deadline=begin+budget
+    denied_days=set()
+    for receipt in state.values():
+        if isinstance(receipt,dict) and (receipt.get('summaryDeniedAt') or receipt.get('reason')=='permission_denied'):
+            q=receipt.get('query') or {}
+            day=q.get('start')
+            if q==dict(mode='summary',profile='MMOEXP',start=day,end=day):denied_days.add(day)
+    refresh_error=None
+    try:store.publish_refreshes(deadline,denied_days)
+    except (OSError,sqlite3.Error,ValueError) as error:refresh_error=str(error) if isinstance(error,ValueError) else type(error).__name__
     next_admission=0
     cadence='daily' if daily else 'history'
     authorization_scope='actor:'+hashlib.sha256(ARCHIVE_ACTOR.encode()).hexdigest()
@@ -225,6 +234,7 @@ def run_once(daily=False,budget=480):
         requested=prior.get('requestedAt') or datetime.now(timezone.utc).isoformat()
         base=dict(prior,query=args,cadence=cadence,family=family,requestedAt=requested)
         shared_summary=False
+        repair=False
         denied_at=None
         if not marketing:
             from live_summary import query
@@ -240,6 +250,7 @@ def run_once(daily=False,budget=480):
             try:
                 shared_summary=not native and whole_site_reader(selector)
                 if shared_summary:
+                    repair=prior.get('summaryRepair') or prior.get('reason') in ('current_summary_unreadable','native_summary_recovery_required')
                     if prior.get('summaryDeniedAt'):
                         denied_at=capture_time(prior['summaryDeniedAt'])
                     elif prior.get('reason')=='permission_denied':
@@ -263,12 +274,13 @@ def run_once(daily=False,budget=480):
                 if prior.get('status')!='complete' or (daily and correction_day!=now.date().isoformat()):
                     updated=dict(base,status='complete',reason='existing_complete_archive',retryable=False,failures=0,retryAfter=0,at=now.isoformat(),lastObservedAt=datetime.now(timezone.utc).isoformat())
                     updated.pop('summaryDeniedAt',None)
+                    updated.pop('summaryRepair',None)
                     if daily:updated['correctionDay']=now.date().isoformat()
                     state[key]=updated
                     atomic(state_path,state)
                 reused+=1;continue
         if port in limited_ports:continue
-        if not denied_at and prior.get('retryable') is False and prior.get('status')=='failed':continue
+        if not denied_at and not repair and prior.get('retryable') is False and prior.get('status')=='failed':continue
         if retry_at(prior)>time.time():continue
         if denied_at and prior.get('status')!='pending' and time.time()<denied_at.timestamp()+300:continue
         # Pace new 8931 admissions, while pending observations and archived reads stay immediate.
@@ -284,6 +296,9 @@ def run_once(daily=False,budget=480):
         if denied_at:
             base['summaryDeniedAt']=denied_at.isoformat()
             store.record_native_denial(args['start'],scope=authorization_scope,observed=denied_at)
+            if prior.get('status')!='pending':params['refresh']='true'
+        if repair:
+            base['summaryRepair']=True
             if prior.get('status')!='pending':params['refresh']='true'
         catalog_failed=None
         if native:
@@ -333,12 +348,17 @@ def run_once(daily=False,budget=480):
             outcome,reason,retryable='unavailable','summary_archive_io:'+type(error).__name__,True
         except (ValueError,KeyError,TypeError) as error:
             outcome,reason,retryable='failed',str(error) if shared_summary else 'source_schema_invalid',False
+            if shared_summary and reason in ('current_summary_unreadable','native_summary_recovery_required'):
+                state[key]['summaryRepair']=True
+                outcome,retryable='unavailable',True
         if shared_summary and reason=='permission_denied':
             observed=datetime.now(timezone.utc)
             store.record_native_denial(args['start'],scope=authorization_scope,observed=observed)
             state[key]['summaryDeniedAt']=observed.isoformat()
             outcome,retryable='unavailable',True
-        if outcome=='complete':state[key].pop('summaryDeniedAt',None)
+        if outcome=='complete':
+            state[key].pop('summaryDeniedAt',None)
+            state[key].pop('summaryRepair',None)
         failures=0 if outcome=='complete' else prior.get('failures',0)+(outcome not in ('pending','busy'))
         retry=0 if not retryable else 2 if outcome=='pending' else 300 if outcome=='busy' else min(14400,300*2**min(failures-1,6))
         state[key].update(status=outcome,reason=reason,retryable=retryable,httpStatus=code,failures=failures,at=datetime.now(TZ).isoformat(),lastObservedAt=datetime.now(timezone.utc).isoformat(),retryAfter=time.time()+retry if retry else 0)
@@ -365,6 +385,7 @@ def run_once(daily=False,budget=480):
     unobserved=sum(key not in state for key,args in work)
     result=dict(status='deferred' if missing or unobserved or budget_exhausted else 'budget_finished',completed=completed,reused=reused,seconds=round(finished-begin,3),missingCount=len(missing),unobservedCount=unobserved,terminalCount=sum(v.get('retryable') is False for v in missing),repeatedFailureCount=sum(v.get('failures',0)>=3 for v in missing),missing=missing[:64],stateFile=str(state_path))
     if deferred:result.update(reason=next(iter(deferred.values())),deferredSources=deferred)
+    if refresh_error:result['summaryRefreshError']=refresh_error
     if budget_exhausted:result['reason']='budget_exhausted'
     return result
 

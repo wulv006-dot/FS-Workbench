@@ -409,72 +409,166 @@ class WholeSiteSummary(unittest.TestCase):
         self.assertTrue(path.exists())
 
     def test_both_denied_cadences_recover_through_authorized_native_route_after_restart(self):
+        f=self.route_and_jobs()
+        f.denied=True
+        ka=archive.summary_key(self.a)
+        self.store.publish_summary(ka,self.payload(self.a,1))
+        self.assertEqual(f.route(f.jobs.ARCHIVE_ACTOR,refresh='true')[0],403)
+        f.cache=f.restart()
+        code,body=f.route(f.jobs.ARCHIVE_ACTOR)
+        self.assertEqual(code,403)
+        self.assertNotIn('profile',body)
+        for daily in (True,False):self.assertEqual(f.jobs.run_once(daily,5)['completed'],0)
+        calls=f.read.call_count
+        for daily in (True,False):self.assertEqual(f.jobs.run_once(daily,5)['completed'],0)
+        self.assertEqual(f.read.call_count,calls)
+        f.now+=timedelta(minutes=11)
+        f.denied=False
+        f.hour=6
+        before=len(f.sources)
+        self.assertEqual(f.jobs.run_once(True,5)['completed'],1)
+        self.assertEqual(f.read.call_args.args[0]['refresh'],'true')
+        calls=f.read.call_count
+        self.assertEqual(f.jobs.run_once(False,5)['reused'],1)
+        self.assertEqual(f.read.call_count,calls)
+        self.assertCountEqual(f.sources[before:],['supplement','primary','shipping'])
+        self.assertEqual(self.store.get_summary(archive.summary_key(self.b))['profile']['supplement']['metrics']['orders']['value'],6)
+
+    def route_and_jobs(self):
+        """Exercise the authenticated selector, cache, and scheduler against this private archive."""
         import ast,importlib.util
         from contextlib import ExitStack
+        from types import SimpleNamespace
         from live_summary import SummaryCache,query
         import live_summary
-        job_file=SOURCE.parents[1]/'nightly-pipeline-20261023/source/archive_jobs.py'
-        spec=importlib.util.spec_from_file_location('fixture_recovery_jobs',job_file)
+        path=SOURCE.parents[1]/'nightly-pipeline-20261023/source/archive_jobs.py'
+        spec=importlib.util.spec_from_file_location('fixture_refresh_jobs',path)
         jobs=importlib.util.module_from_spec(spec)
         spec.loader.exec_module(jobs)
         profiles={'MMOEXP':('MMOEXP','aggregate',0,'','mmoexp')}
-        args=dict(mode='summary',profile='MMOEXP',start=self.day,end=self.day)
-        now=datetime.now(timezone.utc)-timedelta(hours=1)
-        permitted=False
-        counts=dict.fromkeys(('supplement','primary','shipping'),0)
-        def record(field,q):
-            counts[field]+=1
-            if not permitted:raise PermissionError('fixture_native_denied')
-            result=self.payload(q,6)['profile'][field]
-            result['capturedAt']=now.isoformat()
-            return result
-        class InlinePool:
+        f=SimpleNamespace(jobs=jobs,hour=2,denied=False,now=datetime(2026,12,9,8,tzinfo=timezone.utc),sources=[])
+        params=dict(profile='MMOEXP',mode='summary',start=self.day,end=self.day)
+        stack=ExitStack()
+        self.addCleanup(stack.close)
+        for module in (archive,live_summary,jobs):
+            clock=stack.enter_context(patch.object(module,'datetime',wraps=datetime))
+            clock.now.side_effect=lambda zone:f.now.astimezone(zone)
+        timer=stack.enter_context(patch.object(jobs,'time',wraps=time))
+        timer.time.side_effect=lambda:f.now.timestamp()
+        stack.enter_context(patch.object(archive,'Archive',return_value=self.store))
+        for name,val in dict(ROOT=self.store.root,Archive=lambda:self.store,profiles=lambda:profiles,candidates=lambda *a:[params],
+                             atomic=lambda p,v:p.write_bytes(archive.encoded(v))).items():
+            stack.enter_context(patch.object(jobs,name,val))
+        def native(field,q):
+            f.sources.append(field)
+            if f.denied:raise PermissionError('fixture_native_denied')
+            record=self.payload(q,f.hour)['profile'][field]
+            record['capturedAt']=f.now.isoformat()
+            return record
+        class Pool:
             def submit(self,fn,*args):fn(*args)
         def service():
-            cache=SummaryCache(lambda q:record('supplement',q),lambda q:record('primary',q),profiles,
-                               shipping_read=lambda q:record('shipping',q),clock=lambda:now.timestamp())
+            cache=SummaryCache(lambda q:native('supplement',q),lambda q:native('primary',q),profiles,
+                               shipping_read=lambda q:native('shipping',q),clock=lambda:f.now.timestamp())
             cache.close()
-            cache.pools={key:InlinePool() for key in cache.readers}
+            cache.pools={name:Pool() for name in cache.readers}
             return cache
-        cache=service()
+        f.cache=service()
         tree=ast.parse((SOURCE/'range_api.py').read_text(encoding='utf-8'))
         route=next(n for n in tree.body if isinstance(n,ast.FunctionDef) and n.name=='get_range')
-        env=dict(hashlib=archive.hashlib,SUMMARY=cache,PROFILE_MAP=profiles,summary_query=query,USERS=None)
+        env=dict(hashlib=archive.hashlib,PROFILE_MAP=profiles,summary_query=query,USERS=None)
         exec(compile(ast.Module(body=[route],type_ignores=[]),'actual-range-route','exec'),env)
-        def get(params,*args,**kwargs):
-            return env['get_range']({k:[v] for k,v in params.items()},summary_actor=jobs.ARCHIVE_ACTOR)
-        with ExitStack() as s:
-            for module in (archive,live_summary,jobs):
-                clock=s.enter_context(patch.object(module,'datetime',wraps=datetime))
-                clock.now.side_effect=lambda zone:now.astimezone(zone)
-            timer=s.enter_context(patch.object(jobs,'time',wraps=__import__('time')))
-            timer.time.side_effect=lambda:now.timestamp()
-            s.enter_context(patch.object(archive,'Archive',return_value=self.store))
-            for key,val in dict(ROOT=self.store.root,Archive=lambda:self.store,profiles=lambda:profiles,candidates=lambda *a:[args],
-                                atomic=lambda p,v:p.write_bytes(archive.encoded(v))).items():
-                s.enter_context(patch.object(jobs,key,val))
-            read=s.enter_context(patch.object(jobs,'read_route',side_effect=get))
-            self.store.publish_summary(archive.summary_key(self.a),self.payload(self.a,1))
-            self.assertEqual(get(dict(args,refresh='true'))[0],403)
-            env['SUMMARY']=service()
-            code,body=get(args)
-            self.assertEqual(code,403)
-            self.assertNotIn('profile',body)
-            # Each natural cadence records the native denial and respects its retry delay.
-            for daily in (True,False):self.assertEqual(jobs.run_once(daily,5)['completed'],0)
-            calls=read.call_count
-            for daily in (True,False):self.assertEqual(jobs.run_once(daily,5)['completed'],0)
-            self.assertEqual(read.call_count,calls)
-            now+=timedelta(minutes=11)
-            permitted=True
-            before=dict(counts)
-            self.assertEqual(jobs.run_once(True,5)['completed'],1)
-            self.assertEqual(read.call_args.args[0]['refresh'],'true')
-            calls=read.call_count
-            self.assertEqual(jobs.run_once(False,5)['reused'],1)
-            self.assertEqual(read.call_count,calls)
-            self.assertEqual({k:counts[k]-n for k,n in before.items()},dict.fromkeys(counts,1))
-            self.assertEqual(self.store.get_summary(archive.summary_key(self.b))['profile']['supplement']['metrics']['orders']['value'],6)
+        def get(p,actor):
+            env['SUMMARY']=f.cache
+            return env['get_range']({k:[v] for k,v in p.items()},summary_actor=actor)
+        f.route=lambda actor,**extra:get(dict(params,**extra),actor)
+        f.read=stack.enter_context(patch.object(jobs,'read_route',side_effect=lambda p,*args,**kw:get(p,jobs.ARCHIVE_ACTOR)))
+        f.restart=service
+        return f
+
+    def test_refresh_survives_restart_and_natural_writer_publishes_without_source_request(self):
+        f=self.route_and_jobs()
+        ka=archive.summary_key(self.a)
+        old=self.store.publish_summary(ka,self.payload(self.a,1))
+        code,new=f.route('fixture-two',refresh='true')
+        self.assertEqual((code,new['profile']['supplement']['metrics']['orders']['value']),(200,2))
+        self.assertEqual(self.store.get_summary(ka)['archive']['version'],old)
+        f.cache=f.restart()
+        for actor in ('fixture-two','fixture-another'):
+            code,ordinary=f.route(actor)
+            self.assertEqual((code,ordinary['profile']['supplement']['metrics']['orders']['value']),(200,2))
+            self.assertEqual(ordinary['query']['authorization_scope'],'actor:'+archive.hashlib.sha256(actor.encode()).hexdigest())
+        self.assertEqual(f.jobs.run_once(False,5)['reused'],1)
+        self.assertNotEqual(self.store.get_summary(ka)['archive']['version'],old)
+        self.assertEqual(len(list(self.store.root.rglob('*.gz'))),1)
+        self.assertEqual((f.read.call_count,len(f.sources)),(0,3))
+
+    def test_same_time_conflicting_refreshes_wait_for_newer_native_evidence(self):
+        ka=archive.summary_key(self.a)
+        old=self.store.publish_summary(ka,self.payload(self.a,1))
+        self.store.stage_refresh(ka,self.payload(self.a,2))
+        other=self.payload(self.b,2)
+        other['profile']['supplement']['metrics']['orders']['value']=9
+        self.store.stage_refresh(archive.summary_key(self.b),other)
+        self.store.publish_refreshes(time.monotonic()+5,set())
+        self.assertEqual(self.store.refreshed_summary(ka,self.store.get_summary(ka))['archive']['version'],old)
+        self.store.stage_refresh(ka,self.payload(self.a,3))
+        self.store.publish_refreshes(time.monotonic()+5,set())
+        self.assertNotEqual(self.store.get_summary(ka)['archive']['version'],old)
+
+    def test_damaged_or_denied_refresh_handoff_preserves_current_version(self):
+        from contextlib import closing
+        f=self.route_and_jobs()
+        ka=archive.summary_key(self.a)
+        old=self.store.publish_summary(ka,self.payload(self.a,1))
+        f.route('fixture-two',refresh='true')
+        with closing(self.store.database(True)) as db,db:
+            db.execute('UPDATE summary_refresh SET body=? WHERE day=?',(b'damaged',self.day))
+        self.assertEqual(f.route('fixture-another')[1]['profile']['supplement']['metrics']['orders']['value'],1)
+        self.assertEqual(f.jobs.run_once(False,5)['reused'],1)
+        self.assertEqual(self.store.get_summary(ka)['archive']['version'],old)
+        f.now+=timedelta(minutes=1)
+        f.route('fixture-two',refresh='true')
+        self.store.record_native_denial(self.day,observed=f.now)
+        f.denied=True
+        f.cache=f.restart()
+        self.assertEqual(f.route('fixture-another')[0],403)
+        self.assertEqual(f.jobs.run_once(True,5)['completed'],0)
+        self.assertEqual(self.store.get('summary',archive.whole_site_key(self.day))['archive']['version'],old)
+
+    def test_corrupt_archive_with_older_warm_cache_requests_new_sources_after_backoff(self):
+        f=self.route_and_jobs()
+        ka=archive.summary_key(self.a)
+        code,warm=f.route(f.jobs.ARCHIVE_ACTOR,refresh='true')
+        self.assertEqual(code,200)
+        f.now+=timedelta(minutes=1)
+        old=self.store.publish_summary(ka,warm)
+        damaged=next(self.store.root.rglob(old+'.json.gz'))
+        damaged.write_bytes(b'corrupt archive evidence')
+        first=f.jobs.run_once(False,5)
+        self.assertTrue(first['missing'][0]['retryable'])
+        self.assertEqual(f.jobs.run_once(False,5)['completed'],0)
+        self.assertEqual((f.read.call_count,len(f.sources)),(1,3))
+        f.hour=7
+        f.now+=timedelta(minutes=11)
+        self.assertEqual(f.jobs.run_once(False,5)['completed'],1)
+        self.assertEqual(f.read.call_args.args[0].get('refresh'),'true')
+        self.assertEqual(self.store.get_summary(ka)['profile']['supplement']['metrics']['orders']['value'],7)
+        self.assertEqual((len(f.sources),damaged.read_bytes()),(6,b'corrupt archive evidence'))
+
+    def test_reauthorized_new_day_with_only_filtered_archives_publishes_canonical(self):
+        ka=archive.summary_key(self.a)
+        self.store.put('summary',dict(ka,admin_site='266'),{'filtered':True})
+        observed=datetime(2026,12,8,1,tzinfo=timezone.utc)
+        self.store.record_native_denial(self.day,observed=observed)
+        self.store.publish_summary(ka,self.payload(self.a,3))
+        self.assertIsNotNone(self.store.get_summary(archive.summary_key(self.b)))
+
+    def test_denial_keeps_newest_observation_per_scope(self):
+        observed=datetime(2026,12,8,1,tzinfo=timezone.utc)
+        for minutes in (1,5,3,5):
+            self.store.record_native_denial(self.day,observed=observed+timedelta(minutes=minutes))
+        self.assertEqual(self.store.native_denial(self.day),observed+timedelta(minutes=5))
 
     def test_competing_writers_and_stale_cleanup_preview(self):
         from concurrent.futures import ThreadPoolExecutor

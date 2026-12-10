@@ -220,6 +220,11 @@ def bind_summary(value, selector):
     return value
 
 
+def newer_summary(stamps, value):
+    prior = tuple(capture_time(value['sources'][name]['capturedAt']) for name in ('Admin','Order','Shipping'))
+    return stamps != prior and all(new >= old for new,old in zip(stamps,prior))
+
+
 class Archive:
     def __init__(self, root=None, today=None):
         self.root, self.today = Path(ROOT if root is None else root), today or (lambda: datetime.now(TZ).date())
@@ -326,10 +331,108 @@ class Archive:
     def record_native_denial(self, day, *, scope='upstream', observed=None):
         if not closed(whole_site_key(day),self.today()):return
         with closing(self.database(True)) as db,db:
+            db.execute('BEGIN IMMEDIATE')
             db.execute('CREATE TABLE IF NOT EXISTS summary_native_denials(day TEXT,scope TEXT,observed TEXT NOT NULL,PRIMARY KEY(day,scope))')
             stamp=(observed or datetime.now(timezone.utc)).astimezone(timezone.utc).isoformat()
-            db.execute("""INSERT INTO summary_native_denials VALUES(?,?,?) ON CONFLICT(day,scope)
-                          DO UPDATE SET observed=excluded.observed WHERE excluded.observed>summary_native_denials.observed""",(day,scope,stamp))
+            db.execute('INSERT OR IGNORE INTO summary_native_denials VALUES(?,?,?)',(day,scope,stamp))
+            db.execute('UPDATE summary_native_denials SET observed=? WHERE day=? AND scope=? AND observed<?',(stamp,day,scope,stamp))
+            if self._has_refresh_table(db):
+                db.execute('DELETE FROM summary_refresh WHERE day=?',(day,))
+
+    @staticmethod
+    def _has_refresh_table(db):
+        return db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='summary_refresh'").fetchone() is not None
+
+    def _pending_refresh(self, db, day):
+        if not self._has_refresh_table(db):return None
+        row=db.execute('SELECT digest,body FROM summary_refresh WHERE day=? AND conflict IS NULL',(day,)).fetchone()
+        if not row or hashlib.sha256(row['body']).hexdigest()!=row['digest']:return None
+        try:return summary_projection(whole_site_key(day),json.loads(row['body']))
+        except (ValueError,TypeError,KeyError,AttributeError):return None
+
+    def stage_refresh(self, selector, value):
+        """Hand off a verified native correction. HTTP cannot update archive versions or pointers."""
+        day=selector['start']
+        canonical=whole_site_key(day)
+        current=self.get('summary',canonical)
+        if current is None or value.get('origin')!='live-cache':return
+        try:
+            stamps,clean=summary_projection(selector,value)
+        except (ValueError,TypeError,KeyError,AttributeError):
+            return
+        if not newer_summary(stamps,current):return
+        body=encoded(clean)
+        if len(body)>LIMIT:return
+        digest=hashlib.sha256(body).hexdigest()
+        with closing(self.database(True)) as db,db:
+            db.execute('BEGIN IMMEDIATE')
+            if self._native_denial(db,day,selector['authorization_scope']) or self._native_denial(db,day,SCHEDULER_SCOPE):return
+            db.execute('CREATE TABLE IF NOT EXISTS summary_refresh(day TEXT PRIMARY KEY,digest TEXT NOT NULL,body BLOB NOT NULL,conflict TEXT)')
+            row=db.execute('SELECT conflict,digest FROM summary_refresh WHERE day=?',(day,)).fetchone()
+            if row:
+                if row['conflict']:
+                    prior=tuple(map(capture_time,json.loads(row['conflict'])))
+                else:
+                    pending=self._pending_refresh(db,day)
+                    prior=pending[0] if pending else ()
+                if prior:
+                    pairs=list(zip(stamps,prior))
+                    if all(a<=b for a,b in pairs) and (stamps!=prior or digest==row['digest'] or row['conflict']):return
+                    if stamps==prior or any(a<b for a,b in pairs):
+                        # Neither capture proves a unique latest correction. Wait for a newer native result.
+                        maxima=json.dumps([max(a,b).isoformat() for a,b in pairs])
+                        db.execute('UPDATE summary_refresh SET conflict=? WHERE day=?',(maxima,day))
+                        return
+            db.execute('INSERT OR REPLACE INTO summary_refresh VALUES(?,?,?,NULL)',(day,digest,body))
+
+    def refreshed_summary(self, selector, current):
+        day=selector['start']
+        db=self.database()
+        if db is None:return None
+        with closing(db):
+            if self._native_denial(db,day,selector['authorization_scope']):return None
+            pending=self._pending_refresh(db,day)
+        if pending:
+            stamps,refresh=pending
+            if newer_summary(stamps,current): return bind_summary(refresh,selector)
+        return current
+
+    def publish_refreshes(self, deadline, denied_days):
+        """Only the scheduled writer drains the single pending capture per day, without a source call."""
+        import time
+        db=self.database()
+        if db is None:return
+        with closing(db):
+            if not self._has_refresh_table(db):return
+            days=[r[0] for r in db.execute('SELECT day FROM summary_refresh ORDER BY day')]
+        failure=None
+        for day in days:
+            if time.monotonic()>=deadline:break
+            if day in denied_days:continue
+            try:self._publish_refresh(day)
+            except (OSError,sqlite3.Error,ValueError) as error:
+                failure=error
+        if failure:raise failure
+
+    def _publish_refresh(self, day):
+        with closing(self.database(True)) as db,db:
+            db.execute('BEGIN IMMEDIATE')
+            if day<retention_cutoff(self.today()).isoformat():
+                db.execute('DELETE FROM summary_refresh WHERE day=?',(day,))
+                return
+            pending=self._pending_refresh(db,day)
+            if not pending or self._native_denial(db,day,SCHEDULER_SCOPE):return
+            canonical=whole_site_key(day)
+            current=self.get('summary',canonical)
+            if current is None:return
+            stamps,clean=pending
+            if newer_summary(stamps,current):
+                _,previous=self._publish_summary(db,canonical,stamps,clean)
+                if previous:self._queue_summary_cleanup(db,day,previous)
+            elif any(stamp>capture_time(current['sources'][name]['capturedAt'])
+                     for stamp,name in zip(stamps,('Admin','Order','Shipping'))):return
+            db.execute('DELETE FROM summary_refresh WHERE day=?',(day,))
+        self._finish_summary_cleanup(day)
 
     def publish_summary(self, selector, value):
         if (not whole_site_reader(selector) or selector['authorization_scope']!=SCHEDULER_SCOPE
@@ -347,7 +450,7 @@ class Archive:
             pointer=db.execute('SELECT version FROM latest WHERE key=?',(self.identity('summary',canonical),)).fetchone()
             if pointer is None and db.execute("SELECT 1 FROM versions WHERE family='summary' AND profile='MMOEXP' AND start=? AND end=?",
                                               (selector['start'],selector['end'])).fetchone():
-                plan=self.reconcile_summary(selector['start'])
+                plan=self.reconcile_summary(selector['start'],_transaction=db)
                 if any(item.get('reason')=='invalid_current_pointer' and item.get('key')==self.identity('summary',selector)
                        for item in plan['blocked']):
                     raise ValueError('summary_legacy_head_unconfirmed')
@@ -387,7 +490,7 @@ class Archive:
             db.execute('UPDATE latest SET version=? WHERE version=?',(version,current['version']))
         return version, previous
 
-    def reconcile_summary(self, day, *, publish=False, clean=None):
+    def reconcile_summary(self, day, *, publish=False, clean=None, _transaction=None):
         """One closed day. Preview is read-only; deletion requires its published version."""
         canonical = whole_site_key(day)
         if not closed(canonical,self.today()) or date.fromisoformat(day).isoformat()!=day or day < retention_cutoff(self.today()).isoformat():
@@ -395,10 +498,10 @@ class Archive:
         if clean is not None and (publish or not re.fullmatch('[a-f0-9]{64}',clean)):
             raise ValueError('invalid_summary_cleanup_version')
         report = dict(day=day,candidate=None,canonical=None,verified=[],cleanable=[],blocked=[])
-        db = self.database(create=publish or clean is not None)
+        db = _transaction or self.database(create=publish or clean is not None)
         if db is None: return report
-        with closing(db), db:
-            db.execute('BEGIN IMMEDIATE' if publish or clean is not None else 'BEGIN')
+        with (nullcontext() if _transaction else closing(db)), (nullcontext() if _transaction else db):
+            if _transaction is None:db.execute('BEGIN IMMEDIATE' if publish or clean is not None else 'BEGIN')
             if self._native_denial(db,day):
                 report['blocked'].append(dict(reason='native_permission_denied'))
                 return report
@@ -746,15 +849,20 @@ def read(family, query):
     except (OSError, sqlite3.Error): return None
 
 
-def read_shared_summary(selector):
-    try: return Archive().get_summary(selector)
+def read_shared_summary(selector, *, include_refresh=False):
+    try:
+        store=Archive()
+        current=store.get_summary(selector)
+        if current and include_refresh:
+            return store.refreshed_summary(selector,current)
+        return current
     except (OSError, sqlite3.Error): return None
 
 
 def save(family, query, value, source_at=None):
-    # HTTP captures remain usable in the live cache. Only archive_jobs publishes this selection.
-    if family == 'summary' and whole_site_reader(query): return None
-    try: return Archive().put(family, query, value, source_at)
+    try:
+        if family == 'summary' and whole_site_reader(query): return Archive().stage_refresh(query,value)
+        return Archive().put(family, query, value, source_at)
     except (OSError, sqlite3.Error):
         value['archiveWriteStatus'] = 'failed_source_result_retained'
         return None
