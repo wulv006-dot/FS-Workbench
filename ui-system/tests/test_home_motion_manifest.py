@@ -20,7 +20,9 @@ def load_module(path):
 class HomeMotionManifest(unittest.TestCase):
     def test_replaces_only_the_deployed_home_fragments(self):
         home = load_module(UI / "prepare_home_motion.py")
-        shell = "const id=++epoch;\n const heading=0;\nwatcher=new LiveSummary(()=>{const day=0;});"
+        read = "watcher.read=path=>readonly(path,'application/json','GET',homeController.signal)"
+        shell = ("if(e.status===401||e.status===403){this.current=null;}\nconst id=++epoch;\n const heading=0;\n"
+                 "watcher=new LiveSummary(()=>{const day=0;});"+read)
         shipped = shell.replace(" const heading=", " const refreshMotionHome=mountMotionHome({signal:homeController.signal,policy:fsPeriodPolicy(),mainSite:fsMainSite,LiveSummary,halt});\n const heading=")
         shipped = shipped.replace("()=>{const day=", "()=>{refreshMotionHome?.();const day=")
         page = ('<head><style>KEEP</style><style>\nOLD_STYLE\n</style></head>'
@@ -31,7 +33,8 @@ class HomeMotionManifest(unittest.TestCase):
         self.assertNotIn("OLD_", result)
         self.assertIn("<style>KEEP</style>", result)
         self.assertIn('<section class="hero">KEEP</section>', result)
-        self.assertEqual(result.count(shipped), 1)
+        self.assertNotIn(read, result)
+        self.assertIn("watcher.read=()=>homeYesterdayResponse(", result)
         self.assertEqual(result.count('<section id="fs-overview"'), 1)
 
     def test_generated_manifest_is_accepted_by_the_existing_ui_publisher(self):
@@ -49,6 +52,6 @@ class HomeMotionManifest(unittest.TestCase):
             publisher = bridge.publisher()
             files = publisher.validate(manifest, stage)
             self.assertEqual([row["target"] for row in files], [home.HOME])
-            self.assertEqual(manifest["files"][0]["beforeSha256"], "d8e3bc86925cf8db2b86214486c2af3835690cbf243bf4af46e3e8789d795e5a")
+            self.assertEqual(manifest["files"][0]["beforeSha256"], "267e6ee7db304b220c68941857b901d47890e496458864f0c12c66840fd2a36e")
             protected = {row["path"]: row["sha256"] for row in manifest["unchangedRequired"]}
             self.assertEqual(protected, {home.BUSINESS: home.BUSINESS_SHA, home.SHELL: home.SHELL_SHA})

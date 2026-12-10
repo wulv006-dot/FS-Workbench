@@ -208,6 +208,16 @@ class ReaderTest(unittest.TestCase):
         shipped=next(r for r in result['shipping_orders'] if r['id']=='TEST2')
         self.assertEqual(shipped['category_status'],'verified')
         self.assertEqual(result['backlog'][0]['category_status'],'verified')
+        events.clear()
+        exact_lookups.clear()
+        with patch('fc_dashboard.native_membership',native):
+            home=reader.collect(request,{'period':result['coverage']['period']},CFG,
+                                shipping_reader=shipping,include_current_backlog=False)
+        self.assertEqual(events,[[3],[2]])
+        self.assertEqual(exact_lookups,['TEST2'])
+        self.assertEqual(home['shipping_orders'],result['shipping_orders'])
+        self.assertEqual(home['orders'],result['orders'])
+        self.assertEqual(home['backlog'],[])
     def test_native_same_page_adjacent_exact_duplicates_are_dropped(self):
         rows,dropped=reader.native_page_rows([raw(3),raw(3),raw(2)],set())
         self.assertEqual([r['id'] for r in rows],[3,2]);self.assertEqual(dropped,1)

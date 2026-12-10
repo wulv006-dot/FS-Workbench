@@ -1701,7 +1701,7 @@ def main():
             subprocess.run([sys.executable,"-B",str(ROOT/release/"ai/run_regression.py")],check=True,timeout=90,cwd=ROOT)
         elif group=="fc-detail-analytics":
             release="releases/fs-dashboard/fc-detail-analytics-20261012"
-            units(release+"/tests",["test_fc_detail","test_fc_reader","test_fc_dashboard","test_fc_hourly_projection","test_fc_publisher"])
+            units(release+"/tests",["test_fc_detail","test_fc_reader","test_fc_dashboard","test_fc_hourly_projection","test_fc_publisher","test_home_snapshot"])
             units(release+"/frontend",["test_release_workspace"],root_owned=True)
             node(release+"/tests/test_fc_query.cjs")
         elif group=="fs-on-demand":

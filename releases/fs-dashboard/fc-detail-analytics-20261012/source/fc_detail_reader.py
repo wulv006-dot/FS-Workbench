@@ -24,7 +24,7 @@ def native_page_rows(batch, seen_ids):
         rows.append(row)
     return rows, duplicates
 
-def collect(request, query, config, shipping_reader=None):
+def collect(request, query, config, shipping_reader=None, *, include_current_backlog=True):
     native_state = {'active':False,'requests':0,'deadline':None,'budget_exhausted':False}
     def read(path):
         if native_state['active']:
@@ -224,7 +224,7 @@ def collect(request, query, config, shipping_reader=None):
                     classification_status='partial', reason='shipping_membership_failed')
             else:
                 content['shipping_coverage'] = {'status': 'unavailable', 'reason': 'shipping_source_failed'}
-    if shipping_reader is not None:
+    if shipping_reader is not None and include_current_backlog:
         by_date = {}
         for row in active:
             day = str(row.get('paytime') or '')[:10]
@@ -237,7 +237,9 @@ def collect(request, query, config, shipping_reader=None):
                 config={**config,'_category_paths':paths}
             except PermissionError: raise
             except Exception: pass
-    content['backlog'] = [r for r in mapped(active) if not r['terminal']]
+    content['backlog'] = [r for r in mapped(active) if not r['terminal']] if include_current_backlog else []
+    if not include_current_backlog:
+        content['coverage']['backlog_status'] = 'not_requested'
     content['coverage']['native_relation_budget'] = {k:v for k,v in native_state.items() if k in ('requests','budget_exhausted')}
     content['snapshot_id'] = 'fc-detail-' + hashlib.sha256(json.dumps(content, sort_keys=True).encode()).hexdigest()[:20]
     return content
