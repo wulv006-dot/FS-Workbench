@@ -2,6 +2,7 @@
 function homeGoalProgress(month, cutoff, actualUsd, targetUsd) {
   const percent = Number.isFinite(actualUsd) && Number.isFinite(targetUsd) && targetUsd > 0
     ? actualUsd / targetUsd * 100 : null;
+  const shortfallUsd = percent === null ? null : Math.max(0,targetUsd - actualUsd);
   const start = Date.parse(month + '-01T00:00:00+08:00');
   const next = new Date(month + '-01T00:00:00Z');
   next.setUTCMonth(next.getUTCMonth() + 1);
@@ -14,10 +15,10 @@ function homeGoalProgress(month, cutoff, actualUsd, targetUsd) {
   const gap = timed && percent !== null ? percent - timePercent : null;
   let dailyUsd = null;
   if (gap !== null) {
-    if (actualUsd >= targetUsd) dailyUsd = 0;
-    else if (remainingDays > 0) dailyUsd = (targetUsd - actualUsd) / remainingDays;
+    if (shortfallUsd === 0) dailyUsd = 0;
+    else if (remainingDays > 0) dailyUsd = shortfallUsd / remainingDays;
   }
-  return {percent, remainingDays, timePercent, gap, dailyUsd};
+  return {percent, remainingDays, timePercent, gap, shortfallUsd, dailyUsd};
 }
 
 function homeMonthlyEstimate(d, dates, mainSite) {
@@ -25,15 +26,26 @@ function homeMonthlyEstimate(d, dates, mainSite) {
       !['admin-paid-order-labelled-supplement-v2','admin-paid-order-labelled-supplement-v3-scope-repeat'].includes(d.scopeContractId) ||
       d.query?.start!==dates.start || d.query?.end!==dates.end) throw Error('FC27 全部网站预计毛利润区间或来源待核');
   const {supplement:admin,primary:order}=d.profile;
-  // The active home and management modules share fsMainSite: true selects all sites.
-  const {metrics,period}=mainSite(d.profile,true), metric=metrics.estimatedProfitUsd;
+  const {metrics,period}=mainSite(d.profile,true);
   const after=new Date(Date.parse(dates.end+'T00:00:00Z')+86400000).toISOString().slice(0,10);
   const inPeriod=period?.start===dates.start+' 00:00' &&
     (period.end?.slice(0,10)===dates.end || period.end===after+' 00:00');
   const sourceMatches=inPeriod && admin.filters?.pay_status===1 && admin.metrics?.revenueUsd?.unit==='USD' &&
     order?.normalisedScope==='all-websites' && order.metrics?.profitMarginPct?.unit==='percent';
-  const stale=!!(d.stale || d.status==='stale' || metric.stale);
-  return {profit:sourceMatches && !stale?metric.value:null,stale,cutoff:inPeriod?period.end:null};
+  const stale=!!(d.stale || d.status==='stale' || metrics.estimatedProfitUsd.stale);
+  const sales=metrics.revenueUsd.value, rate=metrics.profitMarginPct.value;
+  let profit=null;
+  // Match project_summary: multiply by the raw percent, divide by 100, then
+  // apply ROUND_HALF_UP to the decimal string of the final binary64 result.
+  if (sourceMatches && !stale && Number.isFinite(sales) && sales>=0 && sales<1e15 &&
+      Number.isFinite(rate) && Math.abs(rate)<1e15) {
+    const usd=sales*rate/100;
+    if (Math.abs(usd)<1e15) {
+      const cents=new Intl.NumberFormat('en-US',{useGrouping:false,maximumFractionDigits:2,roundingMode:'halfExpand'});
+      profit=Number(cents.format(String(usd)));
+    }
+  }
+  return {profit,stale,cutoff:inPeriod?period.end:null};
 }
 
 /* Only mounted by the verified home shell. The shell still owns identity and refresh. */
@@ -142,7 +154,7 @@ function mountMotionHome({signal, policy, mainSite, LiveSummary, halt}) {
   });
   const platforms=homeMotionPlatforms(root,{dom,fmt,toggle,detail,report,signal});
   let goalSummary = '';
-  function describePace({gap, dailyUsd, remainingDays, percent}) {
+  function describePace({gap, dailyUsd, remainingDays, shortfallUsd}) {
     if (gap === null) return '进度判断缺失。';
     const magnitude = Math.abs(gap);
     const difference = magnitude < 1e-9 ? '与同期时间进度持平'
@@ -150,9 +162,9 @@ function mountMotionHome({signal, policy, mainSite, LiveSummary, halt}) {
         (magnitude < 0.05 ? '不足 0.1' : fmt(magnitude,'','',1)) + ' 个百分点';
     const days = remainingDays > 0 && remainingDays < 0.005 ? '不足 0.01' : fmt(remainingDays,'','',2);
     let need;
-    if (percent >= 100) need = '已达标，每天还需 $0.00';
+    if (shortfallUsd === 0) need = '已达标，每天还需 $0.00';
     else if (remainingDays === 0) need = '本月已结束，未达标';
-    else need = '平均每天还需 ' + fmt(dailyUsd,'$');
+    else need = '未达标，尚差 ' + fmt(shortfallUsd,'$') + '，平均每天还需 ' + fmt(dailyUsd,'$');
     return difference + '。剩余 ' + days + ' 天，' + need + '。';
   }
   async function goal(p) {
@@ -181,12 +193,14 @@ function mountMotionHome({signal, policy, mainSite, LiveSummary, halt}) {
     const data=result.value, actualUsd=data?.profit;
     const progress=homeGoalProgress(p.month,data?.cutoff,actualUsd,target);
     const {percent,timePercent}=progress;
+    const roundedPercent=fmt(percent,'','%',1);
+    const completion=progress.shortfallUsd>0 && roundedPercent==='100.0%'?'<100%':roundedPercent;
     actualNumber.set(fmt(actualUsd,'$'));
     const reason=[config.reason?.message,result.reason?.message,
       data && timePercent===null?'北京时间截止待核':'',
       !(Number.isFinite(target)&&target>0)?'当月目标尚未核实':'',!Number.isFinite(actualUsd)?'累计预计毛利润缺失':''].filter(Boolean);
     if (percent!==null) {
-      $('.arc').style.visibility='visible';ring.to(percent);goalNumber.set(fmt(percent,'','%',1));
+      $('.arc').style.visibility='visible';ring.to(percent);goalNumber.set(completion);
     }
     if (timePercent!==null) {
       tick.removeAttribute('hidden');tick.style.transform='rotate('+3.6*timePercent+'deg)';
@@ -198,7 +212,7 @@ function mountMotionHome({signal, policy, mainSite, LiveSummary, halt}) {
     const status=[data?.cutoff?'北京时间截至 '+data.cutoff:'',
       ...reason,data?.stale?'过期快照':''].filter(Boolean).join('，');
     $('[data-goal-status]').textContent=status;
-    goalSummary=[p.month+' FC27 全部网站预计毛利润（美元） '+fmt(actualUsd,'$'),targetText,'完成率 '+fmt(percent,'','%',1),
+    goalSummary=[p.month+' FC27 全部网站预计毛利润（美元） '+fmt(actualUsd,'$'),targetText,'完成率 '+completion,
       time,pace,status].join('，');
     report('goal',reason.length||data?.stale?'月度目标：'+status:'');
   }

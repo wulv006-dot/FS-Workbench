@@ -109,7 +109,7 @@ test('monthly FC27 estimate uses all paid sites, the matched percent rate and th
     primary:{status:'available',normalisedScope:'all-websites',period,currency:'USD',metrics:{profitMarginPct:metric(14.237,'percent')}},
     shipping:{metrics:{profitCny:metric(425.30,'CNY')}}}};
   const estimate = () => project(summary, dates, mainSite).profit;
-  assert.equal(estimate(),128.34);
+  assert.equal(estimate(),128.32);
   assert.equal(mainSite(summary.profile).metrics.estimatedProfitUsd.value,14.24);
   summary.stale=true;assert.equal(estimate(),null);summary.stale=false;
   const {primary,supplement} = summary.profile;
@@ -121,6 +121,30 @@ test('monthly FC27 estimate uses all paid sites, the matched percent rate and th
   supplement.filters.site='main';assert.equal(estimate(),null);supplement.filters.site='';
   supplement.metrics.revenueUsd.value=0;assert.equal(estimate(),0);
   supplement.metrics.revenueUsd.value=null;assert.equal(estimate(),null);
+
+  // project_summary rounds the decimal string of the final floating-point product only.
+  for (const [sales, rate, expectedUsd] of [
+    [74550, 19.99, 14902.54],
+    [100.50, -1, -1.01],
+    [100.50, 1, 1.01],
+    [1000000, 14.237, 142370],
+  ]) {
+    supplement.metrics.revenueUsd.value=sales;
+    primary.metrics.profitMarginPct.value=rate;
+    assert.equal(estimate(),expectedUsd);
+  }
+  period.end='2026-12-17 00:00';
+  const actual=project(summary,dates,mainSite);
+  const progress=homeFunction('home-motion.js','homeGoalProgress');
+  const below=progress('2026-12',actual.cutoff,actual.profit,142385);
+  assert.equal(below.remainingDays,15);
+  assert.ok(below.percent<100);
+  assert.equal(below.shortfallUsd,15);
+  assert.equal(below.dailyUsd,1);
+  const met=progress('2026-12',actual.cutoff,actual.profit,142370);
+  assert.equal(met.percent,100);
+  assert.equal(met.shortfallUsd,0);
+  assert.equal(met.dailyUsd,0);
 });
 
 test('goal compares cumulative estimated USD against the configured target at the same Beijing cutoff', () => {
