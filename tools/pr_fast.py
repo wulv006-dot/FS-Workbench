@@ -2057,6 +2057,7 @@ def main():
             units("ui-system/tests",["test_ui","test_release","test_navigation_release"])
             node("ui-system/tests/syntax.cjs")
             node("ui-system/tests/motion.cjs")
+            node("ui-system/tests/home-games.cjs")
             node("ui-system/tests/theme.cjs")
             node("ui-system/tests/navigation.cjs")
             node("ui-system/tests/performance.cjs")
