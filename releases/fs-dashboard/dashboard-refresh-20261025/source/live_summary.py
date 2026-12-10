@@ -3,7 +3,7 @@ from concurrent.futures import ThreadPoolExecutor
 from contextlib import nullcontext
 from datetime import datetime, date, timedelta, timezone
 from threading import RLock
-import copy, hashlib, json, time
+import copy, hashlib, json, sqlite3, time
 
 SHANGHAI = timezone(timedelta(hours=8))
 TTL = 600
@@ -151,6 +151,13 @@ class SummaryCache:
                     self.summary_denials.setdefault(q['start'],{})[name] = self.clock()
                 slot.update(at=self.clock(), finishedAt=self.clock(), state='denied' if isinstance(exc, PermissionError) else 'unavailable',
                             phase='deferred' if error in ('collector_busy', 'scheduled_collection_due') else 'failed', error=error)
+            if shared and isinstance(exc,PermissionError):
+                from daily_archive import Archive
+                try:
+                    Archive().record_native_denial(q['start'])
+                except (OSError,sqlite3.Error):
+                    with self.lock:
+                        slot['error']='source_permission_denied_archive_write_failed'
         self.persist_complete(q)
 
     def persist_complete(self, q):
@@ -175,6 +182,10 @@ class SummaryCache:
         from daily_archive import read, save, summary_key, complete_summary, derive_summary
         selector = summary_key(q)
         shared = shared_archive_day(q)
+        denied_at = None
+        if shared:
+            from daily_archive import Archive, fresh_after_denial
+            denied_at = Archive().native_denial(q['start'],q['authorization_scope'])
         with self.lock:
             failures = self.summary_denials.get(q['start'],{}) if shared else {}
             denied = bool(failures)
@@ -187,7 +198,7 @@ class SummaryCache:
                     if name in entry and entry[name]['state'] != 'pending':
                         entry[name].update(state='denied',value=None,at=failures[name])
         archived = None
-        if not q.get('refresh') and not denied:
+        if not q.get('refresh') and not denied and denied_at is None:
             if shared:
                 from daily_archive import read_shared_summary
                 archived = read_shared_summary(selector)
@@ -209,7 +220,15 @@ class SummaryCache:
         code, value = self.get_live(q)
         with self.lock:
             if shared and self.summary_denials.get(q['start']):
+                if code in (202,429):return code,value
+                if any(s.get('status')=='pending' for s in value.get('sources',{}).values()):
+                    return 202, {'status':'pending','retryAfter':2}
                 return 403, {'status':'denied','error':'source_permission_denied'}
+        if denied_at and not fresh_after_denial(value,denied_at):
+            if code in (202,429):return code,value
+            if code==200 and any(s.get('status')=='pending' for s in value.get('sources',{}).values()):
+                return 202, {'status':'pending','retryAfter':2}
+            return 403, {'status':'denied','error':'source_permission_denied'}
         if code == 200 and complete_summary(value):
             try:
                 with self.admission():save('summary',selector,value)

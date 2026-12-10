@@ -16,9 +16,8 @@ import time
 
 sys.path.append('/opt/fs-hermes-fc')
 
-from daily_archive import Archive, ROOT, TZ, cutoff, encoded, complete_native, complete_summary, native_key, summary_key, whole_site_reader, capture_time
+from daily_archive import Archive, ROOT, TZ, cutoff, encoded, complete_native, complete_summary, native_key, summary_key, whole_site_reader, capture_time, fresh_after_denial, ARCHIVE_ACTOR
 
-ARCHIVE_ACTOR = 'wulv'
 
 
 def profiles():
@@ -226,6 +225,7 @@ def run_once(daily=False,budget=480):
         requested=prior.get('requestedAt') or datetime.now(timezone.utc).isoformat()
         base=dict(prior,query=args,cadence=cadence,family=family,requestedAt=requested)
         shared_summary=False
+        denied_at=None
         if not marketing:
             from live_summary import query
             summary_q=None
@@ -239,12 +239,15 @@ def run_once(daily=False,budget=480):
                 atomic(state_path,state);deferred[port]='failed';continue
             try:
                 shared_summary=not native and whole_site_reader(selector)
-                if shared_summary and prior.get('reason')=='permission_denied' and prior.get('retryable') is False:
-                    # Only independent native evidence obtained after the denial can clear the receipt.
+                if shared_summary:
+                    if prior.get('summaryDeniedAt'):
+                        denied_at=capture_time(prior['summaryDeniedAt'])
+                    elif prior.get('reason')=='permission_denied':
+                        denied_at=observed_at(prior) or now
+                if denied_at:
                     cached=store.get_summary(selector)
-                    observed=observed_at(prior)
-                    if not cached or not observed or not complete_summary(cached):continue
-                    if any(capture_time(cached['sources'][name]['capturedAt'])<=observed for name in ('Admin','Order','Shipping')):continue
+                    if cached and any(capture_time(cached['sources'][n]['capturedAt'])<=denied_at for n in ('Admin','Order','Shipping')):
+                        cached=None
                 else:
                     cached=store.prepare_summary(selector) if shared_summary else store.get(family,selector)
                 cached_complete=cached is not None and (complete_native(cached) if native else (complete_summary(cached) and summary_fresh(cached,summary_q,now)))
@@ -259,13 +262,15 @@ def run_once(daily=False,budget=480):
             if cached_complete:
                 if prior.get('status')!='complete' or (daily and correction_day!=now.date().isoformat()):
                     updated=dict(base,status='complete',reason='existing_complete_archive',retryable=False,failures=0,retryAfter=0,at=now.isoformat(),lastObservedAt=datetime.now(timezone.utc).isoformat())
+                    updated.pop('summaryDeniedAt',None)
                     if daily:updated['correctionDay']=now.date().isoformat()
                     state[key]=updated
                     atomic(state_path,state)
                 reused+=1;continue
         if port in limited_ports:continue
-        if prior.get('retryable') is False and prior.get('status')=='failed':continue
+        if not denied_at and prior.get('retryable') is False and prior.get('status')=='failed':continue
         if retry_at(prior)>time.time():continue
+        if denied_at and prior.get('status')!='pending' and time.time()<denied_at.timestamp()+300:continue
         # Pace new 8931 admissions, while pending observations and archived reads stay immediate.
         if port==8931 and prior.get('status')!='pending':
             now_monotonic=time.monotonic()
@@ -276,6 +281,10 @@ def run_once(daily=False,budget=480):
             if delay:time.sleep(delay)
             if time.monotonic()>=deadline:break
         params={k:v for k,v in args.items() if k!='archiveFamily' and (not marketing or k!='profile')}
+        if denied_at:
+            base['summaryDeniedAt']=denied_at.isoformat()
+            store.record_native_denial(args['start'],scope=authorization_scope,observed=denied_at)
+            if prior.get('status')!='pending':params['refresh']='true'
         catalog_failed=None
         if native:
             if catalog_reply is None:
@@ -310,6 +319,9 @@ def run_once(daily=False,budget=480):
             deferred_refresh=(value.get('archive') or {}).get('refreshDeferred') is True
             if daily and marketing and (deferred_refresh or code==429):state[key]['refreshPending']=True
             if deferred_refresh:valid=False
+            if valid and denied_at and not fresh_after_denial(value,denied_at):
+                valid=False
+                code,value=503,{'status':'unavailable','error':'native_recovery_pending'}
             if valid and shared_summary:
                 store.publish_summary(selector,value)
             capture=(value.get('archive') or {}).get('sourceCapturedAt') or value.get('generatedAt') or ''
@@ -321,6 +333,12 @@ def run_once(daily=False,budget=480):
             outcome,reason,retryable='unavailable','summary_archive_io:'+type(error).__name__,True
         except (ValueError,KeyError,TypeError) as error:
             outcome,reason,retryable='failed',str(error) if shared_summary else 'source_schema_invalid',False
+        if shared_summary and reason=='permission_denied':
+            observed=datetime.now(timezone.utc)
+            store.record_native_denial(args['start'],scope=authorization_scope,observed=observed)
+            state[key]['summaryDeniedAt']=observed.isoformat()
+            outcome,retryable='unavailable',True
+        if outcome=='complete':state[key].pop('summaryDeniedAt',None)
         failures=0 if outcome=='complete' else prior.get('failures',0)+(outcome not in ('pending','busy'))
         retry=0 if not retryable else 2 if outcome=='pending' else 300 if outcome=='busy' else min(14400,300*2**min(failures-1,6))
         state[key].update(status=outcome,reason=reason,retryable=retryable,httpStatus=code,failures=failures,at=datetime.now(TZ).isoformat(),lastObservedAt=datetime.now(timezone.utc).isoformat(),retryAfter=time.time()+retry if retry else 0)

@@ -62,7 +62,7 @@ class Jobs(unittest.TestCase):
         args=dict(self.business,profile='MMOEXP')
         self.work=[args]
         observed=Clock.at-timedelta(hours=1)
-        self.seed(args,status='failed',reason='permission_denied',retryable=False,failures=1,at=observed.isoformat())
+        self.seed(args,status='failed',reason='permission_denied',retryable=False,failures=1,at=observed.isoformat(),retryAfter=time.time()+300)
         with patch.object(jobs,'read_route') as read:
             for minutes,expected in ((-5,0),(5,1)):
                 stamp=(observed+timedelta(minutes=minutes)).isoformat()

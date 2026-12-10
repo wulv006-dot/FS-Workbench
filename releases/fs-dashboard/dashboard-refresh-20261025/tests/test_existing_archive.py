@@ -292,22 +292,23 @@ class WholeSiteSummary(unittest.TestCase):
         profiles = {'MMOEXP': ('MMOEXP','aggregate',0,'','mmoexp')}
         self.a, self.b = [query(params,profiles,datetime(2026,12,9,tzinfo=archive.TZ),
                                 authorization_scope='actor:'+archive.hashlib.sha256(s).hexdigest())
-                          for s in (b'fixture-one',b'fixture-two')]
+                          for s in (b'wulv',b'fixture-two')]
 
     def payload(self, q, hour):
         from live_summary import key_of
         stamp = f'2026-12-08T{hour:02}:00:00+00:00'
         common = dict(status='available',period=q['period'],capturedAt=stamp)
+        def metric(value,unit): return dict(value=value,unit=unit,status='available')
         scope = dict(site='all',game='all',country_code='all',period=q['period'])
-        admin = dict(common,system='admin.p2pah.cn',endpoint='/admin/order.Order/orderStaticsDetailByEs',
+        admin = dict(common,currency='USD',system='admin.p2pah.cn',endpoint='/admin/order.Order/orderStaticsDetailByEs',
                      requested_scope=scope,effective_scope=scope,normalisedScope='all-websites',
                      filters=dict(site='',game='',country_code='',order_status='',pay_status=1,time_unit=1,
                                   client='',pay_type='',cid='',discount_code='',product_type='',date=list(q['period'].values())),
-                     metrics={'synthetic':hour})
-        order = dict(common,system='order.p2pah.cn',endpoint='/stats/admin_order/index.html',normalisedScope='all-websites',
+                     metrics=dict(orders=metric(hour,'orders'),revenueUsd=metric(hour*3,'USD')))
+        order = dict(common,currency='USD',orders=hour,revenueUsd=hour*3,metrics={'profitMarginPct':metric(-3.5,'percent')},system='order.p2pah.cn',endpoint='/stats/admin_order/index.html',normalisedScope='all-websites',
                      filters=dict(gid='0',status='',tid='',start_paytime=q['period']['start'],end_paytime=q['period']['end']))
         import business_shipping
-        shipping = dict(common,system='order.p2pah.cn',endpoint=business_shipping.ENDPOINT,sourceContract='order-shipping-v1',
+        shipping = dict(common,currency='CNY',metrics=dict(profitCny=metric(-1,'CNY'),shippingCostCny=metric(4,'CNY'),shippingSalesCny=metric(3,'CNY')),system='order.p2pah.cn',endpoint=business_shipping.ENDPOINT,sourceContract='order-shipping-v1',
                         normalisedScope='www.mmoexp.com',filters=business_shipping.filters(q),
                         shippingSelection=business_shipping.selection(q))
         return dict(schemaVersion=1,query=q,rangeId=key_of(q),status='available',stale=False,generatedAt=stamp,
@@ -373,7 +374,7 @@ class WholeSiteSummary(unittest.TestCase):
             self.assertEqual(jobs.run_once(False,5)['reused'],1)
             read.assert_called_once()
         got=self.store.get_summary(archive.summary_key(self.b))
-        self.assertEqual(got['profile']['supplement']['metrics'],{'synthetic':4})
+        self.assertEqual(got['profile']['supplement']['metrics']['orders']['value'],4)
         self.assertEqual(len(list(self.store.root.rglob('*.gz'))),1)
 
     def test_source_denial_on_refresh_prevents_other_reader_replay(self):
@@ -382,7 +383,8 @@ class WholeSiteSummary(unittest.TestCase):
         self.store.publish_summary(ka,self.payload(self.a,1))
         denied=Mock(side_effect=PermissionError('native_denied'))
         cache=SummaryCache(denied,denied,{'MMOEXP':('MMOEXP','aggregate',0,'','mmoexp')},shipping_read=denied)
-        with patch.object(archive,'Archive',return_value=self.store):
+        with patch.object(archive,'Archive',return_value=self.store), \
+             patch.object(self.store,'record_native_denial',side_effect=OSError('archive unavailable')):
             cache.get(dict(self.a,refresh=True))
             cache.close()
             with patch.object(self.store,'get_summary',side_effect=AssertionError('denied cache replay')):
@@ -406,6 +408,74 @@ class WholeSiteSummary(unittest.TestCase):
         self.assertEqual(self.store.get_summary(ka)['archive']['version'],version)
         self.assertTrue(path.exists())
 
+    def test_both_denied_cadences_recover_through_authorized_native_route_after_restart(self):
+        import ast,importlib.util
+        from contextlib import ExitStack
+        from live_summary import SummaryCache,query
+        import live_summary
+        job_file=SOURCE.parents[1]/'nightly-pipeline-20261023/source/archive_jobs.py'
+        spec=importlib.util.spec_from_file_location('fixture_recovery_jobs',job_file)
+        jobs=importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(jobs)
+        profiles={'MMOEXP':('MMOEXP','aggregate',0,'','mmoexp')}
+        args=dict(mode='summary',profile='MMOEXP',start=self.day,end=self.day)
+        now=datetime.now(timezone.utc)-timedelta(hours=1)
+        permitted=False
+        counts=dict.fromkeys(('supplement','primary','shipping'),0)
+        def record(field,q):
+            counts[field]+=1
+            if not permitted:raise PermissionError('fixture_native_denied')
+            result=self.payload(q,6)['profile'][field]
+            result['capturedAt']=now.isoformat()
+            return result
+        class InlinePool:
+            def submit(self,fn,*args):fn(*args)
+        def service():
+            cache=SummaryCache(lambda q:record('supplement',q),lambda q:record('primary',q),profiles,
+                               shipping_read=lambda q:record('shipping',q),clock=lambda:now.timestamp())
+            cache.close()
+            cache.pools={key:InlinePool() for key in cache.readers}
+            return cache
+        cache=service()
+        tree=ast.parse((SOURCE/'range_api.py').read_text(encoding='utf-8'))
+        route=next(n for n in tree.body if isinstance(n,ast.FunctionDef) and n.name=='get_range')
+        env=dict(hashlib=archive.hashlib,SUMMARY=cache,PROFILE_MAP=profiles,summary_query=query,USERS=None)
+        exec(compile(ast.Module(body=[route],type_ignores=[]),'actual-range-route','exec'),env)
+        def get(params,*args,**kwargs):
+            return env['get_range']({k:[v] for k,v in params.items()},summary_actor=jobs.ARCHIVE_ACTOR)
+        with ExitStack() as s:
+            for module in (archive,live_summary,jobs):
+                clock=s.enter_context(patch.object(module,'datetime',wraps=datetime))
+                clock.now.side_effect=lambda zone:now.astimezone(zone)
+            timer=s.enter_context(patch.object(jobs,'time',wraps=__import__('time')))
+            timer.time.side_effect=lambda:now.timestamp()
+            s.enter_context(patch.object(archive,'Archive',return_value=self.store))
+            for key,val in dict(ROOT=self.store.root,Archive=lambda:self.store,profiles=lambda:profiles,candidates=lambda *a:[args],
+                                atomic=lambda p,v:p.write_bytes(archive.encoded(v))).items():
+                s.enter_context(patch.object(jobs,key,val))
+            read=s.enter_context(patch.object(jobs,'read_route',side_effect=get))
+            self.store.publish_summary(archive.summary_key(self.a),self.payload(self.a,1))
+            self.assertEqual(get(dict(args,refresh='true'))[0],403)
+            env['SUMMARY']=service()
+            code,body=get(args)
+            self.assertEqual(code,403)
+            self.assertNotIn('profile',body)
+            # Each natural cadence records the native denial and respects its retry delay.
+            for daily in (True,False):self.assertEqual(jobs.run_once(daily,5)['completed'],0)
+            calls=read.call_count
+            for daily in (True,False):self.assertEqual(jobs.run_once(daily,5)['completed'],0)
+            self.assertEqual(read.call_count,calls)
+            now+=timedelta(minutes=11)
+            permitted=True
+            before=dict(counts)
+            self.assertEqual(jobs.run_once(True,5)['completed'],1)
+            self.assertEqual(read.call_args.args[0]['refresh'],'true')
+            calls=read.call_count
+            self.assertEqual(jobs.run_once(False,5)['reused'],1)
+            self.assertEqual(read.call_count,calls)
+            self.assertEqual({k:counts[k]-n for k,n in before.items()},dict.fromkeys(counts,1))
+            self.assertEqual(self.store.get_summary(archive.summary_key(self.b))['profile']['supplement']['metrics']['orders']['value'],6)
+
     def test_competing_writers_and_stale_cleanup_preview(self):
         from concurrent.futures import ThreadPoolExecutor
         ka=archive.summary_key(self.a)
@@ -415,7 +485,7 @@ class WholeSiteSummary(unittest.TestCase):
             futures=[pool.submit(self.store.publish_summary,ka,self.payload(self.a,h)) for h in (3,5,4)]
             for f in futures: f.result()
         got=self.store.get_summary(ka)
-        self.assertEqual(got['profile']['supplement']['metrics']['synthetic'],5)
+        self.assertEqual(got['profile']['supplement']['metrics']['orders']['value'],5)
         with self.assertRaisesRegex(ValueError,'preview_changed'):
             self.store.reconcile_summary(self.day,clean=plan['canonical'])
         self.store.reconcile_summary(self.day,clean=got['archive']['version'])
@@ -441,6 +511,119 @@ class WholeSiteSummary(unittest.TestCase):
         plan=self.store.reconcile_summary(self.day,publish=True)
         self.assertTrue(plan['blocked'])
         self.assertIsNone(self.store.get_summary(archive.summary_key(self.b)))
+
+    def test_legacy_cutover_is_explicit_and_scheduler_alias_keeps_range_derivation(self):
+        ka,kb=map(archive.summary_key,(self.a,self.b))
+        self.store.put('summary',kb,self.payload(self.b,4))
+        self.assertIsNone(self.store.prepare_summary(ka))
+        self.store.publish_summary(ka,self.payload(self.a,3))
+        self.assertIsNone(self.store.reconcile_summary(self.day)['canonical'])
+        self.assertEqual(self.store.get('summary',kb)['profile']['supplement']['metrics']['orders']['value'],4)
+        # Also cover a migrated day on which the scheduler never had a legacy pointer.
+        plan=self.store.reconcile_summary(self.day,publish=True)
+        from contextlib import closing
+        with closing(self.store.database(True)) as db, db:
+            db.execute('DELETE FROM latest WHERE key=?',(self.store.identity('summary',ka),))
+        self.assertEqual(self.store.prepare_summary(ka)['archive']['version'],plan['canonical'])
+        self.assertEqual(self.store.get('summary',ka)['archive']['version'],plan['canonical'])
+        with self.assertRaises(ValueError):self.store.prepare_summary(kb)
+
+    def test_conflicting_retired_revision_and_incomplete_metrics_cannot_be_cleaned(self):
+        ka=archive.summary_key(self.a)
+        original=self.payload(self.a,1)
+        self.store.put('summary',ka,original)
+        conflict=self.payload(self.a,1)
+        conflict['profile']['supplement']['metrics']['orders']['value']=12
+        self.store.put('summary',ka,conflict)
+        self.store.put('summary',ka,self.payload(self.a,4))
+        self.assertTrue(self.store.reconcile_summary(self.day,publish=True)['blocked'])
+        for source,name in (('supplement','orders'),('supplement','revenueUsd'),('primary','profitMarginPct'),
+                            ('shipping','profitCny'),('shipping','shippingSalesCny'),('shipping','shippingCostCny')):
+            incomplete=self.payload(self.a,6)
+            incomplete['profile'][source]['metrics'].pop(name)
+            with self.subTest(name=name),self.assertRaises(ValueError):
+                self.store.publish_summary(ka,incomplete)
+
+    def test_rereads_changed_pointer_and_recovers_retirement_after_committed_write(self):
+        ka=archive.summary_key(self.a)
+        first=self.store.publish_summary(ka,self.payload(self.a,1))
+        old_read=self.store._object
+        def switch_during_read(row):
+            if row['version']==first:
+                with patch.object(self.store,'_object',side_effect=old_read):
+                    self.store.publish_summary(ka,self.payload(self.a,3))
+            return old_read(row)
+        with patch.object(self.store,'_object',side_effect=switch_during_read):
+            got=self.store.get_summary(ka)
+        self.assertEqual(got['profile']['supplement']['metrics']['orders']['value'],3)
+        with patch.object(self.store,'_finish_summary_cleanup',side_effect=OSError('interrupted after commit')):
+            with self.assertRaises(OSError):self.store.publish_summary(ka,self.payload(self.a,5))
+        self.store.publish_summary(ka,self.payload(self.a,5))
+        self.assertEqual(len(list(self.store.root.rglob('*.gz'))),1)
+
+    def test_metric_units_missing_and_real_zero_are_distinct(self):
+        ka=archive.summary_key(self.a)
+        current=self.store.publish_summary(ka,self.payload(self.a,1))
+        for source,metric,change in (
+                ('supplement','orders',{'value':True}),('supplement','revenueUsd',{'unit':'CNY'}),
+                ('primary','profitMarginPct',{'status':'not_provided','value':None}),
+                ('shipping','shippingSalesCny',{'status':'unavailable','value':None})):
+            incomplete=self.payload(self.a,4)
+            incomplete['profile'][source]['metrics'][metric].update(change)
+            with self.subTest(metric=metric),self.assertRaises(ValueError):
+                self.store.publish_summary(ka,incomplete)
+            self.assertEqual(self.store.get_summary(ka)['archive']['version'],current)
+        empty=self.payload(self.a,5)
+        p=empty['profile']
+        for field in ('orders','revenueUsd'):p['supplement']['metrics'][field]['value']=0
+        p['primary'].update(orders=0,revenueUsd=0)
+        p['primary']['metrics']['profitMarginPct'].update(status='not_applicable',value=None)
+        for metric in p['shipping']['metrics'].values():metric['value']=0
+        self.store.publish_summary(ka,empty)
+        self.assertEqual(self.store.get_summary(ka)['profile']['shipping']['metrics']['profitCny']['value'],0)
+
+    def test_dangling_actor_pointer_keeps_original_bytes(self):
+        from contextlib import closing
+        ka,kb=map(archive.summary_key,(self.a,self.b))
+        self.store.put('summary',ka,self.payload(self.a,1))
+        self.store.put('summary',kb,self.payload(self.b,2))
+        with closing(self.store.database(True)) as db, db:
+            db.execute('UPDATE latest SET version=? WHERE key=?',('f'*64,self.store.identity('summary',ka)))
+        plan=self.store.reconcile_summary(self.day,publish=True)
+        self.assertTrue(plan['blocked'])
+        self.assertIsNone(plan['canonical'])
+        self.assertEqual((len(list(self.store.root.rglob('*.gz'))),plan['cleanable']),(2,[]))
+        with self.assertRaisesRegex(ValueError,'head_unconfirmed'):
+            self.store.publish_summary(ka,self.payload(self.a,4))
+        self.assertTrue(self.store.reconcile_summary(self.day)['blocked'])
+
+    def test_authorized_range_derives_complete_shared_days_without_reader_writes(self):
+        from live_summary import SummaryCache
+        import copy
+        for day in ('2026-12-06',self.day):
+            q=copy.deepcopy(self.a)
+            q.update(start=day,end=day,period=dict(start=day+' 00:00',end=(date.fromisoformat(day)+timedelta(days=1)).isoformat()+' 00:00'))
+            self.store.publish_summary(archive.summary_key(q),self.payload(q,2))
+        readq=dict(self.b,start='2026-12-06',period=dict(start='2026-12-06 00:00',end='2026-12-08 00:00'))
+        cache=SummaryCache(Mock(),Mock(),{})
+        self.addCleanup(cache.close)
+        with patch.object(archive,'Archive',return_value=self.store),patch.object(cache,'get_live',return_value=(202,{'status':'pending'})):
+            code,body=cache.get(readq)
+            self.assertEqual((code,body['archive']['read'],body['archive']['days']),(200,'derived_daily_financials',2))
+            self.assertEqual(body['query']['authorization_scope'],self.b['authorization_scope'])
+            self.assertEqual(cache.get(dict(readq,admin_site='266'))[0],202)
+        self.assertIsNone(self.store.get('summary',archive.summary_key(self.b)))
+
+    def test_proven_other_key_with_a_corrupt_latest_cannot_block_target(self):
+        ka=archive.summary_key(self.a)
+        self.store.put('summary',ka,self.payload(self.a,1))
+        other=dict(ka,admin_site='266')
+        self.store.put('summary',other,dict(generatedAt='2026-12-08T03:00:00Z'))
+        broken=self.store.put('summary',other,dict(generatedAt='2026-12-08T04:00:00Z'))
+        path=next(self.store.root.rglob(broken+'.json.gz'))
+        path.write_bytes(b'damaged')
+        self.assertTrue(self.store.reconcile_summary(self.day,publish=True)['canonical'])
+        self.assertTrue(path.exists())
 
     def test_incomparable_source_clocks_protect_all_generations(self):
         ka,kb=map(archive.summary_key,(self.a,self.b))
@@ -480,7 +663,7 @@ class WholeSiteSummary(unittest.TestCase):
             with self.assertRaises(ValueError):
                 env['get_range'](dict(params,authorization_scope=[archive.SUMMARY_WRITER]),summary_actor='fixture-one')
             archive.save('summary',ka,self.payload(self.a,7))
-            self.assertEqual(self.store.get('summary',ka)['profile']['supplement']['metrics']['synthetic'],6)
+            self.assertEqual(self.store.get('summary',ka)['profile']['supplement']['metrics']['orders']['value'],6)
 
     def test_newest_three_source_capture_is_replayed_under_each_reader_identity(self):
         from live_summary import key_of
@@ -488,7 +671,7 @@ class WholeSiteSummary(unittest.TestCase):
             self.store.publish_summary(archive.summary_key(self.a),self.payload(self.a,hour))
         for q in (self.a,self.b):
             got = self.store.get_summary(archive.summary_key(q))
-            self.assertEqual(got['profile']['supplement']['metrics']['synthetic'],4)
+            self.assertEqual(got['profile']['supplement']['metrics']['orders']['value'],4)
             self.assertEqual((got['query'],got['rangeId']),(q,key_of(q)))
         self.assertIsNone(self.store.get_summary(archive.summary_key(dict(self.b,admin_site='266'))))
         self.assertEqual(len(list(self.store.root.rglob('*.gz'))),1)
