@@ -109,9 +109,11 @@ class HomeSnapshotTests(unittest.TestCase):
             if span['start'].endswith('00:00'):
                 src['orders'] = [order(1)]
                 src['shipping'] = [ship(1,at=day+' 09:00:00')]
+                src['shipping_orders'] = [order(1)]
                 if span['end'].endswith('19:25'):
                     src['orders'].append(order(2))
                     src['shipping'][0]['sale_total']='200'
+                    src['shipping_orders'][0]['platform']='XBOX'
             return src
         with tempfile.TemporaryDirectory() as directory:
             inputs=Inputs(Path(directory),'A')
@@ -121,6 +123,7 @@ class HomeSnapshotTests(unittest.TestCase):
             self.assertEqual([x['coverage']['period']['start'] for x in chunks],[day+' 00:00',day+' 12:25'])
             changes=inputs.update(day,day+' 19:25',at+timedelta(hours=7),capture)
             self.assertEqual((changes['late'],changes['revised'],changes['removed']),(1,1,0))
+            self.assertEqual(changes['membership_revised'],1)
             self.assertEqual(len(inputs.pieces(day,day)),1)
 
     def test_closed_and_incremental_inputs_use_native_projection_and_refuse_gaps(self):
@@ -128,6 +131,7 @@ class HomeSnapshotTests(unittest.TestCase):
         from test_fc_dashboard import CFG, order, ship, dataset
         from fc_detail_model import aggregate
         from home_snapshot import DETAIL_FILTERS
+        from unittest.mock import patch
         spans = [('2026-10-11 00:00','2026-10-12 00:00'), ('2026-10-12 00:00','2026-10-12 12:31')]
         rows = [order(1), order(2, paytime='2026-10-12 09:00:00')]
         shipments = [ship(1), ship(2,'900','450','TEST2',at='2026-10-12 10:00:00')]
@@ -135,7 +139,8 @@ class HomeSnapshotTests(unittest.TestCase):
         for i, (lo, hi) in enumerate(spans):
             src = dataset([rows[i]], [shipments[i]])
             src['coverage'].update(period={'start':lo,'end':hi}, paid_complete=True)
-            src['shipping_coverage'].update(native_summary_reconciled=True, period=src['coverage']['period'])
+            src['shipping_coverage'].update(native_summary_reconciled=True, period=src['coverage']['period'],
+                                            membership_contract='native-membership-test')
             pieces.append(src)
         when = {'start':spans[0][0], 'end':spans[-1][1]}
         q = dict(mode='fc-detail', profile='FC27', start='2026-10-11', end='2026-10-12', grain='day',
@@ -143,7 +148,13 @@ class HomeSnapshotTests(unittest.TestCase):
         expected = dataset(rows, shipments)
         expected['coverage'].update(period=when, paid_complete=True)
         expected['shipping_coverage'].update(native_summary_reconciled=True, period=when)
-        result = project(pieces, q, CFG)
+        with patch('home_source.aggregate',wraps=aggregate) as native_aggregate:
+            result = project(pieces, q, CFG)
+            self.assertEqual(native_aggregate.call_args.args[0]['shipping_coverage']['membership_contract'],
+                             'native-membership-test')
+            del pieces[-1]['shipping_coverage']['membership_contract']
+            project(pieces,q,CFG)
+            self.assertNotIn('membership_contract',native_aggregate.call_args.args[0]['shipping_coverage'])
         for platform, detail in result.items():
             native = aggregate(expected, {**q,'platform':platform}, CFG)['fc_dashboard']
             self.assertEqual(detail['fc_dashboard']['totals'], native['totals'])

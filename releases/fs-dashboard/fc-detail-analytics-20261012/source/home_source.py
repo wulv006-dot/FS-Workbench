@@ -8,21 +8,29 @@ from collections import defaultdict
 
 from fc_detail_model import aggregate, deduplicate
 
+MEMBERSHIP_FIELDS = ('site_id','site_group','platform','platform_status','category','category_status')
+
 
 def changed_facts(before, after, cutoff):
     def index(parts):
-        facts = {}
+        facts, membership = {}, {}
         for p in parts:
+            known = defaultdict(list)
+            for r in p['shipping_orders']:
+                known[(r.get('site'),r['id'])].append(tuple(r.get(k) for k in MEMBERSHIP_FIELDS))
             for r in p['orders']:
                 if r['paid_at'][:16].replace('T', ' ') < cutoff:
                     facts[('paid', r.get('site_id'), r['id'])] = r
             for r in p['shipping']:
                 if r['trade_at'][:16] < cutoff:
                     facts[('shipped', r['source'], r['delivery_id'])] = r
-        return facts
-    old, new = index(before), index(after)
+                    key = r['source'], r['sn']
+                    membership[key] = sorted(known[key],key=repr)
+        return facts, membership
+    (old, old_members), (new, new_members) = index(before), index(after)
     return dict(late=len(new.keys()-old.keys()), removed=len(old.keys()-new.keys()),
-                revised=sum(old[k] != new[k] for k in old.keys() & new.keys()))
+                revised=sum(old[k] != new[k] for k in old.keys() & new.keys()),
+                membership_revised=sum(old_members[k] != new_members[k] for k in old_members.keys() & new_members.keys()))
 
 
 class Inputs:
@@ -101,8 +109,7 @@ def project(pieces, query, config):
         # ambiguous delivery membership. Conflicting native evidence needs one exact-range read.
         for key in {(r['source'],r['sn']) for r in data['shipping']}:
             group = source_members[key]
-            proof_key = tuple(group[0].get(k) for k in ('site_id','site_group','platform','platform_status',
-                                                         'category','category_status')) if len(group)==1 else None
+            proof_key = tuple(group[0].get(k) for k in MEMBERSHIP_FIELDS) if len(group)==1 else None
             if key in membership_proof and membership_proof[key] != proof_key:
                 raise ValueError('home_membership_revision_conflict')
             members[key],membership_proof[key] = group,proof_key
@@ -126,6 +133,9 @@ def project(pieces, query, config):
                     native_summary_reconciled=True, reconciliation_status='matched',
                     membership_status='available' if complete else 'partial',
                     membership_failures=sum(p.get('membership_failures', 0) for p in proofs))
+    contracts = {p.get('membership_contract') for p in proofs}
+    if len(contracts) == 1 and None not in contracts:
+        evidence['membership_contract'] = contracts.pop()
     if any(p.get('membership_read_failed') or p.get('reason') == 'shipping_membership_failed' for p in proofs):
         evidence['membership_read_failed'] = True
     unique_orders = deduplicate(orders)
