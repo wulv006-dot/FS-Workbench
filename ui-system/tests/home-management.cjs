@@ -32,7 +32,18 @@ test('goal uses stored progress per project and a covered subtotal for the manag
 
 test('daily USD points retain losses, zero and gaps for the selected payment dates', () => {
   const scope = {daily:['01','03','04','09'].map((d,i) => ({d:'2026-12-'+d,prof:[10,-5,0,null][i]}))};
-  const points = range => homeDailyPoints(scope, range, '2026-12-09', '2026-12-03');
-  assert.deepEqual(points('week').map(p=>p.value), [-5,0,null]);
-  assert.deepEqual(points('yesterday'), [{date:'2026-12-09', value:null}]);
+  const points = (range, start) => homeDailyPoints(scope, range, '2026-12-09', start).map(p=>p.value);
+  assert.deepEqual(points('week', '2026-12-03'), [-5,0,null]);
+  assert.deepEqual(points('month', '2026-12-01'), [10,-5,0,null]);
+});
+
+test('yesterday plots only the dated profit from its own window', () => {
+  const date = '2026-11-30';
+  const scope = {daily:[{d:date, prof:99}]};
+  const points = () => homeDailyPoints(scope, 'yesterday', date, date);
+  assert.deepEqual(points(), []);
+  for (const prof of [-3.25, 0, null]) {
+    scope.yesterday = {period:{start:date, end:date}, values:{prof}};
+    assert.deepEqual(points(), [{date, value:prof}]);
+  }
 });

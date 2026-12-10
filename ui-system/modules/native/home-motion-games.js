@@ -47,9 +47,13 @@ function homeMonthGoal(projects, project, all, period) {
 }
 
 function homeDailyPoints(scope, range, end, start) {
-  const daily = (scope?.daily || []).filter(row => row.d >= start && row.d <= end);
-  const rows = range === 'yesterday' ? daily.filter(row => row.d === end) : daily;
-  return rows.map(row => ({date:row.d, value:row.prof}));
+  if (range === 'yesterday') {
+    const yesterday = scope?.yesterday;
+    const date = yesterday?.period?.end;
+    return date ? [{date, value:yesterday.values?.prof}] : [];
+  }
+  return (scope?.daily || []).filter(row => row.d >= start && row.d <= end)
+    .map(row => ({date:row.d, value:row.prof}));
 }
 
 function homeAnalyticsLink(profile, start, end) {

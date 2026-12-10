@@ -158,11 +158,19 @@ class HomeManagement(unittest.TestCase):
             expect(self.page.locator('[data-goal-actual]')).to_have_attribute('aria-label','—')
         type(self).code, type(self).view = 200, bundle('2026-11-30')
         self.page.clock.set_fixed_time(datetime(2026,12,1,12,tzinfo=samples.facts.SH))
+        self.requests.clear()
         self.page.goto(self.url+'?game=FC27&range=month')
         expect(self.page.locator('.metric small').first).to_have_text('本月刚开始，昨天属于上月')
         expect(self.page.locator('[data-goal-prev]')).to_have_attribute('href',
             '/dashboard/analytics/?mode=business&b_profile=FC27&b_range=custom&b_start=2026-11-01&b_end=2026-11-30')
         expect(self.page.locator('[data-fc-detail]')).to_be_visible()
+        self.page.locator('[data-range-seg] [data-range="yesterday"]').click()
+        for key, profit in [('FC27','$20.50'), ('ALL','$518.00')]:
+            self.page.locator(f'[data-game-seg] [data-range="{key}"]').click()
+            expect(self.page.locator('[data-read-date]')).to_have_text('2026-11-30')
+            expect(self.page.locator('[data-read-value]')).to_have_attribute('aria-label',profit)
+            expect(self.page.locator('[data-chart-status]')).to_be_empty()
+        self.assertEqual([p for p in self.requests if p.startswith(VIEW)], [VIEW+'?period=2026-12'])
 
     def test_navigation_timing(self):
         # One fresh browser cache per pair. Mark a painted, nonempty four-card group.
