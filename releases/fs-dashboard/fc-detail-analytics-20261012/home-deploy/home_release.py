@@ -10,9 +10,10 @@ HERE = Path(__file__).resolve().parent
 SCOPE = 'fs-home-precompute-20261210'
 RUNTIME = '/opt/fs-exact-range-20261001/'
 UNITS = ('fs-home-precompute.service', 'fs-home-precompute.timer')
-NAMES = ('fc_detail.py','fc_dashboard.py','home_snapshot.py','home_runtime.py','home_source.py','home_worker.py')
+NAMES = ('fc_detail.py','fc_detail_reader.py','fc_dashboard.py','home_snapshot.py','home_runtime.py','home_source.py','home_worker.py')
 TARGETS = {**{n:RUNTIME+n for n in NAMES}, **{n:'/etc/systemd/system/'+n for n in UNITS}}
 BEFORE = {'fc_detail.py':'7874e6ca9bf3dfa75328e789367d38d61ee3ca13f0c17cb3dab12d51efb595a2',
+          'fc_detail_reader.py':'7c79c69466ef9e3ed12075d443efcf09330f2fd3d1c4d2f520a35c1c3499f44b',
           'fc_dashboard.py':'fb1a138a3a9f593166f1970c3a3f1260f207868755a27c551f08fa191fab14d0'}
 BUSINESS = '5ec1ac5ca2204f913f27f9b68a414d72e764e9c9bb3d563ee5a4aabdf4091475'
 BASE = HERE.parent / 'deploy/release_navigation.py'

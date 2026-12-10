@@ -130,7 +130,7 @@ class Sources:
                 enriching = True
                 return result
         try:
-            return collect(admin, {'period':period}, self.config, shipping_reader=shipping)
+            return collect(admin, {'period':period}, self.config, shipping_reader=shipping, include_current_backlog=False)
         finally:
             timing.log('input_timing', period=period, seconds={
                 s:round(timing.seconds[s]-before.get(s,0),3)

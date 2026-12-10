@@ -14,6 +14,40 @@ NOW = datetime(2026, 12, 10, 12, 25, tzinfo=BJ)
 
 
 class HomeSnapshotTests(unittest.TestCase):
+    def test_native_source_timing_separates_pages_summary_and_attribution_without_rows(self):
+        import io
+        import json
+        from contextlib import nullcontext, redirect_stdout
+        from unittest.mock import Mock, patch
+        from home_runtime import Sources, Timings
+        source=Sources.__new__(Sources)
+        source.config={}
+        source.timing=Timings()
+        source.session=Mock()
+        source.session.get_admin.return_value=(200,{'private':'private_test_row'})
+        source.session.get_order.return_value=(200,'private_test_row')
+        span={'start':'2026-12-10 00:00','end':'2026-12-10 12:26'}
+        def reader(admin,q,config,*,shipping_reader,include_current_backlog):
+            self.assertFalse(include_current_backlog)
+            admin('/private_test_url')
+            shipping_reader(q['period'])
+            admin('/private_test_url')
+            return 'result'
+        def shipping(session,span,*,progress):
+            for page in (1,2): progress(page,2)
+            session.get_order('/private_test_url')
+            return {}
+        output=io.StringIO()
+        with patch('home_runtime.time.monotonic',side_effect=range(32)), \
+             patch('fc_detail_reader.collect',reader),patch('fc_dashboard.collect_shipping',shipping), \
+             patch('home_runtime.admit'),patch('home_runtime.order_slot',nullcontext),redirect_stdout(output):
+            self.assertEqual(source.capture(span),'result')
+        self.assertNotIn('private_test',output.getvalue())
+        events=list(map(json.loads,output.getvalue().splitlines()))
+        self.assertEqual([e['page'] for e in events if e['event']=='order_page'],[1,2])
+        self.assertEqual(set(events[-1]['seconds']),{'admin','order_pages','native_summary','attribution'})
+        self.assertTrue(all(source.timing.seconds[key]>0 for key in events[-1]['seconds']))
+
     def test_worker_builds_three_ranges_and_readers_observe_only_whole_versions(self):
         import threading
         from home_worker import run
