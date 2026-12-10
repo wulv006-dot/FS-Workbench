@@ -155,11 +155,26 @@ function homeSummaryValues(d, profile, dates, mainSite) {
      days (anomaly prompt)        days     data.days[] {date, revenueUsd, orders, profitMarginPct}
    The 全站 ring and month targets never come from a snapshot: management config/api/view. */
 const HOME_SNAPSHOT_PERIOD = {yesterday: 'yesterday', week: 'week', month: 'month-closed'};
-// Published and closed today. G0-2 adds a line per cell when its snapshot is live.
-const HOME_SNAPSHOT_READY = new Set([
-  'main|yesterday|MMOEXP', 'main|week|MMOEXP',   // #1544
-  'detail|week|FC27'                              // #1544 (D-7..D-1, closed)
+/* Ready table: view × range × module → 'ready' | 'preparing'. Key `${game}|${range}|${module}`.
+   ready      read the published snapshot (goal/board: their published source)
+   preparing  show 「数据准备中」, no request (same state and text as FC27 本月)
+   absent     「接入中」, no request; the single-game ring and the 全站本月 ranking fall back to
+              the management view
+   modules: cards 四卡 · ranking 全站贡献排行 · sites 单游戏站点销售 · trend FC27 走势和平台 ·
+            goal 目标环 · board 全站进度板 (goal and board are month figures: range `month` only).
+   ranking and sites are painted from the cards' document, so they need cards ready.
+   Ready cells are the selectors home_closed.build_cells (#1549) publishes and
+   home_closed_store.read (#1550) serves; `days` is not published. */
+const HOME_READY = new Map([
+  ...HOME_RANGES.flatMap(([range]) => [
+    ['ALL|' + range + '|cards', 'ready'], ['ALL|' + range + '|ranking', 'ready'],
+    ['FC27|' + range + '|cards', 'ready'], ['FC27|' + range + '|trend', 'ready'],
+    ...['POE2','D4','AION2','WOW_FOREVER'].flatMap(g => [[g + '|' + range + '|cards', 'ready'], [g + '|' + range + '|sites', 'ready']])
+  ]),
+  ['ALL|month|goal', 'ready'], ['ALL|month|board', 'ready'],
+  ...['FC27','POE2','D4','AION2','WOW_FOREVER'].map(g => [g + '|month|goal', 'ready'])
 ]);
+function homeReady(game, range, module) { return HOME_READY.get(game + '|' + range + '|' + module) || null; }
 function homeSnapshotSpec(game, range, module) {
   const g = homeGame(game), all = g?.key === HOME_ALL;
   if (!g?.profile || !HOME_SNAPSHOT_PERIOD[range]) return null;
@@ -169,17 +184,23 @@ function homeSnapshotSpec(game, range, module) {
     : module === 'fc' && g.key === 'FC27' ? 'detail'
     : module === 'days' && !all && range === 'month' ? 'days' : null;
   if (!part) return null;
+  const state = homeReady(g.key, range, module === 'fc' ? 'trend' : module);
   return {part, profile: g.profile, period: HOME_SNAPSHOT_PERIOD[range],
-    route: part === 'main' || part === 'detail' ? 'FC27' : g.profile,
-    ready: HOME_SNAPSHOT_READY.has(part + '|' + range + '|' + g.profile)};
+    route: part === 'main' || part === 'detail' ? 'FC27' : g.profile, ready: state === 'ready', state};
 }
 function homeSnapshotQuery(spec, day) {
   return '/dashboard/fs-home/range.json?' + new URLSearchParams({mode: 'fc-detail', profile: spec.route,
     home: spec.period, part: spec.part, anchor: day});
 }
 /* The #1544 envelope. not_ready and missing data raise; stale is kept and reported. */
+const HOME_PREPARING = '数据准备中：合格的整段数据到位后自动显示，不用半日或旧数顶替。';
 function homeEnvelope(envelope, spec) {
   if (envelope?.period !== spec.period || envelope.part !== spec.part) throw Error('首页快照期间不匹配');
+  // FC27 本月 (吴律 12/10): until today's complete M-01..D-1 package is published, show
+  // 「数据准备中」, never an earlier day's package or a kept version.
+  if (spec.profile === 'FC27' && spec.period === 'month-closed' &&
+      (envelope.status === 'not_ready' || envelope.retained === true))
+    throw Object.assign(Error(HOME_PREPARING), {notReady: true, preparing: true});
   if (envelope.status === 'not_ready') throw Object.assign(Error(envelope.failure ? '本区间快照生成失败，尚无有效结果' : '本区间快照尚未生成'), {notReady: true});
   if (envelope.status !== 'available' || !envelope.data) throw Error('首页快照不可用');
   return envelope;
@@ -372,6 +393,6 @@ class HomeRequests {
 }
 
 if (typeof module !== 'undefined') module.exports = {HOME_GAMES, HOME_HOT, HOME_RANGES, HOME_TOOLS, HOME_TEAMS, HOME_RATE_NOTES,
-  HOME_SNAPSHOT_READY, homeGame, homeProjectRanking, homeTargetVersionMatches, homeCanonical, homeDateRetry, homeParseView, homeViewSearch, homeViewKey, homeDates, homeEstimatedProfit, homeSummaryValues,
+  HOME_READY, HOME_PREPARING, homeReady, homeGame, homeProjectRanking, homeTargetVersionMatches, homeCanonical, homeDateRetry, homeParseView, homeViewSearch, homeViewKey, homeDates, homeEstimatedProfit, homeSummaryValues,
   homeSnapshotSpec, homeSnapshotQuery, homeEnvelope, homeSnapshotAge, homeContribution, homeOverview, homeHotOrder, homeTarget,
   homeRateAnomalies, homeCuratedNotes, homeProjectMonth, homePreviousMonthHref, homeDashboardHref, HomeRequests};

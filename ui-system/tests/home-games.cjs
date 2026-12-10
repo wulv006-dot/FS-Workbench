@@ -82,16 +82,35 @@ test('dates close at yesterday: 昨天 hourly 00:00–23:00, 近 7 天 D-7..D-1,
   assert.notEqual(G.homeViewKey('D4', 'week', day), G.homeViewKey('D4', 'week', '2026-12-11'));
 });
 
-test('snapshot contract: closed periods only, #1544 cells ready, the rest waiting for G0-2', () => {
+test('ready table: view × range × module, the cells #1549/#1550 publish are ready, the rest waiting', () => {
   const spec = (g, r, m) => G.homeSnapshotSpec(g, r, m);
-  assert.deepEqual(spec('ALL', 'yesterday', 'cards'), {part: 'main', profile: 'MMOEXP', period: 'yesterday', route: 'FC27', ready: true});
+  assert.deepEqual(spec('ALL', 'yesterday', 'cards'), {part: 'main', profile: 'MMOEXP', period: 'yesterday', route: 'FC27', ready: true, state: 'ready'});
   assert.equal(spec('ALL', 'week', 'cards').ready, true);
-  assert.deepEqual(spec('ALL', 'month', 'cards'), {part: 'main', profile: 'MMOEXP', period: 'month-closed', route: 'FC27', ready: false});
+  assert.deepEqual(spec('ALL', 'month', 'cards'), {part: 'main', profile: 'MMOEXP', period: 'month-closed', route: 'FC27', ready: true, state: 'ready'});
   assert.equal(spec('ALL', 'week', 'ranking').part, 'main');
   assert.equal(spec('FC27', 'week', 'fc').ready, true);
-  assert.equal(spec('FC27', 'yesterday', 'fc').ready, false);
+  assert.equal(spec('FC27', 'yesterday', 'fc').ready, true);
   assert.equal(spec('FC27', 'month', 'fc').period, 'month-closed');
-  assert.deepEqual(spec('D4', 'week', 'sites'), {part: 'summary', profile: 'D4', period: 'week', route: 'D4', ready: false});
+  assert.deepEqual(spec('D4', 'week', 'sites'), {part: 'summary', profile: 'D4', period: 'week', route: 'D4', ready: true, state: 'ready'});
+  // view × range × module. Snapshot cells are exactly what home_closed.build_cells publishes
+  // (全站 + 5 hot games × 3 ranges, FC detail × 3); goal/board are month-only.
+  const want = [];
+  for (const [r] of G.HOME_RANGES) {
+    want.push('ALL|' + r + '|cards', 'ALL|' + r + '|ranking', 'FC27|' + r + '|cards', 'FC27|' + r + '|trend');
+    for (const g of ['POE2','D4','AION2','WOW_FOREVER']) want.push(g + '|' + r + '|cards', g + '|' + r + '|sites');
+  }
+  want.push('ALL|month|goal', 'ALL|month|board', ...G.HOME_HOT.map(g => g + '|month|goal'));
+  assert.deepEqual([...G.HOME_READY.keys()].sort(), want.sort());
+  assert.ok([...G.HOME_READY.values()].every(v => v === 'ready'));
+  // A cell switched to 准备中 is not read and reports its state.
+  G.HOME_READY.set('ALL|week|cards', 'preparing');
+  assert.deepEqual(spec('ALL', 'week', 'cards'), {part: 'main', profile: 'MMOEXP', period: 'week', route: 'FC27', ready: false, state: 'preparing'});
+  assert.equal(spec('ALL', 'week', 'ranking').ready, true, 'modules switch independently');
+  G.HOME_READY.set('ALL|week|cards', 'ready');
+  assert.equal(G.homeReady('NFL27', 'week', 'cards'), null);
+  for (const g of ['ALL', ...G.HOME_HOT]) for (const [r] of G.HOME_RANGES) assert.equal(spec(g, r, 'cards').ready, true, g + r);
+  assert.equal(spec('NFL27', 'week', 'cards').ready, false);
+  assert.equal(spec('AION2', 'month', 'days').ready, false);
   assert.equal(spec('AION2', 'month', 'days').part, 'days');
   for (const [g, r, m] of [['ALL', 'week', 'sites'], ['D4', 'week', 'ranking'], ['D4', 'week', 'fc'], ['D4', 'week', 'days'],
     ['ROB_RUN', 'week', 'cards'], ['D4', 'today', 'cards']]) assert.equal(spec(g, r, m), null, [g, r, m].join('|'));
@@ -107,6 +126,21 @@ test('snapshot contract: closed periods only, #1544 cells ready, the rest waitin
   assert.throws(() => G.homeEnvelope({...env, period: 'month'}, spec('ALL', 'week', 'cards')), /期间不匹配/);
     try { G.homeEnvelope({period: 'week', part: 'main', status: 'not_ready'}, spec('ALL', 'week', 'cards')); assert.fail(); }
   catch (e) { assert.equal(e.notReady, true); }
+  // FC27 本月: not_ready or an earlier day's retained package is 「数据准备中」, never shown.
+  for (const m of ['cards', 'fc']) {
+    const s = spec('FC27', 'month', m);
+    for (const e of [{status: 'not_ready'}, {status: 'available', data: {}, stale: true, retained: true, sourceAnchor: '2026-12-09'}]) {
+      try { G.homeEnvelope({period: s.period, part: s.part, ...e}, s); assert.fail(m); }
+      catch (err) { assert.equal(err.preparing, true, m); assert.equal(err.notReady, true); assert.match(err.message, /^数据准备中/); }
+    }
+    const ok = {period: s.period, part: s.part, status: 'available', data: {}, retained: false};
+    assert.equal(G.homeEnvelope(ok, s), ok);
+  }
+  // Other cells keep the retention rule: a retained package is passed on.
+  const d4 = spec('D4', 'month', 'cards'), kept = {period: d4.period, part: d4.part, status: 'available', data: {}, stale: true, retained: true};
+  assert.equal(G.homeEnvelope(kept, d4), kept);
+  try { G.homeEnvelope({period: d4.period, part: d4.part, status: 'not_ready'}, d4); assert.fail(); }
+  catch (err) { assert.equal(err.preparing, undefined); }
   assert.equal(G.homeSnapshotAge({sourceAgeSeconds: 900, ageSeconds: 480}), '距来源截止 15 分钟，快照发布于 8 分钟前');
 });
 
