@@ -650,6 +650,37 @@ class MultigameReview(unittest.TestCase):
         expect(f.page.locator('[data-goal-prev]')).to_be_visible()
         self.assertIn('b_start=2026-12-01&b_end=2026-12-31', f.page.locator('[data-goal-prev]').get_attribute('href'))
 
+    def test_kept_fc_month_cards_and_goal_share_amount_and_cutoff_until_withdrawal(self):
+        from datetime import timedelta
+        f = self.fixture()
+        f.at = f.at.replace(day=28)
+        f.page.clock.set_fixed_time(f.at)
+        f.summary('month-closed','FC27','2026-12-01','2026-12-27',90,30,'2026-12-28 00:00')
+        f.visit('?game=FC27&range=month')
+        f.ready('summary|month|FC27')
+        f.page.evaluate('refreshHome()')
+        profit = f.page.locator('.metrics article strong').nth(2)
+        actual = f.page.locator('[data-goal-actual]')
+        def both(amount):
+            expect(profit).to_have_attribute('aria-label',amount)
+            expect(actual).to_have_attribute('aria-label',amount)
+        both('$27.00')
+        key = ('month-closed','summary','FC27')
+        del f.extra[key]
+        f.at += timedelta(days=1)
+        f.page.clock.set_fixed_time(f.at)
+        f.page.evaluate('refreshHome()')
+        both('$27.00')
+        expect(f.page.locator('[data-capsule-text]')).to_contain_text('收口至 12-27')
+        expect(f.page.locator('[data-goal-status]')).to_contain_text('收口至 2026-12-27，已过期')
+        f.fail[key] = (403,{'status':'denied','reason':'order_login_lost'})
+        f.page.evaluate('refreshHome()')
+        both('—')
+        del f.fail[key]
+        f.page.evaluate('refreshHome()')
+        expect(f.page.locator('[data-capsule-text]')).to_have_text('等待收口')
+        both('—')
+
     def test_month_retention_after_midnight_requires_the_same_calendar_month(self):
         from datetime import timedelta
         f = self.fixture()
@@ -669,6 +700,7 @@ class MultigameReview(unittest.TestCase):
         tomorrow()
         expect(f.page.locator('[data-capsule-text]')).to_have_text('等待收口')
         self.assertNotIn('$14,828.30', f.cards())
+        expect(f.page.locator('[data-goal-actual]')).to_have_attribute('aria-label','—')
         f.summary('month-closed','FC27','2027-01-01','2027-01-01',90,30,'2027-01-02 00:00')
         f.page.evaluate('refreshHome()')
         expect(sale).to_have_attribute('aria-label','$90.00')

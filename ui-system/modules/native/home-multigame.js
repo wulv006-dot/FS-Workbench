@@ -449,6 +449,11 @@ function mountMotionHome({signal, policy, mainSite, halt}) {
   // every range and game, together with kept versions and the FC trend.
   function withdraw(message, denied) {
     last.clear(); fcKept.clear(); docs = new Map(); copyGoal = null;
+    requests.stop(); ticket = null;
+    if (goalState?.source === 'snapshot') {
+      goalTicket?.controller.abort(); goalTicket = null; goalState = null;
+      clearGoal(gameLabel(view.game) + ' 本月预计毛利（美元）', '', message);
+    }
     clearCards(message); paintSplitWaiting(message);
     hint('cards', message);
     setCapsule(denied ? '需重新登录' : '无权限', message, 'error');
@@ -493,7 +498,7 @@ function mountMotionHome({signal, policy, mainSite, halt}) {
       $('[data-metrics-main]').textContent = values.main || '';
       if (view.game === HOME_ALL) paintRanking(data?.profile?.supplement, t, text, values);
       else paintSites(data?.profile?.supplement, t, text, values);
-      if (view.range === 'month' && view.game !== HOME_ALL && sameDates(values.dates, p.dates)) feedGoal(values, p);
+      if (view.range === 'month' && view.game !== HOME_ALL) feedGoal(values, p);
     };
     snapshot(spec, p.day, t.signal).then(published => {
       if (!t.accept(g.key)) return;
@@ -523,6 +528,7 @@ function mountMotionHome({signal, policy, mainSite, halt}) {
         return;
       }
       clearCards(e.notReady ? e.message : '暂无数据'); paintSplitWaiting(e.notReady ? e.message : '暂无数据');
+      if (view.range === 'month' && view.game !== HOME_ALL) feedGoal(null, p);
       hint('cards', e.notReady ? scope + '本区间快照尚未生成，生成后自动显示。' : '暂时没拉到' + scope + '数据，点右上角「刷新」重试。', e.message);
       setCapsule(e.notReady ? '等待收口' : '更新失败', e.message, e.notReady ? 'busy' : 'error');
     });
@@ -627,7 +633,8 @@ function mountMotionHome({signal, policy, mainSite, halt}) {
     box.dataset.mode = 'ring';
     $('[data-goal-link]').hidden = true;
     $('#home-goal-title').textContent = name + ' 本月预计毛利（美元）';
-    $('[data-goal-sub]').textContent = s.source === 'management' ? '管理台口径，截至 ' + (s.values?.end?.slice(5) || '昨天') : '全部网站口径，截至昨天，北京时间';
+    $('[data-goal-sub]').textContent = s.source === 'management' ? '管理台口径，截至 ' + (s.values?.end?.slice(5) || '昨天')
+      : s.values?.stale && s.values.cutoff ? '全部网站口径，收口至 ' + closedDay(s.values.cutoff) + '，北京时间' : '全部网站口径，截至昨天，北京时间';
     const actual = s.values?.profit ?? null, target = s.target, sales = s.values?.sales ?? null;
     const status = () => [s.values?.cutoff ? '收口至 ' + closedDay(s.values.cutoff) : '', s.values?.stale ? '已过期' : '',
       s.error || '', !s.values && !s.error ? '正在读取本月累计预计毛利…' : ''].filter(Boolean).join('，');
@@ -697,8 +704,9 @@ function mountMotionHome({signal, policy, mainSite, halt}) {
     }).catch(e => {
       if (!current()) return;
       if (e.dateChanged) {dateChanged(p.day); return;}
-      if (e.homeSourceDenied) {goalState.values = null; goalState.error = e.message;}
-      else goalState.error = goalState.error || '累计预计毛利暂时没读到：' + e.message;
+      if (e.homeSourceDenied || e.status === 403) {withdraw(e.message, e.homeSourceDenied); return;}
+      // On the month tab the cards apply the retention rule to this same shared response.
+      if (!(view.range === 'month' && e.notReady)) goalState.error = goalState.error || '累计预计毛利暂时没读到：' + e.message;
     }) : Promise.resolve();
     Promise.allSettled([config, estimate]).then(() => {
       if (!current()) return;
@@ -765,6 +773,7 @@ function mountMotionHome({signal, policy, mainSite, halt}) {
   }
   // On the 1st, 本月 has no closed day yet: yesterday belongs to last month.
   function monthEmpty(m) {
+    goalState = null;
     clearGoal((view.game === HOME_ALL ? '全站' : gameLabel(view.game)) + ' 本月预计毛利（美元）', '本月刚开始，昨天属于上月', '本月刚开始，昨天属于上月。');
     $('[data-goal-prev]').href = homePreviousMonthHref(view.game, m.previous);
     $('[data-goal-prev]').hidden = false;

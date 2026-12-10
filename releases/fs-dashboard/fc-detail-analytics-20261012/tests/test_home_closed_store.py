@@ -67,6 +67,24 @@ class ClosedEntryTests(unittest.TestCase):
             code, value = read(self.root,{**self.q,'anchor':[at.date().isoformat()]},self.revision,at)
             self.assertEqual((code,value['reason']), (403,'order_login_lost'))
 
+    def test_source_recovery_survives_ordinary_week_failure_until_new_withdrawal(self):
+        old = Publications(self.root/'fc-home')
+        self.store(self.packet)
+        keys = {period:selector(period,'main',self.at,self.revision) for period in ('week','month','yesterday')}
+        def status():
+            return read(self.root,self.q,self.revision,self.at)[0]
+        old.deny(keys.values(),self.at,'order_login_lost')
+        self.assertEqual(status(),403)
+        old.publish(keys['yesterday'],self.data,self.at+timedelta(minutes=1))
+        self.assertEqual(status(),200)
+        old.failed(keys['week'],'source_timeout',self.at+timedelta(minutes=2))
+        self.assertEqual(status(),200)
+        # The directly withdrawn old week still follows its own native receipt.
+        self.assertEqual(read(self.root,{**self.q,'profile':['FC27'],'home':['week'],'part':['main']},
+                              self.revision,self.at)[0],403)
+        old.deny(keys.values(),self.at+timedelta(minutes=3),'order_login_lost')
+        self.assertEqual(status(),403)
+
     def test_shared_main_never_adds_rankings_from_an_earlier_capture(self):
         packet = {**self.packet,'profile':'MMOEXP','part':'main'}
         self.store(packet)

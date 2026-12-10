@@ -31,20 +31,23 @@ def source_receipts(root, revision):
     db_file = directory / 'published.sqlite3'
     if db_file.is_file():
         with closing(sqlite3.connect(db_file.resolve().as_uri()+'?mode=ro',uri=True,timeout=1)) as db:
-            for key, published, failure, touched in db.execute(
-                    'SELECT selector,published,failure,touched FROM snapshots WHERE published IS NOT NULL OR failure IN (?,?)',
+            for key, published, failure in db.execute(
+                    'SELECT selector,published,failure FROM snapshots WHERE published IS NOT NULL OR failure IN (?,?)',
                     WITHDRAWN):
                 selection = json.loads(key)
                 part = selection['part']
-                if selection.get('scope') != SCOPE or selection.get('revision') != revision:
+                # The native worker atomically withdraws every period for this source.
+                # Only the same witness that confirms recovery can establish its next
+                # source-wide withdrawal. A failed sibling keeps its old denial label.
+                if (selection.get('scope') != SCOPE or selection.get('revision') != revision
+                        or selection.get('period') != {'main':'yesterday','detail':'today','goal':'month'}.get(part)):
                     continue
                 denied = failure if failure in WITHDRAWN else None
-                if not denied and selection.get('period') != {'main':'yesterday','detail':'today','goal':'month'}.get(part):
-                    continue
-                stamp = touched if denied else published
                 old = receipts.get(part, {})
-                if stamp > old.get('at', 0) or stamp == old.get('at') and denied:
-                    receipts[part] = dict(at=stamp, denied=denied)
+                # One witness row per source and Beijing date. Its current state reflects
+                # the last denial/publish on that key, even when ordinary failures touch it.
+                if selection['end'] >= old.get('end',''):
+                    receipts[part] = dict(end=selection['end'], at=published if not denied else None, denied=denied)
     return file, saved, dict(revision=revision, sources=receipts)
 
 
