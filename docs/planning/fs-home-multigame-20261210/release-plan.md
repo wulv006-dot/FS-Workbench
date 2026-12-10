@@ -31,7 +31,7 @@
 | 哪个 timer | `fs-home-precompute.timer`（触发 `fs-home-precompute.service` → `/opt/fs-exact-range-20261001/home_worker.py`） |
 | 怎么关 | 新建 `/etc/systemd/system/fs-home-precompute.timer.d/closed-only.conf`：<br>`[Timer]`<br>`OnCalendar=`<br>`OnCalendar=*-*-* 00:26:00`<br>`OnCalendar=*-*-* 06:26:00`<br>然后 `systemctl daemon-reload` 和 `systemctl restart fs-home-precompute.timer`（只重启 timer，不手动 start oneshot）。空的 `OnCalendar=` 先清掉原来的每小时设置，187 的 systemd 219 支持（已只读核对 man 页） |
 | 00:26 那轮 | 昨天的明细输入此前只抓到前一天 00:26，被判为未收口（落盘截止的日期还是昨天），整日重读到今天 00:00；昨天、近 7 天的 main 是新日期键，首次发布。当轮的「今天」只抓 00:00–00:26，可忽略 |
-| 06:26 那轮 | 只补 00:26 失败的部分（main 带 failure，或明细输入未收口），这些会重取；00:26 已成功的不重取，原因有两处：main 在 12 小时内发布过就跳过，昨天的明细已整日全读，不进入重读列表。06:26 无条件整日重抓昨天（`FS_HOME_CLOSED_RECHECK` 方案）已转突击队队长，放进 G0-2 评估 |
+| 06:26 那轮 | 只补 00:26 失败的部分（main 带 failure，或明细输入未收口），这些会重取；00:26 已成功的不重取，原因有两处：main 在 12 小时内发布过就跳过，昨天的明细已整日全读，不进入重读列表。06:26 现在只算失败补跑，不能当作昨天已整日重读。**待评估、未启用**：06:26 整日重抓昨天、补迟到交易（`FS_HOME_CLOSED_RECHECK` 方案），由突击队队长单独评估 |
 | 怎么判断收口 | 后台：某格的来源 `period.end` 等于今天 00:00（近 7 天、本月同样以今天 00:00 为止），且明细的每个日分片都整日全读，才发布为该日期键的版本。页面：按快照自己的 `period.end` 标「收口至 MM-DD」；当天的键还没有版本时（`not_ready`、503、超时），保留同一游戏、同一区间的上一版，并标它自己的收口日期和「已过期」（MERGED §8 第 7 条） |
 | 06:26 覆盖 00:26 的条件 | 只在 00:26 该格失败或没完成时：06:26 重取成功，且来源 `period.end` 为今天 00:00，就发布为该日期键的版本。00:26 已成功的格，06:26 不动它。06:26 也失败时只记 failure；如果有同键版本，页面照常显示它，否则保留上一版并标收口日期 |
 | 不变的部分 | 准入、错峰让出、闭合日分片复用、迟到回看和五段计时日志（queue / admin / order_pages / native_summary / attribution）都是同一份代码 |
