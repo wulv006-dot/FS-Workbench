@@ -3,7 +3,7 @@ from concurrent.futures import ThreadPoolExecutor
 from contextlib import nullcontext
 from datetime import datetime, date, timedelta, timezone
 from threading import RLock
-import copy, hashlib, json, sqlite3, time
+import copy, hashlib, json, time
 
 SHANGHAI = timezone(timedelta(hours=8))
 TTL = 600
@@ -80,13 +80,6 @@ def key_of(q):
     # Query cutoff advances without changing the shared selection key.
     return hashlib.sha256(json.dumps({k: v for k, v in q.items() if k not in ('period', 'refresh')}, sort_keys=True).encode()).hexdigest()
 
-def shared_archive_day(q):
-    if q.get('profile') != 'MMOEXP' or q.get('cachePolicy') != 'historical':
-        return False
-    from daily_archive import summary_key, whole_site_reader
-    return whole_site_reader(summary_key(q))
-
-
 def missing(system, period, status='unavailable'):
     return {'system': system, 'status': status, 'period': period, 'currency': 'USD',
             'orders': None, 'revenueUsd': None, 'metrics': {}, 'dimensions': {},
@@ -104,7 +97,6 @@ class SummaryCache:
         self.lock, self.entries, self.starts = RLock(), {}, {'Admin': [], 'Order': []}
         self.admission = nullcontext
         self.coherent = {}
-        self.summary_denials = {}
 
     def close(self):
         for pool in set(self.pools.values()):
@@ -121,10 +113,8 @@ class SummaryCache:
                 slot.update(at=self.clock(),finishedAt=self.clock(),state='unavailable',phase='failed',error='source_read_failed')
 
     def _capture(self, name, q, slot):
-        shared = shared_archive_day(q)
         with self.lock:
-            started = self.clock()
-            slot.update(startedAt=started, phase='reading')
+            slot.update(startedAt=self.clock(), phase='reading')
         try:
             record = self.readers[name](q)
             if record.get('status') != 'available' or record.get('period') != q['period']:
@@ -137,27 +127,14 @@ class SummaryCache:
             value['sourceDataAsOf'] = record.get('sourceDataAsOf')
             with self.lock:
                 slot.update(value=value, at=self.clock(), valueAt=self.clock(), finishedAt=self.clock(), state='available', phase='available', error=None)
-                failures = self.summary_denials.get(q['start'],{}) if shared else {}
-                if name in failures and started >= failures[name]:
-                    del failures[name]
-                    if not failures: del self.summary_denials[q['start']]
         except Exception as exc:
             with self.lock:
                 error = ('permission_denied' if isinstance(exc, PermissionError) else
                          'collector_busy' if isinstance(exc, BlockingIOError) else
                          'scheduled_collection_due' if str(exc) == 'scheduled_collection_due' else
                          'source_read_failed')
-                if shared and isinstance(exc,PermissionError):
-                    self.summary_denials.setdefault(q['start'],{})[name] = self.clock()
                 slot.update(at=self.clock(), finishedAt=self.clock(), state='denied' if isinstance(exc, PermissionError) else 'unavailable',
                             phase='deferred' if error in ('collector_busy', 'scheduled_collection_due') else 'failed', error=error)
-            if shared and isinstance(exc,PermissionError):
-                from daily_archive import Archive
-                try:
-                    Archive().record_native_denial(q['start'])
-                except (OSError,sqlite3.Error):
-                    with self.lock:
-                        slot['error']='source_permission_denied_archive_write_failed'
         self.persist_complete(q)
 
     def persist_complete(self, q):
@@ -181,31 +158,11 @@ class SummaryCache:
                             unsupported_filters=q['unsupported_filters'],coverage={'status':'not_requested'})
         from daily_archive import read, save, summary_key, complete_summary, derive_summary
         selector = summary_key(q)
-        shared = shared_archive_day(q)
-        denied_at = None
-        if shared:
-            from daily_archive import Archive, fresh_after_denial
-            denied_at = Archive().native_denial(q['start'],q['authorization_scope'])
-        with self.lock:
-            failures = self.summary_denials.get(q['start'],{}) if shared else {}
-            denied = bool(failures)
-            if denied:
-                if any(self.clock()-stamp < 30 for stamp in failures.values()):
-                    return 403, {'status':'denied','error':'source_permission_denied'}
-                # Resume the ordinary native read after its negative-cache interval.
-                entry = self.entries.get(key_of(q),{})
-                for name in failures:
-                    if name in entry and entry[name]['state'] != 'pending':
-                        entry[name].update(state='denied',value=None,at=failures[name])
         archived = None
-        if not q.get('refresh') and not denied and denied_at is None:
-            if shared:
-                from daily_archive import read_shared_summary
-                archived = read_shared_summary(selector,include_refresh=True)
-            else:
-                archived = read('summary', selector)
+        if not q.get('refresh'):
+            archived = read('summary', selector)
             if archived is not None:
-                if not shared or 'archive' in archived: archived['origin'] = 'dated-archive'
+                archived['origin'] = 'dated-archive'
                 archived['query'] = copy.deepcopy(q)
                 # Payment-date history can still receive refunds and native corrections.
                 try: age = (datetime.now(timezone.utc)-datetime.fromisoformat(archived['generatedAt'])).total_seconds()
@@ -213,22 +170,8 @@ class SummaryCache:
                 ttl=q.get('cacheSeconds',TTL)
                 if 0<=age<ttl:
                     archived.update(expiresInSeconds=ttl-age,refreshSeconds=ttl,stale=False)
-                    with self.lock:
-                        if shared and self.summary_denials.get(q['start']):
-                            return 403, {'status':'denied','error':'source_permission_denied'}
                     return 200, archived
         code, value = self.get_live(q)
-        with self.lock:
-            if shared and self.summary_denials.get(q['start']):
-                if code in (202,429):return code,value
-                if any(s.get('status')=='pending' for s in value.get('sources',{}).values()):
-                    return 202, {'status':'pending','retryAfter':2}
-                return 403, {'status':'denied','error':'source_permission_denied'}
-        if denied_at and not fresh_after_denial(value,denied_at):
-            if code in (202,429):return code,value
-            if code==200 and any(s.get('status')=='pending' for s in value.get('sources',{}).values()):
-                return 202, {'status':'pending','retryAfter':2}
-            return 403, {'status':'denied','error':'source_permission_denied'}
         if code == 200 and complete_summary(value):
             try:
                 with self.admission():save('summary',selector,value)
@@ -239,7 +182,7 @@ class SummaryCache:
                 refreshSeconds=q.get('cacheSeconds',TTL))
             archived['sources']['Admin'].update(status='pending' if code in (202,429) else 'unavailable')
             return 200, archived
-        elif code not in (200,403) and not q.get('refresh') and not denied:
+        elif code not in (200,403) and not q.get('refresh'):
             # Native Admin can be ready before Order; do not replace it with old daily totals.
             derived = derive_summary(selector)
             if derived is not None:

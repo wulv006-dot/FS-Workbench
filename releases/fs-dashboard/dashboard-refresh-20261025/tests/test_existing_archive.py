@@ -219,6 +219,44 @@ class Consumers(unittest.TestCase):
         day=(datetime.now(archive.TZ).date()-timedelta(days=1)).isoformat()
         self.args=dict(profile='FC27',start=day,end=day)
 
+    def test_inflight_native_range_drains_once_and_new_reader_returns_same_disk_receipt(self):
+        import ast
+        import hashlib
+        import re
+        from contextlib import nullcontext
+        from threading import RLock
+        path = SOURCE / 'range_api.py'
+        names = {'get_range', 'get_range_live', 'publish_cache'}
+        functions = [fn for fn in ast.parse(path.read_text(encoding='utf-8')).body
+                     if isinstance(fn, ast.FunctionDef) and fn.name in names]
+        program = compile(ast.Module(body=functions, type_ignores=[]), str(path), 'exec')
+        query = dict(self.args, grain='hour', baseSnapshotId='fixture-catalog', period={})
+        pool = Mock()
+        def reader():
+            scope = dict(CACHE=self.root, JOBS={}, STARTS=[], LOCK=RLock(), POOL=pool,
+                         snapshot=lambda: {'snapshotId':'fixture-catalog'}, query=lambda params, catalog:query,
+                         PROFILE_MAP={'FC27':('FC27','FC 27',1322,1327,'sports')},
+                         encoded=archive.encoded, hashlib=hashlib, maintenance_admission=nullcontext,
+                         os=os, time=time, json=json, re=re, datetime=datetime, timezone=timezone)
+            exec(program, scope)
+            def capture(q, jobid):
+                scope['publish_cache'](jobid, dict(status='available', rangeId=jobid, query=q,
+                        generatedAt=datetime.now(timezone.utc).isoformat(), fixtureOrders=3))
+            scope['capture'] = capture
+            return scope['get_range']
+        params = {k:[v] for k,v in self.args.items()}
+        old = reader()
+        code, pending = old(params)
+        self.assertEqual(code, 202)
+        self.assertEqual(old(params), (202, pending))
+        callback, q, jobid = pool.submit.call_args.args
+        self.assertEqual(jobid, pending['rangeId'])
+        callback(q, jobid)
+        code, ready = old(params)
+        self.assertEqual((code,ready['rangeId'],ready['fixtureOrders']), (200,jobid,3))
+        self.assertEqual(reader()(params), (200,ready))
+        pool.submit.assert_called_once()
+
     def test_summary_capture_persists_and_new_process_cache_uses_no_source(self):
         from live_summary import SummaryCache,query
         profiles={'FC27':('FC27','FC 27',1322,1327,'sports')}
@@ -382,7 +420,7 @@ class WholeSiteSummary(unittest.TestCase):
         ka=archive.summary_key(self.a)
         self.store.publish_summary(ka,self.payload(self.a,1))
         denied=Mock(side_effect=PermissionError('native_denied'))
-        cache=SummaryCache(denied,denied,{'MMOEXP':('MMOEXP','aggregate',0,'','mmoexp')},shipping_read=denied)
+        cache=archive.RangeSummary(SummaryCache(denied,denied,{'MMOEXP':('MMOEXP','aggregate',0,'','mmoexp')},shipping_read=denied))
         with patch.object(archive,'Archive',return_value=self.store), \
              patch.object(self.store,'record_native_denial',side_effect=OSError('archive unavailable')):
             cache.get(dict(self.a,refresh=True))
@@ -467,12 +505,12 @@ class WholeSiteSummary(unittest.TestCase):
             return record
         class Pool:
             def submit(self,fn,*args):fn(*args)
-        def service():
+        def service(wrap=True):
             cache=SummaryCache(lambda q:native('supplement',q),lambda q:native('primary',q),profiles,
                                shipping_read=lambda q:native('shipping',q),clock=lambda:f.now.timestamp())
             cache.close()
             cache.pools={name:Pool() for name in cache.readers}
-            return cache
+            return archive.RangeSummary(cache) if wrap else cache
         f.cache=service()
         tree=ast.parse((SOURCE/'range_api.py').read_text(encoding='utf-8'))
         route=next(n for n in tree.body if isinstance(n,ast.FunctionDef) and n.name=='get_range')
@@ -485,6 +523,52 @@ class WholeSiteSummary(unittest.TestCase):
         f.read=stack.enter_context(patch.object(jobs,'read_route',side_effect=lambda p,*args,**kw:get(p,jobs.ARCHIVE_ACTOR)))
         f.restart=service
         return f
+
+    def test_management_same_reader_keeps_closed_day_projection_across_cutover(self):
+        import importlib.util
+        from urllib.parse import parse_qs, urlsplit
+        directory = SOURCE.parents[1] / 'management-november-20261103/source'
+        spec = importlib.util.spec_from_file_location('fixture_management_facts', directory/'management_facts.py')
+        facts = importlib.util.module_from_spec(spec)
+        with patch.object(sys, 'path', [str(directory),*sys.path]):
+            spec.loader.exec_module(facts)
+        f = self.route_and_jobs()
+        selector = archive.summary_key(self.b)
+        self.store.put('summary', selector, self.payload(self.b, 4))
+        def read(path):
+            url = urlsplit(path)
+            self.assertEqual(url.path, '/dashboard/fs-home/range.json')
+            params = {k:v[0] for k,v in parse_qs(url.query).items()}
+            code, body = f.route('fixture-two', **params)
+            self.assertEqual(body['query']['authorization_scope'], selector['authorization_scope'])
+            return dict(http_status=code, body=body)
+        def projection():
+            return facts.read_query(read, 'MMOEXP', self.day, self.day, time.monotonic()+1,
+                                    sleep=Mock(side_effect=AssertionError('unexpected retry')))
+        before = projection()
+        self.assertEqual((before['status'],before['values']['ord'],before['values']['rev']), ('available',4,12))
+        self.store.reconcile_summary(self.day, publish=True)
+        self.assertEqual(projection(), before)
+        self.assertEqual(f.sources, [])
+
+    def test_range_adapter_keeps_pending_source_reads_and_range_id(self):
+        f=self.route_and_jobs()
+        native=f.restart(False)
+        queued=[]
+        class Queue:
+            def submit(self,fn,*args):queued.append((fn,args))
+        native.pools={name:Queue() for name in native.readers}
+        f.cache=native
+        code,pending=f.route('fixture-two')
+        self.assertEqual((code,len(queued)),(202,3))
+        f.cache=archive.RangeSummary(native)
+        self.assertIs(f.cache.pools,native.pools)
+        self.assertIs(f.cache.entries,native.entries)
+        code,again=f.route('fixture-two')
+        self.assertEqual((code,again['rangeId'],len(queued)),(202,pending['rangeId'],3))
+        for fn,args in queued:fn(*args)
+        code,ready=f.route('fixture-two')
+        self.assertEqual((code,ready['rangeId'],len(f.sources),len(queued)),(200,pending['rangeId'],3,3))
 
     def test_refresh_survives_restart_and_natural_writer_publishes_without_source_request(self):
         f=self.route_and_jobs()
@@ -752,7 +836,7 @@ class WholeSiteSummary(unittest.TestCase):
         self.store.publish_summary(ka,self.payload(self.a,6))
         tree=ast.parse((SOURCE/'range_api.py').read_text(encoding='utf-8'))
         route=next(n for n in tree.body if isinstance(n,ast.FunctionDef) and n.name=='get_range')
-        cache=SummaryCache(Mock(),Mock(),{'MMOEXP':('MMOEXP','aggregate',0,'','mmoexp')})
+        cache=archive.RangeSummary(SummaryCache(Mock(),Mock(),{'MMOEXP':('MMOEXP','aggregate',0,'','mmoexp')}))
         self.addCleanup(cache.close)
         service=Mock()
         env=dict(hashlib=archive.hashlib,SUMMARY=cache,PROFILE_MAP=cache.profiles,
@@ -761,7 +845,7 @@ class WholeSiteSummary(unittest.TestCase):
         exec(compile(ast.Module(body=[route],type_ignores=[]),'actual-range-route','exec'),env)
         params={k:[v] for k,v in dict(mode='summary',profile='MMOEXP',start=self.day,end=self.day).items()}
         instant=datetime(2026,12,9,tzinfo=archive.TZ)
-        with patch.object(archive,'Archive',return_value=self.store), patch('live_summary.datetime',wraps=datetime) as clock, \
+        with patch.object(archive,'Archive',return_value=self.store), patch.object(archive,'datetime',wraps=datetime) as clock, \
              patch.object(cache,'get_live',side_effect=AssertionError('unexpected source read')):
             clock.now.return_value=instant
             for actor in ('fixture-one','fixture-two'):

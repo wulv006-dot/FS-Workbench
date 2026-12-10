@@ -15,7 +15,30 @@ Admin 的 requested_scope、effective_scope 均为全部网站、全部游戏、
 - 登录与读权限沿用入口的 `unified-business/view`。读回时恢复当前读者的 query 和 rangeId。账号本地复购仍由 `range_api.get_range` 的 `attach` 处理。此默认查询缺少独立主站 Admin 选择，本地复购沿原规则返回 `main_site_required`。带个人复购值的旧件不能迁移。
 - `archive_jobs.run_once` 使用原后台身份请求原范围。已核验的缓存依原有效期复用，冷读及纠正沿既有调度。专用归档身份是私有存储标签。外部请求只能指定业务筛选。原已知读者的日键保留；合法读者既有多日派生仍逐日取验过的同范围汇总。只有原请求精确到本文的闭合单日子窗口时才可共用日件。
 - 管理台 `management_facts.read_query` 调用登录后的默认 summary；只有此精确单日匹配。G1 页面从 `fc-detail/home` 读取已发布投影，首页预计算的 `home_runtime.summary` 直接调用其 Admin、Order reader。两者与此归档有独立状态，清理范围只含本表匹配的版本。
-- 源码发布对象是 dashboard-refresh 的 `daily_archive.py`、`live_summary.py` 及 nightly-pipeline 的 `archive_jobs.py`。范围路由沿用现场版本。生产角色、凭据和定时器配置均沿原合同。
+- 归档选版在 dashboard-refresh 的 `daily_archive.RangeSummary`，唯一归档写入在 nightly-pipeline 的 `archive_jobs.py`。现役 range 路由在建立原 summary 缓存、绑定 admission 后，接入这份缓存及原有线程池；其它查询仍调用原方法。
+
+## 首页签名与发布对象
+
+#1544 的首页签名包含安装目录中 `live_summary.py` 的完整字节。此前的候选会让旧签名的 5 个预置入口全部失配，首次更新还会淘汰旧日片。当前改动保留全部签名输入。用预置的旧首页结果、FC 日分片和排队任务做隔离回放，观察如下。
+
+| 入口 | 前后对照 |
+| --- | --- |
+| #1544 原首页 | 7 个入口首读都返回 200 available，载荷相同，源请求 0。下一小时的合成轮次沿用 12 月 1—9 日全部已闭合日片，只捕获当日一小时增量并读取两份原有的开放月汇总。 |
+| G0-2 原生归档与 #1550 闭合投影 | 6 个 profile 各核 12 月 9 日、12 月 3—9 日及 12 月 1—9 日。两个冻结输入组各自的 18 个 native 键、归档版本、Admin/Order 观察时间及完整投影一致，18 个原投影文件从普通 closed 入口读回均为 200 available，网络请求 0。这批原生四卡数据只有 Admin 与 Order 两源。 |
+| 版本 | 本地原签名夹具前后均为 `88b43886`。#1550 的 `bea3bcdf` 输入前后均为 `1981e44c`，`f7b69214` 前后均为 `fd8b6524`。这些是固定夹具的指纹。#1546 的首页开关与路由配置沿用原值。 |
+| 管理台与在途读取 | 同一模拟登录身份在闭日切换前后经 `management_facts.read_query` 取得相同销售、订单、参考率和来源信息。summary 已排队的三源各执行一次，原 rangeId 从 202 到 200。通用 native 回执由旧 reader 完成、落盘，新 reader 在空的内存队列中用原 ID 读回 200。 |
+
+三目标都位于 `/opt/fs-exact-range-20261001/`。以下 SHA-256 分别是核对过的现场基线和隔离候选。范围路由须从现场 overlay 基线生成，在唯一的 `SUMMARY.admission=maintenance_admission` 后加入 `from daily_archive import RangeSummary` 与 `SUMMARY=RangeSummary(SUMMARY)` 两行。仓库历史包内的整份 range 路由与现场版本不同。
+
+| 文件 | 现场基线 | 候选 |
+| --- | --- | --- |
+| `daily_archive.py` | `7f070d8de98df283ca901a52c4aad7461fd85f5613cf48f81447d8c8cb051631` | `0ef7851e4d869a804f44690d38557ee7c89de8d69915fa67031c24ab8ed4d78b` |
+| `range_api.py` | `9e186beea5d5bbfd44d3738bbf4bf8686941d6993111f00f9ece0e05ecf2f452` | `f1180270790e1bce03bd73f82e3985623e31cb19f3df63d8eaaa8d886c40aef5` |
+| `archive_jobs.py` | `95b5321d2c13b002829654505789cce6e5f1d40d1fc10d71b8cefb931ce743af` | `befd7a569e31dbfab3f290404abbef5524b1767d7d605b4ff34c87875c3f2626` |
+
+隔离目录用原 `release_navigation.py` 的目标校验、源文件 CAS、备份和 journal 演练三文件应用与回退；三份旧字节全部复原，错误的清单 SHA 被拒绝。Windows 演练替代了 Linux 文件锁、systemd 状态和目录 fsync。原历史 `archive_release.py` 还包括 marketing、Hermes 和 timer；发布负责人须将同一发布器绑定到表内三个实际目标并复核现场哈希。旧包整体发布会触及其它服务。
+
+进程替换前，已受理的作业须在原 reader 完成。现役 `homeLegacyPending` 覆盖 FC detail 与 summary 的排队和在读状态，通用 native `JOBS` 另在进程内；已签发的普通 native 请求要在原准入保护下核对其原回执及完成文件。无法证实已排空时保留原进程。首页工作窗口仍为每小时第 26 分钟至第 50 分钟前，改价到期或在途时按原调度让行。本次演练未切换生产进程，亦未测量现场负载。
 
 ## 逐日试运行与切换
 

@@ -175,6 +175,8 @@ from live_summary import query as summary_query
 from summary_bridge import build as build_summary
 SUMMARY=build_summary(PROFILE_MAP,call,dimensions,WEB)
 SUMMARY.admission=maintenance_admission
+from daily_archive import RangeSummary
+SUMMARY=RangeSummary(SUMMARY)
 LOCAL_REPEAT_CACHE={}
 LOCAL_REPEAT_LOCK=RLock()
 from profit_queries import ProfitQueries

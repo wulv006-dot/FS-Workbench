@@ -225,6 +225,103 @@ def newer_summary(stamps, value):
     return stamps != prior and all(new >= old for new,old in zip(stamps,prior))
 
 
+class RangeSummary:
+    """Use the authenticated range cache's own readers, admission, pools and in-flight entries."""
+    def __init__(self, native):
+        self.native = native
+        self.denials = {}
+        for name, reader in native.readers.items():
+            native.readers[name] = self._observe(name, reader)
+
+    def __getattr__(self, name):
+        return getattr(self.native, name)
+
+    def _observe(self, name, reader):
+        def read_source(q):
+            if not self._shared(q):
+                return reader(q)
+            started = self.clock()
+            try:
+                record = reader(q)
+            except PermissionError:
+                with self.lock:
+                    self.denials.setdefault(q['start'], {})[name] = self.clock()
+                try:
+                    Archive().record_native_denial(q['start'])
+                except (OSError, sqlite3.Error):
+                    pass  # The in-memory denial still takes precedence over stored data.
+                raise
+            with self.lock:
+                failures = self.denials.get(q['start'], {})
+                if name in failures and started >= failures[name] and self._fresh_record(record, q):
+                    del failures[name]
+                    if not failures:
+                        del self.denials[q['start']]
+            return record
+        return read_source
+
+    @staticmethod
+    def _shared(q):
+        return (q.get('profile') == 'MMOEXP' and q.get('cachePolicy') == 'historical'
+                and whole_site_reader(summary_key(q)))
+
+    @staticmethod
+    def _fresh_record(record, q):
+        from live_summary import CAPTURE_MAX_AGE
+        if record.get('status') != 'available' or record.get('period') != q['period']:
+            return False
+        age = (datetime.now(timezone.utc) - capture_time(record['capturedAt'])).total_seconds()
+        return -30 <= age <= CAPTURE_MAX_AGE
+
+    def get(self, q):
+        if not self._shared(q):
+            return self.native.get(q)
+        from live_summary import key_of
+        selector = summary_key(q)
+        denied_at = Archive().native_denial(q['start'], q['authorization_scope'])
+        forbidden = (403, {'status':'denied','error':'source_permission_denied'})
+        with self.lock:
+            failures = self.denials.get(q['start'], {})
+            if any(self.clock()-stamp < 30 for stamp in failures.values()):
+                return forbidden
+            entry = self.entries.get(key_of(q), {})
+            for name, stamp in failures.items():
+                if name in entry and entry[name]['state'] != 'pending':
+                    entry[name].update(state='denied', value=None, at=stamp)
+
+        archived = None
+        if not q.get('refresh') and not failures and denied_at is None:
+            archived = read_shared_summary(selector, include_refresh=True)
+            if archived is not None:
+                if 'archive' in archived:
+                    archived['origin'] = 'dated-archive'
+                archived['query'] = deepcopy(q)
+                try: age = (datetime.now(timezone.utc)-capture_time(archived['generatedAt'])).total_seconds()
+                except (KeyError,ValueError,TypeError): age = float('inf')
+                if 0 <= age < q['cacheSeconds']:
+                    archived.update(expiresInSeconds=q['cacheSeconds']-age,refreshSeconds=q['cacheSeconds'],stale=False)
+                    with self.lock:
+                        return forbidden if self.denials.get(q['start']) else (200, archived)
+        code, value = self.get_live(q)
+        with self.lock:
+            denied = bool(self.denials.get(q['start']))
+        if denied or denied_at and not fresh_after_denial(value,denied_at):
+            if code in (202,429):return code,value
+            if any(s.get('status')=='pending' for s in value.get('sources',{}).values()):
+                return 202, {'status':'pending','retryAfter':2}
+            return forbidden
+        if code == 200 and complete_summary(value):
+            try:
+                with self.admission(): save('summary',selector,value)
+            except BlockingIOError:
+                value['archive']={**(value.get('archive') or {}),'refreshDeferred':True,'reason':'maintenance_in_progress'}
+        elif code != 200 and archived is not None and code != 403:
+            archived.update(stale=True,refreshing=code in (202,429),expiresInSeconds=0,refreshSeconds=q['cacheSeconds'])
+            archived['sources']['Admin'].update(status='pending' if code in (202,429) else 'unavailable')
+            return 200, archived
+        return code, value
+
+
 class Archive:
     def __init__(self, root=None, today=None):
         self.root, self.today = Path(ROOT if root is None else root), today or (lambda: datetime.now(TZ).date())
