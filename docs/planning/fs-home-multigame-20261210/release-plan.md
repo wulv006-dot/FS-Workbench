@@ -17,8 +17,8 @@
 | 构建 | 发布前首页 SHA | 候选首页 SHA | 清单 SHA |
 |---|---|---|---|
 | 默认（开关关） | `267e6ee7…`（#1544 之前） | `f628d0b9…`（= #1544） | `ebd6207e…` |
-| `--multigame`，从 #1544 之前 | `267e6ee7…` | `c8b39f32…` | `dc55bc75…` |
-| `--multigame`，从 #1544 线上版（12/10 14:26 只读核对） | `f628d0b9…` | `c8b39f32…`（同上） | `6d77ec79…` |
+| `--multigame`，从 #1544 之前 | `267e6ee7…` | `5fc459e4…` | `345b3a71…` |
+| `--multigame`，从 #1544 线上版（12/10 14:26 只读核对） | `f628d0b9…` | `5fc459e4…`（同上） | `1fc00724…` |
 
 清单只有一个目标文件 `/var/www/dashboard/fs-home/index.html`；保护文件为首页壳 `homepage-shell.js`（`15e8003a…`）和 `/var/www/dashboard/index.html`（`5ec1ac5c…`）；`businessWrites:false`、`timersChanged:false`。发布时以当时真实 capture 重建为准，上表只作核对。
 

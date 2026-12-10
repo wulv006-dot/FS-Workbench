@@ -41,7 +41,13 @@ async function homeYesterdayResponse(day, read, verify) {
   try {
     const response = await read(homeSnapshotQuery(spec, day));
     if (response.status === 401) return response;
-    if (response.status === 403) throw await homeAccessError(response);
+    if (response.status === 403) {
+      const error = await homeAccessError(response);
+      // The same source backs the visible overview: tell it, so it withdraws its kept
+      // figures for every range (the backend withdraws 昨天, 周 and 月 of `main` together).
+      if (error.homeSourceDenied) document.dispatchEvent(new CustomEvent('fs-home-source-withdrawn', {detail:{message:error.message}}));
+      throw error;
+    }
     if (!response.ok) throw Error('经营快照读取失败');
     published = homeEnvelope(await response.json(), spec);
   } catch (error) {
@@ -234,19 +240,32 @@ function mountMotionHome({signal, policy, mainSite, halt}) {
   // the same range and cutoff stays on screen through an ordinary 503 or timeout, marked
   // stale with its own cutoff; a source denial or another cutoff never reuses it.
   const bundles = new WeakMap();
-  let fcLast = null;
-  const fcKey = p => ['FC27', p.range, p.fc.start, p.fc.end].join('|');
+  // Kept FC versions, one per range and closed cutoff (FC27|range|start|end).
+  const fcKept = new Map();
+  const fcKey = p => ['FC27', p.range, p.dates.start, p.dates.end].join('|');
+  // A closed FC period runs from the first day 00:00 to the day after the last day 00:00.
+  const fcClosed = p => ({start:p.dates.start + ' 00:00', end:policy.shift(p.dates.end, 1) + ' 00:00'});
+  function checkClosed(period, p) {
+    const want = fcClosed(p);
+    if (period?.start !== want.start || period?.end !== want.end)
+      throw Object.assign(Error('发货快照的来源截止为 ' + (period?.end || '未知') + '，不是收口时刻 ' + want.end + '，本区间暂不显示'), {notClosed:true});
+  }
   async function detail(p, platform, s) {
     const spec = homeSnapshotSpec('FC27', p.range, 'fc');
     if (!bundles.has(p)) bundles.set(p, snapshot(spec, p.day, s).then(published => {
-      fcLast = {key:fcKey(p), published};
+      checkClosed(published.data?.all?.source_period, p);
+      return published;
+    }).then(published => {
+      fcKept.set(fcKey(p), published);
       return published;
     }, error => {
       const ordinary = !error.homeSourceDenied && error.status !== 403 && error.status !== 401 && !error.dateChanged && error.name !== 'AbortError';
-      if (ordinary && fcLast?.key === fcKey(p)) return {...fcLast.published, stale:true, retained:error.message};
+      const kept = fcKept.get(fcKey(p));
+      if (ordinary && kept) return {...kept, stale:true, retained:error.message};
       throw error;
     }));
     const published = await bundles.get(p), d = published.data[platform], q = d?.query, dates = p.fc;
+    checkClosed(d?.source_period, p);
     if (d?.contractId !== 'fc27-detail-analytics-v1' || !d.snapshot_id || q?.end !== dates.end ||
         d.fc_dashboard?.contractId !== 'fc-dashboard-category-v1-20261106' || q?.profile !== 'FC27' ||
         q.start !== dates.start || q.grain !== dates.grain || q.platform !== platform ||
@@ -420,12 +439,13 @@ function mountMotionHome({signal, policy, mainSite, halt}) {
   // Source denied (Order login lost or no right): every figure from that source goes, in
   // every range and game, together with kept versions and the FC trend.
   function withdraw(message, denied) {
-    last.clear(); fcLast = null; docs = new Map(); copyGoal = null;
+    last.clear(); fcKept.clear(); docs = new Map(); copyGoal = null;
     clearCards(message); paintSplitWaiting(message);
     hint('cards', message);
     setCapsule(denied ? '需重新登录' : '无权限', message, 'error');
     if (fcJob) stopFc();
   }
+  document.addEventListener('fs-home-source-withdrawn', e => withdraw(e.detail?.message || 'Order 来源登录已失效，需要重新登录。', true), {signal});
   // ⑦ 409 date_changed: re-read on the new date, or wait for this browser's date with a cap.
   let dateWait = {day:null, tries:0, timer:null};
   function dateChanged(requestDay) {
@@ -526,8 +546,10 @@ function mountMotionHome({signal, policy, mainSite, halt}) {
     $('[data-rank-sub]').textContent = sub;
     $('[data-rank-status]').textContent = status;
   }
+  const ADMIN_RANK_EXPLAIN = '按 Admin 全部网站已付款销售额排，占比 = 该游戏销售额 ÷ 同一次读取的全站销售额。热门 5 款各一行，其余合并为「其他游戏」放在最后，只数有销售的游戏。点一行切到该游戏。';
   function paintRanking(supplement, t, text, values) {
     if (!t.accept(HOME_ALL)) return;
+    $('[data-rank-explain]').textContent = ADMIN_RANK_EXPLAIN;
     const games = supplement?.dimensions?.games;
     if (!values.usd || values.sales === null) {paintSplitWaiting('本区间全站销售额暂缺，排行不显示。', text); return;}
     if (!Array.isArray(games)) {paintSplitWaiting('分游戏销售额接入中（main 快照待补 games 维度，G0-2）', text); return;}
@@ -550,22 +572,35 @@ function mountMotionHome({signal, policy, mainSite, halt}) {
     const r = homeProjectRanking(facts, hotOrder);
     const rows = r.rows.map(x => ({key:x.key, value:x.value, share:x.share,
       label: x.key ? gameLabel(x.key) : '其他立项游戏（' + x.known + '/' + x.n + ' 款有值）'}));
+    // Subtitle and footnote use the facts' own period, not the selection's.
+    const span = facts.period.start.slice(5) + ' 至 ' + facts.period.end.slice(5);
     paintContribution(rows,
-      p.period + '，分母为经营管理台 ' + r.known + '/' + r.total + ' 个立项游戏的已知销售额合计 ' + fmt(r.denominator,'$') + '，不是全站销售额。',
+      span + '，占比 = 项目销售额 ÷ 已知项目销售小计 ' + fmt(r.denominator,'$') + '（经营管理台 ' + r.known + '/' + r.total + ' 个立项游戏有值），不是全站销售额。',
       '暂按经营管理台立项游戏计，截至 ' + facts.period.end.slice(5) + '；没有本月销售额的项目留空。');
+    $('[data-rank-explain]').textContent = '本月先用经营管理台各立项游戏的本月已付款销售额（截至 ' + facts.period.end.slice(5) + '）排，占比 = 项目销售额 ÷ 已知项目销售小计；不在立项清单里的游戏不计入，所以不是全站销售额占比。G0-2 接上全站分游戏快照后改为同一次 Admin 全站销售额。';
   }
   function paintSites(supplement, t, text, values) {
     if (!t.accept(view.game) || view.game === HOME_ALL) return;
     const channels = supplement?.dimensions?.channels;
+    if (!values.closed) {paintSplitWaiting('快照的来源截止不是收口时刻，站点销售额不显示。', text); return;}
     if (!values.usd) {paintSplitWaiting('快照金额不是美元，站点销售额不显示。', text); return;}
     if (!Array.isArray(channels)) {paintSplitWaiting('站点拆分暂缺', text); return;}
     const N = v => typeof v === 'number' && Number.isFinite(v);
     const rows = channels.map(s => ({label:s.name || s.code, value:N(s.revenueUsd) ? s.revenueUsd : null}))
       .sort((a,b) => (b.value ?? -Infinity) - (a.value ?? -Infinity));
-    const known = rows.filter(r => r.value !== null), total = known.reduce((s,r) => s + r.value, 0);
+    const known = rows.filter(r => r.value !== null);
+    const covered = known.reduce((a, r) => a + Math.round(r.value * 100), 0) / 100;
+    // Shares are of this game's sales from the same reply (the card's sales), never of the
+    // known-site subtotal.
+    const game = values.sales;
     $('[data-rank-rows]').replaceChildren(bars(rows.map(r => ({...r, value:r.value ?? 0, text:fmt(r.value,'$')}))));
-    $('[data-rank-sub]').textContent = known.length && total > 0 ? text + '，' + known[0].label + ' 占 ' + fmt(known[0].value / total * 100,'','%',1) : text;
-    $('[data-rank-status]').textContent = !rows.length ? '本区间暂无已付款订单。' : known.length < rows.length ? (rows.length - known.length) + ' 个站点金额暂缺，留空。' : '';
+    $('[data-rank-sub]').textContent = known.length && game > 0
+      ? text + '，' + known[0].label + ' 占该游戏销售额 ' + fmt(known[0].value / game * 100,'','%',1) + '（分母 ' + fmt(game,'$') + '）' : text;
+    const missing = rows.length - known.length;
+    $('[data-rank-status]').textContent = !rows.length ? '本区间暂无已付款订单。'
+      : missing || Math.round(covered * 100) !== Math.round((game ?? 0) * 100)
+        ? '站点明细合计 ' + fmt(covered,'$') + (game > 0 ? '，占该游戏销售额 ' + fmt(covered / game * 100,'','%',1) : '') + (missing ? '；' + missing + ' 个站点金额暂缺，留空' : '') + '。'
+        : '';
   }
 
   /* Goal ring: keyed by game|month|day so a range switch keeps it; a game switch cancels it. */
@@ -791,8 +826,15 @@ function mountMotionHome({signal, policy, mainSite, halt}) {
     $('[data-platform-status]').textContent = beginReview ? '正在复核本区间的平台明细，保留的上次读数已标为复核中。' : '正在读取本区间的 FC 发货快照与平台明细。';
     function fail(error) {
       if (s.aborted) return;
-      if (error.dateChanged) {dateChanged(p.day); return;}
-      if (error.homeSourceDenied || error.status === 403) fcLast = null;
+      if (error.dateChanged) {
+        // Release this job: the bounded wait and a manual refresh must be able to start again.
+        job.controller.abort(); job.pending = false; job.beginPlatformReview = null;
+        $('[data-chart-status]').textContent = '北京日期刚变化，等待按新日期重读发货走势。';
+        $('[data-platform-status]').textContent = '';
+        dateChanged(p.day);
+        return;
+      }
+      if (error.homeSourceDenied || error.status === 403) fcKept.clear();
       job.controller.abort();
       job.pending = false; job.beginPlatformReview = null;
       chart([]); platforms.clear();
@@ -857,7 +899,7 @@ function mountMotionHome({signal, policy, mainSite, halt}) {
     $('[data-metrics-explain]').textContent = '四个数都是' + scopeName() + '全部网站的口径，全部截至昨天、已收口：销售额和订单数取 Admin 已付款订单，参考毛利率取 Order 同期参考利润率，预估毛利 = 销售额 × 参考毛利率，四舍五入到美分，不是实结利润。随上方时间切换。';
     if (layout === 'all') {
       $('[data-rank-title]').textContent = '热门游戏贡献排行（销售额）';
-      $('[data-rank-explain]').textContent = '按 Admin 全部网站已付款销售额排，占比 = 该游戏销售额 ÷ 同一次读取的全站销售额。热门 5 款各一行，其余合并为「其他游戏」放在最后，只数有销售的游戏。点一行切到该游戏。';
+      $('[data-rank-explain]').textContent = ADMIN_RANK_EXPLAIN;
       $('[data-rank-note]').hidden = false; $('[data-rank-note]').textContent = '全站毛利走势接入中（第二期），可先去数据看板查看。';
     } else if (layout === 'site') {
       $('[data-rank-title]').textContent = g.name + ' 各站点销售额（美元）';

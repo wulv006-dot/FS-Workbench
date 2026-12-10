@@ -26,14 +26,14 @@ GAMES = [{'adminGameId': 1327, 'name': 'FC 27', 'orders': 400, 'revenueUsd': 300
          {'adminGameId': 777, 'name': 'Zero', 'orders': 0, 'revenueUsd': 0.0}]
 
 
-def management():
+def management(end='2026-12-30'):
     models = {k: {'l1': [{'id': 'prof', 'val': v}]} for k, v in
               (('FC27', 235600), ('POE2', 165600), ('D4', 135000), ('AION2', 25000), ('WOW_FOREVER', 9000))}
     def project(profile, rev, mar, prof, target):
         return {'profile': profile, 'name': profile, 'group': 'g', 'targets': {'prof': target},
                 'month': {'dataScope': 'all-websites-v1', 'values': {'rev': rev, 'mar': mar, 'ord': 10, 'prof': prof}}}
     facts = {'contract': 'fs-management-daily-v2', 'dataScope': 'all-websites-v1', 'targetPeriod': '2026-12',
-             'period': {'start': '2026-12-01', 'end': '2026-12-30', 'active': True, 'observed': 30, 'month_days': 31},
+             'period': {'start': '2026-12-01', 'end': end, 'active': True, 'observed': int(end[-2:]), 'month_days': 31},
              'projects': [project('FC27', 400000.0, 30.0, 120000.0, 235600), project('D4', 300000.0, 50.0, 150000.0, 135000),
                           project('AION2', 14828.3, -28.85, -4277.96, 25000), project('POE2', 2000.0, 50.0, 1000.0, 165600),
                           project('WOW_FOREVER', 7000.0, 30.0, 2100.0, 9000), project('ROB_RUN', None, None, None, 3500)]}
@@ -113,15 +113,47 @@ class Multigame(Fixture):
             data['profile']['supplement']['dimensions']['games'] = games
             db.execute('UPDATE snapshots SET payload=? WHERE selector=?', (json.dumps(data), key))
 
-    def summary(self, period, profile, start, end, sales, rate, cutoff, currency='USD', part='summary', route=None):
+    def edit_snapshot(self, name, part, change):
+        # Rewrite one published payload in the real store (as a malformed source would).
+        from home_snapshot import selector
+        import sqlite3
+        from contextlib import closing
+        key = selector(name, part, self.at, self.revision)
+        with closing(sqlite3.connect(self.store.path)) as db, db:
+            data = json.loads(db.execute('SELECT payload FROM snapshots WHERE selector=?', (key,)).fetchone()[0])
+            change(data)
+            db.execute('UPDATE snapshots SET payload=? WHERE selector=?', (json.dumps(data), key))
+
+    def fc_envelope(self, period, start, end, grain, source, scale=1):
+        # A G0-2 FC detail envelope for another range, built from the published week bundle.
+        from unittest.mock import patch
+        from home_snapshot import read
+        q = {'mode': ['fc-detail'], 'profile': ['FC27'], 'home': ['week'], 'part': ['detail'], 'anchor': [self.at.strftime('%Y-%m-%d')]}
+        with patch('home_snapshot.read', side_effect=lambda path, params, rev: read(path, params, rev, self.at)):
+            _, body = self.range.get(q)
+        body = json.loads(json.dumps(body))
+        body['period'] = period
+        for d in body['data'].values():
+            d['query'].update(start=start, end=end, grain=grain)
+            d['source_period'] = dict(source)
+            totals = d['fc_dashboard']['totals']
+            if totals.get('gross_profit_cny') is not None:
+                totals['gross_profit_cny'] *= scale
+            shipping = d['fc_dashboard'].get('platform_shipping') or {}
+            if shipping.get('assigned_gross_profit_cny') is not None:
+                shipping['assigned_gross_profit_cny'] *= scale
+        return body
+
+    def summary(self, period, profile, start, end, sales, rate, cutoff, currency='USD', part='summary', route=None, channels=None):
         span = {'start': start + ' 00:00', 'end': cutoff}
         q = dict(start=start, end=end, profile=profile, grain='day', period=span,
                  contractId='admin-paid-order-labelled-supplement-v3-scope-repeat')
         metric = lambda v, u: dict(value=v, unit=u, status='available')
         a = dict(status='available', period=span, currency=currency, normalisedScope='all-websites', capturedAt=cutoff,
                  filters={'site': '', 'pay_status': 1}, metrics={'revenueUsd': metric(sales, currency), 'orders': metric(42, 'orders')},
-                 dimensions={'channels': [{'code': 'www.mmoexp.com', 'name': 'MMOEXP', 'orders': 40, 'revenueUsd': sales - 10},
-                                          {'code': 'www.iggm.com', 'name': 'IGGM', 'orders': 2, 'revenueUsd': 10.0}]})
+                 dimensions={'channels': channels if channels is not None else [
+                     {'code': 'www.mmoexp.com', 'name': 'MMOEXP', 'orders': 40, 'revenueUsd': sales - 10},
+                     {'code': 'www.iggm.com', 'name': 'IGGM', 'orders': 2, 'revenueUsd': 10.0}]})
         o = dict(status='available', period=span, currency='USD', normalisedScope='all-websites', capturedAt=cutoff,
                  metrics={'profitMarginPct': metric(rate, 'percent')})
         self.extra[(period, part, route or profile)] = dict(status='available', period=period, part=part, stale=False,
@@ -230,7 +262,7 @@ class MultigameReview(unittest.TestCase):
         for _ in range(2):  # switching away and back renders it again
             f.page.locator('[data-range="month"]').click()
             expect(f.page.locator('[data-rank-status]')).to_contain_text('暂按经营管理台立项游戏计，截至 12-30')
-            expect(f.page.locator('[data-rank-sub]')).to_contain_text('分母为经营管理台 5/6 个立项游戏的已知销售额合计 $723,828.30，不是全站销售额')
+            expect(f.page.locator('[data-rank-sub]')).to_contain_text('已知项目销售小计 $723,828.30（经营管理台 5/6 个立项游戏有值），不是全站销售额')
             expect(f.page.locator('[data-rank-rows] .bar-row').first).to_contain_text('FC27')
             f.page.locator('[data-range="week"]').click()
             expect(f.page.locator('[data-rank-status]')).not_to_contain_text('经营管理台')
@@ -377,6 +409,123 @@ class MultigameReview(unittest.TestCase):
         f.page.wait_for_timeout(2500)
         reads = [k for k in f.snapshot_reads if k == ('yesterday', 'main', 'FC27')]
         self.assertEqual(len(reads), 1, 'no immediate re-read of the same Beijing date')
+
+    # ---------- 二审裁定：四组加三项的回归 ----------
+    def test_s1_old_shell_withdrawal_reaches_the_visible_view(self):
+        f = self.fixture()
+        f.visit()
+        self.wait_cards(f)
+        f.page.locator('[data-range="week"]').click()
+        self.wait_cards(f)
+        # The shell's 昨天 reader (same `main` source) learns of the withdrawal first.
+        f.fail[('yesterday', 'main', 'FC27')] = (403, {'status': 'denied', 'reason': 'order_login_lost'})
+        f.page.evaluate("homeYesterdayResponse('2026-12-31', p => fetch(p), async () => {}).catch(() => {})")
+        expect(f.page.locator('[data-capsule-text]')).to_have_text('需重新登录')
+        self.assertEqual(f.cards(), ['—', '—', '—', '—'])
+        self.assertEqual(f.page.locator('[data-metrics-main]').text_content(), '')
+        expect(f.page.locator('.copy')).to_be_disabled()
+        # Kept 近 7 天 values are gone too: a later 503 on 近 7 天 shows nothing.
+        f.fail[('week', 'main', 'FC27')] = (503, {})
+        f.page.evaluate('refreshHome()')
+        expect(f.page.locator('.metrics article small').first).to_contain_text('暂无数据')
+        self.assertEqual(f.cards(), ['—', '—', '—', '—'])
+
+    def test_s3_fc_half_day_source_is_neither_shown_nor_kept(self):
+        f = self.fixture()
+        def half(data):
+            for d in data.values():
+                d['source_period']['end'] = '2026-12-30 13:00'
+        f.edit_snapshot('week', 'detail', half)
+        f.visit('?game=FC27&range=week')
+        expect(f.page.locator('[data-chart-status]')).to_contain_text('不是收口时刻 2026-12-31 00:00')
+        expect(f.page.locator('[data-platform-rows] .platform-row:not([hidden])')).to_have_count(0)
+        self.assertNotIn('¥600', f.page.locator('.trend').text_content())
+        f.fail[('week', 'detail', 'FC27')] = (503, {})
+        f.page.evaluate('refreshHome()')
+        expect(f.page.locator('[data-chart-status]')).to_contain_text('HTTP 503')
+        expect(f.page.locator('[data-platform-rows] .platform-row:not([hidden])')).to_have_count(0)
+
+    def test_s3_sites_refuse_a_half_day_snapshot(self):
+        f = self.fixture()
+        f.summary('yesterday', 'D4', '2026-12-30', '2026-12-30', 1234.56, 25, '2026-12-30 13:00')
+        f.visit('?game=D4')
+        f.ready('summary|yesterday|D4')
+        f.page.evaluate('refreshHome()')
+        expect(f.page.locator('[data-rank-status]')).to_contain_text('站点销售额不显示')
+        expect(f.page.locator('[data-rank-rows] .bar-row')).to_have_count(0)
+        self.assertEqual(f.cards(), ['—', '—', '—', '—'])
+
+    def test_s4_site_share_uses_the_game_sales_not_the_known_subtotal(self):
+        f = self.fixture()
+        f.summary('yesterday', 'D4', '2026-12-30', '2026-12-30', 1234.56, 25, '2026-12-31 00:00',
+                  channels=[{'code': 'www.mmoexp.com', 'name': 'MMOEXP', 'orders': 3, 'revenueUsd': None},
+                            {'code': 'www.iggm.com', 'name': 'IGGM', 'orders': 2, 'revenueUsd': 10.0}])
+        f.visit('?game=D4')
+        f.ready('summary|yesterday|D4')
+        f.page.evaluate('refreshHome()')
+        expect(f.page.locator('[data-rank-sub]')).to_contain_text('IGGM 占该游戏销售额 0.8%（分母 $1,234.56）')
+        self.assertNotIn('100.0%', f.page.locator('.rank').text_content())
+        expect(f.page.locator('[data-rank-status]')).to_contain_text('站点明细合计 $10.00，占该游戏销售额 0.8%；1 个站点金额暂缺')
+
+    def test_s4_month_ranking_uses_one_cutoff_and_the_known_project_subtotal(self):
+        f = self.fixture()
+        f.view = lambda: management(end='2026-12-27')
+        f.visit('?range=month')
+        expect(f.page.locator('[data-rank-sub]')).to_contain_text('12-01 至 12-27，占比 = 项目销售额 ÷ 已知项目销售小计 $723,828.30')
+        expect(f.page.locator('[data-rank-status]')).to_contain_text('截至 12-27')
+        self.assertNotIn('12-29', f.page.locator('[data-rank-sub]').text_content())
+        explain = f.page.locator('[data-rank-explain]').text_content()
+        self.assertIn('已知项目销售小计', explain)
+        self.assertNotIn('同一次读取的全站销售额', explain)
+        f.page.locator('[data-range="week"]').click()
+        expect(f.page.locator('[data-rank-explain]')).to_contain_text('同一次读取的全站销售额')
+
+    def test_s6_each_fc_range_keeps_its_own_version(self):
+        f = self.fixture()
+        f.extra[('yesterday', 'detail', 'FC27')] = f.fc_envelope('yesterday', '2026-12-30 00:00', '2026-12-30 23:00', 'hour',
+            {'start': '2026-12-30 00:00', 'end': '2026-12-31 00:00'}, scale=2)
+        f.visit('?game=FC27&range=week')
+        f.ready('detail|yesterday|FC27')
+        expect(f.page.locator('[data-platform-status]')).to_contain_text('平台毛利有值 3/3')
+        f.page.locator('[data-range="yesterday"]').click()
+        expect(f.page.locator('[data-chart-period]')).to_contain_text('按小时统计')
+        expect(f.page.locator('[data-platform-status]')).to_contain_text('平台毛利有值 3/3')
+        values = f.page.locator('[data-platform-rows] .platform-row:not([hidden]) strong')
+        expect(values.first).to_have_attribute('aria-label', '¥200.00')
+        # Back to 近 7 天 with a 503: the 近 7 天 version returns, not 昨天's.
+        f.fail[('week', 'detail', 'FC27')] = (503, {})
+        f.page.locator('[data-range="week"]').click()
+        expect(f.page.locator('[data-chart-status]')).to_contain_text('已过期，收口至 2026-12-30')
+        expect(f.page.locator('[data-chart-period]')).to_contain_text('2026-12-24 00:00 至 2026-12-31 00:00')
+        expect(values).to_have_count(3)
+        expect(values.first).to_have_attribute('aria-label', '¥100.00')
+        self.assertEqual([v.get_attribute('aria-label') for v in values.all()], ['¥100.00', '¥200.00', '¥300.00'])
+
+    def test_s7_fc_recovers_after_a_409_by_manual_refresh(self):
+        f = self.fixture()
+        f.once[('week', 'detail', 'FC27')] = (409, {'status': 'date_changed'})
+        f.visit('?game=FC27&range=week')
+        expect(f.page.locator('[data-chart-status]')).to_contain_text('北京日期刚变化')
+        f.page.locator('[data-refresh]').click()
+        expect(f.page.locator('[data-platform-status]')).to_contain_text('平台毛利有值 3/3')
+        self.assertEqual(len([k for k in f.snapshot_reads if k == ('week', 'detail', 'FC27')]), 2)
+
+    def test_s7_fc_recovers_after_a_409_by_the_bounded_wait(self):
+        folder = TemporaryDirectory(ignore_cleanup_errors=True)
+        self.addCleanup(folder.cleanup)
+        f = Multigame(self.browser, folder.name)
+        self.addCleanup(f.page.close)
+        from datetime import datetime
+        from home_snapshot import BJ
+        f.at = datetime(2026, 12, 31, 23, 59, 57, tzinfo=BJ)  # local midnight is 3 s away: a 5 s wait
+        f.page.clock.set_fixed_time(f.at)
+        f.publish_main('yesterday'); f.publish_main('week'); f.publish('week', 'detail')
+        f.once[('week', 'detail', 'FC27')] = (409, {'status': 'date_changed'})
+        f.visit('?game=FC27&range=week')
+        expect(f.page.locator('[data-chart-status]')).to_contain_text('北京日期刚变化')
+        f.page.wait_for_timeout(2000)
+        self.assertEqual(len([k for k in f.snapshot_reads if k == ('week', 'detail', 'FC27')]), 1)
+        expect(f.page.locator('[data-platform-status]')).to_contain_text('平台毛利有值 3/3', timeout=9000)
 
     def test_rapid_switching_drops_late_replies_and_copy_stays_with_the_current_game(self):
         f = self.fixture()
