@@ -49,6 +49,26 @@ class ProfitQueries:
                 return row
             except (OSError,ValueError,KeyError,TypeError):return None
 
+    def _evictions(self, target):
+        files = list(self.cache.glob('*.json'))
+        excess = len(files) + int(not target.exists()) - 8192
+        if excess <= 0:
+            return []
+        victims = []
+        for path in sorted(files, key=lambda item:item.stat().st_mtime):
+            if path == target or not re.fullmatch(r'[a-f0-9]{64}\.json', path.name) or path.is_symlink():
+                continue
+            try:
+                data = json.loads(path.read_bytes())
+            except (OSError, ValueError):
+                continue
+            if isinstance(data, dict) and data.get('status') == CONFLICT:
+                continue
+            victims.append(path)
+            if len(victims) == excess:
+                return victims
+        raise ValueError('profit_cache_full_no_evictable_day')
+
     def _replace(self,row, *, trim):
         if any(p.is_symlink() for p in (self.cache,*self.cache.parents)):raise ValueError('linked_profit_cache')
         self.cache.mkdir(parents=True,exist_ok=True,mode=0o700)
@@ -56,14 +76,13 @@ class ProfitQueries:
         with cache_guard(self.cache):
             target=self.cache/(self.key(row['profileKey'],row['date'])+'.json')
             if target.is_symlink():raise ValueError('linked_profit_cache')
+            victims = self._evictions(target) if trim else ()
             tmp=target.with_suffix('.tmp')
             with tmp.open('wb') as out:
                 out.write(json.dumps(row,sort_keys=True,allow_nan=False).encode());out.flush();os.fsync(out.fileno())
             os.chmod(tmp,0o600);os.replace(tmp,target)
-            if trim:
-                files=sorted(self.cache.glob('*.json'),key=lambda p:p.stat().st_mtime)
-                for old in files[:-8192]:
-                    if re.fullmatch(r'[a-f0-9]{64}\.json',old.name) and not old.is_symlink():old.unlink()
+            for old in victims:
+                old.unlink()
 
     def save(self, row, *, background=False):
         key, day = row['profileKey'], row['date']
@@ -83,7 +102,7 @@ class ProfitQueries:
                     fields = ('salesCny','costCny','profitCny','profitMarginPct','orders','transactions')
                     if observed == incoming and any(current[f] != row[f] for f in fields):
                         self._replace(dict(profileKey=key, date=day, capturedAt=row['capturedAt'], status=CONFLICT),
-                                      trim=not background)
+                                      trim=False)
                         return CONFLICT
                     return 'retained'
             if background:

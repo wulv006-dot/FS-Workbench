@@ -215,6 +215,33 @@ class ClosedProfitDays(unittest.TestCase):
         self.assertEqual(len(list(self.cache.glob('*.json'))), 8192)
         self.assertTrue((self.cache / ('0'*64+'.json')).is_file())
 
+    def test_full_ordinary_cache_preserves_dispute_until_strictly_newer_observation(self):
+        import os
+        from home_profit_days import warm_day
+        stamp = datetime.now(timezone.utc) - timedelta(seconds=5)
+        self.archive([['456 | D4','100','75','25%', '2','3']], stamp=stamp.isoformat())
+        warm_day(self.store, self.reader, 'D4', self.day)
+        row = self.reader.load('D4', self.day)
+        self.archive([['456 | D4','100','55','45%', '4','5']], stamp=stamp.isoformat())
+        with self.assertRaisesRegex(ValueError, 'conflicting_shipping_observation'):
+            warm_day(self.store, self.reader, 'D4', self.day)
+        marker = self.cache/(self.reader.key('D4', self.day)+'.json')
+        os.utime(marker, (1,1))
+        for i in range(8191):
+            (self.cache/(f'{i:064x}.json')).write_text('{}')
+        other = (self.today-timedelta(days=2)).isoformat()
+        self.reader.save(dict(row, date=other, period=dict(start=other+' 00:00', end=self.day+' 00:00')))
+        self.assertEqual(len(list(self.cache.glob('*.json'))), 8192)
+        with self.assertRaisesRegex(ValueError, 'conflicting_shipping_observation'):
+            warm_day(self.store, self.reader, 'D4', self.day)
+        _, response = self.reader.get(dict(self.selector, start=other), 'control', self.today)
+        self.assertEqual(response['reviewDays'], [self.day])
+        self.assertEqual([(r['date'],r['profitCny']) for r in response['history']['daily']], [(other,25)])
+        self.reader.pool.submit.assert_not_called()
+        self.archive([['456 | D4','100','55','45%', '4','5']], stamp=(stamp+timedelta(seconds=1)).isoformat())
+        self.assertEqual(warm_day(self.store,self.reader,'D4',self.day), 'published')
+        self.assertEqual(self.reader.get(self.selector,'resolved',self.today)[1]['history']['daily'][0]['profitCny'],45)
+
     def test_mismatched_units_and_denied_shipping_do_not_become_zero(self):
         from home_profit_days import warm_day
         for change in (lambda v: v['profile']['shipping']['metrics']['profitCny'].update(unit='USD'),

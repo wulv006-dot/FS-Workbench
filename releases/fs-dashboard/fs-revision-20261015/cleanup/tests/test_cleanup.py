@@ -274,12 +274,12 @@ class PlannerTests(unittest.TestCase):
         after=next(x for x in ast.parse(path.read_text()).body if isinstance(x,ast.ClassDef))
         old_save=next(x for x in before.body if isinstance(x,ast.FunctionDef) and x.name=='save')
         replace=next(x for x in after.body if isinstance(x,ast.FunctionDef) and x.name=='_replace')
-        # Prewarm opts out of eviction. Both writers still use the exact protected file replacement.
-        trim=replace.body[-1].body.pop()
-        self.assertIsInstance(trim, ast.If)
-        self.assertEqual(ast.dump(trim.test),ast.dump(ast.parse('trim', mode='eval').body))
-        self.assertFalse(trim.orelse)
-        replace.body[-1].body.extend(trim.body)
+        # Compare the locked atomic replacement independently of the tested eviction policy.
+        del old_save.body[-1].body[-2:]
+        guarded=replace.body[-1].body
+        victims=guarded.pop(2)
+        self.assertEqual(ast.unparse(victims), 'victims = self._evictions(target) if trim else ()')
+        self.assertEqual(ast.unparse(guarded.pop()), 'for old in victims:\n    old.unlink()')
         self.assertEqual(ast.dump(ast.Module(old_save.body, [])),ast.dump(ast.Module(replace.body, [])))
         load=next(x for x in after.body if isinstance(x,ast.FunctionDef) and x.name=='load')
         self.assertEqual(ast.dump(load.body[1].items[0].context_expr),ast.dump(ast.parse('cache_guard(self.cache)',mode='eval').body))

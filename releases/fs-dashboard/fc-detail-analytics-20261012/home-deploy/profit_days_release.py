@@ -7,6 +7,7 @@ import shutil
 import sys
 
 from home_release import BASE, BUSINESS, HERE, RUNTIME, SERVICE, publisher
+from profit_days_rollback import install_guard
 
 WORKER = 'home_profit_days.py'
 DROP_IN = '56-profit-days.conf'
@@ -22,7 +23,9 @@ SCOPE = 'fs-closed-profit-days-20261210'
 
 
 def release():
-    return publisher(scope=SCOPE, targets=TARGETS, before=BEFORE, timers_changed=False)
+    pub = publisher(scope=SCOPE, targets=TARGETS, before=BEFORE, timers_changed=False)
+    install_guard(pub, RUNTIME, READER)
+    return pub
 
 
 def prepare(output):
@@ -42,7 +45,7 @@ def prepare(output):
                     timersChanged=False, unchangedRequired=[dict(path=p, sha256=h) for p,h in PROTECTED.items()])
     release().validate(manifest, output)
     (output/'approved-manifest.json').write_bytes((json.dumps(manifest, indent=2)+'\n').encode())
-    for source in (BASE, HERE/'home_release.py', Path(__file__)):
+    for source in (BASE, HERE/'home_release.py', HERE/'profit_days_rollback.py', Path(__file__)):
         shutil.copyfile(source, output/source.name)
 
 
