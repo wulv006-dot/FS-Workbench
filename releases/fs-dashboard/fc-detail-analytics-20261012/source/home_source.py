@@ -23,7 +23,7 @@ def changed_facts(before, after, cutoff):
                     facts[('paid', r.get('site_id'), r['id'])] = r
             for r in p['shipping']:
                 if r['trade_at'][:16] < cutoff:
-                    facts[('shipped', r['source'], r['delivery_id'])] = r
+                    facts[('shipped', str(r['delivery_id']))] = r
                     key = r['source'], r['sn']
                     membership[key] = sorted(known[key],key=repr)
         return facts, membership
@@ -120,7 +120,7 @@ def project(pieces, query, config):
         raise ValueError('home_native_reconciliation_missing')
     # Disjoint trade windows cannot contain the same delivery twice. Movement between
     # two source revisions must be repaired from the affected native windows.
-    identities = [(r['source'], r['delivery_id']) for r in shipping]
+    identities = [str(r['delivery_id']) for r in shipping]
     if len(set(identities)) != len(identities):
         raise ValueError('home_delivery_revision_conflict')
     complete = all(p.get('status') == 'available' for p in proofs)

@@ -1,12 +1,15 @@
 """187 adapters for the homepage timer. All upstream work is serial."""
 from collections import defaultdict
-from contextlib import closing, contextmanager
+from contextlib import closing, contextmanager, redirect_stdout
 from datetime import datetime, timedelta, timezone
 import json
 from pathlib import Path
+import signal
 import sqlite3
 import sys
 import time
+from urllib.error import HTTPError
+from urllib.request import urlopen
 
 from home_snapshot import BJ
 
@@ -20,18 +23,88 @@ class YieldSlot(BaseException):
 
 
 def admit(at=None, ledger=PRICING_DB):
+    started = time.monotonic()
     at = at or datetime.now(BJ)
     if not OPEN_MINUTE <= at.minute < CLOSE_MINUTE:
         raise YieldSlot('outside_window')
     try:
         with closing(sqlite3.connect(ledger.as_uri()+'?mode=ro', uri=True, timeout=0)) as db:
+            db.execute('BEGIN')
             due = (at.astimezone(timezone.utc) + timedelta(minutes=3)).isoformat()
             active = db.execute("SELECT 1 FROM durable_jobs WHERE state='running' OR "
                                 "(state='queued' AND due_at<=?) LIMIT 1", (due,)).fetchone()
             if active or db.execute('SELECT 1 FROM resource_leases LIMIT 1').fetchone():
                 raise YieldSlot('pricing_occupied')
-    except sqlite3.Error:
+            # The scheduler can enqueue a late :15 even when the queue was empty at :26.
+            # Check the exact natural job of every owned plan in this same read transaction.
+            slot = at.replace(minute=15,second=0,microsecond=0)
+            plans = db.execute('SELECT DISTINCT p.body FROM plan_ownership o '
+                               'JOIN pricing_plans p ON p.id=o.plan_id').fetchall()
+            if not plans:
+                raise YieldSlot('pricing_cycle_unconfirmed')
+            for raw, in plans:
+                plan = json.loads(raw)
+                ident = 'cycle:%s:%d:r%d' % (plan['plan_id'],slot.timestamp(),plan.get('resume_count',0))
+                row = db.execute("SELECT body FROM durable_jobs WHERE id=? AND kind='cycle' AND state='done'",
+                                 (ident,)).fetchone()
+                body = json.loads(row[0]) if row else {}
+                result = body.get('result') or {}
+                complete = (result.get('status') in ('confirmed','no_price_change','NO_CHANGE')
+                            or result.get('status') in ('NO_PRICE_CHANGE','PROOF_INCOMPLETE')
+                            and result.get('write_performed') is False)
+                if (plan.get('state') != 'ACTIVE' or body.get('plan_id') != plan['plan_id']
+                        or body.get('revision') != plan['revision'] or body.get('manual_requested')
+                        or body.get('manual_preview_id') or not body.get('scheduled_at')
+                        or datetime.fromisoformat(body['scheduled_at']) != slot
+                        or not body.get('completed_at') or not slot <= datetime.fromisoformat(body['completed_at']) <= at
+                        or not complete):
+                    raise YieldSlot('pricing_cycle_unconfirmed')
+            # These original operations are eligible for scheduler reconciliation before a job exists.
+            if db.execute("SELECT 1 FROM operations WHERE status IN ('DISPATCHED','UNKNOWN','PARTIALLY_APPLIED',"
+                          "'BACKEND_CONFIRMED','CACHE_CONFIRMED','PUBLIC_PENDING','KNOWN_PARTIAL_PUBLIC_PENDING') "
+                          "OR status IS NULL LIMIT 1").fetchone():
+                raise YieldSlot('pricing_occupied')
+    except (sqlite3.Error, KeyError, TypeError, ValueError):
         raise YieldSlot('pricing_state_unavailable') from None
+    return started + (at.replace(minute=CLOSE_MINUTE,second=0,microsecond=0)-at).total_seconds()
+
+
+def range_idle():
+    try:
+        with urlopen('http://127.0.0.1:8931/health',timeout=0.5) as response:
+            health = json.load(response)
+    except (ValueError, OSError):
+        raise YieldSlot('range_state_unavailable') from None
+    if health.get('ok') is not True or health.get('homeLegacyPending') is not False:
+        raise YieldSlot('legacy_range_busy')
+
+
+@contextmanager
+def priority_watch():
+    """Interrupt this single-threaded Linux worker's blocked I/O when its slot closes."""
+    def check(*_):
+        deadline = admit()
+        range_idle()
+        remaining = deadline-time.monotonic()
+        if remaining <= 0:
+            raise YieldSlot('outside_window')
+        signal.setitimer(signal.ITIMER_REAL, min(1,remaining))
+    previous = signal.signal(signal.SIGALRM, check)
+    try:
+        check()
+        yield
+    finally:
+        signal.setitimer(signal.ITIMER_REAL, 0)
+        signal.signal(signal.SIGALRM, previous)
+
+
+def guard_transport(pool):
+    # requests follows redirects and the native clients retry. Check at each actual send.
+    send = pool.send
+    def send_in_slot(*args, **kwargs):
+        admit()
+        return send(*args, **kwargs)
+    pool.send = send_in_slot
 
 
 @contextmanager
@@ -76,6 +149,8 @@ class Sources:
         from p2pah_auth import Session
         self.config, self.timing = config, timing
         self.session = Session()
+        guard_transport(self.session.admin)
+        guard_transport(self.session.order)
         self.profiles = {p[0]:p for p in PROFILES if p[0] in ('FC27', 'MMOEXP')}
         self.summary_readers = build(self.profiles, self.order_call, dimensions, WEB)
 
@@ -83,15 +158,22 @@ class Sources:
         self.session.close()
         self.summary_readers.close()
 
-    @staticmethod
-    def order_call(container, script, requests, timeout):
-        from order_http import OrderHTTP
+    def order_call(self, container, script, requests, timeout):
+        from order_http import OrderHTTP, OrderReadError
         from range_primary_reader import collect
         admit()
-        reader = OrderHTTP()
-        reader.acquire_session()
-        return collect(requests, reader)
+        reader = OrderHTTP.from_order_session(self.session.order)
+        try:
+            return collect(requests, reader)
+        except ValueError as exc:
+            cause = exc.__cause__
+            if ((isinstance(cause, HTTPError) and cause.code in (401,403))
+                    or (isinstance(cause, OrderReadError) and str(cause)=='login_lost'
+                        and cause.status in (301,302,401,403))):
+                raise PermissionError('home_order_denied') from exc
+            raise
 
+    @priority_watch()
     def capture(self, period):
         from fc_dashboard import collect_shipping
         from fc_detail_reader import collect
@@ -103,7 +185,8 @@ class Sources:
         def admin(path):
             admit()
             stage = 'attribution' if enriching else 'admin'
-            with timing.timed(stage):
+            # The native token rotation message includes the full attribution query.
+            with timing.timed(stage), redirect_stdout(None):
                 status, result = self.session.get_admin(path)
             return status, json.dumps(result).encode()
 
@@ -119,14 +202,28 @@ class Sources:
             nonlocal enriching
             with order_slot():
                 since = time.monotonic()
-                def page(number, total):
-                    nonlocal since
+                pending_page = 1
+                pages = None
+                def record(number,total,outcome):
                     elapsed = time.monotonic() - since
                     timing.seconds['order_pages'] += elapsed
-                    timing.log('order_page', page=number, pages=total, seconds=round(elapsed,3))
+                    timing.log('order_page', page=number, pages=total, outcome=outcome, seconds=round(elapsed,3))
+                def page(number, total):
+                    nonlocal since, pending_page, pages
+                    record(number,total,'completed')
+                    pending_page = None
                     admit()
+                    pages = total
+                    if number < total:
+                        pending_page = number + 1
                     since = time.monotonic()
-                result = collect_shipping(Shipping(), span, progress=page)
+                try:
+                    result = collect_shipping(Shipping(), span, progress=page)
+                except (Exception, YieldSlot) as exc:
+                    if pending_page is not None:
+                        outcome = 'yielded' if isinstance(exc,YieldSlot) else 'denied' if isinstance(exc,PermissionError) else 'failed'
+                        record(pending_page,pages,outcome)
+                    raise
                 enriching = True
                 return result
         try:
@@ -136,6 +233,7 @@ class Sources:
                 s:round(timing.seconds[s]-before.get(s,0),3)
                 for s in ('admin','order_pages','native_summary','attribution')})
 
+    @priority_watch()
     def summary(self, profile, dates, at):
         from live_summary import query
         params = {'mode':['summary'], 'profile':[profile], 'start':[dates[0]], 'end':[dates[1]], 'grain':['day']}

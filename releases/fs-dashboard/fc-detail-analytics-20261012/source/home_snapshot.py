@@ -11,6 +11,15 @@ DETAIL_FILTERS = dict(site_group='all', customer='all', product='all', bucket='a
 TTL = 75 * 60
 
 
+def legacy_pending(details, summary):
+    """Local health readback includes both queued and already-reading legacy sources."""
+    with details.lock:
+        if any(job['state'] == 'pending' for job in details.jobs.values()):
+            return True
+    with summary.lock:
+        return any(slot['state'] == 'pending' for entry in summary.entries.values() for slot in entry.values())
+
+
 def periods(at):
     day = at.astimezone(BJ).date()
     yesterday = day - timedelta(days=1)

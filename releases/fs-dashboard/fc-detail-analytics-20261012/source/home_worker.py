@@ -21,31 +21,47 @@ class Publications:
             try:
                 with closing(sqlite3.connect(name)) as db, db:
                     db.execute('CREATE TABLE snapshots(selector TEXT PRIMARY KEY, payload TEXT, published REAL, '
-                               'previous TEXT, previous_at REAL, failure TEXT, touched REAL NOT NULL)')
+                               'previous TEXT, previous_at REAL, failure TEXT, touched REAL NOT NULL, inputs TEXT)')
                 os.replace(name, self.path)
             finally:
                 if os.path.exists(name):
                     os.unlink(name)
+        with closing(sqlite3.connect(self.path)) as db, db:
+            if 'inputs' not in {row[1] for row in db.execute('PRAGMA table_info(snapshots)')}:
+                db.execute('ALTER TABLE snapshots ADD COLUMN inputs TEXT')
 
-    def publish(self, key, data, at):
+    def publish(self, key, data, at, *, inputs=None):
         stamp = at.timestamp()
         payload = json.dumps(data, ensure_ascii=False, allow_nan=False, separators=(',', ':'))
         with closing(sqlite3.connect(self.path)) as db, db:
             db.execute('INSERT OR IGNORE INTO snapshots(selector,touched) VALUES(?,?)', (key, stamp))
             db.execute('UPDATE snapshots SET previous=payload,previous_at=published,payload=?,published=?,'
-                       'touched=?,failure=NULL WHERE selector=?', (payload, stamp, stamp, key))
+                       'touched=?,failure=NULL,inputs=? WHERE selector=?', (payload, stamp, stamp, inputs, key))
             db.execute('DELETE FROM snapshots WHERE touched < ?', (stamp - 9 * 86400,))
 
     def failed(self, key, code, at):
+        if code == 'denied':
+            self.deny([key],at)
+            return
         with closing(sqlite3.connect(self.path)) as db, db:
             db.execute('INSERT OR IGNORE INTO snapshots(selector,touched) VALUES(?,?)', (key, at.timestamp()))
             db.execute("UPDATE snapshots SET failure=CASE WHEN failure='denied' THEN failure ELSE ? END,"
                        "touched=? WHERE selector=?", (code, at.timestamp(), key))
 
+    def deny(self, keys, at):
+        # REPLACE drops both stored versions and commits the affected selectors together.
+        with closing(sqlite3.connect(self.path)) as db, db:
+            db.executemany("INSERT OR REPLACE INTO snapshots(selector,touched,failure) VALUES(?,?,'denied')",
+                           ((key,at.timestamp()) for key in keys))
+
     def current(self, key, at, max_age):
         with closing(sqlite3.connect(self.path)) as db:
             row = db.execute('SELECT published,failure FROM snapshots WHERE selector=?', (key,)).fetchone()
             return bool(row and row[0] and not row[1] and 0 <= at.timestamp()-row[0] < max_age)
+
+    def detail_state(self, key):
+        with closing(sqlite3.connect(self.path)) as db:
+            return db.execute('SELECT inputs,failure FROM snapshots WHERE selector=?', (key,)).fetchone()
 
 
 def date_range(start, end):
@@ -65,16 +81,20 @@ def run(directory, config, source, timing, at, guard):
     cutoff = at.strftime('%Y-%m-%d %H:%M')
     def key(period, part):
         return selector(period, part, at, revision)
-    def publish(period,part,payload,source_cutoff):
+    def publish(period,part,payload,source_cutoff,inputs=None):
         ended = datetime.now(BJ)
-        store.publish(key(period,part),payload,ended)
+        store.publish(key(period,part),payload,ended,inputs=inputs)
         timing.log('published', period=period, part=part, sourceCutoff=source_cutoff,
                    publishedAt=ended.isoformat(), cycleStartedAt=at.isoformat())
     def mark(period, part, exc):
-        code = ('denied' if isinstance(exc, PermissionError) else 'collector_busy' if isinstance(exc, BlockingIOError)
+        code = ('collector_busy' if isinstance(exc, BlockingIOError)
                 else str(exc) if isinstance(exc, ValueError) and str(exc).startswith('home_') else 'source_failed')
         store.failed(key(period,part),code,at)
         timing.log('unavailable', period=period, part=part, reason=code)
+    def deny(periods,part):
+        store.deny([key(period,part) for period in periods],at)
+        for period in periods:
+            timing.log('unavailable',period=period,part=part,reason='denied')
 
     # These are native whole-period inputs. Averaging daily margin or summing daily buyer counts is invalid.
     denied_parts = set()
@@ -90,8 +110,7 @@ def run(directory, config, source, timing, at, guard):
         except (ValueError, OSError, RuntimeError) as exc:
             if isinstance(exc,PermissionError):
                 denied_parts.add(part)
-                for affected in (('week','month','yesterday') if part=='main' else (period,)):
-                    mark(affected,part,exc)
+                deny(('week','month','yesterday') if part=='main' else (period,),part)
             else:
                 mark(period,part,exc)
 
@@ -102,60 +121,72 @@ def run(directory, config, source, timing, at, guard):
     closed = [d for d in needed[:-1] if d not in incomplete]
     revisit = min(closed, key=lambda d:watermarks[d][1]) if closed else None
     work = [today,*incomplete]
-    if revisit and at.timestamp()-watermarks[revisit][1] >= 24*3600:
+    if (revisit and at.timestamp()-watermarks[revisit][1] >= 24*3600
+            and not any(watermarks[d][1] == at.timestamp() for d in closed)):
         work.append(revisit)
-    dirty = set()
+    remaining = set(work)
     failed = set()
     published = set()
+    attempted = {}
     def publish_ready():
         latest = inputs.watermarks()
         for period in ('today','week','month'):
             start,end = ranges[period]
-            days = set(date_range(start,end))
-            if not days.intersection(dirty) or days.intersection(failed):
+            days = list(date_range(start,end))
+            if not failed.isdisjoint(days) or not remaining.isdisjoint(days):
                 continue
             stop = cutoff if end == today else (date.fromisoformat(end)+timedelta(days=1)).isoformat()+' 00:00'
             if any(d not in latest or latest[d][0] != (cutoff if d == today else
                    (date.fromisoformat(d)+timedelta(days=1)).isoformat()+' 00:00') for d in days):
                 continue
+            # A partition commit survives an interrupted projection. Record its watermark vector
+            # with the publication so the next timer can finish it without recapturing the days.
+            version = json.dumps([latest[d] for d in days],separators=(',', ':'))
+            state = store.detail_state(key(period,'detail'))
+            if state == (version,None) or attempted.get(period) == version:
+                continue
+            attempted[period] = version
             q = dict(mode='fc-detail', profile='FC27', start=start, end=end, grain='day', **DETAIL_FILTERS,
                      period={'start':start+' 00:00','end':stop})
             if period == 'today':
                 q.update(start=start+' 00:00', end=cutoff[:13]+':00', grain='hour')
             try:
                 try:
+                    if state and state[1] == 'denied':
+                        raise ValueError('home_recheck_authorization')
                     value = project(inputs.pieces(start,end),q,config)
                 except ValueError as exc:
                     if str(exc) not in ('home_delivery_revision_conflict','home_paid_revision_conflict',
-                                        'home_membership_revision_conflict'):
+                                        'home_membership_revision_conflict','home_recheck_authorization'):
                         raise
                     guard()
                     timing.log('native_period_recheck', period=period, reason=str(exc))
                     value = project([source.capture(q['period'])],q,config)
-                publish(period,'detail',value,stop)
+                publish(period,'detail',value,stop,version)
                 published.add(period)
             except (ValueError, OSError, RuntimeError) as exc:
                 if isinstance(exc,PermissionError):
                     raise
                 mark(period,'detail',exc)
-        dirty.clear()
     for day in work:
         guard()
+        remaining.remove(day)
         stop = cutoff if day == today else (date.fromisoformat(day)+timedelta(days=1)).isoformat()+' 00:00'
         try:
-            changes = inputs.update(day,stop,at,source.capture)
-            dirty.add(day)
-            timing.log('input_ready', day=day, **changes)
-            publish_ready()
-        except (ValueError, OSError, RuntimeError) as exc:
-            if isinstance(exc,PermissionError):
+            try:
+                changes = inputs.update(day,stop,at,source.capture)
+                timing.log('input_ready', day=day, **changes)
+            except PermissionError:
+                raise
+            except (ValueError, OSError, RuntimeError) as exc:
+                failed.add(day)
                 for p in ('today','week','month'):
-                    mark(p,'detail',exc)
-                break
-            failed.add(day)
-            for p in ('today','week','month'):
-                if ranges[p][0] <= day <= ranges[p][1]:
-                    mark(p,'detail',exc)
+                    if ranges[p][0] <= day <= ranges[p][1]:
+                        mark(p,'detail',exc)
+            publish_ready()
+        except PermissionError:
+            deny(('today','week','month'),'detail')
+            break
     return sorted(published)
 
 
