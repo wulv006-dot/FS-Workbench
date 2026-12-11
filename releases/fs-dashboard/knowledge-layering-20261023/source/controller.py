@@ -98,6 +98,7 @@ class HermesService:
         self.server=None;self.thread=None
         self.recovery_stop=threading.Event();self.recovery_thread=None
         self.delivery_retries={}
+        self.terminal_reports=set()
         self.report_books={}
         self.report_budget_policy_id=POLICY_ID
         with self.tasks.db() as db:
@@ -152,12 +153,16 @@ class HermesService:
         from types import SimpleNamespace
         from hashlib import sha256
         for path in (self.root/'reports').glob('*/metadata.json'):
-            if path.is_symlink():continue
+            if path in self.terminal_reports or path.is_symlink():continue
             attempt,not_before=self.delivery_retries.get(str(path),(0,0))
             if time.monotonic()<not_before:continue
             try:
                 meta=json.loads(path.read_text('utf-8'));job=self.get_job(meta['owner'],meta['request_id'])
-                if not job or job['task_id']!=meta['task'] or job['state'] in {'COMPLETED','CANCELLED','CANCEL_REQUESTED'}:continue
+                if not job or job['task_id']!=meta['task']:continue
+                if job['state'] in {'COMPLETED','FAILED','CANCELLED','CANCEL_REQUESTED','ALIASED'}:
+                    self.terminal_reports.add(path)
+                    self.delivery_retries.pop(str(path),None)
+                    continue
                 task=self.tasks.get(meta['task'],meta['owner'])
                 if task['run_id']!=meta['run_id'] or task['state'] not in {'RUNNING','VALIDATING','PARTIAL','SUCCEEDED'}:continue
                 raw=read_file(self.root,meta['task'],'raw');ev=(path.parent/'evidence.json').read_bytes()

@@ -116,6 +116,10 @@ def recovered_es_receipt(day,expected_sha,root):
         return dict(receipt_sha256=actual_sha,query=query,original_denial_sha256=denial['receipt_sha256'],
                     source_version=projection['source_version'],captured_at=projection.get('captured_at'))
 
+PHASE_INTERVALS = dict(reconcile=60, dispatch=300, update=600, notify_coupon_email=600,
+                       sync_mamba_audience=900, update_effects=600)
+
+
 CAMPAIGN_ACTIONS = {
     'phase_campaign_preview': ('preview', {'filters'}),
     'phase_campaign_prepare': ('prepare', {'name', 'slug', 'planned_at', 'filters', 'fingerprint', 'method'}),
@@ -217,20 +221,20 @@ class TrackingController:
         self.phase_lock = threading.Lock()
         self.campaign_tasks = MaintenanceTasks('fs-campaign')
         self.read_tasks = MaintenanceTasks('fs-customer-read')
+        self.phase_events = {op: threading.Event() for op in PHASE_INTERVALS}
+        self.vip_event = threading.Event()
         if auto_start:
-            operations = [('reconcile', 30)]
+            operations = list(PHASE_INTERVALS)
             if MAINTENANCE_ROLLBACK:
                 recovery = self.reconciliation()
                 recovery.ledger.stop_dispatch(recovery.clock())
-            else:
-                operations.extend([('update', 60), ('update_effects', 3600), ('notify_coupon_email', 60),
-                                   ('sync_mamba_audience', 60)])
-                if os.environ.get('FS_CUSTOMER_MAINTENANCE_DISPATCH') == '1':
-                    operations.append(('dispatch', 15))
+                operations = ['reconcile']
+            elif os.environ.get('FS_CUSTOMER_MAINTENANCE_DISPATCH') != '1':
+                operations.remove('dispatch')
             threading.Thread(target=self._vip_loop,name='fs-vip-maintenance',daemon=True).start()
             threading.Thread(target=self._daily_loop,name='fs-customer-daily',daemon=True).start()
-            for name, interval in operations:
-                threading.Thread(target=self._phase_loop, args=(name, interval),
+            for index, name in enumerate(operations, 1):
+                threading.Thread(target=self._phase_loop, args=(name, PHASE_INTERVALS[name], 15 * index),
                                  name='fs-customer-stage-' + name, daemon=True).start()
 
     def _queue_reports(self):
@@ -303,12 +307,17 @@ class TrackingController:
         return state
 
     def _vip_loop(self):
+        from vip_maintenance import worker_error
+
+        delay = 15 * (len(PHASE_INTERVALS) + 1)
         while True:
+            self.vip_event.wait(delay)
+            self.vip_event.clear()
+            delay = 3600
             try:
                 self.vip.refresh()
             except Exception as error:
-                logging.getLogger(__name__).error('VIP refresh failed: %s', type(error).__name__)
-            time.sleep(60)
+                logging.getLogger(__name__).error('VIP refresh failed: %s', worker_error(error))
 
     def _daily_loop(self):
         while True:
@@ -418,7 +427,16 @@ class TrackingController:
                     raise ValueError('maintenance_rollback_only')
                 return 202, self._submit_read(user, action, fields)
             status = 202 if action in CAMPAIGN_ACTIONS else 200
-            return status, self.phase_post(user, action, fields)
+            receipt = self.phase_post(user, action, fields)
+            if action in ('phase_decide', 'phase_manual_grant', 'phase_review_decide'):
+                self.phase_events['dispatch'].set()
+            elif action in ('phase_mamba_sync_preview', 'phase_mamba_sync_config', 'phase_campaign_retry'):
+                self.phase_events['sync_mamba_audience'].set()
+            elif action in ('phase_rule', 'phase_config', 'phase_auto'):
+                self.phase_events['update'].set()
+            elif action in ('phase_result', 'phase_email_config', 'phase_mid_config', 'phase_reminder_config'):
+                self.phase_events['notify_coupon_email'].set()
+            return status, receipt
         if action in ('vip_feedback', 'vip_bulk_claim'):
             raise PermissionError('vip_history_read_only')
         if body.get('action')=='scan' and set(body)=={'kind','action','day','request_id'}:
@@ -447,6 +465,7 @@ class TrackingController:
             if self.maintenance is None:
                 from maintenance_service import Maintenance
                 self.maintenance = Maintenance(self.store)
+                self.maintenance.ledger.on_result = self._receipt_committed
             phase = self.maintenance
         finished = time.perf_counter()
         if finished - started >= 0.25:
@@ -460,24 +479,44 @@ class TrackingController:
             if self._reconciliation is None:
                 from maintenance_reconcile import Reconciliation
                 self._reconciliation = Reconciliation(self.store)
+                self._reconciliation.ledger.on_result = self._receipt_committed
             return self._reconciliation
 
     def reconcile_maintenance(self):
         self.reconciliation().run()
 
-    def _phase_loop(self, operation, interval):
+    def _receipt_committed(self, state, new_job):
+        if new_job:
+            self.phase_events['reconcile'].set()
+        if state in ('issued', 'pending_register'):
+            self.phase_events['notify_coupon_email'].set()
+
+    def _phase_loop(self, operation, interval, startup_delay):
+        from vip_maintenance import worker_error
+
+        event = self.phase_events[operation]
+        delay = startup_delay
         while True:
+            event.wait(delay)
+            event.clear()
+            delay = interval
             try:
                 if operation == 'reconcile':
                     self.reconcile_maintenance()
+                elif operation == 'update_effects':
+                    self.phase().run_due_effects()
                 else:
                     if operation == 'update':
                         self.campaign_tasks.prune()
                         self.read_tasks.prune()
                     getattr(self.phase(), operation)()
             except Exception as error:
-                logging.getLogger(__name__).error('Customer stage %s failed: %s', operation, type(error).__name__)
-            time.sleep(interval)
+                logging.getLogger(__name__).error('Customer stage %s failed: %s', operation, worker_error(error))
+            if operation == 'update_effects':
+                now = datetime.now(SHANGHAI)
+                target = now.replace(hour=5, minute=10, second=0, microsecond=0)
+                if now < target:
+                    delay = (target - now).total_seconds()
 
     def phase_get(self, view, fields):
         if view == 'phase_job_receipt' and set(fields) == {'id'}:
@@ -573,7 +612,9 @@ class TrackingController:
                 campaigns = self.phase().campaigns
                 if method == 'prepare':
                     try:
-                        return campaigns.prepare(user, data)
+                        receipt = campaigns.prepare(user, data)
+                        self.phase_events['sync_mamba_audience'].set()
+                        return receipt
                     except ValueError as error:
                         if str(error) == 'campaign_preview_changed':
                             self.campaign_tasks.discard_preview(user, data['filters'])

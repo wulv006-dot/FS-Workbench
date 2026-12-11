@@ -257,7 +257,7 @@ class ReportRoute(unittest.TestCase):
         get=original_function(sources.KNOWLEDGE+'/controller.py','get_job');get.__globals__['json']=json
         self.h.get_job=MethodType(get,self.h);self.h.usage=lambda *a:{}
         recover=original_function(sources.KNOWLEDGE+'/controller.py','recover_reports');recover.__globals__.update(json=json,time=__import__('time'),read_file=artifacts.read_file)
-        self.h.recover_reports=MethodType(recover,self.h);self.h.delivery_retries={}
+        self.h.recover_reports=MethodType(recover,self.h);self.h.delivery_retries={};self.h.terminal_reports=set()
         with self.tasks.db() as db:db.execute('CREATE TABLE IF NOT EXISTS evidence(task_id TEXT,evidence_id TEXT,content TEXT,PRIMARY KEY(task_id,evidence_id))')
         # Enqueue is a downstream optional external consumer; no model/provider is installed.
         self.addCleanup(lambda:sys.modules.pop('learning_service',None))
@@ -538,6 +538,23 @@ class ReportRoute(unittest.TestCase):
         self.assertEqual(list(self.root.glob('conversations/artifacts/**/*')),[])
         bridge.finish(self.native,bound,'completed','Costs rose. Review the margin.')
         self.assertEqual(self.h.get_job('alice','a'*32)['state'],'COMPLETED')
+    def test_recovery_reads_terminal_metadata_once_and_revisits_active_reports(self):
+        self.archive_host()
+        states = ['COMPLETED', 'FAILED', 'CANCELLED', 'CANCEL_REQUESTED', 'ALIASED', 'REPORT_PENDING']
+        for key in states:
+            path = self.root/'reports'/key/'metadata.json'
+            path.parent.mkdir(parents=True)
+            path.write_text(json.dumps(dict(owner='owner', task=key, request_id=key, run_id='original')))
+        calls = []
+        def get_job(owner, key):
+            calls.append(key)
+            return dict(task_id=key, state=key)
+        self.h.get_job = get_job
+        self.h.tasks = SimpleNamespace(get=lambda *args: dict(run_id='other'))
+        self.h.recover_reports()
+        self.h.recover_reports()
+        self.assertCountEqual(states + ['REPORT_PENDING'], calls)
+
     def test_saved_raw_delivery_retry_never_reruns_research_or_model(self):
         bridge,bound=self.admit();artifacts=self.archive_host()
         publish=self.h.publish_report
