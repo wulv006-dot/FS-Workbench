@@ -1,7 +1,7 @@
 {
-  "version": "2026.12.11-cloud.31",
+  "version": "2026.12.11-cloud.32",
   "files": {
-    "VERSION": "7d5a08a3fd9454128997717b897d4c05406fd713d963841cd67706b30605d6a6",
+    "VERSION": "df5a143ca54e1e4853057fe940180766a147784f4034b88d2214eac22e9fe3dc",
     "player_web/__init__.py": "81ea19257665430e41cb6eb69fa47f6c63dbf97702f2a90eb4ae7e000d998e7c",
     "player_web/cli.py": "404652e305c36f5ccd240bb6caf42ba1abc79f6de9d7a5411312afae65e5329b",
     "player_web/client_factory.py": "466696752fa56e329f54d0ea23b198e048c915a6f7045788d03811cd53585581",
@@ -45,11 +45,11 @@
     "球员维护工具/transformer.py": "c6d3b0e7d8dc64a58b13e271800b623097fbafb92ba865bc35d57903cfa9cff7",
     "player_web/model_image_service.py": "402170bd5086428e583051fb451d73382c791825bbf17f664244557620fa11a4",
     "player_web/media_client.py": "f6eb34c43226667fcc2498a245bffe23dd179d3187c62c2c457e62888734c955",
-    "player_web/static/images.js": "e92715bed9077cc4ec3aec8765c3348649d1a10887f1839c2124b7549db47959",
+    "player_web/static/images.js": "6c42a558e1e7f8580cb615c18278307ce42c2202447e4becebf06c8d4dfcab24",
     "player_web/shared_session.py": "6f396b00437bb7ba977ffbc8df35c5d085ce013e70135f5fe7eea6a51948e3af",
     "player_web/direct_model_import.py": "c3648e2a9331bf7b972b9b2bf6d9098d00b789ae0b064149d28ecdfa116ea08c",
     "player_web/direct_model_payload.py": "5a187611e572a4c6edc13ad893b5f5a82083f2edd4af03be703d6572678fdde3",
     "player_web/card_images.py": "2ebf6e3beb332f2fe2af48691d8773054bd8ab2c40b1c9eac053143501d7b82c",
-    "player_web/futgg_cards.py": "a5d2fdc7df37f2a73f0118457d3116b4d795b0a0eb54e604f40a2c8f0bfbe1e1"
+    "player_web/futgg_cards.py": "84e20b62c80cd4c2506c003d1d26229399d0c1804dccb8c6ef9ff4d8408a78c0"
   }
 }
