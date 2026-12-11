@@ -68,6 +68,8 @@ ES共用一份归档和事实库，日补昨日、周复核当月，任务只筛
 
 FC26／FC27 最多七个已结束的北京自然日，先用 `fs_query_data` 调 `business.fc_project_review` 并传 `view=same-order`，读取付款群体的同单人民币收入、成本及覆盖。今天的付款汇总用 `business.summary`，注明截止。以下为按实际价格窗口复盘的取数。
 
+FC27 主站比较期的金币量和单位毛利取 `/channels?mode=profit&gid=1327`。读 `coinsK`、`coinsKSource`、`coinsEstimatedK`、`coinsMissingOrders` 和 `profitCnyPer100k`。多日用 `coinsProfitCny` 合计除以 `coinsProfitCoveredK` 合计再乘 100。同期 PS 100K 策略标价取逐日 `listUsdPer100k.PS`，并标明日期及缺口。见[报告呈现规则](../../../docs/planning/fc27-daily-teaching-20261024/REPORT-RULES.md#金币量单位毛利与标价)。
+
 | 数据 | 现役来源与关键字段 | 使用方式 |
 |---|---|---|
 | 当前策略与试验分块 | 定价账本 `pricing_plans`、`experiment_assignments`；`mode`、`plan_id`、`block`、`label`、分组有效价及合并标记 | 按计划修订和操作来源判阶段；旧 V6.1 A/B/C 是历史试验，`market-anchor-v1` 须经计划修订与自然操作确认，`anchor_shadow` 仍是影子 |

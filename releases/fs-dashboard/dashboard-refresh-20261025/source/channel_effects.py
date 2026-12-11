@@ -3,20 +3,26 @@ import hashlib
 import json
 import os
 import re
+import sqlite3
 import tempfile
 import time
 import stat
-from contextlib import contextmanager, nullcontext
+from contextlib import closing, contextmanager, nullcontext
 from collections import defaultdict
 from concurrent.futures import ThreadPoolExecutor
 from datetime import date, datetime, timedelta, timezone
 from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
+from functools import lru_cache
 from pathlib import Path
 from threading import RLock
 
 VERSION = 'channel-effects-v1'
 SITE = 266
 TZ = timezone(timedelta(hours=8))
+FC27_PLATFORMS = ('PS', 'XBOX', 'PC')
+FC27_DELIVERY_GAMES = {'FC 27 ▶' + platform: platform for platform in FC27_PLATFORMS}
+PRICING_DB = Path('/var/lib/fc27-cloud/v3/control.sqlite3')
+COIN_COMPETITORS = ('Lootbar', 'U7Buy')
 
 
 def money(value):
@@ -136,11 +142,35 @@ def delivery_index(deliveries):
         sale, cost = [money(r.get('sale_total')) for r in records], [money(r.get('cost_total')) for r in records]
         s = sum(sale, Decimal(0)) if all(v is not None and v >= 0 for v in sale) else None
         c = sum(cost, Decimal(0)) if all(v is not None and v >= 0 for v in cost) else None
-        result[sn] = dict(saleCny=number(s), costCny=number(c), profitCny=number(s-c) if s is not None and c is not None else None, deliveryRows=len(records))
+        result[sn] = dict(saleCny=number(s), costCny=number(c), profitCny=number(s-c) if s is not None and c is not None else None,
+                          deliveryRows=len(records), deliveryCoins=coin_delivery(records))
     return result
 
 
-EMPTY_COST = dict(saleCny=None, costCny=None, profitCny=None, deliveryRows=0)
+EMPTY_COST = dict(saleCny=None, costCny=None, profitCny=None, deliveryRows=0, deliveryCoins=None)
+
+
+def coin_delivery(records):
+    platforms = {FC27_DELIVERY_GAMES.get(clean(row.get('game'))) for row in records}
+    if len(platforms) != 1 or None in platforms:
+        return None
+    lines = []
+    for row in records:
+        qty, gift, unit, cost = (money(row.get(key)) for key in ('qty', 'gift', 'cost_unit', 'cost_total'))
+        actual = None
+        if qty is not None and gift is not None and qty >= 0 and gift >= 0 and qty + gift > 0:
+            if unit is not None and cost is not None and unit > 0 and cost > 0:
+                # Historical Order rows use either a gift-inclusive quantity or a separate gift column.
+                reconciled = {k for k in (qty, qty + gift) if k > 0 and abs(k * unit - cost) <= Decimal('.01')}
+                if len(reconciled) == 1:
+                    actual = reconciled.pop()
+            else:
+                actual = qty + gift
+        lines.append(dict(actualK=str(actual) if actual is not None else None,
+                          costCny=str(cost) if cost is not None else None,
+                          costCnyPerK=str(unit) if unit is not None else None,
+                          day=str(row.get('trade_at') or '')[:10]))
+    return dict(platform=platforms.pop(), lines=lines)
 
 
 def completed(row):
@@ -282,6 +312,103 @@ def source_attribution(rows):
     return dict(ruleVersion='pmax-fc-project-20261022-v1', projects=grouped(selected,'primaryProject'), summary=metrics(selected), pmaxFc=metrics(pmax), unknownSourceOrders=unknown, basis='同游戏/付款日期/状态/国家/支付筛选的全站去重订单；PMax实际FC成交归广告；码/推荐人表另作协助，不相加', platformCostsAllocated=False)
 
 
+def positive_money(value):
+    amount = money(value)
+    return amount if amount is not None and amount > 0 else None
+
+
+@lru_cache(maxsize=2)
+def coin_morning_pricing(path, _minute):
+    """Read the first automated decision in the 10:00–10:59 Beijing hour."""
+    selected = {}
+    try:
+        with closing(sqlite3.connect(path.resolve().as_uri() + '?mode=ro', uri=True, timeout=0.2)) as db:
+            for ident, body in db.execute('SELECT id, body FROM strategy_decisions'):
+                try:
+                    decision = json.loads(body)
+                    if not isinstance(decision, dict) or decision.get('automatic_curve_round') is not True:
+                        continue
+                    stamp = datetime.fromisoformat(decision['created_at'])
+                except (ValueError, KeyError, TypeError):
+                    continue
+                if stamp.tzinfo is None:
+                    continue
+                local = stamp.astimezone(TZ)
+                if local.hour != 10:
+                    continue
+                day = local.date().isoformat()
+                if day not in selected or (stamp, ident) < selected[day][:2]:
+                    selected[day] = (stamp, ident, decision)
+    except (sqlite3.Error, OSError):
+        return {}
+
+    result = {}
+    for day, (stamp, _, decision) in selected.items():
+        selections = decision.get('curve_selection') or {}
+        statuses = {row['platform']: row.get('status') for row in (decision.get('curve') or ())
+                    if isinstance(row, dict) and row.get('platform') in FC27_PLATFORMS}
+        for platform in FC27_PLATFORMS:
+            selection = selections.get(platform) or {}
+            if statuses.get(platform) not in ('READY', 'KEEP'):
+                continue
+            price = positive_money((selection.get('final_anchors') or {}).get('small'))
+            quotes = (selection.get('market_anchor') or {}).get('current_quotes') or {}
+            result[day, platform] = dict(
+                listUsdPer100k=number(price),
+                competitorListUsdPer100k={name: number(positive_money((quotes.get(name) or {}).get('price_usd')))
+                                         for name in COIN_COMPETITORS},
+                costCnyPerK=positive_money(selection.get('confirmed_cost_cny_per_k')),
+                priceDecisionAt=stamp.astimezone(TZ).isoformat())
+    return result
+
+
+def coin_order_quantity(delivery, pricing):
+    actual = estimated = Decimal(0)
+    for line in delivery['lines']:
+        qty = positive_money(line['actualK'])
+        if qty is not None:
+            actual += qty
+            continue
+        cost = positive_money(line['costCny'])
+        unit = positive_money(line['costCnyPerK']) or pricing.get((line['day'], delivery['platform']), {}).get('costCnyPerK')
+        if cost is None or unit is None:
+            return None
+        estimated += cost / unit
+    return actual + estimated, estimated
+
+
+def coin_metrics(items, pricing):
+    estimated_k = total_k = profit_k = gross = sales_k = usd = Decimal(0)
+    missing = 0
+    for row in items:
+        if row['gid'] != '1327' or not completed(row):
+            continue
+        delivery = row.get('deliveryCoins')
+        if not delivery:
+            missing += row.get('platform') in FC27_PLATFORMS
+            continue
+        quantities = coin_order_quantity(delivery, pricing)
+        if quantities is None:
+            missing += 1
+            continue
+        quantity, estimated = quantities
+        estimated_k += estimated
+        total_k += quantity
+        if row['profitCny'] is not None:
+            profit_k += quantity
+            gross += money(row['profitCny'])
+        if row['salesUsd'] is not None:
+            sales_k += quantity
+            usd += money(row['salesUsd'])
+    return dict(coinsK=number(total_k) if total_k else None,
+                coinsKSource=('estimated' if estimated_k else 'actual') if total_k else None,
+                coinsEstimatedK=number(estimated_k) if total_k else None, coinsMissingOrders=missing,
+                coinsProfitCoveredK=number(profit_k) if profit_k else None,
+                coinsProfitCny=number(gross) if profit_k else None,
+                profitCnyPer100k=number(gross / profit_k * 100) if profit_k else None,
+                salesUsdPer100k=number(usd / sales_k * 100) if sales_k else None)
+
+
 def profit_view(data, query):
     """The same covered paid cohort supplies the interval and every daily point."""
     if data.get('sources', {}).get('orders', {}).get('status') != 'complete':
@@ -291,27 +418,51 @@ def profit_view(data, query):
     rows = [accounting_row(r, data.get('costOverrides', {}), data.get('testOrders', {}), True)
             for r in data['orders'] if str(r['payStatus']) == '1' and not r['refunded']
             and (not query.get('gid') or r['gid'] == query['gid'])]
+    fc27 = query.get('gid') == '1327'
+    pricing = coin_morning_pricing(PRICING_DB, int(time.monotonic() // 60)) if fc27 else {}
     def aggregate(items):
         value = metrics(items)
         if not value['orders']:
             value.update(saleCny=0.0, costCny=0.0, profitCny=0.0)
         value['costCoveragePct'] = 100 * value['coveredOrders'] / value['completedOrders'] if value['completedOrders'] else None
         value['coverageStatus'] = ('partial' if value['missingCostOrders'] or value['pendingOrders'] else 'complete')
+        if fc27:
+            value.update(coin_metrics(items, pricing))
         return value
+    def platform_key(row):
+        platform = row.get('platform')
+        return platform if platform in FC27_PLATFORMS else 'unknown'
+    def platform_breakdown(items, day=None):
+        platforms = {key: [] for key in (*FC27_PLATFORMS, 'unknown')}
+        for row in items:
+            platforms[platform_key(row)].append(row)
+        result = []
+        for key, members in platforms.items():
+            value = dict(key=key, **aggregate(members))
+            if fc27:
+                quote = pricing.get((day, key), {})
+                value.update(listUsdPer100k=quote.get('listUsdPer100k'), priceDecisionAt=quote.get('priceDecisionAt'),
+                             competitorListUsdPer100k=quote.get('competitorListUsdPer100k', dict.fromkeys(COIN_COMPETITORS)))
+            result.append(value)
+        return result
     lo, hi = (date.fromisoformat(data['period'][k][:10]) for k in ('start', 'end'))
     grouped_days = defaultdict(list)
-    platforms = {key: [] for key in ('PS', 'XBOX', 'PC', 'unknown')}
     for row in rows:
         if not lo.isoformat() <= row['day'] <= hi.isoformat(): raise ValueError('profit_day_scope')
         grouped_days[row['day']].append(row)
-        platform = row.get('platform')
-        platforms[platform if platform in platforms else 'unknown'].append(row)
-    trend = [dict(key=(lo + timedelta(days=i)).isoformat(), **aggregate(grouped_days[(lo + timedelta(days=i)).isoformat()]))
-             for i in range((hi - lo).days + 1)]
+    trend = []
+    for i in range((hi - lo).days + 1):
+        day = (lo + timedelta(days=i)).isoformat()
+        value = dict(key=day, **aggregate(grouped_days[day]))
+        if fc27:
+            value['platform'] = platform_breakdown(grouped_days[day], day)
+            for field in ('listUsdPer100k', 'competitorListUsdPer100k'):
+                value[field] = {row['key']: row[field] for row in value['platform'] if row['key'] in FC27_PLATFORMS}
+        trend.append(value)
     return dict(version=VERSION, actualContract='same-order-actual-profit-v1', revenueBasis='admin_order_cny', currency='CNY',
                 period=data['period'], generatedAt=data['generatedAt'], sources=data['sources'],
                 denominator=aggregate(rows), trend=trend, completeDayOnly=True,
-                breakdowns={'platform': [dict(key=key, **aggregate(items)) for key, items in platforms.items()]},
+                breakdowns={'platform': platform_breakdown(rows, lo.isoformat() if lo == hi else None)},
                 definition='Admin同订单人民币收入减Order实际采购成本；付款时间；已核完成订单；非净利润')
 
 
@@ -389,7 +540,9 @@ def view(data, query):
                 breakdowns={key: grouped(selected, key) for key in ('game', 'country', 'payment', 'customerType', 'status')},
                 options=dict(games=sorted({(r['gid'], r['game']) for r in rows}, key=lambda p: p[1]),
                              countries=sorted({r['country'] for r in rows}), payments=sorted({r['payment'] for r in rows})),
-                orders=selected[(page - 1) * 50:page * 50], page=page, pages=max(1, (len(selected) + 49) // 50), total=len(selected))
+                orders=[{key: value for key, value in row.items() if key != 'deliveryCoins'}
+                        for row in selected[(page - 1) * 50:page * 50]],
+                page=page, pages=max(1, (len(selected) + 49) // 50), total=len(selected))
 
 
 def parse_query(params):

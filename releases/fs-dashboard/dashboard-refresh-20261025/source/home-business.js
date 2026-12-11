@@ -2467,7 +2467,7 @@ function fcDetailDraw(){
  if(exportStatus.dataset.snapshot!==(d?.snapshot_id||'')){exportStatus.hidden=true;exportStatus.textContent='';}
  fcHost.querySelector('.fc-state').textContent=fcDetailState.error||(d?`${d.scope_label} · ${d.query.start} 至 ${d.query.end} · 读取 ${new Date(d.as_of).toLocaleString('zh-CN',{timeZone:'Asia/Shanghai'})} 北京时间${d.stale?(d.refreshing?(d.refresh_phase==='queued'?' · 显示上次快照，后台排队中':' · 显示上次快照，后台更新中'): ' · 上次快照，尚未更新'):''}${d.data_status==='partial'?' · 部分可用，缺失日不补零':''}${d.refresh_error?' · 最近刷新失败，保留原快照':''}`:'首次读取这个范围，正在读取订单；各分析区块共用同一范围。');
  fcHost.querySelector('.fc-filter-tags').innerHTML=Object.entries(fcFilters).filter(([k,v])=>v!=='all'&&!['platform','site_group'].includes(k)).map(([k,v])=>`<button type="button" data-fc-clear="${k}">${esc(fcName(v))} ×</button>`).join('');
- if(!d){fcUpdateMetrics();for(const [key]of fcTabs)fcHost.querySelector('[data-fc-content='+key+']').innerHTML=fcDetailState.error?'<button type="button" data-fc-retry>重试 FC 明细</button>':'';renderProfit();renderMain();renderStructure();dailyMount();return;}
+ if(!d){fcUpdateMetrics();for(const [key]of fcTabs.filter(([key])=>key!=='trend'))fcHost.querySelector('[data-fc-content='+key+']').innerHTML=fcDetailState.error?'<button type="button" data-fc-retry>重试 FC 明细</button>':'';renderProfit();renderMain();renderStructure();dailyMount();return;}
  const bucketSelect=fcHost.querySelector('[data-fc-filter=bucket]');if(bucketSelect.options.length===1){for(const b of d.buckets){const option=document.createElement('option');option.value=b.key;option.textContent=b.label;bucketSelect.append(option);}}bucketSelect.value=fcFilters.bucket; // Missing options remain unselected; never silently reset the active query to all.
  for(const option of fcHost.querySelectorAll('[data-fc-filter=customer] option'))if(['new','returning'].includes(option.value))option.disabled=d.customer_status!=='available';
  fcHost.querySelector('[data-fc-content=overview]').innerHTML=`<details class="fc-explanation"><summary>FC明细的数据说明与缺口</summary><p>${esc(d.customer_basis)}；用户按站内客户 ID 去重。</p><p>缺金额 ${d.totals.unpriced_orders} 单；分类按唯一归属统计。</p><p>缺失日期：${esc(d.coverage.missing_days?.join('、')||'无')}；当前未结案池：${d.coverage.backlog_status==='partial'?'部分可用，合计暂缺':'分页读取完成'}。</p><p>当前覆盖 Admin 网站订单，独立分销店铺标识尚未取得。</p></details>`;
@@ -2569,10 +2569,70 @@ function requestDailyProfit(){
  }catch(e){if(state!==dailyQuery||state.abort.signal.aborted||scope.signal.aborted)return;state.pending=false;state.error=e.message;renderProfit();}})();
 }
 
+let coinProfitRead;
+function renderCoinProfit(host, state, platform) {
+ const status=host.querySelector('[role=status]'), date=host.querySelector('select');
+ const rows=state.rows||[];
+ const selected=date.value||rows.at(-1)?.key;
+ date.replaceChildren(...rows.map(row=>new Option(row.key,row.key)));
+ date.disabled=!rows.length;
+ if(selected)date.value=selected;
+ const day=rows.find(row=>row.key===date.value);
+ const row=platform==='all'?day:day?.platform?.find(item=>item.key===platform);
+ const volume=host.querySelector('[data-coin-volume]'),profit=host.querySelector('[data-coin-unit-profit]');
+ volume.textContent=Number.isFinite(row?.coinsK)?row.coinsK.toLocaleString('zh-CN')+' K':'暂缺';
+ profit.textContent=Number.isFinite(row?.profitCnyPer100k)?'¥'+row.profitCnyPer100k.toFixed(2):'暂缺';
+ const volumeBasis=host.querySelector('[data-coin-volume-basis]');
+ volumeBasis.textContent=row?.coinsKSource==='estimated'?'含成本单价推算':row?.coinsKSource==='actual'?'Order 已完成单实发':'发货数量待核';
+ const partial=row?.coinsMissingOrders>0||row?.coinsProfitCoveredK<row?.coinsK;
+ const missing=state.missing?.length?'缺订单归档 '+state.missing.join('、'):'';
+ status.textContent=state.denied?'同单毛利没有读取权限':state.error?missing||'读取失败，可重试':state.pending?'正在读取同单毛利…':partial?'部分已完成单的数量或毛利待核':'';
+ host.querySelector('button').hidden=!state.error;
+}
+function requestCoinProfit(retry=false) {
+ const host=fcHost?.querySelector('[data-fc-content=trend]');
+ if(KEY!=='FC27'||exactPermissionDenied()){coinProfitRead?.abort.abort();coinProfitRead=null;host?.querySelector('[data-coin-profit]')?.remove();return;}
+ if(!host)return;
+ const q=fcQuery();
+ const supported=q.grain==='day'&&q.site_group!=='satellite'&&q.customer==='all'&&q.bucket==='all'&&q.pool==='paid'&&['all','Coins'].includes(q.product);
+ let card=host.querySelector('[data-coin-profit]');
+ if(!supported){coinProfitRead?.abort.abort();coinProfitRead=null;card?.remove();return;}
+ if(!card){
+  host.innerHTML='<article class="card" data-coin-profit aria-label="FC27 金币同单毛利"><h3>FC27 金币同单毛利</h3><p class="hint">MMOEXP 主站，按北京时间付款日</p><label class="scope-select">日期 <select disabled></select></label><div class="row2 eq"><div class="fsi-metric"><span>金币量</span><strong data-coin-volume>暂缺</strong><small data-coin-volume-basis>发货数量待核</small></div><div class="fsi-metric"><span>每 100K 毛利</span><strong data-coin-unit-profit>暂缺</strong><small>按数量和毛利均已核的订单计算</small></div></div><p class="hint">这块怎么读：币价下跌时，同时看发货金币量和每 100K 毛利，再解读美元销售额。</p><p class="hint" role="status"></p><button type="button" hidden>重试同单毛利</button></article>';
+  card=host.firstElementChild;
+  card.querySelector('select').addEventListener('change',()=>renderCoinProfit(card,coinProfitRead,fcQuery().platform));
+  card.querySelector('button').addEventListener('click',()=>requestCoinProfit(true));
+ }
+ const id=q.start+'/'+q.end;
+ if(coinProfitRead?.id===id&&!retry){
+  if(coinProfitRead.platform!==q.platform){coinProfitRead.platform=q.platform;renderCoinProfit(card,coinProfitRead,q.platform);}
+  return;
+ }
+ coinProfitRead?.abort.abort();
+ const state=coinProfitRead={id,abort:new AbortController(),pending:true,platform:q.platform};
+ renderCoinProfit(card,state,state.platform);
+ const query=new URLSearchParams({start:q.start,end:q.end,gid:'1327',mode:'profit'});
+ (async()=>{
+  try{
+   const response=await fetch('/dashboard/channel-effects/data.json?'+query,{credentials:'same-origin',cache:'no-store',redirect:'error',signal:AbortSignal.any([state.abort.signal,AbortSignal.timeout(25000)])});
+   if(response.status===401||response.status===403){state.denied=true;return;}
+   const data=await response.json();
+   if(!response.ok||data.actualContract!=='same-order-actual-profit-v1'||data.period?.start!==q.start||data.period?.end!==q.end||!Array.isArray(data.trend)){
+    state.missing=data.missingDays;
+    throw Error('coin_profit_unavailable');
+   }
+   state.rows=data.trend;
+  }catch(error){state.error=true;}
+  finally{if(coinProfitRead===state&&!scope.signal.aborted){state.pending=false;renderCoinProfit(card,state,state.platform);}}
+ })();
+}
+scope.signal.addEventListener('abort',()=>coinProfitRead?.abort.abort(),{once:true});
+window.addEventListener('fs-exact-permission-denied',()=>requestCoinProfit(),{signal:scope.signal});
+
 function workspaceSync(){if(scope.signal.aborted||workspaceQueued)return;workspaceQueued=true;requestAnimationFrame(()=>{
  workspaceQueued=false;if(workspaceRestoring)return;
  const root=scope.root;
- requestDailyProfit();workspaceFCTypes();fcDetailSync();rsBacklogSync();
+ requestDailyProfit();workspaceFCTypes();fcDetailSync();requestCoinProfit();rsBacklogSync();
  const grid=root.querySelector('.fsi-metrics');
  const insights=root.getElementById('supplement-insights');
   if(insights&&grid){

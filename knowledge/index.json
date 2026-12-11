@@ -2025,24 +2025,25 @@
     },
     {
       "id": "fc.reporting.data",
-      "revision": "fc27-seo-weekly-ranks-20261130",
+      "revision": "fc27-coin-profit-metrics-20261211",
       "layer": "current",
       "status": "effective",
       "modules": [
         "FC27",
         "reporting"
       ],
-      "effective_at": "2026-11-30",
+      "effective_at": "2026-12-11",
       "time_precision": "date_only",
       "owner": "吴律；获授权Codex维护",
       "authority": "git",
       "source_commit": null,
       "source": {
         "path": "knowledge/reporting/fc27-monthly/DATA.md",
-        "sha256": "651910f1509ab4b300e174bbf48632c23b97e325b6ba0f71a226e52d5f7c41bd",
+        "sha256": "1e2f220c01f9130f39f3464f1022e856fcbd52df68dbc0b6bd50a7f141d6f99d",
         "hash_basis": "utf8_lf"
       },
       "supersedes": [
+        "fc.reporting.data@fc27-seo-weekly-ranks-20261130",
         "fc.reporting.data@fc_v61_same_order_query_20261120",
         "fc.reporting.data@fc_v61_margin_band_20261118",
         "fc.reporting.data@20261113-v61-reporting-data",
@@ -2172,28 +2173,29 @@
         "Codex",
         "Hermes after original review and target-profile readback"
       ],
-      "knowledge_updated_at": "2026-11-30"
+      "knowledge_updated_at": "2026-12-11"
     },
     {
       "id": "fc.reporting.report",
-      "revision": "20261119-fc-report-default-visuals",
+      "revision": "fc27-coin-profit-metrics-20261211",
       "layer": "current",
       "status": "effective",
       "modules": [
         "FC27",
         "reporting"
       ],
-      "effective_at": "2026-11-19",
+      "effective_at": "2026-12-11",
       "time_precision": "date_only",
       "owner": "吴律；获授权Codex维护",
       "authority": "git",
       "source_commit": null,
       "source": {
         "path": "knowledge/reporting/fc27-monthly/REPORT.md",
-        "sha256": "d2b7c3a09d0999b57425d6b9e3a275d5e0510fab1853bbad791d9b051b981f8e",
+        "sha256": "3bd09971731334222145b2613efff62f766c95769f0c3dccde7335c113041cd2",
         "hash_basis": "utf8_lf"
       },
       "supersedes": [
+        "fc.reporting.report@20261119-fc-report-default-visuals",
         "fc.reporting.report@20261105-1"
       ],
       "provenance": [
@@ -2220,24 +2222,25 @@
     },
     {
       "id": "fc.reporting.business",
-      "revision": "fc27-december-profit-target-cny-20261209",
+      "revision": "fc27-coin-profit-metrics-20261211",
       "layer": "current",
       "status": "effective",
       "modules": [
         "FC27",
         "reporting"
       ],
-      "effective_at": "2026-11-25",
+      "effective_at": "2026-12-11",
       "time_precision": "date_only",
       "owner": "吴律；获授权Codex维护",
       "authority": "git",
       "source_commit": null,
       "source": {
         "path": "knowledge/reporting/fc27-monthly/BUSINESS.md",
-        "sha256": "3edd337a6bec3a8a191232c3918795baa94dd2b7e6e53a9f3dbbbbab946a2fc0",
+        "sha256": "6ff84fa5fd83563007cf0bf458246f10ac951feddccbb0893c8bf6c6f1fc03f8",
         "hash_basis": "utf8_lf"
       },
       "supersedes": [
+        "fc.reporting.business@fc27-december-profit-target-cny-20261209",
         "fc.reporting.business@20261113-v61-reporting-business",
         "fc.reporting.business@20261105-1",
         "fc.reporting.business@20261106-current",
@@ -2700,7 +2703,7 @@
         "fc.pricing.constraints": "fc_v61_recent_admin_refunds_20261210",
         "fc.pricing.v3": "fc_v61_perception_readback_20261209",
         "fs.pricing.parameter-identity": "fc_v61_cost_roles_receipts_20261202",
-        "fc.reporting.data": "fc27-seo-weekly-ranks-20261130",
+        "fc.reporting.data": "fc27-coin-profit-metrics-20261211",
         "fs.data.sources": "fs-report-order-session-20261209",
         "fs.procurement.inputs": "fc27-procurement-cost-20261202",
         "fs.learning.methods": "fs-learning-protocols-20261202",
@@ -2708,7 +2711,7 @@
         "fs.customer.lifecycle": "fc27-maintenance-groups-20261209",
         "fc.marketing.attribution": "fc27-mail-effects-20261209",
         "fs.product.identity": "d4-matched-gear-20261209",
-        "fc.reporting.business": "fc27-december-profit-target-cny-20261209",
+        "fc.reporting.business": "fc27-coin-profit-metrics-20261211",
         "fc.marketing.retention-email": "retention-email-20261209"
       },
       "knowledge_updated_at": "2026-12-09"

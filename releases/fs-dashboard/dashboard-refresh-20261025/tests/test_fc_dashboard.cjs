@@ -46,6 +46,13 @@ function fixture(q){
   page.on('pageerror',e=>{errors.push(e.stack);console.error(e.stack);});
   await page.addInitScript(()=>{const OriginalDate=Date;window.Date=class extends OriginalDate{constructor(...args){super(...(args.length?args:['2026-10-24T08:00:00Z']));}static now(){return new OriginalDate('2026-10-24T08:00:00Z').getTime();}};});
   await page.route('**/business.css',route=>route.fulfill({contentType:'text/css',body:fs.readFileSync(path.join(repo,'ui-system/modules/native/business.css'),'utf8')}));
+  await page.route('**/dashboard/channel-effects/data.json?**', route=>{
+   const q=new URL(route.request().url()).searchParams;
+   if(q.get('mode')!=='profit')return route.continue();
+   assert.equal(q.get('gid'),'1327');
+   return route.fulfill({json:{actualContract:'same-order-actual-profit-v1',period:{start:q.get('start'),end:q.get('end')},
+    trend:[{key:q.get('start'),coinsK:5200,coinsKSource:'estimated',coinsMissingOrders:0,coinsProfitCoveredK:5200,profitCnyPer100k:12.35}]}});
+  });
   await page.route('**/dashboard/fs-home/range.json?**',async route=>{
    const q=Object.fromEntries(new URL(route.request().url()).searchParams);
    if(q.mode!=='fc-detail')return route.continue();queries.push(q);
@@ -59,6 +66,14 @@ function fixture(q){
   await page.evaluate(()=>window.api.apply({b_site:'mmoexp',b_profile:'FC27',b_group:'sports',b_grain:'day',b_range:'yesterday'}));
   const host=page.locator('#fc-detail'),product=host.locator('[data-fc-filter=product]');
   await host.locator('.fc-donut').first().waitFor();
+  const coinProfit=host.locator('#fc-panel-trend [data-coin-profit]');
+  await coinProfit.getByText('¥12.35',{exact:true}).waitFor();
+  assert.equal(await coinProfit.locator('[data-coin-volume]').innerText(),'5,200 K');
+  assert.equal(await coinProfit.locator('[data-coin-volume-basis]').innerText(),'含成本单价推算');
+  assert.match(await coinProfit.innerText(),/币价下跌时.*每 100K 毛利/);
+  await page.setViewportSize({width:390,height:844});
+  assert.equal(await coinProfit.evaluate(el=>el.scrollWidth<=el.clientWidth),true);
+  await page.setViewportSize({width:1440,height:1000});
   assert.equal(await host.locator('[role=tablist]').count(),0);
   assert.deepEqual(await product.locator('option').allTextContents(),['全部商品','金币','球员卡','SBC','Packs','其他']);
   assert.equal(await host.locator('#fc-panel-structure').isVisible(),true);assert.equal(await host.locator('#fc-panel-consumption').isVisible(),true);
@@ -78,6 +93,7 @@ function fixture(q){
   await page.waitForFunction(()=>document.querySelector('#app').shadowRoot.querySelector('[data-metric=orders] strong')?.textContent==='3');
   await page.waitForTimeout(250);assert.equal(await page.locator('[data-metric=orders] strong').innerText(),'3');
   assert.equal(await page.locator('#crossSec').isVisible(),false);
+  assert.equal(await coinProfit.count(),0);
   assert.deepEqual(await host.locator('[data-fc-content=structure] [data-fc-chart-dimension=product]').evaluateAll(nodes=>nodes.map(node=>node.dataset.fcChartKey)),['Players']);
   const exportButton=host.locator('[data-fc-csv]');
   const [download]=await Promise.all([page.waitForEvent('download'),exportButton.click()]);
