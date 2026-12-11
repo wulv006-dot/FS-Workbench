@@ -72,9 +72,14 @@ class Systemd187Contracts(unittest.TestCase):
         if seconds < 5:
             self.assertEqual(service.get("StartLimitInterval"), "0")
 
+    def test_readonly_monitor_timer_replaces_five_minute_interval(self):
+        lines = (INVENTORY / 'fc-ops-readonly-monitor.timer.d/interval.conf').read_text().splitlines()
+        self.assertEqual([line for line in lines if line.startswith('On')],
+                         ['OnUnitActiveSec=', 'OnBootSec=2min', 'OnUnitActiveSec=150min'])
+
     def test_drop_in_inventory_matches_187_scope(self):
         expected = {*P0_DROP_INS, CORE_GUARD, *PERIPHERAL_DROP_INS,
-                    'zram-2g.service', 'journald-300m.conf'}
+                    'zram-2g.service', 'journald-300m.conf', 'fc-ops-readonly-monitor.timer.d/interval.conf'}
         actual = {
             path.relative_to(INVENTORY).as_posix()
             for path in INVENTORY.rglob("*")
