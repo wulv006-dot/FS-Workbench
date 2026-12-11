@@ -2502,21 +2502,22 @@
         section.append(node('p', window.state === 'observing' ? '该窗口尚未结束。' : 'FS 订单归档尚未完整覆盖该窗口。', 'hint'));
       }
       const ga4 = window.ga4;
-      if (ga4.state === 'ready') {
+      if (ga4.state === 'ready' || ga4.state === 'no_rows') {
         const metrics = node('div', undefined, 'phase-kpis');
         metrics.append(metric('GA4 会话', count(ga4.sessions)), metric('GA4 购买', count(ga4.purchases)),
           metric('GA4 购买收入', amount(ga4.revenue_usd)));
         section.append(metrics);
+        if (ga4.state === 'no_rows') section.append(node('p', 'GA4 无数据。该窗口无匹配活动标签的报表行。', 'hint'));
       } else if (ga4.state !== 'observing') {
-        section.append(node('p', ga4.state === 'no_rows' ? 'GA4 暂无匹配该标签的会话报告行。' :
-          'GA4 暂缺。' + (ga4Reasons[ga4.reason] || '现有读取通道暂不可用。'), 'hint'));
+        section.append(node('p', 'GA4 暂缺。' + (ga4Reasons[ga4.reason] || '现有读取通道暂不可用。'), 'hint'));
       }
       if (ga4.from_date && ga4.through_date)
         section.append(node('p', 'GA4 按北京时间自然日 ' + ga4.from_date + ' 至 ' + ga4.through_date + '，数据可能回补。', 'hint'));
       outcome.append(section);
     }
     outcome.append(node('h4', '怎么读'), node('p', 'Mamba 各项用实发人数作分母。同一人可点击多个链接。' +
-      ' GA4 统计该活动标签带来的会话、购买事件和扣退款后的购买收入。FS 按已导入或导出的名单统计付款后续，供同期观察。', 'hint'));
+      ' GA4 按活动标签统计来源为 mamba 或 mambasend、媒介为 email 的会话、购买事件和扣退款后的购买收入。' +
+      'FS 按已导入或导出的名单统计付款后续，供同期观察。', 'hint'));
   }
 
   function showCampaigns(data) {

@@ -1,5 +1,6 @@
 import json
 import io
+import sqlite3
 import sys
 import tempfile
 import unittest
@@ -557,6 +558,78 @@ class Paging(unittest.TestCase):
 
 
 class SharedTracking(unittest.TestCase):
+    def test_profit_trend_uses_delivered_fc27_coins_including_gift(self):
+        day = '2026-12-08'
+        orders = [order(gid=1327, paytime=day + ' 12:00:00')]
+        deliveries = [dict(delivery_id='1', source='www.mmoexp.com', genre='订单发货', sn='A',
+                           game='FC 27 ▶PS', qty='1', gift='199', sale_total='70', cost_total='30')]
+        data = dict(period=dict(start=day, end=day), generatedAt=day,
+                    sources=dict(orders=dict(status='complete')),
+                    orders=normalize(orders, [], [], [], deliveries, {}, dict(entries=[])))
+
+        daily, = view(data, dict(mode='profit', gid='1327'))['trend']
+
+        self.assertEqual(daily['coinsK'], 200)
+        self.assertEqual(daily['coinsKSource'], 'actual')
+        self.assertEqual(daily['profitCnyPer100k'], 20)
+        self.assertEqual(daily['salesUsdPer100k'], 5)
+
+    def test_profit_trend_estimates_missing_quantity_from_order_cost_per_k(self):
+        day = '2026-12-08'
+        orders = [order(gid=1327, paytime=day + ' 12:00:00')]
+        deliveries = [dict(delivery_id='1', source='www.mmoexp.com', genre='订单发货', sn='A',
+                           game='FC 27 ▶PS', trade_at=day + ' 12:05:00', cost_unit='.20',
+                           sale_total='70', cost_total='40')]
+        data = dict(period=dict(start=day, end=day), generatedAt=day,
+                    sources=dict(orders=dict(status='complete')),
+                    orders=normalize(orders, [], [], [], deliveries, {}, dict(entries=[])))
+
+        daily, = view(data, dict(mode='profit', gid='1327'))['trend']
+
+        self.assertEqual(daily['coinsK'], 200)
+        self.assertEqual(daily['coinsKSource'], 'estimated')
+        self.assertEqual(daily['profitCnyPer100k'], 15)
+        self.assertEqual(daily['salesUsdPer100k'], 5)
+
+    def test_profit_trend_splits_platforms_and_leaves_missing_morning_prices_blank(self):
+        day, next_day = '2026-12-08', '2026-12-09'
+        orders = [order('PS', gid=1327, paytime=day + ' 12:00:00'),
+                  order('PC', gid=1327, paytime=day + ' 12:00:00')]
+        deliveries = [dict(delivery_id='1', source='www.mmoexp.com', genre='订单发货', sn='PS',
+                           game='FC 27 ▶PS', qty='400', gift='0', cost_unit='.10', cost_total='40'),
+                      dict(delivery_id='2', source='www.mmoexp.com', genre='订单发货', sn='PC',
+                           game='FC 27 ▶PC', qty='200', gift='0', cost_unit='.20', cost_total='40')]
+        rows = normalize(orders, [], [], [], deliveries, {}, dict(entries=[]))
+        for row in rows:
+            row['platform'] = row['orderNo']
+        data = dict(period=dict(start=day, end=next_day), generatedAt=next_day,
+                    sources=dict(orders=dict(status='complete')), orders=rows)
+        decision = dict(created_at=day + 'T02:16:00+00:00', automatic_curve_round=True,
+                        curve=[dict(platform='PS', status='KEEP'), dict(platform='PC', status='PROOF_INCOMPLETE')],
+                        curve_selection=dict(PS=dict(final_anchors=dict(small='4.10'),
+                            market_anchor=dict(current_quotes=dict(Lootbar=dict(price_usd='3.90')))),
+                            PC=dict(final_anchors=dict(small='6.00'))))
+        with tempfile.TemporaryDirectory() as root:
+            path = Path(root) / 'control.sqlite3'
+            with sqlite3.connect(path) as db:
+                db.execute('CREATE TABLE strategy_decisions (id TEXT PRIMARY KEY, body TEXT)')
+                db.executemany('INSERT INTO strategy_decisions VALUES (?, ?)', [
+                    ('morning', json.dumps(decision)),
+                    ('later', json.dumps(dict(decision, created_at=next_day + 'T03:15:00+00:00')))])
+            db.close()
+            with patch('channel_effects.PRICING_DB', path):
+                result = view(data, dict(mode='profit', gid='1327'))
+
+        first, second = result['trend']
+        self.assertEqual(first['listUsdPer100k'], {'PS': 4.1, 'XBOX': None, 'PC': None})
+        self.assertEqual(first['competitorListUsdPer100k']['PS'], {'Lootbar': 3.9, 'U7Buy': None})
+        self.assertEqual(second['listUsdPer100k'], {'PS': None, 'XBOX': None, 'PC': None})
+        self.assertEqual(first['coinsK'], 600)
+        platforms = {row['key']: row for row in result['breakdowns']['platform']}
+        self.assertEqual((platforms['PS']['coinsK'], platforms['PS']['profitCnyPer100k']), (400, 7.5))
+        self.assertEqual((platforms['PC']['coinsK'], platforms['PC']['profitCnyPer100k']), (200, 15))
+        self.assertEqual(first['platform'][0]['listUsdPer100k'], 4.1)
+
     def test_original_modes_use_scoped_publication_and_keep_original_paging(self):
         from channel_effects import ChannelService
         from order_facts_runtime import effective_attribution

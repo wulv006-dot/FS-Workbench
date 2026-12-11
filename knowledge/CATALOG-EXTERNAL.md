@@ -27,7 +27,7 @@
 | 采购与经营看板 | 销售、发货、采购毛利为何要区分站点、时间与币种？ | 项目合同导航。沿相应看板契约核游戏、订单群体、退款及成本覆盖。 | [原文 · bc62a81496e4](../docs/agents/dashboards.md) |
 | 经营目标 | 目标达成比较的是单站还是全站？ | 有日期的范围约定。原文限定经营管理台。业务看板、游戏筛选和目标期间各自核对。 | [2026-10-25 · 0bb4e935e26a](../docs/planning/management-all-sites-20261025/CONTRACT.md) |
 | 金额单位 | 如何追溯 ES 金额单位的更正？ | 历史决定。逐字段核币种和命名，涉及本期金额时再查现行数据合同。 | [2026-10-18 · bc61dbfafcb4](../docs/decisions/ADR-ES-AMOUNT-CURRENCY-20261018.md) |
-| 客户 | 怎样核订单买家、复购和客户维护的统计范围？ | 项目合同导航。先选发起人的授权通道，再按发布截止和本人可见范围查。 | [原文 · 99d3c69d779c](../docs/agents/backend-access.md#customer-lifecycle) |
+| 客户 | 怎样核订单买家、复购和客户维护的统计范围？ | 项目合同导航。先选发起人的授权通道，再按发布截止和本人可见范围查。 | [原文 · fc6ec3e90374](../docs/agents/backend-access.md#customer-lifecycle) |
 | 客户 | 历史 ES 身份核验区分了哪些已确认字段与待核问题？ | 阶段核验。原文标明进行中。只在对应字段与来源范围内引用。 | [2026-11-05 · c4709a649fec](../docs/planning/customer-identity-upgrade-20261105/FIELD-CONTRACT.md) |
 | 渠道与增长 | 如何复盘获客成本、客户价值与回本期？ | 分析方法。核新客范围、归因与观察期，历史数字只用于说明方法。 | [2026-11-02 · 295a03f70261](../docs/planning/report-methods-20261102/04-获客成本与客户价值复盘方法.md) |
 | 渠道与增长 | 哪些游戏列入首期 SEO 的昨日快照？ | 历史需求范围。该期覆盖 FC27、D4、Aion2 和 WoW Forever。核本次来源与回传深度。 | [2026-11-04 · 4a54a74be93b](../docs/planning/seo-daily-four-games-20261104/SPEC.md) |
@@ -36,7 +36,7 @@
 | 数据来源 | 遇到跨站点、游戏或权限差异，从哪里发现实际可用的读操作？ | 取数方法。结合发起人授权、操作目录和分页覆盖使用。 | [2026-11-09 · c80ae3ab6bbb](../docs/planning/fs-data-connector-20261109/DATA-METHODS.md) |
 | 报告 | 怎样把经营数据转化为判断、行动和复查条件？ | 分析方法。按报告对象和证据强度取舍。 | [2026-10-25 · ad908982f5a4](../docs/planning/operator-report-review-20261025/REVIEW-STANDARD.md) |
 | FC | 不同阶段的金币写入协议、价格与读回从哪里核？ | 项目合同导航。回到对应计划、修订、写入协议和原操作。 | [原文 · e0135e050447](../docs/agents/fc-pricing.md#pricing-contracts) |
-| FC | 经营复盘需要谁跟进销售、SEO 和广告？ | 项目合同导航。按 FC 项目分工和同一期间的经营证据查。 | [原文 · 45aa861edf0f](../docs/agents/reporting.md#project-review) |
+| FC | 经营复盘需要谁跟进销售、SEO 和广告？ | 项目合同导航。按 FC 项目分工和同一期间的经营证据查。 | [原文 · ce67e1f0a321](../docs/agents/reporting.md#project-review) |
 | FC | 如何核日、周、月及自定义经营复盘的取数范围？ | 项目取数说明。依所选游戏、期间和证据源核读回。 | [2026-11-19 · acb43e7b8bb3](../docs/planning/fc-project-review-20261119/README.md) |
 | 活动 | 活动页如何衔接商品、领取、结账和追踪？ | 业务技能。按本次活动的商品、页面与真实授权使用。 | [原文 · 7e2f610ddce6](../.agents/skills/fc-activity-wiring/SKILL.md) |
 | 活动 | 万圣节活动当时确定了什么，哪些仍是本地候选？ | 历史决定与候选并存。分段读取已确定事项、示例与待补条件。只用于当期活动回放。 | [2026-10-26 · 2269b6728142](../docs/planning/activity-center-v3/HALLOWEEN51-DECISIONS.md) |

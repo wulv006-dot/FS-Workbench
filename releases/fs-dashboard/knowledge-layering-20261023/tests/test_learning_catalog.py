@@ -399,7 +399,7 @@ class LearningCatalog(unittest.TestCase):
                       rows['fs.data.sources']['supersedes'])
         self.assertIn('fs.data.sources@fs-fc-admin-es-shared-20261113-r2',
                       rows['fs.data.sources']['supersedes'])
-        self.assertEqual(rows['fc.reporting.data']['revision'], 'fc27-seo-weekly-ranks-20261130')
+        self.assertEqual(rows['fc.reporting.data']['revision'], 'fc27-coin-profit-metrics-20261211')
         self.assertIn('fc.reporting.data@fc_v61_same_order_query_20261120', rows['fc.reporting.data']['supersedes'])
         self.assertIn('fc.reporting.data@fs-fc-admin-es-shared-20261113-r4',
                       rows['fc.reporting.data']['supersedes'])
@@ -407,7 +407,7 @@ class LearningCatalog(unittest.TestCase):
                          {'fc.marketing.attribution'})
         self.assertEqual({r['id'] for r in value['entries'] if r['revision']==SHARED_REVISION},expected-updated-new-{'fs.learning.methods'})
         for ident in expected:
-            expected_date = {'fs.data.sources': '2026-12-09', 'fc.reporting.data': '2026-11-30',
+            expected_date = {'fs.data.sources': '2026-12-09', 'fc.reporting.data': '2026-12-11',
                              'fs.learning.methods': '2026-12-02', 'fc.marketing.attribution': '2026-12-09'}.get(ident, '2026-11-13')
             self.assertEqual(rows[ident]['knowledge_updated_at'],expected_date)
             self.assertTrue(rows[ident]['supersedes'])
