@@ -201,6 +201,25 @@ class DynamicUpdateTests(unittest.TestCase):
             **overrides,
         )
 
+    def test_denied_image_request_preserves_stage_and_response(self):
+        from email.message import Message
+        from urllib.error import HTTPError
+        from player_web import futgg_cards as cards
+        for url, code, challenge, stage, reason in (
+            (cards.PAGE_ORIGIN + "/players/123/", 403, True, "球员页面", "FUTGG_PROXY_BLOCKED"),
+            (cards.ASSET_ROOT + "asset", 429, False, "图片 CDN", "FUTGG_PROXY_RATE_LIMITED"),
+        ):
+            headers = Message()
+            if challenge:
+                headers["cf-mitigated"] = "challenge"
+            with patch("time.sleep"), self.assertRaises(cards.CardFetchError) as raised:
+                def deny(request, timeout):
+                    raise HTTPError(url, code, "denied", headers, io.BytesIO(b""))
+                cards._read(deny, url, 100, "image/png", channel="proxy")
+            self.assertEqual(str(raised.exception), reason)
+            self.assertEqual(raised.exception.events, (
+                f"代理 · {stage} · HTTP {code}" + (" · 站点验证页" if challenge else ""),))
+
     def test_dynamic_images_use_configured_proxy_once(self):
         from player_web import futgg_cards
         with patch.dict(os.environ, {"FUTGG_PROXY": "http://proxy.test"}), \

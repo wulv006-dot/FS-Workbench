@@ -1335,7 +1335,7 @@ def export_receipt_csv(receipt: Mapping[str, Any]) -> bytes:
     writer.writerow([
         "receipt_id", "trigger", "created_at", "model_id", "futbin_id", "version",
         "status", "title_before", "title_after", "icon_before", "icon_after",
-        "changed_fields", "reason",
+        "changed_fields", "reason", "image_fetch_evidence",
     ])
     for item in receipt.get("items") or []:
         changes_text = "; ".join(
@@ -1356,5 +1356,7 @@ def export_receipt_csv(receipt: Mapping[str, Any]) -> bytes:
             item.get("icon_after", ""),
             changes_text,
             item.get("reason", ""),
+            "; ".join(str(event) for event in (item.get("image_result") or {}).get("fetch_events", []))
+            if (item.get("image_result") or {}).get("attempted") else "",
         ])
     return ("\ufeff" + buf.getvalue()).encode("utf-8")

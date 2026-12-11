@@ -530,7 +530,8 @@
               node("td", titleText),
               node("td", it.status ?? ""),
               node("td", iconText),
-              node("td", [changeSummary, it.reason ? labelConflict(it.reason) : ""].filter(Boolean).join("；") || "—")
+              node("td", [changeSummary, it.reason ? labelConflict(it.reason) : "",
+                it.image_result?.attempted && it.image_result.status === "fetch_failed" ? (it.image_result.fetch_events || []).join("；") : ""].filter(Boolean).join("；") || "—")
             );
             tbody.append(tr);
           }
