@@ -1,0 +1,15 @@
+Target: range_api.py
+Input SHA-256 (#1548): f1180270790e1bce03bd73f82e3985623e31cb19f3df63d8eaaa8d886c40aef5
+Output SHA-256: 6a8441aacac9a4aefa6b65938984478090c4494b7ee885e933dd6c475f01620d
+
+--- a/range_api.py
++++ b/range_api.py
+@@ -513,7 +513,5 @@
+    else:campaign_recommendations_handle(self,'GET',uri,CAMPAIGN_RECOMMENDATIONS)
+    return
+-  if uri.path=='/health':
+-   from home_snapshot import legacy_pending
+-   self.reply(200,{'ok':True,'homeLegacyPending':legacy_pending(FC_DETAIL,SUMMARY),'service':'fs-business-range','readonly':True,'active_customer_reports':CUSTOMER_TRACKING.active_reports() if CUSTOMER_TRACKING is not None else 0,'user_analytics_ready':USERS is not None,'user_analytics_error':USERS_ERROR});return
++  if uri.path=='/health':self.reply(200,{'ok':True,'service':'fs-business-range','readonly':True,'active_customer_reports':CUSTOMER_TRACKING.active_reports() if CUSTOMER_TRACKING is not None else 0,'user_analytics_ready':USERS is not None,'user_analytics_error':USERS_ERROR});return
+   if uri.path==CONVERSATION_PREFIX or uri.path.startswith(CONVERSATION_PREFIX+'/'):
+    if CONVERSATION is None:conversation_respond(self,503,{'error':'hermes_not_enabled'})
