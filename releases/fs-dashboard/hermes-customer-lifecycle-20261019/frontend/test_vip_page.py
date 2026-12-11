@@ -181,6 +181,8 @@ def install(page, *, admin=True, bulk=False, weekly=True, late_phase=False, heal
                 return request.fulfill(json=dict(tag=body['tag'], actual_at=body['actual_at']))
             if body['action'] == 'phase_campaign_review':
                 assert body['tag'] == state['campaign']['tag']
+                if 'campaign_effects' in state:
+                    return campaign_task(state['campaign_effects'])
                 return campaign_task(dict(state='ready', start=NOW, end='2026-11-27T02:00:00Z',
                     orders=5, amount_usd='500.23', coupon_orders=2, unknown_amount_orders=0, unknown_coupon_orders=0,
                     utm_orders=None, utm_scope='FS 订单投影没有 utm_campaign 字段', coupon_scope='campaign_coupon',
@@ -1407,6 +1409,41 @@ def check_campaigns(browser):
         page.close()
 
 
+def check_campaign_effects(browser):
+    for width, theme in ((1366, 'light'), (1366, 'dark'), (390, 'light')):
+        page = browser.new_page(viewport=dict(width=width, height=880), color_scheme=theme)
+        state = install(page)
+        tag = 'CAMP-20261211-price-drop'
+        state['campaign'] = dict(tag=tag, name='Price drop', planned_at=NOW, actual_at=NOW, count=120,
+                                 state='ready', sent_count=119, final_count=120, accepted=0, manual=120, excluded=0)
+        state['campaign_effects'] = dict(tag=tag, state='ready', start=NOW, as_of=NOW, listed_recipients=120,
+            pending_members=0, mamba=dict(sent=119, as_of=NOW,
+            events=dict(clicked=dict(count=12, rate=12/119)), links={'/Fc-27/Coins.html': dict(count=9, rate=9/119)}),
+            windows=[dict(days=7, state='ready', end=NOW, outcomes=dict(orders=14, buyers=12, amount_usd='500.23',
+                          gross_cny='600.00', coins_k='3000'),
+                          ga4=dict(state='ready', from_date='2026-11-20', through_date='2026-11-27',
+                                   sessions=10, purchases=2, revenue_usd='21.30')),
+                     dict(days=14, state='observing', end=NOW, ga4=dict(state='observing'))])
+        page.locator('#theme').select_option(theme)
+        page.get_by_role('tab', name='规则与设置').click()
+        page.get_by_role('button', name='活动群发', exact=True).click()
+        page.get_by_role('button', name='复盘此活动').click()
+        page.get_by_role('button', name='查询复盘').click()
+        expect(page.get_by_role('heading', name='实发后 7 天')).to_be_visible()
+        expect(page.get_by_role('heading', name='实发后 14 天')).to_be_visible()
+        expect(page.get_by_text('点击人数', exact=True)).to_be_visible()
+        expect(page.get_by_text('10.08%', exact=True)).to_be_visible()
+        expect(page.get_by_text('/Fc-27/Coins.html', exact=True)).to_be_visible()
+        expect(page.get_by_text('¥600.00', exact=True)).to_be_visible()
+        expect(page.get_by_text('GA4 购买收入', exact=True)).to_be_visible()
+        expect(page.get_by_text('该窗口尚未结束。', exact=True)).to_be_visible()
+        assert page.evaluate('document.documentElement.scrollWidth === innerWidth'), (width, theme)
+        assert not state['errors'], state['errors']
+        if CAPTURE:
+            page.screenshot(path=CAPTURE / f'campaign-effects-{width}-{theme}.png', full_page=True)
+        page.close()
+
+
 def check_mid_retention(browser):
     for width, theme in ((1920, 'light'), (1366, 'dark'), (390, 'light')):
         page = browser.new_page(viewport=dict(width=width, height=900), color_scheme=theme)
@@ -1473,6 +1510,7 @@ if __name__ == "__main__":
         check_circuit_recovery(browser)
         check_blacklist_encoding(browser)
         check_campaigns(browser)
+        check_campaign_effects(browser)
         check_campaign_void(browser)
         check_mid_retention(browser)
         browser.close()

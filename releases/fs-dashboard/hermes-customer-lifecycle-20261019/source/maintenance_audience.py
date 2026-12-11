@@ -21,13 +21,13 @@ def managed_tag(name):
     return name in FIXED_TAGS or (name.startswith('CTRY-') and COUNTRY.fullmatch(name[5:]) is not None)
 
 
-def buyers(facts, day, config, excluded, *, first=None):
+def buyers(facts, day, config, excluded, *, first=None, paid_window=None):
     stop = day_start(day + timedelta(days=1))
     start = day_start(first) if first else None
     for ident, orders in facts.customer_groups(audience_before=stop, include_new_flags=first is not None):
         paid = [row for row in orders if row['valid'] and payment(row) < stop]
         fc = [row for row in paid if str(row['gid']) == GID]
-        if not fc:
+        if not fc or (paid_window and not any(paid_window[0] <= payment(row) < paid_window[1] for row in fc)):
             continue
         order_key = lambda row: (payment(row), row['order_key'])
         last = max(fc, key=order_key)

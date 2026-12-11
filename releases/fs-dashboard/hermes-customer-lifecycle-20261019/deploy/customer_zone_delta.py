@@ -89,6 +89,14 @@ CAMPAIGN_ASYNC_TARGETS = {
         'source/tracking_controller.py', 'source/maintenance_campaigns.py', 'source/maintenance_service.py',
         'frontend/index.html', 'frontend/phase.js')
 }
+CAMPAIGN_EFFECTS_SCOPE = 'customer-zone-campaign-effects-20261211'
+CAMPAIGN_EFFECTS_SOURCE = 'source/maintenance_campaign_effects.py'
+CAMPAIGN_EFFECTS_TARGETS = {
+    **{name: CAMPAIGN_TARGETS[name] for name in (
+        'source/tracking_controller.py', 'source/maintenance_campaigns.py', 'source/maintenance_sources.py',
+        'source/maintenance_audience.py', 'frontend/index.html', 'frontend/phase.js', 'frontend/page.css')},
+    CAMPAIGN_EFFECTS_SOURCE: '/opt/fs-hermes-fc/maintenance_campaign_effects.py',
+}
 REMINDER_SCOPE = 'customer-zone-retention-reminders-20261207'
 REMINDER_SOURCE = 'source/maintenance_reminders.py'
 REMINDER_TARGETS = {
@@ -123,6 +131,7 @@ SCOPES = {SCOPE: (TARGETS, NEW_FILES), EMAIL_SCOPE: (EMAIL_TARGETS, EMAIL_FILES)
           RETENTION_EFFECTS_SCOPE: (RETENTION_EFFECTS_TARGETS, {COUPON_COPY}),
           CAMPAIGN_SCOPE: (CAMPAIGN_TARGETS, CAMPAIGN_NEW),
           CAMPAIGN_ASYNC_SCOPE: (CAMPAIGN_ASYNC_TARGETS, set()),
+          CAMPAIGN_EFFECTS_SCOPE: (CAMPAIGN_EFFECTS_TARGETS, {CAMPAIGN_EFFECTS_SOURCE}),
           'customer-zone-mail-recovery-20261209': ({name: REMINDER_TARGETS[name] for name in (
               REMINDER_SOURCE, 'frontend/index.html', 'frontend/phase.js')}, set()),
           REMINDER_SCOPE: (REMINDER_TARGETS, {REMINDER_SOURCE}),

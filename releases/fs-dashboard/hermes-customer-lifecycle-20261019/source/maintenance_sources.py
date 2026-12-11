@@ -528,7 +528,8 @@ class ProjectionFacts(Coverage):
                 tracking = native.get('tracking') or {}
                 coins = native.get('fc27_coins') or (json.loads(platform) if platform else {})
                 order.update(country=tracking.get('country') or native.get('country_code') or native.get('country'),
-                             platform=coins.get('platform'), coupons=tracking.get('coupons'))
+                             platform=coins.get('platform'), purchase_k=coins.get('purchase_k'),
+                             coupons=tracking.get('coupons'))
         return rows
 
     def find_order(self, key):

@@ -2352,6 +2352,10 @@
         campaign_preview_changed: '名单已变化，请重新预览人数。',
         campaign_tag_exists: '同一天已有这个活动标签，请核对活动账。',
         campaign_sent_count: '实发人数应为非负整数，且不超过候选人数。',
+        campaign_paid_window: '请填写有效的购买起始日和截止日。',
+        campaign_paid_coverage_missing: 'FS 付款归档尚未完整覆盖购买日期，请调整日期后重试。',
+        campaign_receipt_counts: '请填写 Mamba 的去重人数，单项人数不得超过实发人数。',
+        campaign_receipt_links: '请逐行填入链接和去重点击人数，中间用空格或制表符隔开。',
         campaign_email_ledger_unavailable: '邮件回执暂时不可用，无法排除近 7 天收件人。',
         campaign_void_unavailable: '活动正在导入或已回填实发，请刷新活动账核对。',
         campaign_task_failed: '活动任务计算失败，请重试。',
@@ -2424,6 +2428,97 @@
     panel.append(form);
     return panel;
   }
+  function showCampaignReview(outcome, report) {
+    const pct = value => value == null ? '未取得' : mailRateFormat.format(value);
+    const cny = new Intl.NumberFormat('zh-CN', {style: 'currency', currency: 'CNY'});
+    const metric = (title, value, note) => {
+      const card = kpi(title, null, note);
+      card.querySelector('strong').textContent = value;
+      return card;
+    };
+    const mamba = report.mamba;
+    const clicked = mamba.events.clicked;
+    const clickSummary = clicked?.count == null ? '等待回填 Mamba 点击人数。' :
+      '邮件实发 ' + count(mamba.sent) + ' 人，' + count(clicked.count) + ' 人点击，点击率 ' + pct(clicked.rate) + '。';
+    outcome.append(node('h4', 'Mamba 邮件回执'), node('p', clickSummary),
+      node('p', mamba.as_of ? '最近回填 ' + shanghaiTime(mamba.as_of) + '（北京时间）' : '回执时间未记录。', 'hint'));
+    const cards = node('div', undefined, 'phase-kpis');
+    for (const [key, name] of [['clicked','点击'], ...campaignReceipts.filter(([key]) => key !== 'clicked')]) {
+      const {count: people, rate} = mamba.events[key] ?? {};
+      const card = metric(name + '人数', people == null ? '未取得' : count(people), name + '率');
+      card.append(node('b', pct(rate)));
+      if (rate != null) {
+        const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+        svg.setAttribute('viewBox', '0 0 100 4');
+        svg.setAttribute('preserveAspectRatio', 'none');
+        svg.setAttribute('aria-hidden', 'true');
+        const bar = document.createElementNS(svg.namespaceURI, 'rect');
+        bar.setAttribute('width', Math.min(100, rate * 100));
+        bar.setAttribute('height', '4');
+        svg.append(bar);
+        card.append(svg);
+      }
+      cards.append(card);
+    }
+    outcome.append(cards);
+    if (mamba.links && Object.keys(mamba.links).length) {
+      const list = node('ul', undefined, 'phase-campaign-links');
+      for (const [url, value] of Object.entries(mamba.links)) {
+        const item = node('li');
+        item.append(node('span', url), node('span', count(value.count) + ' 人，' + pct(value.rate)));
+        list.append(item);
+      }
+      outcome.append(node('h4', '各链接点击'), list);
+    } else {
+      outcome.append(node('p', '未取得 Mamba 各链接的去重点击人数。', 'hint'));
+    }
+    outcome.append(node('p', 'FS 已交接名单 ' + count(report.listed_recipients) + ' 人。' +
+      (clicked?.count == null ? ' Mamba 实发 ' + count(mamba.sent) + ' 人。' : '') +
+      (report.pending_members ? '另有 ' + count(report.pending_members) + ' 人的交接仍待核。' : ''), 'hint'));
+    const ga4Reasons = {
+      GA4_READER_NOT_INSTALLED: '现有 GA4 读取组件未安装。',
+      GA4_READER_TIMEOUT: '现有 GA4 读取通道超时。',
+      GA4_INCOMPLETE_REPORT: 'GA4 返回了采样、阈值限制或不完整的数据。',
+      GA4_INVALID_RESPONSE: 'GA4 返回的字段、币种或时区不符合口径。',
+      HTTP_401: 'GA4 读取凭据未通过认证。', HTTP_403: 'GA4 拒绝读取该属性。'
+    };
+    for (const window of report.windows) {
+      const section = node('section', undefined, 'phase-campaign-window');
+      section.append(node('h4', '实发后 ' + window.days + ' 天'),
+        node('p', shanghaiTime(report.start) + ' 至 ' + shanghaiTime(window.end) + '（北京时间）', 'hint'));
+      if (window.state === 'ready') {
+        const v = window.outcomes;
+        const metrics = node('div', undefined, 'phase-kpis');
+        metrics.append(metric('有效订单', count(v.orders), count(v.buyers) + ' 人下单'),
+          metric('销售额', amount(v.amount_usd), v.unknown_amount_orders ? count(v.unknown_amount_orders) + ' 单金额缺失' : 'USD 实付'),
+          metric('同单毛利', v.gross_cny == null ? '缺失' : cny.format(Number(v.gross_cny)),
+            v.unknown_gross_orders ? count(v.unknown_gross_orders) + ' 单缺实际毛利' : 'CNY'),
+          metric('金币购买量', v.coins_k == null ? '未取得' : count(v.coins_k) + ' K',
+            v.unknown_coins_orders ? count(v.unknown_coins_orders) + ' 单无数量记录' : '按原订单记录'));
+        section.append(metrics);
+        if (window.days === 7 && report.coupon_scope === 'campaign_coupon')
+          section.append(node('p', '已核 7 天活动券订单 ' + count(report.coupon_orders) + ' 单。', 'hint'));
+      } else {
+        section.append(node('p', window.state === 'observing' ? '该窗口尚未结束。' : 'FS 订单归档尚未完整覆盖该窗口。', 'hint'));
+      }
+      const ga4 = window.ga4;
+      if (ga4.state === 'ready') {
+        const metrics = node('div', undefined, 'phase-kpis');
+        metrics.append(metric('GA4 会话', count(ga4.sessions)), metric('GA4 购买', count(ga4.purchases)),
+          metric('GA4 购买收入', amount(ga4.revenue_usd)));
+        section.append(metrics);
+      } else if (ga4.state !== 'observing') {
+        section.append(node('p', ga4.state === 'no_rows' ? 'GA4 暂无匹配该标签的会话报告行。' :
+          'GA4 暂缺。' + (ga4Reasons[ga4.reason] || '现有读取通道暂不可用。'), 'hint'));
+      }
+      if (ga4.from_date && ga4.through_date)
+        section.append(node('p', 'GA4 按北京时间自然日 ' + ga4.from_date + ' 至 ' + ga4.through_date + '，数据可能回补。', 'hint'));
+      outcome.append(section);
+    }
+    outcome.append(node('h4', '怎么读'), node('p', 'Mamba 各项用实发人数作分母。同一人可点击多个链接。' +
+      ' GA4 统计该活动标签带来的会话、购买事件和扣退款后的购买收入。FS 按已导入或导出的名单统计付款后续，供同期观察。', 'hint'));
+  }
+
   function showCampaigns(data) {
     const all = options => [['', '不限'], ...options];
     const panel = board('活动名单', '预览符合条件的 FC27 买家，排除 FS 拉黑名单及近 7 天已收到自动邮件的人。');
@@ -2435,6 +2530,8 @@
     country.maxLength = 2;
     country.pattern = '[A-Za-z]{2}';
     country.placeholder = '例如 GB';
+    const paidFrom = control(filters, '买过 FC27（起始日）', 'paid_from', 'date');
+    const paidThrough = control(filters, '买过 FC27（截止日）', 'paid_through', 'date');
     const minDays = control(filters, '距末购至少（天）', 'min_days', 'number');
     const maxDays = control(filters, '距末购至多（天）', 'max_days', 'number');
     const spend = control(filters, '最低累计实付（USD）', 'min_spend', 'number');
@@ -2462,7 +2559,7 @@
       [['events','Events API + 手工补充'],['csv','全部手工导入']]);
     const ledger = board('活动账', '发送时在 Mamba 后台同时选择活动标签和「近 90 天打开/点击」分组。发送后回填实际人数和活动汇总回执。');
     const history = node('div', undefined, 'phase-campaign-history');
-    const review = board('发送后复盘', '统计最终导入或导出名单中未被拉黑的客户，观察实发后 7 天内的有效 FC27 订单。');
+    const review = board('发送后复盘', '查看 Mamba 点击、GA4 购买，以及实发后 7 天和 14 天的 FC27 订单和同单毛利。');
     const reviewForm = node('form', undefined, 'phase-form phase-campaign-form');
     const reviewTag = control(reviewForm, '活动标签', 'tag', 'text');
     reviewTag.required = true;
@@ -2472,6 +2569,10 @@
     formRun(reviewForm, '查询复盘', submit => campaignAction(submit, async () => {
       outcome.replaceChildren();
       const report = await campaignTask('campaign_review', {tag: reviewTag.value.trim()}, '正在计算活动复盘…');
+      if (report.windows) {
+        showCampaignReview(outcome, report);
+        return;
+      }
       const state = {unsent: '待回填实际发送时间。', observing: '发送后 7 天还未结束。',
         coverage_missing: 'FS 订单数据尚未完整覆盖这 7 天。'};
       if (report.pending_members) outcome.append(node('p',
@@ -2510,6 +2611,11 @@
           node('p', 'API 已受理 ' + count(item.accepted) + '，手工名单 ' + count(item.manual) +
             '，排除 ' + count(item.excluded) + (item.unresolved ? '，待核原请求 ' + count(item.unresolved) : '')));
         if (item.mamba_id) entry.append(node('p', 'Mamba 活动 ID ' + item.mamba_id, 'hint'));
+        if (!item.actual_at && item.state !== 'void' && item.utm_query) {
+          const tracking = node('p', '活动站内链接统一加上 ');
+          tracking.append(node('code', item.utm_query));
+          entry.append(tracking);
+        }
         if (item.actual_at) {
           if (item.coupon_id) entry.append(node('p', '活动券 ID ' + item.coupon_id, 'hint'));
           if (item.coupon_batch) entry.append(node('p', '活动券批次 ' + item.coupon_batch, 'hint'));
@@ -2519,6 +2625,38 @@
             receipts.append(node('li', title + ' ' + (value == null ? '未取得' : count(value))));
           }
           entry.append(receipts);
+          const update = node('details', undefined, 'phase-guide');
+          const form = node('form', undefined, 'phase-form phase-campaign-form');
+          const fields = campaignReceipts.map(([key, title]) => {
+            const field = control(form, title + '去重人数', key, 'number');
+            field.min = '0';
+            field.max = String(item.sent_count);
+            if (item.receipts?.[key] != null) field.value = item.receipts[key];
+            return field;
+          });
+          const label = node('label', '链接去重点击（选填，每行填链接和人数）');
+          const links = node('textarea');
+          links.rows = 3;
+          links.placeholder = '/Fc-27/Coins.html 12';
+          links.value = Object.entries(item.link_clicks ?? {}).map(([url, people]) => url + '\t' + people).join('\n');
+          label.append(links);
+          form.append(label);
+          formRun(form, '保存 Mamba 回执', submit => campaignAction(submit, async () => {
+            const receipts = Object.fromEntries(fields.filter(field => field.value !== '')
+              .map(field => [field.name, field.valueAsNumber]));
+            const lines = links.value.trim().split(/\r?\n/).filter(line => line.trim());
+            const entries = lines.map(line => /^(.+?)\s+([0-9]+)$/.exec(line.trim()));
+            if (entries.some(entry => !entry) || new Set(entries.map(entry => entry[1])).size !== entries.length)
+              throw Error('campaign_receipt_links');
+            const body = {tag: item.tag, receipts};
+            if (lines.length || item.link_clicks != null)
+              body.link_clicks = Object.fromEntries(entries.map(([, url, total]) => [url, Number(total)]));
+            await post('campaign_receipts', body);
+            await refresh();
+            status.textContent = '已更新 Mamba 回执。';
+          }));
+          update.append(node('summary', '补录 Mamba 回执'), form);
+          entry.append(update);
         }
         if (item.pending_requests?.length) {
           const pending = node('details', undefined, 'phase-guide');
@@ -2613,7 +2751,7 @@
       filtersChanged();
       const selection = {engaged: engaged.checked};
       for (const [key, input] of Object.entries({tier, stage: phase, platform, country, min_days: minDays,
-        max_days: maxDays, min_spend: spend})) {
+        max_days: maxDays, min_spend: spend, paid_from: paidFrom, paid_through: paidThrough})) {
         if (input.value === '') continue;
         if (key === 'country') selection[key] = input.value.toUpperCase();
         else if (key === 'min_days' || key === 'max_days') selection[key] = input.valueAsNumber;
