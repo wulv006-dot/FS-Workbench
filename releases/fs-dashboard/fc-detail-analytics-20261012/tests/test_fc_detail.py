@@ -165,6 +165,15 @@ class FactsTest(unittest.TestCase):
         self.assertEqual(normalize(raw(1,isNew=0),c,{266})['customer'],'unknown')
         result=aggregate(data([row(1)]),Q,c)
         self.assertEqual(result['totals']['unknown'],1);self.assertEqual(result['customer_status'],'not_verified')
+    def test_retired_home_selector_uses_the_normal_parameter_validation(self):
+        with tempfile.TemporaryDirectory() as temp:
+            service = FCDetails(Mock(), temp, config=CFG)
+            params = dict(mode=['fc-detail'], profile=['FC27'], home=['today'],
+                          part=['detail'], anchor=[datetime.now(timezone(timedelta(hours=8))).date().isoformat()])
+            with self.assertRaisesRegex(ValueError, 'invalid_fc_parameters'):
+                service.get(params)
+            service.pool.submit.assert_not_called()
+
     def test_query_cannot_escape_fc_scope(self):
         for changes in ({'profile':['D4']},{'site_id':['266']},{'page':['-1']},{'platform':['other']},{'sql':['x']}):
             with self.assertRaises(ValueError):query({'mode':['fc-detail'],'profile':['FC27'],'start':['2026-10-11'],'end':['2026-10-11'],**changes})
