@@ -27,7 +27,7 @@ N < 1000 时，C = 1 已先触发红灯，只有 C = 0 才可能为绿。N = 100
 
 FS 先圈定名单，加一次性标签 `CAMP-YYYYMMDD-xxx` 后导入 Mamba。没有 originId 的联系人用 Mamba 后台“覆盖导入 + 叠加标签”，关闭“设置为订阅”。吴律回复“发”后才正式发送。
 
-- 已购老客群发默认用 `MMOEXP Team <service@mmoexp.com>`。外部导入名单或全站冷库大群发可用 `MMOEXP Team <affiliate@mmoexp.com>` 隔离发件信誉。新建草稿时逐项核对显示名和邮箱，勿复制旧活动设置，也勿把 `business@mmoexp.com` 填作显示名。
+- 已购老客群发默认用 `MMOEXP <service@mmoexp.com>`。外部导入名单或全站冷库大群发可用 `MMOEXP <affiliate@mmoexp.com>` 隔离发件信誉。两类活动均使用品牌名 `MMOEXP`，省去 Team 字样，以免收件人误以为发件人是假冒品牌。新建草稿时逐项核对显示名和邮箱，勿复制旧活动设置，也勿把 `business@mmoexp.com` 填作显示名。
 - 选择依据来自 2026 年 Mamba 活动报告。12 月 9–10 日三场使用 `service@mmoexp.com` 的活动，打开率约 25%–34%，点击率约 0.5%–0.8%。11 月 30 日和 12 月 2 日两场使用 `business@mmoexp.com <affiliate@mmoexp.com>` 的活动，打开率约 20%–23%，点击率约 0.3%。各场受众和发送时间不同，数据仅作选择默认发件人的参考。
 - 优先在北京时间 21:00 至次日 05:00 发送，按主要收件地区选择当地下午或晚间，避开当地凌晨。
 - Mamba 标签值最多 20 个字符。长活动标签用完整名称创建独立手动标签，以便与 FS 活动账对齐。自定义 HTML 编辑器的正文退订链接使用 `{Unsubscribe}`。Preview 测试信保留该占位符。

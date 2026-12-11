@@ -1009,7 +1009,7 @@
       "source": {
         "path": "knowledge/customer-tracking/RETENTION-EMAIL.md",
         "hash_basis": "utf8_lf",
-        "sha256": "2ea59e6b5cea978f6ba9bbfc41ac1d1d96b88c78f3fffba8ddd66d7fcadfd983"
+        "sha256": "ca5cf015e1cb5d9ddec5f420c19f593abf8f118c748c08e595f260f61c8ebf99"
       },
       "supersedes": [
         "fc.marketing.retention-email@retention-email-20261209"
@@ -1037,7 +1037,7 @@
           "kind": "direct_user",
           "date": "2026-12-11",
           "path": "docs/planning/customer-retention-upgrade-20261206/PLAN.md",
-          "decision": "确定老客与冷库群发的发件人、发送时段、草稿校对和回执补录时点。"
+          "decision": "吴律确认群发显示名统一为 MMOEXP，按名单用途选择邮箱，并确定发送时段、草稿校对和回执补录时点。"
         }
       ]
     },
