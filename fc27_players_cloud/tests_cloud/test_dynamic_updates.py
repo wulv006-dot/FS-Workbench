@@ -9,7 +9,7 @@ import time
 import unittest
 from copy import deepcopy
 from dataclasses import replace
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
@@ -455,7 +455,6 @@ class DynamicUpdateTests(unittest.TestCase):
             self.assertEqual(overview["body"]["linkage"]["status"], "available")
             self.assertTrue(overview["body"]["linkage"]["enabled"])
 
-            # 模拟已登录后台并准备计划 -> 修改配置 -> 旧计划被 PLAN_STALE 拦截
             m1 = _make_model(5001, "24633", "Mohamed Salah/90/RM/Thunderstruck", _salah_values(), icon=16550001)
             backend = FakeAdminBackend({5001: m1})
             app._sessions["operator:" + app._browser_sid(headers)] = (backend, time.time(), time.time())
@@ -468,15 +467,45 @@ class DynamicUpdateTests(unittest.TestCase):
             }])
             with patch("player_web.dynamic_update_service.player_client", return_value=source):
                 planned = call("/api/updates/plan", headers, {})
+                another = call("/api/updates/plan", headers, {})
             self.assertTrue(planned["status"].startswith("200"))
             plan_id = planned["body"]["plan_id"]
             plan_digest = planned["body"]["plan_digest"]
+            self.assertEqual(planned["body"]["config_revision"], 0)
+            app.last_activity = time.monotonic() - 700
+            self.assertTrue(app.can_idle_exit(600))
+            created = datetime.fromisoformat(planned["body"]["summary"]["checked_at"])
+            expires = datetime.fromisoformat(planned["body"]["expires_at"])
+            self.assertAlmostEqual((expires - created).total_seconds(), 86400, delta=1)
+            review_at = (created + timedelta(hours=20)).isoformat()
+            with patch("player_web.repository.now", return_value=review_at):
+                restored = call("/api/updates/overview", headers)["body"]["latest_plan"]
+                self.assertEqual(restored["plan_id"], another["body"]["plan_id"])
+                self.assertNotIn("source_row", restored["items"][0])
+                self.assertIsNone(repo.latest_dynamic_update_plan("other-operator"))
+                with patch.object(app._pool, "submit"):
+                    accepted = call(f"/api/plans/{plan_id}/confirm", headers,
+                                    {"confirmed": True, "plan_digest": plan_digest})
+                self.assertTrue(accepted["status"].startswith("202"), accepted)
+
+            source.items[0]["rating"] = 92
+            with patch("player_web.dynamic_update_service.player_client", return_value=source):
+                receipt = execute_dynamic_update_plan(
+                    cfg, repo, backend, accepted["body"]["execution_id"],
+                    repo.get_plan(plan_id, "operator"), recheck_source=True,
+                )
+            self.assertEqual(receipt["items"][0]["reason"], "DYNAMIC_SOURCE_CHANGED")
+            self.assertEqual(backend.edits, [])
 
             saved = call("/api/updates/config", headers, {"tracked_versions": ["Thunderstruck", "RTTF"]})
             self.assertEqual(saved["body"]["config"]["tracked_versions"], ["Thunderstruck", "RTTF"])
 
-            stale = call(f"/api/plans/{plan_id}/confirm", headers, {"confirmed": True, "plan_digest": plan_digest})
-            self.assertEqual(stale["body"]["error"], "PLAN_STALE")
+            stale = call(f"/api/plans/{another['body']['plan_id']}/confirm", headers,
+                         {"confirmed": True, "plan_digest": another["body"]["plan_digest"]})
+            self.assertEqual(stale["body"]["error"], "DYNAMIC_CONFIG_CHANGED")
+            self.assertIsNone(call("/api/updates/overview", headers)["body"]["latest_plan"])
+            with patch("player_web.repository.now", return_value=expires.isoformat()):
+                self.assertIsNone(repo.latest_dynamic_update_plan("operator"))
 
             # 未配置 Coins 策略路径时如实返回 unconfigured
             self.assertEqual(read_coins_linkage(replace(cfg, coins_player_sync_policy_path=""))["status"], "unconfigured")

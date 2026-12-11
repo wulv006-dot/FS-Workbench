@@ -1,17 +1,17 @@
 {
-  "version": "2026.12.11-cloud.34",
+  "version": "2026.12.11-cloud.35",
   "files": {
-    "VERSION": "bf5e69c51f8ecfe656bf72ec9d80a1ffc060ea400991de21d8074dd8e3441faa",
+    "VERSION": "e1e1b5f3298834d76d2caf7137c7685b2600c25ca2fbd8c322446595959489da",
     "player_web/__init__.py": "81ea19257665430e41cb6eb69fa47f6c63dbf97702f2a90eb4ae7e000d998e7c",
     "player_web/cli.py": "3e9fc7893ca511551a4cbc36bd211002c1397c2565ec034664d438aa2bd5186b",
     "player_web/client_factory.py": "466696752fa56e329f54d0ea23b198e048c915a6f7045788d03811cd53585581",
     "player_web/collection.py": "c759ee202546f3a3b4ae5e8e92af29bfa1de12d89ab48a84f9574f5bfd473ead",
     "player_web/existing_action_service.py": "7fb9c393fcbba877de5ce86d832dd68af64a6c29828e77d3d5e452d3a478330b",
-    "player_web/main.py": "da6219978956dc4c81e66d7f2b73807ea8086aee7b92ea6c6a24e4adf68a95f2",
+    "player_web/main.py": "f5013f1b7144c65d7f4e3ccce4f4b0153ce8902fda785f3593df153933c0408c",
     "player_web/model_service.py": "41e24505c004e2ed32aeaa7e51b1415a98a95c8d104a143006913d5f5e1972a6",
     "player_web/new_card_service.py": "31735b61750c8017d7fc9a6dde4adf4e79a77fc3250ecf0e6be134091d84ce05",
     "player_web/price_lock.py": "2ae15833cf33ddb144a4d0b5b1a7f6813a6d357bfccb9519c2718ca15c7b0778",
-    "player_web/repository.py": "a1358d06227a963ffa0bea8513db0d8e7d679c64b32262833e4fcbedf7191ecd",
+    "player_web/repository.py": "35ee032b885079f68d2eff8755599da9cdb4d6e3abf104403b9c26236a564459",
     "player_web/settings.py": "f8152006291bfdd45b60993e66cf75de9f9fac7646fc36607220defac015f3b7",
     "player_web/static/app.css": "59c29d31d968fe09c7d652ecd9e12489fd40faa7b6bc0026a0be02beb1960f4b",
     "player_web/static/app.js": "f15c3744ac6a09448ceddc8bb26b17be840d747472fb880c97d34bcff33b6f02",
@@ -51,8 +51,8 @@
     "player_web/direct_model_payload.py": "5a187611e572a4c6edc13ad893b5f5a82083f2edd4af03be703d6572678fdde3",
     "player_web/card_images.py": "2ebf6e3beb332f2fe2af48691d8773054bd8ab2c40b1c9eac053143501d7b82c",
     "player_web/futgg_cards.py": "84e20b62c80cd4c2506c003d1d26229399d0c1804dccb8c6ef9ff4d8408a78c0",
-    "player_web/dynamic_update_service.py": "eea957ff0117d08dcc51d11262d1666a095381ee739315304f7232db77959d2b",
+    "player_web/dynamic_update_service.py": "5547b15dddec0ac85fbc8fea98615718e679390a6825f9081b8aebdae19ff52f",
     "player_web/static/updates.html": "de0cec308f83096158385424526fa28d00a95a18fd98122f103dcba6247e9db6",
-    "player_web/static/updates.js": "54ad7369dcdac04e80037a7de5be51fe7c21770dea85135446c9c3c893d6d6c4"
+    "player_web/static/updates.js": "b717385ced7625e6249fbc1f63d6cef7c10b2ef01a26dff94ba520dfd02722ca"
   }
 }
