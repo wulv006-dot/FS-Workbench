@@ -10,10 +10,10 @@
   <title>客户维护专区 · FS</title>
   <link rel="stylesheet" href="/dashboard/workspace-assets/workspace-native-20261006-561eda9b98e2/ui/fs-tokens.css">
   <link rel="stylesheet" href="/dashboard/workspace-assets/workspace-native-20261006-561eda9b98e2/ui/fs-ui.css">
-  <link rel="stylesheet" href="page.css?v=20261211-campaign-effects">
+  <link rel="stylesheet" href="page.css?v=20261211-ui-upgrade">
   <script src="/dashboard/workspace-assets/workspace-native-20261006-561eda9b98e2/ui/fs-theme.js"></script>
   <script defer src="/__hub/hubnav.js?v=3dda7cae"></script>
-  <script defer src="phase.js?v=20261211-campaign-ga4"></script>
+  <script defer src="phase.js?v=20261211-ui-upgrade"></script>
   <script defer src="page.js?v=20261205-customer-zone"></script>
 <link rel="stylesheet" href="/__hub/hermes-nav.css?v=hermes-nav-20261019-v2">
 <script defer src="/__hub/nav.js?v=hermes-nav-20261019-v1"></script>
@@ -57,19 +57,19 @@
       <div class="zone-navigation">
         <section class="zone-todo" aria-labelledby="zone-todo-title">
           <h2 id="zone-todo-title">今日待办</h2>
-          <button type="button" data-zone-jump="review"><strong id="zone-ready">—</strong><span>待确认发券<small>查看待发区</small></span></button>
-          <button type="button" data-zone-jump="outreach"><strong id="zone-contact">—</strong><span>今日待联系<small id="zone-whatsapp">WhatsApp 已联系 — / 20</small></span></button>
-          <button type="button" data-zone-jump="grants" data-zone-mode="manual"><strong id="zone-manual">—</strong><span>待人工核对<small>按原批次查回执</small></span></button>
+          <button type="button" data-zone-jump="grants" data-zone-mode="ready"><strong id="zone-ready">—</strong><span>待确认发券<small>待发区</small></span></button>
+          <button type="button" data-zone-jump="outreach" class="zone-todo-accent"><strong id="zone-contact">—</strong><span>今日待联系<small id="zone-whatsapp">WhatsApp 已联系 — / 20</small></span></button>
+          <button type="button" data-zone-jump="grants" data-zone-mode="manual"><strong id="zone-manual">—</strong><span>待人工核对<small>查回执</small></span></button>
         </section>
         <div class="zone-tabs" role="tablist" aria-label="客户维护功能">
           <button type="button" id="zone-tab-overview" role="tab" aria-controls="zone-overview" aria-selected="true" tabindex="0" data-zone-tab="overview">总览</button>
-          <button type="button" id="zone-tab-review" role="tab" aria-controls="zone-review" aria-selected="false" tabindex="-1" data-zone-tab="review">待确认发券</button>
+          <button type="button" id="zone-tab-grants" role="tab" aria-controls="zone-grants" aria-selected="false" tabindex="-1" data-zone-tab="grants">发券中心</button>
           <button type="button" id="zone-tab-outreach" role="tab" aria-controls="zone-outreach" aria-selected="false" tabindex="-1" data-zone-tab="outreach">人工触达</button>
-          <button type="button" id="zone-tab-grants" role="tab" aria-controls="zone-grants" aria-selected="false" tabindex="-1" data-zone-tab="grants">发券管理</button>
           <button type="button" id="zone-tab-email" role="tab" aria-controls="zone-email" aria-selected="false" tabindex="-1" data-zone-tab="email">自动邮件</button>
+          <button type="button" id="zone-tab-campaigns" role="tab" aria-controls="zone-campaigns" aria-selected="false" tabindex="-1" data-zone-tab="campaigns">活动群发</button>
           <button type="button" id="zone-tab-effects" role="tab" aria-controls="zone-effects" aria-selected="false" tabindex="-1" data-zone-tab="effects">效果追踪</button>
           <button type="button" id="zone-tab-customers" role="tab" aria-controls="zone-customers" aria-selected="false" tabindex="-1" data-zone-tab="customers">客户查询</button>
-          <button type="button" id="zone-tab-settings" role="tab" aria-controls="zone-settings" aria-selected="false" tabindex="-1" data-zone-tab="settings">规则与设置</button>
+          <button type="button" id="zone-tab-settings" role="tab" aria-controls="zone-settings" aria-selected="false" tabindex="-1" data-zone-tab="settings" class="zone-tab-settings">规则与设置</button>
         </div>
       </div>
       <div id="phase-panel">
@@ -87,14 +87,29 @@
           <div id="zone-overview-cards" class="zone-grid"></div>
           <div id="phase-overview" aria-busy="true"></div>
         </section>
-        <section id="zone-review" class="zone-panel" role="tabpanel" aria-labelledby="zone-tab-review" tabindex="0" hidden>
-          <h2 class="zone-heading">待确认发券</h2>
-          <div class="phase-actions zone-modes" role="group" aria-label="发券审核范围">
+        <section id="zone-grants" class="zone-panel" role="tabpanel" aria-labelledby="zone-tab-grants" tabindex="0" hidden>
+          <h2 class="zone-heading">发券中心</h2>
+          <div class="phase-actions zone-modes" role="group" aria-label="发券中心范围">
             <button class="fs-btn" type="button" data-zone-mode="ready" aria-pressed="true">待发区</button>
             <button class="fs-btn" type="button" data-zone-mode="review" aria-pressed="false">程序复核与处理记录</button>
+            <button class="fs-btn" type="button" data-zone-mode="delivery" aria-pressed="false">发券记录</button>
+            <button class="fs-btn" type="button" data-zone-mode="manual_grant" aria-pressed="false">手动发券</button>
+            <button class="fs-btn" type="button" data-zone-mode="manual" aria-pressed="false">待人工核对</button>
+            <button class="fs-btn" type="button" data-zone-mode="dispatched" aria-pressed="false">已派发名单</button>
           </div>
           <div id="phase-recommendations" aria-busy="true"></div>
           <div data-zone-host></div>
+          <section class="phase-board" aria-labelledby="phase-dispatched-title">
+            <h3 id="phase-dispatched-title">已派发客户名单</h3>
+            <p class="hint">含已发放和已有派送回执、仍待登记的客户。</p>
+            <form id="phase-dispatched-form" class="phase-form" aria-labelledby="phase-dispatched-title" method="post">
+              <label>派发日期（北京时间）<input id="phase-dispatched-day" name="day" type="date" required></label>
+              <button class="fs-btn" id="phase-dispatched-preview" type="submit">查看名单</button>
+              <button class="fs-btn fs-btn--primary" id="phase-dispatched-export" type="submit">导出当天已派发名单 CSV</button>
+            </form>
+            <p id="phase-dispatched-status" class="status" role="status"></p>
+            <div id="phase-dispatched-results"></div>
+          </section>
         </section>
         <section id="zone-outreach" class="zone-panel" role="tabpanel" aria-labelledby="zone-tab-outreach" tabindex="0" hidden>
           <h2 class="zone-heading">人工触达</h2>
@@ -114,32 +129,13 @@
           </section>
 
         </section>
-        <section id="zone-grants" class="zone-panel" role="tabpanel" aria-labelledby="zone-tab-grants" tabindex="0" hidden>
-          <h2 class="zone-heading">发券管理</h2>
-          <div class="phase-actions zone-modes" role="group" aria-label="发券管理范围">
-            <button class="fs-btn" type="button" data-zone-mode="delivery" aria-pressed="true">发券记录</button>
-            <button class="fs-btn" type="button" data-zone-mode="manual_grant" aria-pressed="false">手动发券</button>
-            <button class="fs-btn" type="button" data-zone-mode="manual" aria-pressed="false">待人工核对</button>
-            <button class="fs-btn" type="button" data-zone-mode="dispatched" aria-pressed="false">已派发名单</button>
-          </div>
-          <div data-zone-host></div>
-          <section class="phase-board" aria-labelledby="phase-dispatched-title">
-            <h3 id="phase-dispatched-title">已派发客户名单</h3>
-            <p class="hint">含已发放和已有派送回执、仍待登记的客户。</p>
-            <form id="phase-dispatched-form" class="phase-form" aria-labelledby="phase-dispatched-title" method="post">
-              <label>派发日期（北京时间）<input id="phase-dispatched-day" name="day" type="date" required></label>
-              <button class="fs-btn" id="phase-dispatched-preview" type="submit">查看名单</button>
-              <button class="fs-btn fs-btn--primary" id="phase-dispatched-export" type="submit">导出当天已派发名单 CSV</button>
-            </form>
-            <p id="phase-dispatched-status" class="status" role="status"></p>
-            <div id="phase-dispatched-results"></div>
-          </section>
-
-        </section>
         <section id="zone-email" class="zone-panel" role="tabpanel" aria-labelledby="zone-tab-email" tabindex="0" hidden>
           <h2 class="zone-heading">自动邮件</h2>
           <div id="zone-email-settings"></div>
           <div id="zone-email-receipts"></div>
+        </section>
+        <section id="zone-campaigns" class="zone-panel" role="tabpanel" aria-labelledby="zone-tab-campaigns" tabindex="0" hidden>
+          <div data-zone-host></div>
         </section>
         <section id="zone-effects" class="zone-panel" role="tabpanel" aria-labelledby="zone-tab-effects" tabindex="0" hidden>
           <div class="section-head zone-heading"><h2>效果追踪</h2>
@@ -229,7 +225,6 @@
             <button class="fs-btn" type="button" data-zone-mode="templates" aria-pressed="false">模板与文案预览</button>
             <button class="fs-btn" type="button" data-zone-mode="candidate_config" aria-pressed="false">候选筛选条件</button>
             <button class="fs-btn" type="button" data-zone-mode="mamba_sync" aria-pressed="false">Mamba 每周同步</button>
-            <button class="fs-btn" type="button" data-zone-mode="campaigns" aria-pressed="false">活动群发</button>
           </div>
           <div data-zone-host></div>
         <section class="panel" aria-labelledby="config-title"><div class="section-head"><h2 id="config-title">筛选条件</h2><span id="config-version" class="muted"></span></div>

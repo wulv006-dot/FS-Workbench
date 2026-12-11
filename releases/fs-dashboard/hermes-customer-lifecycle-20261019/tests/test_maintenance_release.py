@@ -104,6 +104,15 @@ class MaintenanceRelease(unittest.TestCase):
         self.assertEqual(set(), new_files)
         self.assertEqual({'source/maintenance_campaign_effects.py'}, delta.SCOPES[delta.CAMPAIGN_EFFECTS_SCOPE][1])
 
+    def test_ui_upgrade_scope_updates_only_three_frontend_files(self):
+        targets, new_files = delta.SCOPES['customer-zone-ui-upgrade-20261211']
+        self.assertEqual({
+            'frontend/index.html': release.STATIC + '/index.html',
+            'frontend/page.css': release.STATIC + '/page.css',
+            'frontend/phase.js': release.STATIC + '/phase.js',
+        }, targets)
+        self.assertEqual(set(), new_files)
+
     def test_campaign_preview_hotfix_stages_only_two_existing_sources(self):
         source_commit, previous_commit = '1' * 40, '2' * 40
         scope = 'customer-zone-campaign-preview-hotfix-20261207'

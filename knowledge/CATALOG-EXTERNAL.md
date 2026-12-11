@@ -27,7 +27,7 @@
 | 采购与经营看板 | 销售、发货、采购毛利为何要区分站点、时间与币种？ | 项目合同导航。沿相应看板契约核游戏、订单群体、退款及成本覆盖。 | [原文 · bc62a81496e4](../docs/agents/dashboards.md) |
 | 经营目标 | 目标达成比较的是单站还是全站？ | 有日期的范围约定。原文限定经营管理台。业务看板、游戏筛选和目标期间各自核对。 | [2026-10-25 · 0bb4e935e26a](../docs/planning/management-all-sites-20261025/CONTRACT.md) |
 | 金额单位 | 如何追溯 ES 金额单位的更正？ | 历史决定。逐字段核币种和命名，涉及本期金额时再查现行数据合同。 | [2026-10-18 · bc61dbfafcb4](../docs/decisions/ADR-ES-AMOUNT-CURRENCY-20261018.md) |
-| 客户 | 怎样核订单买家、复购和客户维护的统计范围？ | 项目合同导航。先选发起人的授权通道，再按发布截止和本人可见范围查。 | [原文 · c21629afd459](../docs/agents/backend-access.md#customer-lifecycle) |
+| 客户 | 怎样核订单买家、复购和客户维护的统计范围？ | 项目合同导航。先选发起人的授权通道，再按发布截止和本人可见范围查。 | [原文 · 823640428a69](../docs/agents/backend-access.md#customer-lifecycle) |
 | 客户 | 历史 ES 身份核验区分了哪些已确认字段与待核问题？ | 阶段核验。原文标明进行中。只在对应字段与来源范围内引用。 | [2026-11-05 · c4709a649fec](../docs/planning/customer-identity-upgrade-20261105/FIELD-CONTRACT.md) |
 | 渠道与增长 | 如何复盘获客成本、客户价值与回本期？ | 分析方法。核新客范围、归因与观察期，历史数字只用于说明方法。 | [2026-11-02 · 295a03f70261](../docs/planning/report-methods-20261102/04-获客成本与客户价值复盘方法.md) |
 | 渠道与增长 | 哪些游戏列入首期 SEO 的昨日快照？ | 历史需求范围。该期覆盖 FC27、D4、Aion2 和 WoW Forever。核本次来源与回传深度。 | [2026-11-04 · 4a54a74be93b](../docs/planning/seo-daily-four-games-20261104/SPEC.md) |
