@@ -144,6 +144,7 @@ def _proxy_opener(proxy: str):
 
 def _proxy_retry(operation, prefix: tuple[str, ...]) -> bytes:
     reason = "FUTGG_PROXY_BLOCKED"
+    evidence: tuple[str, ...] = (reason,)
     for attempt in range(PROXY_TRIES):
         try:
             return operation()
@@ -152,15 +153,24 @@ def _proxy_retry(operation, prefix: tuple[str, ...]) -> bytes:
                 if exc.code == 404:
                     raise StateError("FUTGG_CARD_NOT_FOUND") from None
                 reason = f"FUTGG_PROXY_HTTP_{exc.code}"
+                evidence = (reason,)
+        except CardFetchError as exc:
+            # Keep the stage/status evidence from _blocked for the receipt.
+            reason = str(exc)
+            evidence = exc.events
+            if reason not in RETRYABLE_PROXY_REASONS:
+                raise
         except StateError as exc:
             reason = str(exc)
+            evidence = (reason,)
             if reason not in RETRYABLE_PROXY_REASONS:
                 raise
         except (OSError, HTTPException):
             reason = "FUTGG_PROXY_UNAVAILABLE"
+            evidence = (reason,)
         if attempt + 1 < PROXY_TRIES:
             time.sleep(PROXY_GAP_SECONDS)
-    raise CardFetchError(reason, (*prefix, reason))
+    raise CardFetchError(reason, (*prefix, *evidence))
 
 
 def _proxy_image(opener, entry: str, player_id: str, card: str,
@@ -199,22 +209,27 @@ def _relay_image(opener, entry: str, card: str,
 
 
 def fetch_dynamic_card_image(player_id: str, resource_id: str) -> tuple[bytes, tuple[str, ...]]:
-    """Use the configured collection route from the first request in a player update."""
+    """Use the configured collection route from the first request in a player update.
+
+    The proxy rotates its exit IP on every request, so a blocked exit is only a
+    lost attempt; retry the page and image across exits before failing the card.
+    """
     if not all(re.fullmatch(r"[1-9][0-9]{0,11}", value) for value in (player_id, resource_id)):
         raise StateError("EA_CARD_ID_MISSING")
     card = f"27-{resource_id}"
+    entry = f"{PAGE_ORIGIN}/players/{player_id}/{card}/"
     proxy = _proxy_url()
-    channel = "proxy" if proxy else "direct"
-    opener = _proxy_opener(proxy) if proxy else urllib.request.build_opener(_NoRedirect()).open
+    if proxy:
+        return _proxy_image(_proxy_opener(proxy), entry, player_id, card, ())
+    opener = urllib.request.build_opener(_NoRedirect()).open
     try:
-        data = _direct_image(opener, f"{PAGE_ORIGIN}/players/{player_id}/{card}/",
-                             player_id, card, channel=channel)
+        data = _direct_image(opener, entry, player_id, card, channel="direct")
     except urllib.error.HTTPError as exc:
         with exc:
             raise StateError("FUTGG_CARD_NOT_FOUND" if exc.code == 404 else f"FUTGG_HTTP_{exc.code}") from None
     except (OSError, HTTPException):
-        raise StateError(f"FUTGG_{channel.upper()}_UNAVAILABLE") from None
-    return data, (f"FUTGG_{channel.upper()}_OK",)
+        raise StateError("FUTGG_DIRECT_UNAVAILABLE") from None
+    return data, ("FUTGG_DIRECT_OK",)
 
 
 def fetch_card_image(player_id: str, resource_id: str) -> tuple[bytes, tuple[str, ...]]:
@@ -235,14 +250,16 @@ def fetch_card_image(player_id: str, resource_id: str) -> tuple[bytes, tuple[str
     except (OSError, HTTPException):
         direct_reason = "FUTGG_UNAVAILABLE"
     events: tuple[str, ...] = (direct_reason,)
+    proxy_reason = direct_reason
     proxy = _proxy_url()
     if proxy:
         try:
             return _proxy_image(_proxy_opener(proxy), entry, player_id, card, events)
         except CardFetchError as exc:
             events = exc.events
+            proxy_reason = str(exc)
     if os.environ.get("FUTGG_RELAY_ENABLED", "1").strip().lower() in {"0", "false", "no", "off"}:
         if len(events) > 1:
-            raise CardFetchError(events[-1], events)
-        raise StateError(events[-1])
+            raise CardFetchError(proxy_reason, events)
+        raise StateError(proxy_reason)
     return _relay_image(opener, entry, card, events)
