@@ -24,6 +24,7 @@ class Settings:
     manual_existing_recommend_enabled: bool = False
     shared_backend_session: bool = False
     manual_existing_add_tags_enabled: bool = False
+    image_output_format: str = "png"
 
     def existing_action_write_enabled(self, action: str) -> bool:
         return (self.write_enabled
@@ -76,6 +77,9 @@ class Settings:
             raise ValueError("公开 HTTP 来源批准仅适用于指定球员数据库")
         if not 1 <= days <= 90 or not 1 <= maximum <= 100000:
             raise ValueError("拉取窗口或候选上限无效")
+        image_format = os.environ.get("MODEL_IMAGE_OUTPUT_FORMAT", "png").strip().lower()
+        if image_format not in {"png", "webp"}:
+            raise ValueError("MODEL_IMAGE_OUTPUT_FORMAT 仅支持 png 或 webp")
         return cls(
             data_root=root,
             player_db_base_url=source,
@@ -93,4 +97,5 @@ class Settings:
             manual_existing_recommend_enabled=os.environ.get("MANUAL_EXISTING_RECOMMEND_ENABLED", "false").lower() == "true",
             shared_backend_session=os.environ.get("FS_SHARED_BACKEND_SESSION", "false").lower() == "true",
             manual_existing_add_tags_enabled=os.environ.get("MANUAL_EXISTING_ADD_TAGS_ENABLED", "false").lower() == "true",
+            image_output_format=image_format,
         )

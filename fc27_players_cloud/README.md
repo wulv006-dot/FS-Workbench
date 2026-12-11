@@ -9,3 +9,11 @@ Players维护走`player_web/existing_action_service.py`→`球员维护工具/ad
 Coins自然跟随入口是[当前player_sync_job.py](../releases/fc-coins/fc-pricing-v3-20261026/source/player_sync_job.py)。新回执要求上述v4及平台契约、严格PS/XBOX/PC金额、原operation/原SHA和Order/Admin确认；旧原操作只按原console/pc历史路径解释，不升格为新执行。原category POST一次、未决原ID对账、既有权限和共享价格锁保持，不恢复已退役抽样或创建额外业务操作。
 
 代码、测试、CI、部署及自然轮分别见[三平台计划](../docs/planning/fc-three-platform-20261110/PLAN.md)。新scope本地实现不表示后台黑盒重算公式已验证；当前仍需原合法只读结果及下一原自然任务补证。Players自身cloud21发布沿[原窄publisher](../releases/fc-players/single-card-normal-20261107/README.md)，本次不因Coins改造唤醒或重发已有球员任务。
+
+## 球员模型图片
+
+在已有模型页选中球员后点击「为已选模型自动取图」。模型的 FUTBIN ID 必须在后台快照和球员库中分别唯一。球员库的 `playerid` 和 `resource_id` 对应 FUT.GG 的 Player ID 和 Item ID。取 2027 的完整卡图，缺失、有歧义或已配图的模型在预览中逐条显示。覆盖已有图片须显式勾选。也可选文件名为 FUTBIN ID 的 PNG / WebP 文件夹，两种来源共用相同的压缩、预览和确认上传流程。
+
+发布沿用 Players 当前镜像的 `requirements.lock`，在实际应用 Python 中验证 Pillow 能读写 PNG 和 WebP。取图需要访问既有球员库及 `www.fut.gg`、`game-assets.fut.gg`。输出默认是 PNG，宽度最高 440 像素，目标 60 KB，硬上限 100 KB。PNG 会按需使用透明调色板和较小尺寸。自动取图串行请求且间隔至少一秒，遇 FUT.GG 403 或 429 暂停一分钟。新版本文件和依赖校验随 `source_manifest.json`。
+
+2026-12-11 的生产单卡验证中，WebP 的一次 POST 未给出可用附件回执，模型 icon 读回未变。PNG 经附件 ID、图片字节和商城页面读回验证。`MODEL_IMAGE_OUTPUT_FORMAT=webp` 仅在后续获准的单卡验证通过后启用。验证时选已明确授权覆盖、可读回旧附件 ID 且有公开商品页的模型。保留新附件和绑定须在授权范围内。需回滚时，经授权把同一模型的 `icon` 恢复为记录的旧附件 ID，重新核对模型和商品页。未知上传结果沿原执行 ID 对账。

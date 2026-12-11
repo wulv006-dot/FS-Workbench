@@ -3,30 +3,243 @@
   const $ = id => document.getElementById(id);
   if (!$('modelImages')) return;
   const prefix = location.pathname.replace(/\/(?:index|models)\.html$|\/$/, "");
-  let context = {}, plan = null, busy = false, serial = 0, files = [], urls = [];
-  const labels = {matched:"待绑定",unmatched:"未找到对应模型",ambiguous_model:"多个模型，需先核对",invalid_filename:"文件名不是 FUTBIN ID",invalid_file:"文件超限或无效",existing_image_skipped:"已有图片，已跳过"};
-  const errors = {IMAGE_DUPLICATE_FILENAME:"存在相同文件名，请去重后重新选择文件夹。",IMAGE_FILE_CHANGED:"图片缺失或内容已变化，请重新生成计划。",IMAGE_MODEL_CHANGED:"模型图片已被别人修改，请重新匹配。",IMAGE_MODEL_IDENTITY_CHANGED:"球员与模型对应关系已变化，请刷新全部模型。",IMAGE_FIELD_UNKNOWN:"后台未返回模型图片字段，无法安全绑定。",IMAGE_NO_MATCHES:"没有可绑定的图片，请检查文件名、模型和覆盖选项。",INVALID_PNG:"图片无效或超过 2MB，请检查 PNG 文件。",IMAGE_BATCH_TOO_LARGE:"一次最多 500 张、合计 128MB，请分批选择。",AUTH_REQUIRED:"请先登录 P2PAH 后台。",PLAN_STALE:"计划已过期，请重新匹配生成计划。",UNRESOLVED_IMPORT:"球员有未完成任务，请先核对任务结果。",LEGACY_UNRESOLVED:"球员有历史未决任务，请先核对。"};
-  function text(id, value, kind="muted") { $(id).textContent=value; $(id).className=kind; }
-  function element(tag, value) { const el=document.createElement(tag); if(value!==undefined)el.textContent=String(value); return el; }
-  function invalidate() { plan=null; serial++; $('imageScopeChecked').checked=false; $('imageScopeChecked').disabled=true; $('imageConfirm').disabled=true; }
-  function controls() { $('imagePrepare').disabled=busy||!context.auth||context.role!=="admin"||!context.snapshot||!files.length; $('imageConfirm').disabled=busy||!context.auth||context.role!=="admin"||!context.imageWrite||!plan||!!plan.blockers?.length||!$('imageScopeChecked').checked; $('imageFolder').disabled=busy; $('imageOverwrite').disabled=busy; }
-  async function api(path, body, raw=false, retry=true) { const response=await fetch(prefix+path,{method:"POST",credentials:"same-origin",cache:"no-store",headers:{"X-CSRF-Token":context.csrf,"Content-Type":raw?"image/png":"application/json"},body:raw?body:JSON.stringify(body)}); let value={}; try{value=await response.json();}catch{} if(!response.ok){if(retry&&response.status===403&&value.error==='BROWSER_SESSION_REQUIRED'){await window.fc27PlayersRecoverSession();return api(path,body,raw,false);}throw new Error(errors[value.error]||value.error||"请求失败（"+response.status+"）");} return value; }
-  document.addEventListener("fc27players:context", event => { const next=event.detail; if(context.snapshot!==next.snapshot||context.owner!==next.owner||context.role!==next.role||context.auth&&!next.auth)invalidate(); context=next; controls(); });
-  $('imageFolder').onchange=()=>{invalidate(); files=[...$('imageFolder').files].filter(file=>/\.png$/i.test(file.name)); for(const url of urls)URL.revokeObjectURL(url); urls=[]; $('imagePreview').replaceChildren(); $('imagePreview').hidden=true; text('imageMessage',"已选择 "+files.length+" 张 PNG；点击匹配生成计划。其它格式不参与匹配。"); controls();};
-  $('imageOverwrite').onchange=()=>{invalidate();text('imageMessage',"覆盖选项已变化，请重新生成图片计划。");controls();};
-  $('imageScopeChecked').onchange=controls;
-  function render(batch, imagePlan) { const root=$('imagePreview'); root.hidden=false; root.replaceChildren(element('h3',"图片与球员对应关系")); if(imagePlan)root.append(element('p',"计划 "+imagePlan.plan_id+" · 待绑定 "+imagePlan.items.length+" 张 · 有效期至 "+new Date(imagePlan.expires_at).toLocaleString('zh-CN'))); if(imagePlan?.blockers?.length)root.append(element('p',"阻断："+imagePlan.blockers.join("、"))); const wrap=element('div');wrap.className="table-wrap";const table=element('table'),head=element('thead'),tr=element('tr'); for(const title of ["图片","文件名","FUTBIN ID","模型 ID","球员","处理结果"])tr.append(element('th',title));head.append(tr);table.append(head);const body=element('tbody');for(const row of batch.items){const line=element('tr'),thumbnail=element('td'),file=files.find(file=>file.name===row.name);if(file&&file.size<=2*1024*1024){const url=URL.createObjectURL(file);urls.push(url);const img=element('img');img.src=url;img.alt=row.name;img.style.cssText="width:64px;height:84px;object-fit:contain";thumbnail.append(img);}line.append(thumbnail,...[row.name,row.futbin_id||"—",row.model_id||"—",row.title||"—",labels[row.status]||row.status].map(value=>element('td',value)));body.append(line);}table.append(body);wrap.append(table);root.append(wrap); }
-  $('imagePrepare').onclick=async()=>{ invalidate(); busy=true;controls();try{if(files.length>500)throw new Error("一次最多 500 张 PNG，请分批选择。");text('imageMessage',"正在刷新完整后台模型，匹配全部已选图片…");await window.fc27PlayersRefreshModels();const attempt=serial;const metadata=[];for(const file of files){text('imageMessage',"正在核验文件 "+(metadata.length+1)+" / "+files.length+"…");let hash="";if(file.size<=2*1024*1024){const digest=await crypto.subtle.digest('SHA-256',await file.arrayBuffer());hash=[...new Uint8Array(digest)].map(value=>value.toString(16).padStart(2,'0')).join('');}metadata.push({name:file.name,size:file.size,sha256:hash});}const batch=await api('/api/image-batches',{snapshot_id:context.snapshot,files:metadata,overwrite:$('imageOverwrite').checked});render(batch,null);const matched=batch.items.filter(row=>row.status==='matched');if(!matched.length)throw new Error(errors.IMAGE_NO_MATCHES);let staged=0;for(const row of matched){if(attempt!==serial)throw new Error("后台快照或登录状态已变化，请重新匹配。");text('imageMessage',"正在保存计划图片 "+(++staged)+" / "+matched.length+"；尚未上传到 Admin。");await api('/api/image-batches/'+batch.batch_id+'/files/'+encodeURIComponent(row.name),files.find(file=>file.name===row.name),true);}const prepared=await api('/api/plans/model-images',{batch_id:batch.batch_id});if(attempt!==serial)throw new Error("后台快照或登录状态已变化，请重新匹配。");plan=prepared;render(batch,plan);$('imageScopeChecked').disabled=!!plan.blockers?.length;text('imageMessage',"已匹配 "+matched.length+" 张，其它 "+(batch.items.length-matched.length)+" 张不执行。请核对图片与球员后确认。",plan.blockers?.length?"warn":"ok");}catch(error){invalidate();text('imageMessage',error.message,'error');}finally{busy=false;controls();}};
-  $('imageConfirm').onclick=async()=>{
-    if(!plan||$('imageConfirm').disabled)return;
-    busy=true;controls();
-    try{
-      const result=await api('/api/plans/'+plan.plan_id+'/confirm',{confirmed:true,plan_digest:plan.plan_digest});
+  let context = {}, selection = [], plan = null, mode = "", busy = false, serial = 0;
+  const labels = {
+    matched: "待绑定", pending_download: "待下载", unmatched: "未找到对应模型",
+    ambiguous_model: "多个模型，需核对", unmatched_card: "未找到对应卡",
+    ambiguous_card: "多个候选卡，需核对", invalid_filename: "文件名不是 FUTBIN ID",
+    invalid_file: "图片无效", invalid_model: "需核对模型", source_failed: "取图失败",
+    existing_image_skipped: "已有图片，已跳过"
+  };
+  const messages = {
+    IMAGE_BATCH_INVALID: "图片范围无效，请重新选择。",
+    IMAGE_BATCH_EXPIRED: "图片批次已过期，请重新生成计划。",
+    IMAGE_DUPLICATE_FILENAME: "同一 FUTBIN ID 有多个文件，请保留一张。",
+    IMAGE_FILE_CHANGED: "图片缺失或内容已变化，请重新生成计划。",
+    IMAGE_MODEL_CHANGED: "模型图片已变化，请重新匹配。",
+    IMAGE_MODEL_IDENTITY_CHANGED: "球员与模型对应关系已变化，请刷新全部模型。",
+    IMAGE_FIELD_UNKNOWN: "后台未返回模型图片字段。",
+    IMAGE_NO_MATCHES: "这批没有可绑定的图片。",
+    INVALID_IMAGE: "图片格式、内容或尺寸无效，输入单张上限为 2 MiB。",
+    IMAGE_OUTPUT_TOO_LARGE: "压缩后仍超过 100 KB。",
+    IMAGE_ENCODER_UNAVAILABLE: "服务器的图片编码功能不可用。",
+    IMAGE_BATCH_TOO_LARGE: "一次最多 500 张，输入合计上限为 128 MiB。",
+    AUTH_REQUIRED: "请先登录 P2PAH 后台。",
+    PLAN_STALE: "计划已过期，请重新生成。",
+    UNRESOLVED_IMPORT: "球员有未完成任务，请先核对任务结果。",
+    LEGACY_UNRESOLVED: "球员有历史未决任务，请先核对。",
+    FUTBIN_ID_MISSING: "模型缺少明确 FUTBIN ID。",
+    CARD_ID_NOT_FOUND: "球员库没有此 FUTBIN ID。",
+    EA_CARD_ID_MISSING: "球员库缺少 EA 球员 ID 或卡 ID。",
+    PLAYER_DATABASE_UNAVAILABLE: "球员库暂不可用。",
+    SOURCE_PAGE_INCOMPLETE: "球员库目录返回不完整。",
+    SOURCE_TRANSPORT_UNVERIFIED: "球员库传输渠道未核实。",
+    ADMIN_READ_FAILED: "后台模型读取失败。",
+    FUTGG_IDENTITY_MISMATCH: "FUT.GG 详情页与 EA 卡身份不一致。",
+    FUTGG_CARD_AMBIGUOUS: "FUT.GG 有多张完整卡图，需核对。",
+    FUTGG_CARD_NOT_FOUND: "FUT.GG 找不到此卡的完整卡图。",
+    FUTGG_PAUSED: "FUT.GG 拒绝或限制请求，已暂停取图。",
+    FUTGG_HTTP_ERROR: "FUT.GG 请求失败。",
+    FUTGG_RESPONSE_FORMAT: "FUT.GG 返回的内容格式异常。",
+    FUTGG_RESPONSE_SIZE: "FUT.GG 返回的内容为空或过大。",
+    FUTGG_UNAVAILABLE: "FUT.GG 网络请求失败。"
+  };
+  function text(id, value, kind = "muted") { $(id).textContent = value; $(id).className = kind; }
+  function element(tag, value) {
+    const el = document.createElement(tag);
+    if (value !== undefined) el.textContent = String(value);
+    return el;
+  }
+  function invalidate() {
+    plan = null;
+    serial++;
+    $('imageScopeChecked').checked = false;
+    $('imageScopeChecked').disabled = true;
+    $('imageConfirm').disabled = true;
+    $('imagePreview').hidden = true;
+    $('imagePreview').replaceChildren();
+  }
+  function controls() {
+    const canPrepare = !busy && context.auth && context.role === "admin" && context.snapshot;
+    $('imagePrepare').disabled = !canPrepare || !folderFiles().length;
+    $('imageAutoPrepare').disabled = !canPrepare || !selection.length;
+    $('imageConfirm').disabled = !canPrepare || !context.imageWrite || !plan || !!plan.blockers?.length || !$('imageScopeChecked').checked;
+    $('imageFolder').disabled = busy;
+    $('imageOverwrite').disabled = busy;
+  }
+  function folderFiles() { return [...$('imageFolder').files].filter(file => /\.(png|webp)$/i.test(file.name)); }
+  async function api(path, body, mime = "application/json", retry = true) {
+    const response = await fetch(prefix + path, {
+      method: "POST", credentials: "same-origin", cache: "no-store",
+      headers: {"X-CSRF-Token": context.csrf, "Content-Type": mime},
+      body: mime === "application/json" ? JSON.stringify(body) : body
+    });
+    let value = {};
+    try { value = await response.json(); } catch {}
+    if (!response.ok) {
+      if (retry && response.status === 403 && value.error === 'BROWSER_SESSION_REQUIRED') {
+        await window.fc27PlayersRecoverSession();
+        return api(path, body, mime, false);
+      }
+      const error = new Error(messages[value.error] || value.error || `请求失败（${response.status}）`);
+      error.code = value.error;
+      throw error;
+    }
+    return value;
+  }
+  document.addEventListener("fc27players:context", event => {
+    const next = event.detail;
+    if (context.snapshot !== next.snapshot || context.owner !== next.owner || context.role !== next.role || context.auth && !next.auth) invalidate();
+    context = next;
+    controls();
+  });
+  document.addEventListener("fc27players:model-selection", event => {
+    if (mode === "auto" && selection.join() !== event.detail.join()) {
       invalidate();
-      text('imageResult',"正在读取图片任务 "+result.execution_id+"。");
+      text('imageMessage', "已选模型有变化，请重新取图。");
+    }
+    selection = event.detail;
+    controls();
+  });
+  $('imageFolder').onchange = () => {
+    invalidate();
+    text('imageMessage', `已选择 ${folderFiles().length} 张 PNG 或 WebP。`);
+    controls();
+  };
+  $('imageOverwrite').onchange = () => {
+    invalidate();
+    text('imageMessage', "覆盖选项已变化，请重新生成图片计划。");
+    controls();
+  };
+  $('imageScopeChecked').onchange = controls;
+
+  function render(batch, imagePlan) {
+    const root = $('imagePreview');
+    root.hidden = false;
+    root.replaceChildren(element('h3', "图片与球员对应关系"));
+    if (imagePlan) root.append(element('p', `待绑定 ${imagePlan.items.length} 张 · 有效期至 ${new Date(imagePlan.expires_at).toLocaleString('zh-CN')}`));
+    if (imagePlan?.blockers?.length) root.append(element('p', imagePlan.blockers.map(code => messages[code] || code).join("、")));
+    const wrap = element('div'), table = element('table'), head = element('thead'), heading = element('tr');
+    wrap.className = "table-wrap";
+    for (const label of ["图片", "FUTBIN ID", "EA 卡 ID", "模型 ID", "球员或文件名", "体积", "处理结果"]) heading.append(element('th', label));
+    head.append(heading);
+    const body = element('tbody');
+    for (const row of batch.items) {
+      const line = element('tr'), thumbnail = element('td');
+      if (row.artifact) {
+        const img = element('img');
+        img.src = `${prefix}/api/image-batches/${batch.batch_id}/preview/${row.model_id}`;
+        img.alt = row.title || row.name;
+        img.loading = "lazy";
+        img.width = 64;
+        img.height = 84;
+        img.style.objectFit = "contain";
+        thumbnail.append(img);
+      }
+      const size = row.artifact ? `${(row.artifact.size / 1000).toFixed(1)} KB` : "—";
+      const status = labels[row.status] + (row.reason ? ` · ${messages[row.reason] || row.reason}` : "");
+      line.append(thumbnail, ...[row.futbin_id, row.resource_id, row.model_id, row.title || row.name, size, status]
+        .map(value => element('td', value || "—")));
+      body.append(line);
+    }
+    table.append(head, body);
+    wrap.append(table);
+    root.append(wrap);
+  }
+
+  function sameScope(attempt) {
+    if (attempt !== serial) throw new Error("后台快照、登录或选择状态已变化，请重新生成计划。");
+  }
+  async function getFolderBatch(files, attempt) {
+    const metadata = [];
+    for (const file of files) {
+      sameScope(attempt);
+      text('imageMessage', `正在核验文件 ${metadata.length + 1} / ${files.length}…`);
+      let hash = "";
+      if (file.size <= 2 * 1024 * 1024) {
+        const digest = await crypto.subtle.digest('SHA-256', await file.arrayBuffer());
+        hash = [...new Uint8Array(digest)].map(value => value.toString(16).padStart(2, '0')).join('');
+      }
+      metadata.push({name: file.name, size: file.size, sha256: hash});
+    }
+    sameScope(attempt);
+    return api('/api/image-batches', {snapshot_id: context.snapshot, files: metadata, overwrite: $('imageOverwrite').checked});
+  }
+  async function prepare(source) {
+    invalidate();
+    mode = source;
+    busy = true;
+    controls();
+    try {
+      const auto = source === "auto", files = auto ? [] : folderFiles(), selected = [...selection];
+      if ((auto ? selected.length : files.length) > 500) throw new Error(messages.IMAGE_BATCH_TOO_LARGE);
+      text('imageMessage', auto ? "正在核对已选模型与 EA 卡 ID…" : "正在刷新后台模型…");
+      if (!auto) await window.fc27PlayersRefreshModels();
+      const attempt = serial;
+      const batch = auto ? await api('/api/image-batches/auto', {
+        snapshot_id: context.snapshot, selected_model_ids: selected, overwrite: $('imageOverwrite').checked
+      }) : await getFolderBatch(files, attempt);
+      sameScope(attempt);
+      render(batch);
+      const pending = batch.items.filter(row => row.status === (auto ? 'pending_download' : 'matched'));
+      const base = `/api/image-batches/${batch.batch_id}`;
+      const byName = new Map(files.map(file => [file.name, file]));
+      let processed = 0;
+      for (const row of pending) {
+        sameScope(attempt);
+        text('imageMessage', `${auto ? "正在取图并压缩" : "正在压缩"} ${++processed} / ${pending.length} · ${row.title || row.name}`);
+        if (auto) {
+          Object.assign(row, await api(`${base}/auto/${row.model_id}`, {}));
+        } else {
+          const mime = /\.png$/i.test(row.name) ? 'image/png' : 'image/webp';
+          try {
+            row.artifact = await api(`${base}/files/${encodeURIComponent(row.name)}`, byName.get(row.name), mime);
+          } catch (error) {
+            if (!['INVALID_IMAGE', 'IMAGE_OUTPUT_TOO_LARGE'].includes(error.code)) throw error;
+            row.status = 'invalid_file';
+            row.reason = error.code;
+          }
+        }
+      }
+      sameScope(attempt);
+      render(batch);
+      const ready = batch.items.filter(row => row.status === 'matched').length;
+      if (!ready) {
+        text('imageMessage', messages.IMAGE_NO_MATCHES, 'warn');
+        return;
+      }
+      const prepared = await api('/api/plans/model-images', {batch_id: batch.batch_id});
+      sameScope(attempt);
+      plan = prepared;
+      render(batch, plan);
+      $('imageScopeChecked').disabled = !!plan.blockers?.length;
+      text('imageMessage', `待绑定 ${ready} 张，跳过 ${batch.items.length - ready} 张。请核对预览后确认。`, plan.blockers?.length ? "warn" : "ok");
+    } catch (error) {
+      text('imageMessage', error.message, 'error');
+    } finally {
+      busy = false;
+      controls();
+    }
+  }
+  $('imagePrepare').onclick = () => prepare("folder");
+  $('imageAutoPrepare').onclick = () => prepare("auto");
+  $('imageConfirm').onclick = async () => {
+    if (!plan || $('imageConfirm').disabled) return;
+    busy = true;
+    controls();
+    try {
+      const result = await api(`/api/plans/${plan.plan_id}/confirm`, {confirmed: true, plan_digest: plan.plan_digest});
+      plan = null;
+      $('imageScopeChecked').checked = false;
+      $('imageScopeChecked').disabled = true;
+      text('imageResult', `正在读取图片任务 ${result.execution_id}。`);
       await window.fc27PlayersFollowImageJob(result.execution_id);
-    }catch(error){text('imageMessage',error.message,'error');}
-    finally{busy=false;controls();}
+    } catch (error) {
+      text('imageMessage', error.message, 'error');
+    } finally {
+      busy = false;
+      controls();
+    }
   };
   controls();
 })();

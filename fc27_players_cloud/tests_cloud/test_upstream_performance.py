@@ -86,6 +86,8 @@ class PlayersPerformance(unittest.TestCase):
         self.assertIn('player_web/direct_model_import.py', manifest['files'])
         self.assertIn('player_web/direct_model_payload.py', manifest['files'])
         self.assertIn('player_web/static/images.js', manifest['files'])
+        self.assertIn('player_web/card_images.py', manifest['files'])
+        self.assertIn('player_web/futgg_cards.py', manifest['files'])
         for name, digest in manifest['files'].items():
             with self.subTest(name=name):
                 self.assertEqual(hashlib.sha256((root / name).read_bytes()).hexdigest(), digest)

@@ -1,46 +1,37 @@
-"""Folder PNG matching, immutable image plans and per-model image readback."""
+"""Match and stage card images, then bind an explicitly confirmed plan."""
 from __future__ import annotations
 
 import hashlib
-import io
 import json
+import os
 import re
 import urllib.request
 import uuid
+from collections import Counter, defaultdict
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Mapping
 
-from PIL import Image
 from 球员维护工具.admin_adapter import extract_futbin_id, extract_model_id
 from 球员维护工具.admin_client import AdminHttpError, _NoRedirect
-from .media_client import ImageUploadNotStarted, edit_model_icon, upload_png
+from 球员维护工具.player_database import PlayerDatabaseError
+from 球员维护工具.selection import extract_player_futbin_id
+from .card_images import IMAGE_TYPES, MAX_CARD_BYTES, MAX_INPUT_BYTES, decode_image, encode_card_image
+from .client_factory import player_client
+from .futgg_cards import fetch_card_image
+from .media_client import ImageUploadError, ImageUploadNotStarted, edit_model_icon, upload_image
 from .repository import Repository, StateError, now
 from .settings import Settings
 
-MAX_PNG_BYTES = 2 * 1024 * 1024
 MAX_BATCH_BYTES = 128 * 1024 * 1024
 MAX_FILES = 500
+IMAGE_FILENAME = r"([1-9][0-9]*)\.(png|webp)"
 
 
-def validate_png(content: bytes) -> dict[str, int]:
-    if not content or len(content) > MAX_PNG_BYTES or not content.startswith(b"\x89PNG\r\n\x1a\n"):
-        raise StateError("INVALID_PNG")
-    try:
-        with Image.open(io.BytesIO(content)) as image:
-            width, height = image.size
-            if image.format != "PNG" or width < 1 or height < 1 or width * height > 16000000:
-                raise ValueError()
-            image.verify()
-        with Image.open(io.BytesIO(content)) as image:
-            image.load()
-    except Exception:
-        raise StateError("INVALID_PNG") from None
-    return {"width": width, "height": height}
-
-
-def _sha(path: Path) -> str:
-    return hashlib.sha256(path.read_bytes()).hexdigest()
+def _save_batch(root: Path, meta: dict) -> None:
+    temporary = root / (uuid.uuid4().hex + ".tmp")
+    temporary.write_text(json.dumps(meta, ensure_ascii=False), encoding="utf-8")
+    os.replace(temporary, root / "manifest.json")
 
 
 def _read_admin(read, *, retry: bool = False):
@@ -81,6 +72,25 @@ def _batch(settings: Settings, owner: str, batch_id: str) -> tuple[Path, dict]:
     return root, meta
 
 
+def _new_batch(settings: Settings, repo: Repository, owner: str, snapshot: dict, items: list,
+               overwrite: bool, source: str) -> dict:
+    batch_id = uuid.uuid4().hex
+    root = settings.data_root / "image_batches" / batch_id
+    root.mkdir(parents=True, exist_ok=False)
+    meta = {"batch_id": batch_id, "owner": owner, "snapshot_id": snapshot["snapshot_id"],
+            "snapshot_digest": snapshot["snapshot_digest"], "overwrite": overwrite, "source": source,
+            "created_at": now(), "expires_at": (datetime.now(timezone.utc) + timedelta(hours=2)).isoformat(timespec="seconds"),
+            "items": items}
+    _save_batch(root, meta)
+    repo.audit(owner, "image_batch_matched", batch_id,
+               {"count": len(items), "source": source, "overwrite": overwrite})
+    return meta
+
+
+def _has_icon(icon: Any) -> bool:
+    return str(icon or "") not in {"", "0"}
+
+
 def create_batch(settings: Settings, repo: Repository, client: Any, owner: str,
                  snapshot_id: str, files: Any, overwrite: bool = False) -> dict:
     if not getattr(client, "authenticated", False):
@@ -92,24 +102,26 @@ def create_batch(settings: Settings, repo: Repository, client: Any, owner: str,
     for row in repo.model_rows(snapshot_id, owner):
         mapping.setdefault(str(row["futbin_id"]), []).append(row)
     names = [str(item.get("name") or "") for item in files if isinstance(item, dict)]
-    if len(names) != len(files) or len({name.lower() for name in names}) != len(names):
+    identities = [("futbin", name.split(".", 1)[0]) if re.fullmatch(IMAGE_FILENAME, name, re.I) else ("name", name.lower())
+                  for name in names]
+    if len(names) != len(files) or len(set(identities)) != len(names):
         raise StateError("IMAGE_DUPLICATE_FILENAME")
     items, total_size = [], 0
     for file in files:
         name = str(file.get("name") or "")
         item = {"name": name[:200], "status": "invalid_filename"}
-        match = re.fullmatch(r"([1-9][0-9]*)\.png", name, re.IGNORECASE)
+        match = re.fullmatch(IMAGE_FILENAME, name, re.IGNORECASE)
         if not match:
             items.append(item)
             continue
         futbin_id = match.group(1)
         size, digest = file.get("size"), str(file.get("sha256") or "")
-        if isinstance(size, bool) or not isinstance(size, int) or not 1 <= size <= MAX_PNG_BYTES or not re.fullmatch(r"[0-9a-f]{64}", digest):
+        if type(size) is not int or not 1 <= size <= MAX_INPUT_BYTES or not re.fullmatch(r"[0-9a-f]{64}", digest):
             item["status"] = "invalid_file"
             items.append(item)
             continue
         total_size += size
-        item.update(futbin_id=futbin_id, size=size, sha256=digest, stored_name=futbin_id + ".png")
+        item.update(futbin_id=futbin_id, size=size, sha256=digest)
         models = mapping.get(futbin_id, [])
         if len(models) != 1:
             item["status"] = "unmatched" if not models else "ambiguous_model"
@@ -119,37 +131,173 @@ def create_batch(settings: Settings, repo: Repository, client: Any, owner: str,
             live = _identity(client, model_id, futbin_id)
             icon = live["icon"]
             item.update(model_id=model_id, title=str(cached.get("title") or ""), before={"icon": icon})
-            item["status"] = "existing_image_skipped" if str(icon or "") not in {"", "0"} and not overwrite else "matched"
+            item["status"] = "existing_image_skipped" if _has_icon(icon) and not overwrite else "matched"
         items.append(item)
     if total_size > MAX_BATCH_BYTES:
         raise StateError("IMAGE_BATCH_TOO_LARGE")
-    batch_id = uuid.uuid4().hex
-    root = settings.data_root / "image_batches" / batch_id
-    root.mkdir(parents=True, exist_ok=False)
-    meta = {"batch_id": batch_id, "owner": owner, "snapshot_id": snapshot_id,
-            "snapshot_digest": snapshot["snapshot_digest"], "overwrite": overwrite,
-            "created_at": now(), "expires_at": (datetime.now(timezone.utc) + timedelta(hours=2)).isoformat(timespec="seconds"),
-            "items": items}
-    (root / "manifest.json").write_text(json.dumps(meta, ensure_ascii=False), encoding="utf-8")
-    repo.audit(owner, "image_batch_matched", batch_id,
-               {"count": len(items), "matched": sum(item["status"] == "matched" for item in items), "overwrite": overwrite})
-    return meta
+    return _new_batch(settings, repo, owner, snapshot, items, overwrite, "folder")
 
 
-def stage_png(settings: Settings, owner: str, batch_id: str, name: str, content: bytes) -> dict:
+def create_auto_batch(settings: Settings, repo: Repository, client: Any, owner: str,
+                      snapshot_id: str, model_ids: Any, overwrite: bool = False) -> dict:
+    if not getattr(client, "authenticated", False):
+        raise StateError("AUTH_REQUIRED")
+    if (not isinstance(model_ids, list) or not 1 <= len(model_ids) <= MAX_FILES or type(overwrite) is not bool
+            or any(type(model) is not int or model < 1 for model in model_ids)
+            or len(set(model_ids)) != len(model_ids)):
+        raise StateError("IMAGE_BATCH_INVALID")
+    snapshot = repo.model_snapshot(snapshot_id, owner)
+    all_models = repo.model_rows(snapshot_id, owner)
+    by_model = {row["model_id"]: row for row in all_models}
+    if not set(model_ids) <= by_model.keys():
+        raise StateError("IMAGE_MODEL_IDENTITY_CHANGED")
+    by_futbin = Counter(str(row.get("futbin_id") or "") for row in all_models)
+    items, candidates = [], []
+    for model_id in model_ids:
+        cached = by_model[model_id]
+        fid = str(cached.get("futbin_id") or "")
+        item = {"model_id": model_id, "futbin_id": fid, "name": f"{fid}.{settings.image_output_format}" if fid else "",
+                "title": str(cached.get("title") or ""), "status": "unmatched_card"}
+        items.append(item)
+        if not re.fullmatch(r"[1-9][0-9]*", fid):
+            item["reason"] = "FUTBIN_ID_MISSING"
+        elif by_futbin[fid] != 1:
+            item["status"] = "ambiguous_model"
+        else:
+            candidates.append(item)
+    eligible = []
+    for offset in range(0, len(candidates), 50):
+        group = candidates[offset:offset + 50]
+        try:
+            rows = _read_model_rows(client, group)
+        except (AdminHttpError, StateError):
+            rows = {}
+        for item in group:
+            model_id = item["model_id"]
+            try:
+                live = rows.get(model_id) or _identity(client, model_id, item["futbin_id"])
+            except (AdminHttpError, StateError) as exc:
+                item.update(status="invalid_model", reason=str(exc) if isinstance(exc, StateError) else "ADMIN_READ_FAILED")
+                continue
+            icon = live["icon"]
+            item["before"] = {"icon": icon}
+            if _has_icon(icon) and not overwrite:
+                item["status"] = "existing_image_skipped"
+            else:
+                eligible.append(item)
+    if eligible:
+        _resolve_auto_cards(settings, eligible)
+    return _new_batch(settings, repo, owner, snapshot, items, overwrite, "futgg")
+
+
+def _resolve_auto_cards(settings: Settings, eligible: list[dict]) -> None:
+    wanted = {item["futbin_id"] for item in eligible}
+    cards = defaultdict(list)
+    try:
+        if settings.source_transport == "http_unverified":
+            raise StateError("SOURCE_TRANSPORT_UNVERIFIED")
+        dataset = player_client(settings).list_players(all=True, per_page=200)
+        if dataset.total != len(dataset.items) or dataset.total > settings.max_candidates:
+            raise StateError("SOURCE_PAGE_INCOMPLETE")
+        for card in dataset.items:
+            fid = extract_player_futbin_id(card)
+            if fid in wanted:
+                cards[fid].append(card)
+    except (PlayerDatabaseError, RuntimeError, ValueError) as exc:
+        reason = str(exc) if isinstance(exc, StateError) else "PLAYER_DATABASE_UNAVAILABLE"
+        for item in eligible:
+            item.update(status="source_failed", reason=reason)
+        return
+    for item in eligible:
+        matches = cards[item["futbin_id"]]
+        if not matches:
+            item["reason"] = "CARD_ID_NOT_FOUND"
+        elif len(matches) > 1:
+            item["status"] = "ambiguous_card"
+        else:
+            player_id = str(matches[0].get("playerid") or "")
+            resource_id = str(matches[0].get("resource_id") or "")
+            if all(re.fullmatch(r"[1-9][0-9]{0,11}", value) for value in (player_id, resource_id)):
+                item.update(status="pending_download", player_id=player_id, resource_id=resource_id)
+            else:
+                item["reason"] = "EA_CARD_ID_MISSING"
+
+
+def stage_auto_image(settings: Settings, client: Any, owner: str, batch_id: str, model_id: int) -> dict:
+    if not getattr(client, "authenticated", False):
+        raise StateError("AUTH_REQUIRED")
+    root, batch = _batch(settings, owner, batch_id)
+    item = next((row for row in batch["items"] if row["model_id"] == model_id), None) if batch.get("source") == "futgg" else None
+    if item is None:
+        raise StateError("IMAGE_BATCH_INVALID")
+    if item["status"] != "pending_download":
+        return item
+    try:
+        content = fetch_card_image(item["player_id"], item["resource_id"])
+        artifact = _store_image(root, item, content, "png", settings.image_output_format)
+        item.update(status="matched", artifact=artifact)
+    except StateError as exc:
+        item.update(status="source_failed", reason=str(exc))
+    _save_batch(root, batch)
+    return item
+
+
+def _store_image(root: Path, item: dict, content: bytes, extension: str, output_format: str) -> dict:
+    encoded, (width, height) = encode_card_image(content, extension, output_format)
+    stored_name = item["futbin_id"] + "." + output_format
+    path = root / stored_name
+    with path.open("wb") as handle:
+        handle.write(encoded)
+    return {"stored_name": stored_name, "sha256": hashlib.sha256(encoded).hexdigest(),
+            "size": len(encoded), "width": width, "height": height}
+
+
+def _artifact_bytes(path: Path, digest: str, *, processed: bool) -> bytes:
+    extension = path.suffix.lower().lstrip(".")
+    limit = MAX_CARD_BYTES if processed else MAX_INPUT_BYTES
+    if path.is_symlink() or not path.is_file() or not 1 <= path.stat().st_size <= limit:
+        raise StateError("IMAGE_FILE_CHANGED")
+    content = path.read_bytes()
+    if hashlib.sha256(content).hexdigest() != digest:
+        raise StateError("IMAGE_FILE_CHANGED")
+    with decode_image(content, extension) as image:
+        if processed and image.width > 440:
+            raise StateError("INVALID_IMAGE")
+    return content
+
+
+def stage_image(settings: Settings, owner: str, batch_id: str, name: str, content: bytes) -> dict:
     root, meta = _batch(settings, owner, batch_id)
     item = next((row for row in meta["items"] if row["name"] == name and row["status"] == "matched"), None)
     if not item or len(content) != item["size"] or hashlib.sha256(content).hexdigest() != item["sha256"]:
         raise StateError("IMAGE_FILE_CHANGED")
-    size = validate_png(content)
-    path = root / item["stored_name"]
-    if path.exists():
-        if _sha(path) != item["sha256"]:
-            raise StateError("IMAGE_FILE_CHANGED")
+    artifact = item.get("artifact")
+    if artifact:
+        _artifact_bytes(root / artifact["stored_name"], artifact["sha256"], processed=True)
     else:
-        with path.open("xb") as handle:
-            handle.write(content)
-    return {"staged": True, "name": item["name"], **size}
+        try:
+            artifact = _store_image(root, item, content, name.rsplit(".", 1)[-1].lower(), settings.image_output_format)
+        except StateError as exc:
+            item.update(status="invalid_file", reason=str(exc))
+            _save_batch(root, meta)
+            raise
+        item["artifact"] = artifact
+        _save_batch(root, meta)
+    return {"staged": True, "name": name, **artifact}
+
+
+def _image_digest_field(artifact: Path) -> str:
+    return "png_sha256" if artifact.suffix == ".png" else "webp_sha256"
+
+
+def preview_image(settings: Settings, owner: str, batch_id: str, model_id: int) -> tuple[bytes, str]:
+    root, batch = _batch(settings, owner, batch_id)
+    item = next((row for row in batch["items"] if row.get("model_id") == model_id and row["status"] == "matched"), None)
+    if not item or not item.get("artifact"):
+        raise StateError("IMAGE_FILE_CHANGED")
+    artifact = item["artifact"]
+    path = root / artifact["stored_name"]
+    return _artifact_bytes(path, artifact["sha256"], processed=True), IMAGE_TYPES[path.suffix[1:]]
 
 
 def prepare_image_plan(settings: Settings, repo: Repository, client: Any, owner: str, batch_id: str) -> dict:
@@ -157,18 +305,23 @@ def prepare_image_plan(settings: Settings, repo: Repository, client: Any, owner:
         raise StateError("AUTH_REQUIRED")
     root, batch = _batch(settings, owner, batch_id)
     repo.model_snapshot(batch["snapshot_id"], owner)
+    if any(row["status"] == "pending_download" for row in batch["items"]):
+        raise StateError("IMAGE_FILE_CHANGED")
+    matched = [row for row in batch["items"] if row["status"] == "matched"]
     items = []
-    for row in batch["items"]:
-        if row["status"] != "matched":
-            continue
-        artifact = root / row["stored_name"]
-        if not artifact.is_file() or _sha(artifact) != row["sha256"]:
+    rows = _read_model_rows(client, matched) if batch.get("source") == "futgg" else {}
+    for row in matched:
+        staged = row.get("artifact", row)
+        if "stored_name" not in staged:
             raise StateError("IMAGE_FILE_CHANGED")
-        validate_png(artifact.read_bytes())
-        live = _identity(client, row["model_id"], row["futbin_id"])
+        artifact = root / staged["stored_name"]
+        digest = staged["sha256"]
+        _artifact_bytes(artifact, digest, processed="artifact" in row)
+        live = rows.get(row["model_id"]) or _identity(client, row["model_id"], row["futbin_id"])
         if live["icon"] != row["before"]["icon"]:
             raise StateError("IMAGE_MODEL_CHANGED")
-        items.append({**row, "artifact_path": str(artifact), "after": {"png_sha256": row["sha256"]}})
+        items.append({**row, **staged, "artifact_path": str(artifact),
+                      "after": {_image_digest_field(artifact): digest}})
     if not items:
         raise StateError("IMAGE_NO_MATCHES")
     ids = [item["futbin_id"] for item in items]
@@ -180,7 +333,7 @@ def prepare_image_plan(settings: Settings, repo: Repository, client: Any, owner:
                                 "overwrite": batch["overwrite"], "actions": ["set_model_icon"]})
 
 
-def _resume_model_rows(client: Any, items: list[dict]) -> dict[int, Mapping[str, Any]]:
+def _read_model_rows(client: Any, items: list[dict]) -> dict[int, Mapping[str, Any]]:
     rows = {}
     for offset in range(0, len(items), 50):
         selected = items[offset:offset + 50]
@@ -197,16 +350,18 @@ def _resume_model_rows(client: Any, items: list[dict]) -> dict[int, Mapping[str,
     return rows
 
 
-def _matches_existing_png(url: Any, digest: str) -> bool:
-    if not isinstance(url, str) or not re.fullmatch(r"https://b2c-static\.p2pah\.cn/images/[A-Za-z0-9_/-]+\.png", url):
+def _matches_existing_image(url: Any, artifact: Path, digest: str, *, processed: bool) -> bool:
+    if not isinstance(url, str) or not re.fullmatch(
+            r"https://b2c-static\.p2pah\.cn/images/[A-Za-z0-9_/-]+" + re.escape(artifact.suffix), url):
         return False
+    limit = MAX_CARD_BYTES if processed else MAX_INPUT_BYTES
     opener = urllib.request.build_opener(_NoRedirect())
     try:
         with opener.open(url, timeout=12) as response:
-            data = response.read(MAX_PNG_BYTES + 1)
+            data = response.read(limit + 1)
     except (OSError, ValueError):
         raise StateError("IMAGE_READBACK_UNAVAILABLE") from None
-    return len(data) <= MAX_PNG_BYTES and hashlib.sha256(data).hexdigest() == digest
+    return len(data) <= limit and hashlib.sha256(data).hexdigest() == digest
 
 
 def verify_image_plan(settings: Settings, client: Any, plan: Mapping[str, Any], *, retry: bool = False,
@@ -217,24 +372,26 @@ def verify_image_plan(settings: Settings, client: Any, plan: Mapping[str, Any], 
     if not items or {item["futbin_id"] for item in items} != set(plan["scope_ids"]):
         raise StateError("IMAGE_BATCH_INVALID")
     root = (settings.data_root / "image_batches" / str(plan["batch_id"])).resolve()
-    current = _resume_model_rows(client, items) if reconcile else {}
+    current = _read_model_rows(client, items) if reconcile else {}
     already_matches = {}
     for item in items:
         path = Path(item["artifact_path"])
-        if path.resolve().parent != root or path.is_symlink() or not path.is_file() or _sha(path) != item["sha256"]:
+        if path.resolve().parent != root:
             raise StateError("IMAGE_FILE_CHANGED")
-        validate_png(path.read_bytes())
+        processed = "artifact" in item
+        _artifact_bytes(path, item["sha256"], processed=processed)
         model = item["model_id"]
         live = current[model] if reconcile else _identity(client, model, item["futbin_id"], retry=retry)
         icon, url = live["icon"], live.get("full_url")
-        if reconcile and re.fullmatch(r"[1-9][0-9]*", str(icon)) and _matches_existing_png(url, item["sha256"]):
+        if (reconcile and re.fullmatch(r"[1-9][0-9]*", str(icon))
+                and _matches_existing_image(url, path, item["sha256"], processed=processed)):
             already_matches[model] = {"attachment_id": int(icon), "url": url, "matched_existing": True}
         else:
             before = item["before"]["icon"]
             if icon != before and (not reconcile or str(icon) != str(before)):
                 raise StateError("IMAGE_MODEL_CHANGED")
     if already_matches:
-        confirmed = _resume_model_rows(client, [item for item in items if item["model_id"] in already_matches])
+        confirmed = _read_model_rows(client, [item for item in items if item["model_id"] in already_matches])
         for model, receipt in already_matches.items():
             row = confirmed[model]
             if str(row["icon"]) != str(receipt["attachment_id"]) or row.get("full_url") != receipt["url"]:
@@ -332,11 +489,13 @@ def execute_image_plan(settings: Settings, repo: Repository, client: Any,
             if pause_before_upload():
                 return
             current_id = model_id
+            artifact = Path(item["artifact_path"])
+            digest_field = _image_digest_field(artifact)
             uploaded, edit_sent = pending[model_id]
             if model_id in already_matches:
                 receipt = already_matches[model_id]
                 repo.set_execution_item(execution_id, model_id, "verified", before=item["before"],
-                    after={**receipt, "icon": receipt["attachment_id"], "png_sha256": item["sha256"]})
+                    after={**receipt, "icon": receipt["attachment_id"], digest_field: item["sha256"]})
                 continue
             if uploaded is None:
                 live = _identity(client, current_id, item["futbin_id"], retry=True)
@@ -345,7 +504,7 @@ def execute_image_plan(settings: Settings, repo: Repository, client: Any,
                 if pause_before_upload():
                     return
                 repo.set_execution(execution_id, "running", "image_upload_intent", {"model_id": current_id, "sha256": item["sha256"]})
-                uploaded = upload_png(client, Path(item["artifact_path"]))
+                uploaded = upload_image(client, artifact)
                 repo.set_execution_item(execution_id, current_id, "dispatch_intent", before=item["before"], after=uploaded)
                 repo.set_execution(execution_id, "running", "image_attachment_readback", {"model_id": current_id, **uploaded})
             if not edit_sent and should_stop and should_stop():
@@ -362,7 +521,7 @@ def execute_image_plan(settings: Settings, repo: Repository, client: Any,
             if str(readback["icon"]) != str(uploaded["attachment_id"]):
                 raise StateError("IMAGE_READBACK_INCOMPLETE")
             repo.set_execution_item(execution_id, current_id, "verified", before=item["before"],
-                                    after={"icon": readback["icon"], "png_sha256": item["sha256"], **uploaded})
+                                    after={"icon": readback["icon"], digest_field: item["sha256"], **uploaded})
         repo.set_execution(execution_id, "completed_readback", "done", {"images_verified": len(plan["items"])}, release_scope=True)
     except ImageUploadNotStarted as exc:
         if current_id is not None:
@@ -372,7 +531,9 @@ def execute_image_plan(settings: Settings, repo: Repository, client: Any,
         raise
     except Exception as exc:
         detail = {"error_type": type(exc).__name__}
-        if isinstance(exc, StateError) and re.fullmatch(r"IMAGE_[A-Z_]+", str(exc)):
+        if isinstance(exc, ImageUploadError):
+            detail.update(error_code=str(exc), **(exc.diagnostic or {}))
+        elif isinstance(exc, StateError) and re.fullmatch(r"IMAGE_[A-Z_]+", str(exc)):
             detail["error_code"] = str(exc)
         if current_id is not None:
             repo.set_execution_item(execution_id, current_id, "unknown", after={**(uploaded or {}), **detail})
