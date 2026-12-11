@@ -2353,6 +2353,7 @@ class Integration(unittest.TestCase):
             dict(metadata=metadata, rowCount=False),
             dict(metadata=metadata, rows=None),
             dict(metadata=metadata, metricHeaders=None),
+            dict(metadata=metadata, metricHeaders=[dict(name='unexpectedMetric')]),
             dict(metadata=metadata, rowCount=1, rows=[dict(metricValues=[dict(value='1')] * 3)]),
             dict(metadata=metadata, rowCount=1, metricHeaders=metrics, rows=[{}]),
             dict(metadata=metadata, rowCount=1, metricHeaders=metrics, rows=[dict(metricValues=[])]),
@@ -2365,7 +2366,7 @@ class Integration(unittest.TestCase):
                                  (result['state'], result.get('reason')))
                 self.assertNotIn('sessions', result)
 
-    def test_campaign_ga4_counts_mambasend_with_exact_utm_fields_and_excludes_thresholded_results(self):
+    def test_campaign_ga4_matches_both_mamba_sources_case_insensitively_and_excludes_thresholded_results(self):
         from maintenance_campaign_effects import ga4_reports
 
         start = datetime(2026, 12, 11, 9, tzinfo=SH)
@@ -2380,7 +2381,7 @@ class Integration(unittest.TestCase):
             for report in (seven, fourteen):
                 filters = {item['filter']['fieldName']: item['filter']
                            for item in report['dimensionFilter']['andGroup']['expressions']}
-                self.assertEqual(dict(values=['mamba', 'mambasend'], caseSensitive=True),
+                self.assertEqual(dict(values=['mamba', 'mambasend'], caseSensitive=False),
                                  filters.pop('sessionManualSource').get('inListFilter'))
                 self.assertEqual({'sessionManualMedium': 'email', 'sessionManualCampaignName': tag},
                                  {field: item['stringFilter']['value'] for field, item in filters.items()})
