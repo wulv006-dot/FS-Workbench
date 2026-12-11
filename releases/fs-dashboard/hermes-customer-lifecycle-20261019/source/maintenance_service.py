@@ -14,7 +14,6 @@ from threading import Lock
 from time import perf_counter
 
 from customer_segments import ConfigCommitUnknown, load_config, thresholds, write_config
-from customer_tracking import worker_error
 from maintenance_contact_effects import outreach_mail, read_contact_effects, read_email_funnel, refresh_contact_effects
 from maintenance_dispatch import Bridge, Dispatcher, checked_template
 from maintenance_effects import effects
@@ -28,7 +27,7 @@ from maintenance_review import (CouponIndex, canonical, coupon_time, digest, ema
 from maintenance_sources import AdminFacts, UserProjection, locally_flagged_order
 from maintenance_stages import (BANDS, FOLLOW_UP, GID, RANK, cohort, coupon_terms, day_end, matches_rule,
                                 mid_band, new_event, payment, rank_customers, stock_event)
-from vip_maintenance import PREFERRED, UK_US, case_closed, events_for
+from vip_maintenance import PREFERRED, UK_US, case_closed, events_for, worker_error
 
 
 LOGGER = logging.getLogger(__name__)

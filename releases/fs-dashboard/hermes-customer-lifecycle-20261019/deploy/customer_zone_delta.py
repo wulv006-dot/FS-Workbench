@@ -168,7 +168,7 @@ THEME_FILES = {
 SCHEDULE_SCOPE = 'customer-background-schedule-20261211'
 SCHEDULE_TARGETS = {f'source/{name}.py': f'/opt/fs-hermes-fc/{name}.py' for name in (
     'controller', 'tracking_controller', 'maintenance_service', 'maintenance_ledger',
-    'maintenance_reconcile', 'maintenance_mamba_sync', 'customer_tracking', 'vip_maintenance')}
+    'maintenance_reconcile', 'maintenance_mamba_sync', 'vip_maintenance')}
 
 SCOPES = {SCHEDULE_SCOPE: (SCHEDULE_TARGETS, set()),
           SHARED_THEME_SCOPE: ({name: target for name, (_, target) in THEME_FILES.items()}, set()),

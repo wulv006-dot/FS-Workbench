@@ -130,10 +130,10 @@ class MaintenanceRelease(unittest.TestCase):
                          set(customer.values()))
         self.assertFalse(new)
 
-    def test_background_schedule_scope_contains_only_eight_existing_python_files(self):
+    def test_background_schedule_scope_contains_only_seven_existing_python_files(self):
         targets, new_files = delta.SCOPES['customer-background-schedule-20261211']
         names = ('controller', 'tracking_controller', 'maintenance_service', 'maintenance_ledger',
-                 'maintenance_reconcile', 'maintenance_mamba_sync', 'customer_tracking', 'vip_maintenance')
+                 'maintenance_reconcile', 'maintenance_mamba_sync', 'vip_maintenance')
         self.assertEqual({f'source/{name}.py': f'/opt/fs-hermes-fc/{name}.py' for name in names}, targets)
         self.assertFalse(new_files)
 

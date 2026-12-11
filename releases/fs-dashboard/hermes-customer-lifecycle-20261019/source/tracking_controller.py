@@ -14,7 +14,8 @@ import time
 from urllib.error import HTTPError
 from uuid import uuid4
 
-from customer_tracking import AdminService, Store, ID, worker_error
+from customer_tracking import AdminService, Store, ID
+from vip_maintenance import VipMaintenance, worker_error
 
 KEY_FILE=Path(os.environ.get('FS_CUSTOMER_TRACKING_KEY_FILE','/var/lib/fs-hermes-fc/private/customer-tracking.key'))
 SHANGHAI=timezone(timedelta(hours=8))
@@ -213,7 +214,6 @@ class TrackingController:
             self.report_pool=ThreadPoolExecutor(max_workers=1,thread_name_prefix='customer-reports')
             self.report_future=None
         else:self.reports=None
-        from vip_maintenance import VipMaintenance
         self.vip = VipMaintenance(self.store)
         self.maintenance = None
         self._rpg_customers = None

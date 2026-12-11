@@ -12,7 +12,13 @@ import sqlite3
 import tempfile
 import uuid
 
-from customer_tracking import ID, SHANGHAI, payment_moment, worker_error
+from customer_tracking import ID, SHANGHAI, payment_moment
+
+
+def worker_error(error):
+    if isinstance(error, sqlite3.OperationalError):
+        return f'{type(error).__name__}: {error}'
+    return type(error).__name__
 
 
 TRACKING_DB = Path('/var/lib/fs-hermes-fc/fs/customer-tracking/tracking.db')
