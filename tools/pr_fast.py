@@ -518,6 +518,8 @@ def selfcheck():
         raise RuntimeError('evolutions_admin_session_checks_missing')
     if select(['releases/fc-sbc/security-20261015/source/webapp.py'])!=['fc-sbc-security']:
         raise RuntimeError('SBC security checks missing')
+    if select(['releases/fc-sbc/live-baseline-20261211/source/webapp.py'])!=['fc-sbc-live-baseline']:
+        raise RuntimeError('SBC live baseline checks missing')
     if select(['releases/fs-dashboard/hermes-report-tracks-20261015/source/pricing_report.py'])!=['hermes-report-tracks']:
         raise AssertionError('report track release must run affected checks')
     if select(['releases/fs-dashboard/hermes-fs-research-integration-20261015/source/official_intelligence.py'])!=['hermes-fs-research-integration']:
@@ -753,6 +755,7 @@ RELEASE_CHECK_GROUPS = {
     "releases/fc-players/media-signer-20261107": "fc-players-media-signer",
     "releases/fc-players/mixed-plan-20261031": "fc-players-mixed-plan",
     "releases/fc-players/single-card-normal-20261107": "fc-players-single-card",
+    "releases/fc-sbc/live-baseline-20261211": "fc-sbc-live-baseline",
     "releases/fc-sbc/security-20261015": "fc-sbc-security",
     "releases/fs-dashboard/actual-profit-20261024": "business-actual-profit",
     "releases/fs-dashboard/admin-data-tools-20261018": "admin-data-tools",
@@ -1878,6 +1881,9 @@ def main():
             units("releases/fc-sbc/admin-100k-rate-20261113/tests", ["test_pricing_admin_100k"])
         elif group=="fc-sbc-security":
             units("releases/fc-sbc/security-20261015/tests",["test_security","test_publisher"])
+        elif group=="fc-sbc-live-baseline":
+            units("releases/fc-sbc/live-baseline-20261211/tests",
+                  ["test_sbc_source", "test_sbc_models", "test_sbc_schedule"])
         elif group=="news-weekly-schedule":
             units("releases/fs-dashboard/news-weekly-schedule-20261016/tests",["test_weekly","test_release_backend"])
             node("releases/fs-dashboard/news-weekly-schedule-20261016/tests/test_weekly_ui.cjs")

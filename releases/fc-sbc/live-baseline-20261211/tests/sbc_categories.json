@@ -1,0 +1,303 @@
+{
+  "items": [
+    {
+      "set_id": 3,
+      "name": "Intro to Upgrade SBCs",
+      "ps_price": 12150,
+      "pc_price": 14050,
+      "time_left": "2035-08-20 18:00:02",
+      "updated_at": "2026-12-11 15:59:16",
+      "reward_type": "pack",
+      "reward_version": null
+    },
+    {
+      "set_id": 10,
+      "name": "League & Nation Advanced",
+      "ps_price": 13850,
+      "pc_price": 15700,
+      "time_left": "2035-08-31 18:00:08",
+      "updated_at": "2026-12-11 15:59:16",
+      "reward_type": "pack",
+      "reward_version": null
+    },
+    {
+      "set_id": 121,
+      "name": "Liga F POTM October",
+      "ps_price": 10900,
+      "pc_price": 13700,
+      "time_left": "2026-12-28 17:00:02",
+      "updated_at": "2026-12-11 15:59:16",
+      "reward_type": "player",
+      "reward_version": "Potm Liga F"
+    },
+    {
+      "set_id": 148,
+      "name": "Premier League POTM October",
+      "ps_price": 13150,
+      "pc_price": 16550,
+      "time_left": "2026-12-11 12:00:02",
+      "updated_at": "2026-12-11 15:59:16",
+      "reward_type": "player",
+      "reward_version": "Pl Potm"
+    },
+    {
+      "set_id": 149,
+      "name": "Ligue 1 POTM October",
+      "ps_price": 9300,
+      "pc_price": 11700,
+      "time_left": "2026-12-22 15:00:02",
+      "updated_at": "2026-12-11 15:59:16",
+      "reward_type": "player",
+      "reward_version": "Ligue1 Potm"
+    },
+    {
+      "set_id": 153,
+      "name": "Gallery Milestone SBC",
+      "ps_price": 50050,
+      "pc_price": 50050,
+      "time_left": "2035-08-31 19:00:00",
+      "updated_at": "2026-12-11 15:59:16",
+      "reward_type": "player",
+      "reward_version": "Squad Foundations"
+    },
+    {
+      "set_id": 169,
+      "name": "Dunga",
+      "ps_price": 320000,
+      "pc_price": 400000,
+      "time_left": "2026-12-11 18:00:01",
+      "updated_at": "2026-12-11 15:59:16",
+      "reward_type": "player",
+      "reward_version": "Thunderstruck Icon"
+    },
+    {
+      "set_id": 171,
+      "name": "Alphonso Davies",
+      "ps_price": 205800,
+      "pc_price": 257400,
+      "time_left": "2026-12-12 18:00:06",
+      "updated_at": "2026-12-11 15:59:16",
+      "reward_type": "player",
+      "reward_version": "Thunderstruck"
+    },
+    {
+      "set_id": 189,
+      "name": "Paulo Dybala",
+      "ps_price": 285800,
+      "pc_price": 357400,
+      "time_left": "2026-12-11 18:00:07",
+      "updated_at": "2026-12-11 15:59:16",
+      "reward_type": "player",
+      "reward_version": "Flashback"
+    },
+    {
+      "set_id": 199,
+      "name": "João Félix",
+      "ps_price": 190750,
+      "pc_price": 238550,
+      "time_left": "2026-12-13 18:00:05",
+      "updated_at": "2026-12-11 15:59:16",
+      "reward_type": "player",
+      "reward_version": "Thunderstruck"
+    },
+    {
+      "set_id": 200,
+      "name": "Base Icon Matchday Player Pick",
+      "ps_price": 382500,
+      "pc_price": 478500,
+      "time_left": "2026-12-13 18:00:01",
+      "updated_at": "2026-12-11 15:59:16",
+      "reward_type": "none",
+      "reward_version": null
+    },
+    {
+      "set_id": 221,
+      "name": "Roberto Baggio",
+      "ps_price": 229500,
+      "pc_price": 287100,
+      "time_left": "2026-12-18 18:00:01",
+      "updated_at": "2026-12-11 15:59:16",
+      "reward_type": "player",
+      "reward_version": "Thunderstruck Icon"
+    },
+    {
+      "set_id": 227,
+      "name": "Julián Álvarez",
+      "ps_price": 100800,
+      "pc_price": 126000,
+      "time_left": "2026-12-11 18:00:03",
+      "updated_at": "2026-12-11 15:59:16",
+      "reward_type": "player",
+      "reward_version": "Thunderstruck"
+    },
+    {
+      "set_id": 232,
+      "name": "Philipp Lahm",
+      "ps_price": 264700,
+      "pc_price": 331100,
+      "time_left": "2026-12-20 18:00:01",
+      "updated_at": "2026-12-11 15:59:16",
+      "reward_type": "player",
+      "reward_version": "Thunderstruck Icon"
+    },
+    {
+      "set_id": 237,
+      "name": "82+ TOTW 1-12 Upgrade",
+      "ps_price": 11550,
+      "pc_price": 14550,
+      "time_left": "2026-12-11 18:00:03",
+      "updated_at": "2026-12-11 15:59:16",
+      "reward_type": "pack",
+      "reward_version": null
+    },
+    {
+      "set_id": 240,
+      "name": "1 of 3 Campaign Mix Player Pick",
+      "ps_price": 38400,
+      "pc_price": 48000,
+      "time_left": "2026-12-11 18:00:02",
+      "updated_at": "2026-12-11 15:59:16",
+      "reward_type": "none",
+      "reward_version": null
+    },
+    {
+      "set_id": 241,
+      "name": "1 of 3 86+ Base or Ultimate Scream Hero Player Pick",
+      "ps_price": 61150,
+      "pc_price": 76550,
+      "time_left": "2026-12-14 18:00:02",
+      "updated_at": "2026-12-11 15:59:16",
+      "reward_type": "none",
+      "reward_version": null
+    },
+    {
+      "set_id": 246,
+      "name": "Tomáš Rosický",
+      "ps_price": 34600,
+      "pc_price": 43400,
+      "time_left": "2026-12-13 18:00:03",
+      "updated_at": "2026-12-11 15:59:16",
+      "reward_type": "player",
+      "reward_version": "Pl Barclaysmen Hero"
+    },
+    {
+      "set_id": 247,
+      "name": "LALIGA POTM November",
+      "ps_price": 18600,
+      "pc_price": 23400,
+      "time_left": "2027-01-01 17:00:02",
+      "updated_at": "2026-12-11 15:59:16",
+      "reward_type": "player",
+      "reward_version": "Laliga Potm"
+    },
+    {
+      "set_id": 249,
+      "name": "Kolo Touré",
+      "ps_price": 166700,
+      "pc_price": 210400,
+      "time_left": "2026-12-18 18:00:04",
+      "updated_at": "2026-12-11 15:59:16",
+      "reward_type": "player",
+      "reward_version": "Pl Barclaysmen Hero"
+    },
+    {
+      "set_id": 252,
+      "name": "Liga F POTM November",
+      "ps_price": 13800,
+      "pc_price": 17400,
+      "time_left": "2027-01-05 18:00:03",
+      "updated_at": "2026-12-11 15:59:16",
+      "reward_type": "player",
+      "reward_version": "Potm Liga F"
+    },
+    {
+      "set_id": 253,
+      "name": "Marquee Matchups",
+      "ps_price": 13900,
+      "pc_price": 21100,
+      "time_left": "2026-12-17 18:00:01",
+      "updated_at": "2026-12-11 15:59:16",
+      "reward_type": "pack",
+      "reward_version": null
+    },
+    {
+      "set_id": 256,
+      "name": "Aleksandar Pavlović",
+      "ps_price": 30750,
+      "pc_price": 38550,
+      "time_left": "2026-12-16 18:00:02",
+      "updated_at": "2026-12-11 15:59:16",
+      "reward_type": "player",
+      "reward_version": "Star Performer"
+    },
+    {
+      "set_id": 263,
+      "name": "Bundesliga POTM November",
+      "ps_price": 11550,
+      "pc_price": 14550,
+      "time_left": "2027-01-07 15:00:02",
+      "updated_at": "2026-12-11 15:59:16",
+      "reward_type": "player",
+      "reward_version": "Bundesliga Potm"
+    },
+    {
+      "set_id": 264,
+      "name": "Serie A POTM November",
+      "ps_price": 35850,
+      "pc_price": 44850,
+      "time_left": "2027-01-07 13:00:02",
+      "updated_at": "2026-12-11 15:59:16",
+      "reward_type": "player",
+      "reward_version": "Seriea Potm"
+    },
+    {
+      "set_id": 272,
+      "name": "Brian Gutiérrez",
+      "ps_price": 15400,
+      "pc_price": 19400,
+      "time_left": "2026-12-13 18:00:03",
+      "updated_at": "2026-12-11 15:59:16",
+      "reward_type": "player",
+      "reward_version": "Showdown"
+    },
+    {
+      "set_id": 273,
+      "name": "Erik Lira",
+      "ps_price": 15300,
+      "pc_price": 19200,
+      "time_left": "2026-12-13 18:00:03",
+      "updated_at": "2026-12-11 15:59:16",
+      "reward_type": "player",
+      "reward_version": "Showdown"
+    }
+  ],
+  "expected_cid": {
+    "3": 9971,
+    "10": 9971,
+    "121": 10203,
+    "148": 10203,
+    "153": 9971,
+    "169": 10931,
+    "189": 10203,
+    "171": 10203,
+    "199": 10203,
+    "221": 10931,
+    "227": 10203,
+    "232": 10931,
+    "200": 10931,
+    "249": 10203,
+    "247": 10203,
+    "237": 9971,
+    "240": 9971,
+    "149": 10203,
+    "246": 10203,
+    "241": 9971,
+    "252": 10203,
+    "256": 10203,
+    "272": 10203,
+    "273": 10203,
+    "264": 10203,
+    "253": 9971,
+    "263": 10203
+  }
+}

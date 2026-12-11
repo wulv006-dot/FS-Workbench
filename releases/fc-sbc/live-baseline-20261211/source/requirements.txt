@@ -1,0 +1,13 @@
+# FC27 SBC / Packs 上架工具 —— 运行依赖
+#
+# 安装：
+#     python -m pip install -r requirements.txt
+#
+# 说明：
+#   openpyxl  读写 Excel 导入表（output/*.xlsx）
+#   pillow    验证码图片放大与阈值处理（登录时需要）
+#
+# 除以上两项外，全部功能都只用 Python 标准库（urllib / http.server / decimal）。
+
+openpyxl>=3.1.0
+pillow>=10.0.0
