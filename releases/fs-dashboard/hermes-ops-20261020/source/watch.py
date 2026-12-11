@@ -13,6 +13,7 @@ from common import age, sha
 HOME = Path(os.environ.get('FS_WATCH_HOME', '/profile/ops-watchdog'))
 HOURLY_SNAPSHOT_MAX_AGE_S = 75 * 60
 PRICING_PREFIXES = ('fc_pricing_', 'rpg_pricing_', 'pricing_monitor_')
+CLOSED_ES_ERROR = 'fc_pricing_closed_es_error:'
 # A controlled restart can leave the unit non-active for tens of seconds
 # (Stopping -> wait for the running job -> Stopped -> Started). A probe sample
 # taken inside that window is not an outage, so a never-seen pricing code has to
@@ -32,6 +33,7 @@ TRANSIENT_PRICING_CODES = (
 # 未列入本表的码（采集、覆盖率、浏览器会话、三平台发布确认、日报与夜间数据、
 # brain/monitor 自修等）一律静默归档到 silenced-<日期>.json，不进群、不算恢复。
 BLOCKING_PREFIXES = (
+    CLOSED_ES_ERROR,
     'fc_pricing_coin_schedule_paused_after_failure',
     'fc_pricing_latest_coin_job_failed',
     'fc_pricing_service_unavailable:fc-pricing',
@@ -153,7 +155,7 @@ def debounce(codes, alerted, previous_pending, now):
     """Split pricing codes into (confirmed, still_pending) with a hold window."""
     confirmed, pending = [], {}
     for code in codes:
-        if code in alerted:
+        if code in alerted or code.startswith(CLOSED_ES_ERROR):
             confirmed.append(code)
             continue
         first = previous_pending.get(code)

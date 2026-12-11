@@ -19,6 +19,31 @@ def row(jid='J20261023140000',status='done',**result):
     return dict(id=jid,status=status,result_json=json.dumps(result))
 
 class Receipts(unittest.TestCase):
+    def test_closed_es_deadline_and_recovery_use_the_original_day(self):
+        deadline = datetime(2026, 12, 10, 17, tzinfo=timezone.utc)
+        missing = {'2026-12-10'}
+        def missing_days(start, end):
+            return sorted(day for day in missing if start <= day <= end)
+        def reason(day):
+            return 'es_export_manifest_invalid'
+        self.assertEqual(P.closed_es_incidents(deadline-timedelta(seconds=1), {}, missing_days, reason), [])
+        alert, = P.closed_es_incidents(deadline, {}, missing_days, reason)
+        self.assertEqual(alert, dict(day='2026-12-10', level='error', reason='es_export_manifest_invalid',
+                                     code='fc_pricing_closed_es_error:2026-12-10:es_export_manifest_invalid'))
+        prior = {'closed_es_incidents': [alert]}
+        later, = P.closed_es_incidents(deadline+timedelta(days=1), prior, missing_days,
+                                       lambda day: 'es_export_request_failed_or_unknown')
+        self.assertEqual(later['code'], alert['code'])
+        self.assertEqual(later['reason'], 'es_export_request_failed_or_unknown')
+        missing.clear()
+        self.assertEqual(P.closed_es_incidents(deadline+timedelta(days=1), prior, missing_days, reason), [])
+
+    def test_waiting_v6_alerts_before_deadline_for_missing_window_day(self):
+        now = datetime(2026, 12, 10, 16, 15, tzinfo=timezone.utc)
+        missing = lambda start, end: ['2026-12-09'] if start <= '2026-12-09' <= end else []
+        alert, = P.closed_es_incidents(now, {}, missing, lambda day: None, waiting=True)
+        self.assertEqual((alert['level'], alert['day']), ('error', '2026-12-09'))
+
     def test_unknown_survives_collection_and_disappearance(self):
         prior,_=P.classify_jobs([row(write_state='unknown')],[],{})
         self.assertEqual(P.classify_jobs([],[],prior)[0],prior)
@@ -128,6 +153,8 @@ class Receipts(unittest.TestCase):
             collector.atomic=atomic
             common=types.ModuleType('common')
             common.assess=lambda raw,now:[]
+            shared=types.SimpleNamespace(fc_pricing_missing_days=lambda start,end: [])
+            customer_types=types.SimpleNamespace(closed_period_receipt_reason=lambda day: None)
             fcntl=types.ModuleType('fcntl')
             fcntl.LOCK_EX,fcntl.LOCK_NB=2,4
             fcntl.flock=lambda *args:None
@@ -138,7 +165,8 @@ class Receipts(unittest.TestCase):
                             cache_bytes=100000000,limit=2*1024*1024*1024,restart_count=0,
                             started_at='2026-11-25T00:00:00+00:00',oom_killed=False)
             done=types.SimpleNamespace(returncode=0,stdout='{"state":"unchanged_quiet"}',stderr='')
-            with patch.dict(sys.modules,{'collector':collector,'common':common,'fcntl':fcntl}), \
+            with patch.dict(sys.modules,{'collector':collector,'common':common,'fcntl':fcntl,
+                                         'shared_es_facts':shared,'user_customer_types':customer_types}), \
                  patch.object(P,'STATE',state),patch.object(P,'PROFILE',profile), \
                  patch.object(P,'rpg_rows',return_value=[]), \
                  patch.object(P,'browser_memory',side_effect=fake_memory), \

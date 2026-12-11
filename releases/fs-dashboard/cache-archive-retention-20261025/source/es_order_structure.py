@@ -260,7 +260,18 @@ def export_bundle(manager,args,headers,download,archive=None,deadline=None,priva
         if (all(isinstance(t,str) and re.fullmatch('[A-Za-z0-9]{16,128}',t) for t in tokens)
                 and all(str(item.get('name','')).lower().endswith('.xlsx') for item in items)):
             urls=[('token',t) for t in tokens]
-    if payload.get('code')!=1 or not isinstance(urls,list) or not 1<=len(urls)<=20 or len(set(urls))!=len(urls):return {'status':'unavailable','reason':'es_export_manifest_invalid','retryable':False,'stage':'export_sent'}
+    def valid_file(entry):
+        if isinstance(entry, tuple):return True  # Validated token from data.files above.
+        if not isinstance(entry, str):return False
+        try:
+            parts=urlsplit(entry)
+            return (parts.scheme=='https' and parts.hostname=='admin-api.p2pah.cn'
+                    and parts.port in (None,443) and not (parts.username or parts.password or parts.fragment)
+                    and parts.path.lower().endswith('.xlsx'))
+        except ValueError:return False
+    if (payload.get('code')!=1 or not isinstance(urls,list) or not 1<=len(urls)<=20
+            or not all(valid_file(entry) for entry in urls) or len(set(urls))!=len(urls)):
+        return {'status':'unavailable','reason':'es_export_manifest_invalid','retryable':False,'stage':'export_sent'}
     files=[];failed=0
     for url in urls:
         if time.monotonic()>=deadline:failed+=len(urls)-len(files)-failed;break
@@ -271,9 +282,6 @@ def export_bundle(manager,args,headers,download,archive=None,deadline=None,priva
                 files.append(raw)
             except Exception:failed+=1
             continue
-        parts=urlsplit(url)
-        if parts.scheme!='https' or parts.hostname!='admin-api.p2pah.cn' or parts.port not in (None,443) or parts.username or parts.password or parts.fragment or not parts.path.lower().endswith('.xlsx'):
-            failed+=1;continue
         try:
             raw=download(url,{**headers,**({'batoken':token} if token else {})})
             if len(raw)>MAX_FILE or not raw.startswith(b'PK') or sum(len(v) for v in files)+len(raw)>128*1024*1024:raise ValueError('es_download_format')
@@ -623,7 +631,50 @@ def recheck_permission(args,expected_receipt_sha,root=Path('/var/lib/fs-hermes-f
     with SERVER_LOCK:return _server_bundle(checked_query(args),root,source,expected_receipt_sha)
 
 
-def _server_bundle(args,root,source,recheck_sha=None):
+def _retry_failed_export(args, root, index, attempt, legacy, receipt_sha):
+    """Swap the claim without leaving the date available to another exporter."""
+    import os, shutil, tempfile
+
+    def replace_claim():
+        if legacy.exists() or legacy.is_symlink():
+            return None
+        try:
+            _, current_sha = _read_receipt(index)
+            original, _ = _read_receipt(attempt)
+        except FileNotFoundError:
+            return None
+        if (current_sha != receipt_sha or original.get('query') != args
+                or attempt.stat().st_mtime_ns > index.stat().st_mtime_ns):
+            return None
+        parent = root / '.failed-exports'
+        parent.mkdir(mode=0o700, exist_ok=True)
+        if parent.is_symlink() or (os.name == 'posix'
+                and (parent.stat().st_uid != os.geteuid() or parent.stat().st_mode & 0o077)):
+            raise ValueError('es_failed_export_backup_permissions')
+        backup = Path(tempfile.mkdtemp(prefix=attempt.stem + '-', dir=parent))
+        shutil.copy2(attempt, backup / attempt.name)
+        with (backup / attempt.name).open('rb+') as archived:
+            os.fsync(archived.fileno())
+        os.replace(index, backup / index.name)
+        _excel_sync(backup)
+        _excel_sync(parent)
+        _excel_sync(root)
+        _excel_atomic(attempt, {'query': args, 'started_at': datetime.now(timezone.utc).isoformat()})
+        info = attempt.stat()
+        return info.st_dev, info.st_ino
+
+    if os.name != 'posix':
+        return replace_claim()
+    import fcntl
+    fd = os.open(str(root), os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX)
+        return replace_claim()
+    finally:
+        os.close(fd)
+
+
+def _server_bundle(args,root,source,recheck_sha=None,*,retry_definite_failure=False):
     """Original durable attempt owns the direct API export; unknown never regenerates."""
     import os,stat,tempfile
     args=checked_query(args);root=Path(root)
@@ -665,6 +716,16 @@ def _server_bundle(args,root,source,recheck_sha=None):
         if _permission_denial(previous):upgraded['value']=dict(previous,retryable=False)
         if upgraded!=saved:save(upgraded)
         return dict(retained_bundle(previous,'es_export_permission_denied'),reason='es_export_permission_denied',stage='not_generated',retryable=False)
+    created_attempt=None
+    if saved and recheck_sha is None:
+        if (retry_definite_failure and args['start']==args['end'] and pending_attempt
+                and (previous or {}).get('status')=='unavailable'
+                and previous.get('stage')=='export_sent'
+                and previous.get('reason')==saved.get('last_attempt')=='es_export_manifest_invalid'
+                and 0<saved.get('next_retry_at',0)<=now):
+            created_attempt=_retry_failed_export(args,root,index,attempt,legacy_attempt,receipt_sha)
+            if created_attempt is not None:
+                saved=previous=None
     if saved and recheck_sha is None:
         if saved.get('next_retry_at',0)>now:
             out=retained_bundle(previous,saved['last_attempt']) if previous and previous.get('status')=='available' else dict(previous or {},retryable=saved.get('retryable',False))
@@ -672,10 +733,10 @@ def _server_bundle(args,root,source,recheck_sha=None):
             return out
         if previous and previous.get('status')=='available' and 0<=now-saved['saved_at']<cache_seconds(args['end']) and not saved.get('last_attempt'):return previous
         if previous and previous.get('status')!='available' and not saved.get('retryable'):return previous
-    created_attempt=None
-    poll_only=attempt.exists() or attempt.is_symlink() or legacy_attempt.exists()
+    poll_only=created_attempt is None and (attempt.exists() or attempt.is_symlink()
+                                          or legacy_attempt.exists() or legacy_attempt.is_symlink())
     if poll_only:read(attempt if attempt.exists() else legacy_attempt)
-    else:
+    elif created_attempt is None:
         while not index.exists() and len(list(root.glob('*.json')))+len(list(root.glob('*.attempt')))>=128:
             if not reclaim_projection_slot(root,read):return {'status':'unavailable','reason':'es_durable_cache_capacity_requires_review'}
         try:fd=os.open(str(attempt),os.O_WRONLY|os.O_CREAT|os.O_EXCL|getattr(os,'O_NOFOLLOW',0),0o600)
@@ -699,7 +760,7 @@ def _server_bundle(args,root,source,recheck_sha=None):
             'result':{k:refusal[k] for k in ('status','reason','stage','retryable') if k in refusal} if refusal else {'reason':'es_export_permission_denied'}}
     try:
         if poll_only:
-            value={'kind':'es_order_structure_bundle','status':'unavailable','reason':'es_export_previous_attempt_unknown_requires_reconcile','retryable':False}
+            return retained_bundle(previous,'es_export_previous_attempt_unknown_requires_reconcile')
         else:
             value=(source or api_dataset)(args,time.monotonic()+150)
             if value.get('_private_dataset'):
@@ -890,7 +951,7 @@ def maintain_archive(root=Path('/var/lib/fc27-es-exports'),now=None,apply=True):
         return result
 
 
-def server_bundle_after(args,fresh_after,cycle_id,root=Path('/var/lib/fs-hermes-fc/fs/es-structures'),source=None):
+def server_bundle_after(args,fresh_after,cycle_id,root=Path('/var/lib/fs-hermes-fc/fs/es-structures'),source=None,*,retry_definite_failure=False):
     """Internal scheduled review only; public query/force contract is unchanged."""
     query=checked_query(args)
     after=datetime.fromisoformat(fresh_after)
@@ -909,7 +970,7 @@ def server_bundle_after(args,fresh_after,cycle_id,root=Path('/var/lib/fs-hermes-
                 if len(items)==1 and items[0]['value'].get('quality',{}).get('file_set_complete') is True and datetime.fromisoformat(items[0]['value']['captured_at'])>=after:
                     return value
         reader=source or (lambda q,d:api_dataset(q,d,capture_context=context))
-        value=_server_bundle(query,root,reader)
+        value=_server_bundle(query,root,reader,retry_definite_failure=retry_definite_failure)
         if value.get('status')=='available':
             items=value.get('snapshots') or []
             if len(items)!=1 or items[0]['value'].get('quality',{}).get('file_set_complete') is not True or datetime.fromisoformat(items[0]['value']['captured_at'])<after:

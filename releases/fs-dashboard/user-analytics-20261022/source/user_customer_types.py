@@ -183,12 +183,36 @@ def _read_pinned_flags(query, manifests, root=ARCHIVE, _identity=False, *, allow
     return labels, source
 
 
-def closed_period_bundle(query, cutoff, root=RECEIPTS):
+def _closed_period_context(query, cutoff):
+    return hashlib.sha256(('closed-period|' + query['start'] + '|' + cutoff.isoformat()).encode()).hexdigest()
+
+
+def closed_period_receipt_reason(day, root=RECEIPTS):
+    """Read the original day receipt without starting or polling an export."""
+    import es_order_structure as es
+
+    query = dict(profile='ALL', start=day, end=day, group_by='new_customer', status='all')
+    cutoff = stamp(day) + timedelta(days=1)
+    context = _closed_period_context(query, cutoff)
+    for folder in (root / '.monthly-reviews' / ('closed_' + context), root):
+        safe(folder)
+        index, attempt, legacy = es._receipt_paths(query, folder)
+        try:
+            receipt, _ = es._read_receipt(index)
+        except FileNotFoundError:
+            if attempt.exists() or legacy.exists():
+                return 'es_export_previous_attempt_unknown_requires_reconcile'
+            continue
+        return receipt.get('last_attempt') or (receipt.get('value') or {}).get('reason')
+    return None
+
+
+def closed_period_bundle(query, cutoff, root=RECEIPTS, *, retry_definite_failure=False):
     """Use the original durable export when existing files cannot prove closed-day coverage."""
     import es_order_structure as es
 
     query = es.checked_query(query)
-    context = hashlib.sha256(('closed-period|' + query['start'] + '|' + cutoff.isoformat()).encode()).hexdigest()
+    context = _closed_period_context(query, cutoff)
     with es.SERVER_LOCK:
         index, attempt, legacy = es._receipt_paths(query, root)
         if index.exists() and not any(path.exists() or path.is_symlink() for path in (attempt, legacy)):
@@ -200,8 +224,10 @@ def closed_period_bundle(query, cutoff, root=RECEIPTS):
                 captured = item.get('captured_at')
                 origin = item.get('quality', {}).get('source_origin')
                 if captured and stamp(captured) < cutoff and origin == 'private_archive_reuse':
-                    return es.server_bundle_after(query, cutoff.isoformat(), 'closed_' + context, root=root)
-        return es._server_bundle(query, root, lambda q, deadline: es.api_dataset(q, deadline, capture_context=context))
+                    return es.server_bundle_after(query, cutoff.isoformat(), 'closed_' + context, root=root,
+                                                  retry_definite_failure=retry_definite_failure)
+        return es._server_bundle(query, root, lambda q, deadline: es.api_dataset(q, deadline, capture_context=context),
+                                 retry_definite_failure=retry_definite_failure)
 
 
 def ensure_period(start, end, now=None, daily=False, fresh_after=None, cycle_id=None):
