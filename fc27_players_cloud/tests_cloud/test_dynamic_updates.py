@@ -191,6 +191,39 @@ class DynamicUpdateTests(unittest.TestCase):
             with self.assertRaisesRegex(StateError, "SOURCE_TRANSPORT_UNVERIFIED"):
                 prepare_dynamic_update_plan(cfg, repo, backend, "operator", source_client=FakePlayerSource([]))
 
+    def test_export_players_called_with_filters_and_destination(self):
+        from 球员维护工具.transformer import EN_HEADERS, _write_xlsx
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            cfg = self._config(root)
+            repo = Repository(root / "db/control.sqlite3")
+            repo.initialize()
+            m1 = _make_model(5001, "24633", "Mohamed Salah/90/RM/Thunderstruck", _salah_values(WeakFoot=4), icon=16550001)
+            backend = FakeAdminBackend({5001: m1})
+            export_calls = []
+
+            class SourceWithExport(FakePlayerSource):
+                def export_players(self, filters, destination, *, overwrite=False):
+                    export_calls.append((filters, Path(destination)))
+                    row = {col: "" for col in EN_HEADERS}
+                    row.update(_salah_values(WeakFoot=5))
+                    row["FUTBIN ID"] = "24633"
+                    _write_xlsx(Path(destination), [row])
+
+            source = SourceWithExport([{
+                "futbin_id": 24633, "playerid": 209331, "resource_id": 100872627, "name": "Mohamed Salah",
+                "rare_type_name": "Thunderstruck", "rating": 90, "pos_role": "RM++", "pos_all": "RM, RW",
+                "club_name": "Liverpool", "league_name": "Premier League", "nation_name": "Egypt",
+                "pac": 90, "sho": 87, "pas": 86, "dri": 90, "def": 48, "phy": 78,
+                "playstyles": ["Finesse Shot", "Rapid"], "playstyles_plus": ["Quick Step"],
+            }])
+            plan = prepare_dynamic_update_plan(cfg, repo, backend, "operator", source_client=source)
+            self.assertEqual(len(export_calls), 1)
+            self.assertIsNone(export_calls[0][0])
+            self.assertEqual(plan["summary"]["export_used"], True)
+            self.assertEqual(plan["summary"]["ready_count"], 1)
+            self.assertEqual([c["field"] for c in plan["items"][0]["changes"]], ["WeakFoot"])
+
     def test_readback_blocks_if_protected_price_changes(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)

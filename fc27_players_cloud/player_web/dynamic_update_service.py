@@ -293,7 +293,7 @@ def _load_source_players(settings: Settings, source_client: Any = None) -> dict[
         with tempfile.TemporaryDirectory(prefix="fc27-dyn-src-") as tmpdir:
             dest = Path(tmpdir) / "players.xlsx"
             try:
-                source.export_players(dest)
+                source.export_players(None, dest)
                 export_rows = _read_export_rows(dest)
                 export_used = True
             except StateError:
@@ -622,10 +622,13 @@ def prepare_dynamic_update_plan(
             ver = str(matches[0].get("Version") or "").strip()
             if ver:
                 listed_version_counts[ver.casefold()] += 1
-    available_versions = [
-        {**entry, "listed_model_count": listed_version_counts.get(entry["version"].casefold(), 0)}
-        for entry in source_data["available_versions"]
-    ]
+    available_versions = sorted(
+        [
+            {**entry, "listed_model_count": listed_version_counts.get(entry["version"].casefold(), 0)}
+            for entry in source_data["available_versions"]
+        ],
+        key=lambda item: (-item["listed_model_count"], -item["source_count"], item["version"].casefold()),
+    )
 
     # 筛选命中的已上架模型：按 8001 跟踪版本 FUTBIN ID 命中，或按标题版本段命中（用于抓出缺 FUTBIN / 版本冲突模型）
     candidate_models: list[ExistingModelRow] = []
