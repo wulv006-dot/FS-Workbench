@@ -1,4 +1,5 @@
-#hubNav{--n-surface:var(--fs-surface);--n-surface2:var(--fs-surface-2);--n-text:var(--fs-text);--n-muted:var(--fs-muted);--n-line:var(--fs-line);--n-line-soft:var(--fs-line-soft);--n-brand:var(--fs-brand);--n-brand-soft:var(--fs-brand-soft);--n-focus:var(--fs-focus);--n-font:var(--fs-font)}
+#hubNav{--n-surface:#fff;--n-surface2:#f7f9fb;--n-text:#1b2632;--n-muted:#596980;--n-line:#dce3eb;--n-line-soft:#e8edf3;--n-brand:#1f6f73;--n-brand-soft:#e3f0ef;--n-focus:#147a80;--n-font:system-ui,-apple-system,"Segoe UI","PingFang SC","Microsoft YaHei",sans-serif}
+html[data-fs-theme="dark"] #hubNav,#hubNav[data-theme="dark"]{--n-surface:#121d31;--n-surface2:#182641;--n-text:#e8eef6;--n-muted:#b6c4d7;--n-line:#35465f;--n-line-soft:#293a51;--n-brand:#4db8b0;--n-brand-soft:#183a40;--n-focus:#7fd0c9}
 body.fs-unified-navigation{margin-left:236px!important}
 body.fs-unified-navigation #sidebar,body.fs-unified-navigation .global-nav,body.fs-unified-navigation #menu{display:none!important}
 body.fs-unified-navigation .shell{margin-left:0!important}body.fs-unified-navigation .platform-header{padding-inline:24px}
@@ -21,7 +22,7 @@ body.fs-unified-navigation #hubNavToggle,body.fs-unified-navigation #hubNavScrim
 #hubNavGate{position:fixed;inset:0;display:flex;align-items:center;justify-content:center;z-index:200;background:rgba(7,23,43,.16);backdrop-filter:blur(2px)}
 #hubNavGate .card{min-width:260px;max-width:86vw;background:#fff;color:#1b2632;border:1px solid #dce3eb;border-radius:14px;padding:22px 24px;text-align:center;box-shadow:0 20px 60px rgba(0,0,0,.18)}
 #hubNavGate .card p{margin:12px 0 0;font:14px/1.55 system-ui}#hubNavGate .card strong{font-size:15px}
-#hubNavGate a.btn{display:inline-block;margin-top:14px;padding:9px 16px;border-radius:9px;background:var(--fs-brand);color:var(--fs-brand-on);text-decoration:none;font:14px system-ui}
+#hubNavGate a.btn{display:inline-block;margin-top:14px;padding:9px 16px;border-radius:9px;background:#1f6f73;color:#fff;text-decoration:none;font:14px system-ui}
 #hubNavGate.fade{opacity:0;transition:opacity .25s ease}/* Shared same-origin document transition: native history/auth remain authoritative. */
 @view-transition{navigation:auto}
 #hubNav{view-transition-name:fs-nav}

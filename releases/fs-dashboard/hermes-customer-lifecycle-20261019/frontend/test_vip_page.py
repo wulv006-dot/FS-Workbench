@@ -38,7 +38,7 @@ SHARED = {
     "fs-theme.js": ("ui-system/adapters/fs-theme.js", "text/javascript"),
     "nav.js": ("ui-system/modules/navigation-experience/candidate/nav.js", "text/javascript"),
     "hubnav.js": ("ui-system/modules/navigation-experience/candidate/hubnav.js", "text/javascript"),
-    "hermes-nav.css": ("releases/fs-dashboard/hermes-navigation-range-20261019/candidate/hermes-nav.css", "text/css"),
+    "hermes-nav.css": ("ui-system/adapters/hermes-nav.css", "text/css"),
 }
 CUSTOMERS = [
     {"case_id": CASE_ID, "email": EMAIL, "uid": 204800, "country": "United States", "owner": None,
@@ -753,7 +753,7 @@ def check_multihue(browser):
                 assert page.evaluate('document.documentElement.scrollWidth <= document.documentElement.clientWidth'), (width, theme, key)
                 if CAPTURE:
                     page.evaluate('window.scrollTo(0, 0)')
-                    page.screenshot(path=CAPTURE / f'zone-{key}-{theme}-{width}.png', animations='disabled')
+                    page.screenshot(path=CAPTURE / f'zone-{key}-{theme}-{width}.png', full_page=True, animations='disabled')
         state['zone_summary'] = dict(ready=0, manual=0, pending=0, whatsapp_today=dict(count=0, limit=20))
         page.get_by_role('tab', name='发券中心').click()
         expect(page.locator('#zone-ready')).to_have_text('0')

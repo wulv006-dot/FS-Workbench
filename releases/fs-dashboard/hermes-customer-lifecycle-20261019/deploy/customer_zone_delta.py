@@ -149,9 +149,9 @@ THEME_FILES = {
     'seo/fs-tokens.css': (TOKEN_SOURCE, '/var/lib/fs-navigation-formal-static/seo-ui-1e574026955c20b0/fs-tokens.css'),
     'fc-review/fs-tokens.css': (TOKEN_SOURCE, '/var/lib/fs-navigation-formal-static/fc-project-review-20261119-5dd53aaff318/fs-tokens.css'),
     'analytics/dashboard.css': (CAMPAIGN_ASSETS + 'dashboard.css', '/opt/fs-campaign-dashboard/analytics/dashboard.css'),
-    'ui/chrome.css': ('releases/fs-dashboard/hermes-navigation-range-20261019/candidate/hermes-chrome.css',
+    'ui/chrome.css': ('ui-system/adapters/chrome.css',
                       '/var/www/hub/chrome.css'),
-    'ui/hermes-nav.css': ('releases/fs-dashboard/hermes-navigation-range-20261019/candidate/hermes-nav.css',
+    'ui/hermes-nav.css': ('ui-system/adapters/hermes-nav.css',
                           '/var/www/hub/hermes-nav.css'),
     'ui/navigation-experience.css': ('ui-system/modules/navigation-experience/navigation-experience.css',
                                      '/var/www/hub/navigation-experience.css'),
@@ -243,7 +243,13 @@ def prepare(repo, source_commit, previous_commit, capture, stage, scope=SCOPE):
         if scope == SHARED_THEME_SCOPE:
             path = THEME_FILES[name][0]
         data = blob(source_commit, path)
-        baseline_path = PREVIOUS_TOKEN_SOURCE if scope == SHARED_THEME_SCOPE and path == TOKEN_SOURCE else path
+        baseline_path = path
+        if scope == SHARED_THEME_SCOPE:
+            if path == TOKEN_SOURCE:
+                baseline_path = PREVIOUS_TOKEN_SOURCE
+            elif name in ('ui/chrome.css', 'ui/hermes-nav.css'):
+                archive = 'releases/fs-dashboard/hermes-navigation-range-20261019/candidate/'
+                baseline_path = archive + ('hermes-chrome.css' if name == 'ui/chrome.css' else 'hermes-nav.css')
         if scope == SHARED_THEME_SCOPE and name == 'ui/login.html':
             token_import = b'@import url("../../tokens/fs-tokens.css");'
             if data.count(token_import) != 1:
