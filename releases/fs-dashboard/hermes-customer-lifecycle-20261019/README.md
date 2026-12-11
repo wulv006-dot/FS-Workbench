@@ -96,6 +96,27 @@
 - 两张品牌图片当前省略。取得公开 HTTPS 图片地址后可补新版 Logo 和 Max 素材。
 - 触发自然日额度、邮箱频率上限或当地静默时段时延后券到账通知。再次满足发送条件时，按原批次重查有效期、登记和核销状态，按当前登记状态渲染模板。
 
+### 每周自动邮件内容与 A/B 预览
+
+mid 的 churn、long_churn 各有 issued 和 pending_register 两种首封，另外两种提醒为 `reminder-register`、`reminder-expiry`。这六个键均指向 FC 27 Coins 商品页，保留原 UTM，`utm_campaign` 结尾为 `_a` 或 `_b`。登记和登录在结账时完成，选券后才享受折扣。
+
+同一 `customer_id` 取 SHA-256 首字节的奇偶固定分组（偶数 a，奇数 b）。缺少 ID 时改取去除首尾空格并 casefold 的邮箱。无客户身份的后台样张展示 A。发送结果可按消息的 `variant`、`template` 后缀或已有发送账本 `sends.fingerprint` 的 `a-` / `b-` 前缀识别版本，链接按 UTM 对应点击和下单。high/ultra 的普通首封沿用原文案和按钮。
+
+每周一复制 [示例 JSON](maintenance-weekly-content.example.json)，填写当周 `week_of`（UTC 起始日期）和带时区的 `expires_at`（到点失效）。在本目录运行以下命令，Windows PowerShell 中的 `PYTHONPATH` 包含邮件和客户分层两个源码目录。
+
+```powershell
+$env:PYTHONPATH = "source;../customer-segments-20261124/source"
+python -m maintenance_weekly_content validate maintenance-weekly-content.example.json
+python -m maintenance_weekly_content preview maintenance-weekly-content.example.json --out weekly-previews
+```
+
+Linux 源码工作区使用 `PYTHONPATH=source:../customer-segments-20261124/source`，安装环境可从 `/opt/fs-hermes-fc` 运行相同模块。预览命令对一份校验后的内容快照输出十二个 `<键>-<a或b>.html` 文件，使用模拟券值和到期时间。
+
+- `variants.a`、`variants.b` 按实际键逐字段覆盖，例如 `mid-long_churn-pending_register`。可覆盖 `subject`、`preheader`、`intro`、`cta`，仅支持 `{coupon_percent}` 和 `{expiry_utc}`。省略的字段取该版本的静态文案。
+- `images.hero` 可放一张头图，`images.cards` 可放一至三张球员卡，两者可分别省略。每张使用与示例头图相同的 `url`、`alt`、整数 `width` 和 `height`，可加 `caption`。图片须来自 `mmoexp.com`、`www.mmoexp.com` 或 `assets.mmoexp.com` 的 HTTPS 地址。校验检查配置和地址格式，预览时核对远程图实际可见。
+- 核对预览后，在现有数据目录内用临时文件原子替换 `/var/lib/fs-hermes-fc/maintenance-weekly-content.json`。每次渲染重新读取。文件缺失、未到起始日、已过期或任一字段无效时，六个键整份回退静态 A/B 文案，省略周图片区块。纯文本始终使用文本版。
+- 首次程序发布 scope 为 `customer-zone-email-weekly-20261211`，包含两个发信入口、周内容模块、静态文案和六个 granted HTML 布局。周 JSON 由运营单独维护。程序回退沿原 scope 的 CAS 备份执行。
+
 ### 自动邮件提醒
 
 - 待注册提醒从派券满 48 小时起、券仍有效时可发。到期提醒以 Admin 原券批次的实际到期时间为准，剩余 36–48 小时时可发，两端均包含。每种提醒默认关闭，以原券批次和提醒类型去重。模拟在后台计算候选与排除原因，按邮箱统计候选人数。发信前查询原批次与 Admin 核销，并按邮箱检查 MMOEXP 派券后的新单，含未支付单。实时证据缺失时暂缓。

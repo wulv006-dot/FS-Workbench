@@ -1,0 +1,20 @@
+{
+  "week_of": "2026-12-07",
+  "expires_at": "2026-12-14T00:00:00Z",
+  "variants": {
+    "a": {
+      "mid-churn-issued": {"cta": "Shop FC 27 Coins"}
+    },
+    "b": {
+      "mid-churn-issued": {"cta": "See Today's Coin Prices"}
+    }
+  },
+  "images": {
+    "hero": {
+      "url": "https://www.mmoexp.com/events/assets/weekly-hero.webp",
+      "alt": "FC 27 Weekly Scout",
+      "width": 500,
+      "height": 200
+    }
+  }
+}

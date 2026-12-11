@@ -70,7 +70,7 @@ class ReminderMail:
     def _grants(self, kind, *, mid=False):
         with self.maintenance.ledger.db() as db:
             return [dict(row) for row in db.execute(
-                """SELECT e.id,e.batch,e.email,e.state,e.job_id,e.dispatch_at,e.rule_body,
+                """SELECT e.id,e.customer_id,e.batch,e.email,e.state,e.job_id,e.dispatch_at,e.rule_body,
                           CASE WHEN m.entry_id IS NULL THEN c.body ELSE v.body END AS body,v.body AS event_body
                    FROM maintenance_entries e LEFT JOIN maintenance_customers c USING(customer_id)
                    JOIN maintenance_events v ON v.id=e.event_id
@@ -137,11 +137,11 @@ class ReminderMail:
         return None
 
     @staticmethod
-    def _message(kind, row, expiry):
+    def _message(kind, row, expiry, now):
         event = json.loads(row['event_body'])
         terms = json.loads(row['rule_body'])['template']
         return selected_message(event['tier'], event['stage'], row['state'], terms, row['dispatch_at'],
-                                reminder=kind, expires_at=expiry)
+                                reminder=kind, now=now, expires_at=expiry, customer_id=row['customer_id'], email=row['email'])
 
     def _expiries(self, kind, rows):
         if kind != 'expiry' or not rows:
@@ -205,7 +205,7 @@ class ReminderMail:
                               self._order_reason(row, orders) or self._coupon_reason(kind, row, used))
                     if not reason:
                         try:
-                            message = self._message(kind, row, expiries.get(row['batch']))
+                            message = self._message(kind, row, expiries.get(row['batch']), now)
                         except EVIDENCE_ERRORS:
                             reason = 'template_unavailable'
                         else:
@@ -256,7 +256,7 @@ class ReminderMail:
                 expiry = self._expiries(kind, [row]).get(row['batch'])
                 if self._window(kind, row, self.maintenance.clock(), expiry):
                     continue
-                message = self._message(kind, row, expiry)
+                message = self._message(kind, row, expiry, now)
                 start = coupon_time(row['dispatch_at']) - timedelta(seconds=1)
                 if self._coupon_reason(kind, row, self._usage(start, now)):
                     continue

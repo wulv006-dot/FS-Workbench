@@ -20,6 +20,7 @@ from maintenance_ledger import SHANGHAI
 from maintenance_outreach import COUPONS, COUNTRIES, SHOP, STAGES, coupon_validity
 from maintenance_review import canonical, coupon_time, email_key, valid_email
 from maintenance_stages import FOLLOW_UP
+from maintenance_weekly_content import weekly_for
 
 
 CHANNEL_DIR = Path('/opt/marketing-worker/_email_private')
@@ -143,11 +144,13 @@ def campaign_url(url, campaign):
     return parts._replace(query=urlencode(query)).geturl()
 
 
-def coupon_copy(key, values):
+def coupon_copy(key, values, variant=None, overrides=None):
     table = json.loads(COPY_TABLE.read_text('utf-8'))
     fields = ('subject', 'preheader', 'intro', 'instructions', 'cta')
     try:
         entry = table[key]
+        if variant:
+            entry = {**entry[variant], **overrides, 'instructions': entry['instructions']}
         if not all(isinstance(entry[field], str) and entry[field].strip() for field in fields):
             raise ValueError('maintenance_email_copy')
         content = [entry[field].format_map(values) for field in fields]
@@ -169,19 +172,22 @@ def sample_coupon(tier, stage):
     return SAMPLE
 
 
-def selected_message(tier, stage, state, coupon, dispatch_at=None, *, now=None, reminder=None, expires_at=None):
+def selected_message(tier, stage, state, coupon, dispatch_at=None, *, now=None, reminder=None, expires_at=None,
+                     customer_id=None, email=None, weekly_content=None):
     if (tier not in ('high', 'ultra', 'mid') or stage not in FOLLOW_UP
             or state not in ('none', 'issued', 'pending_register')
             or (tier == 'mid' and (stage == 'silent' or state == 'none'))):
         raise ValueError('maintenance_email_template')
-    variant = 'none' if state == 'none' else 'granted'
-    name = f'{tier}-{STAGES[stage]}-email-{variant}'
+    layout_state = 'none' if state == 'none' else 'granted'
+    variant = None
+    weekly_images = ''
+    name = f'{tier}-{STAGES[stage]}-email-{layout_state}'
     layout = name.replace('mid-', 'high-', 1) if tier == 'mid' else name
     html = (TEMPLATES / (layout + '.html')).read_text('utf-8')
     plain = (TEMPLATES / (layout + '.txt')).read_text('utf-8')
     subject = unescape(re.search(r'<title>([^<]+)</title>', html)[1])
     values = dict(shop_url=SHOP, coupons_url=COUPONS)
-    if variant == 'granted':
+    if layout_state == 'granted':
         try:
             percent = Decimal(100) - Decimal(str(coupon['reduce']))
             cap = Decimal(str(coupon['max_reduce']))
@@ -201,12 +207,23 @@ def selected_message(tier, stage, state, coupon, dispatch_at=None, *, now=None, 
             raise ValueError('maintenance_email_coupon_terms') from None
         terms = dict(coupon_percent=format(percent.normalize(), 'f'))
         key = f'reminder-{reminder}' if reminder else f'{tier}-{STAGES[stage]}-{state}'
-        subject, preheader, intro, instructions, cta = coupon_copy(key, dict(terms, expiry_utc=expiry))
+        overrides = {}
+        if reminder or tier == 'mid':
+            identity = str(customer_id) if customer_id not in (None, '') else email_key(email)
+            variant = ('a', 'b')[sha256(identity.encode()).digest()[0] % 2] if identity else 'a'
+            name += '-' + variant
+            overrides, weekly_images = weekly_for(key, variant, now, weekly_content)
+            if not reminder:
+                key = 'mid-' + state
+        subject, preheader, intro, instructions, cta = coupon_copy(
+            key, dict(terms, expiry_utc=expiry), variant, overrides)
         values.update(terms)
         if state == 'pending_register':
             values['coupons_url'] = SIGNUP_URL
             html = html.replace('>Account Coupon</p>', '>Reserved Coupon</p>')
             plain = plain.replace('ACCOUNT COUPON (NO CODE NEEDED)', 'RESERVED COUPON (SIGN UP TO CLAIM)')
+        if variant:
+            values['coupons_url'] = SHOP
         html = html.replace('>View My Coupon</', '>' + escape(cta) + '</')
         plain = plain.replace('View My Coupon: ', cta + ': ')
         html = re.sub(r'<title>[^<]+</title>', lambda _: '<title>' + escape(subject) + '</title>', html, count=1)
@@ -224,6 +241,8 @@ def selected_message(tier, stage, state, coupon, dispatch_at=None, *, now=None, 
 
     campaign = (f'reminder_{reminder}_{tier}_{STAGES[stage]}' if reminder
                 else f'coupon_{state}_{tier}_{STAGES[stage]}')
+    if variant:
+        campaign += '_' + variant
     for key in ('shop_url', 'coupons_url'):
         values[key] = campaign_url(values[key], campaign)
 
@@ -235,8 +254,10 @@ def selected_message(tier, stage, state, coupon, dispatch_at=None, *, now=None, 
         return content
 
     content, text = render(html, html=True), render(plain)
-    return dict(template=name, revision=sha256((content + '\0' + text).encode()).hexdigest(),
-                subject=render(subject), html=content, text=text)
+    content = content.replace('<!-- weekly-images -->', weekly_images)
+    revision = sha256((content + '\0' + text).encode()).hexdigest()
+    return dict(template=name, revision=f'{variant}-{revision}' if variant else revision,
+                subject=render(subject), html=content, text=text, variant=variant)
 
 
 def channel(directory=None):
@@ -707,7 +728,7 @@ class CouponMail:
             pauses = db.execute('SELECT started,ended FROM maintenance_email_pauses WHERE ended IS NOT NULL').fetchall() if since else []
             floor = min([earliest.timestamp(), *(pause['started'] for pause in pauses)])
             dispatch_day = datetime.fromtimestamp(floor, SHANGHAI).date().isoformat()
-            rows = db.execute("""SELECT e.batch,e.email,e.state,e.dispatch_at,e.rule_body,e.job_id,
+            rows = db.execute("""SELECT e.customer_id,e.batch,e.email,e.state,e.dispatch_at,e.rule_body,e.job_id,
                                         CASE WHEN m.entry_id IS NULL THEN c.body ELSE v.body END AS body,
                                         v.body AS event_body,d.batch AS deferred
                                  FROM maintenance_entries e LEFT JOIN maintenance_customers c USING(customer_id)
@@ -807,7 +828,7 @@ class CouponMail:
         elif not eligible(row, terms, now):
             return None
         return state, selected_message(customer['tier'], customer['stage'], state, terms, row['dispatch_at'],
-                                       expires_at=expiry)
+                                       now=now, expires_at=expiry, customer_id=row['customer_id'], email=row['email'])
 
     def _trip_if_needed(self, config, measured):
         reason = self.circuit_reason(measured)
