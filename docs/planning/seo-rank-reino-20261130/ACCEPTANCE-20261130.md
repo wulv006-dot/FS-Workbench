@@ -29,7 +29,7 @@
 ## 待自然周期验收
 
 1. 2026-12-01 03:20 的首个自然批次：reino 来源发布、能见度和告警生成、页面出现真实排名、深度 20 是否生效（看 `reino-health` 中的 `max_effective_depth`）。
-2. 连续 3 晚验收通过后，把 `/etc/fs-seo/config.json` 的 `sources.serp.enabled` 改为 false，停用 Bright Data，经原发布器执行。
+2. 12 月 11 日确认四游戏一起停采，保留历史。发布范围、归档和读回见[停采清单](BRIGHT-DATA-STOP-20261211.md)。
 3. 钉钉推送：由吴律指定群后写入 `/etc/fs-seo/notify.json`（root 0600）并开启。
 4. 技术侧清单见 [TECH-CHECKLIST.md](TECH-CHECKLIST.md)，包括深度 20 是否生效、墨西哥地区映射、单端同步写坏另一端等。
 
