@@ -50,11 +50,21 @@ def _pause(channel: str, *, rate_limited: bool = False) -> StateError:
     return StateError(reason)
 
 
-def _blocked(channel: str, *, rate_limited: bool = False) -> StateError:
+def _blocked(channel: str, url: str, status: int | None, *, challenge: bool) -> CardFetchError:
+    rate_limited = status == 429
     if channel == "proxy":
         # A rotating proxy fails on some exit IPs; the caller retries another IP.
-        return StateError("FUTGG_PROXY_RATE_LIMITED" if rate_limited else "FUTGG_PROXY_BLOCKED")
-    return _pause(channel, rate_limited=rate_limited)
+        reason = "FUTGG_PROXY_RATE_LIMITED" if rate_limited else "FUTGG_PROXY_BLOCKED"
+    else:
+        reason = str(_pause(channel, rate_limited=rate_limited))
+    stage = "图片 CDN" if url.startswith(ASSET_ROOT) else "球员页面" if url.startswith(PAGE_ORIGIN + "/") else "中继"
+    route = {"proxy": "代理", "direct": "直连", "relay": "中继"}[channel]
+    evidence = [route, stage]
+    if isinstance(status, int):
+        evidence.append(f"HTTP {status}")
+    if challenge:
+        evidence.append("站点验证页")
+    return CardFetchError(reason, (" · ".join(evidence),))
 
 
 def _read(opener, url: str, limit: int, mime: str, *, channel: str = "direct",
@@ -74,7 +84,7 @@ def _read(opener, url: str, limit: int, mime: str, *, channel: str = "direct",
             request = urllib.request.Request(url, headers={"User-Agent": ua, "Accept": mime})
             with opener(request, timeout=timeout) as response:
                 if response.headers.get("cf-mitigated", "").lower() == "challenge":
-                    raise _blocked(channel)
+                    raise _blocked(channel, url, getattr(response, "status", None), challenge=True)
                 if response.headers.get_content_type() != mime:
                     raise StateError("FUTGG_RESPONSE_FORMAT")
                 data = response.read(limit + 1)
@@ -85,7 +95,7 @@ def _read(opener, url: str, limit: int, mime: str, *, channel: str = "direct",
             if exc.code not in (403, 429) and exc.headers.get("cf-mitigated", "").lower() != "challenge":
                 raise
             with exc:
-                raise _blocked(channel, rate_limited=exc.code == 429) from None
+                raise _blocked(channel, url, exc.code, challenge=exc.headers.get("cf-mitigated", "").lower() == "challenge") from None
         finally:
             _next_request = time.monotonic() + gap
 
