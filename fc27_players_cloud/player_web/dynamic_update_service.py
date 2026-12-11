@@ -29,7 +29,7 @@ from .card_images import encode_card_image
 from .client_factory import player_client
 from .collection import collection_lock
 from .direct_model_payload import ATTRIBUTE_COLUMNS, _equivalent, _missing, _number, _selected, _text, _values
-from .futgg_cards import CardFetchError, fetch_card_image
+from .futgg_cards import CardFetchError, fetch_dynamic_card_image
 from .media_client import ImageUploadError, ImageUploadNotStarted, upload_image
 from .repository import Repository, StateError, digest, now
 from .settings import Settings
@@ -59,6 +59,18 @@ def edit_model_dynamic_attributes(client: Any, changes: Mapping[str, Any], live:
     ignored = {"shelf_time", "_format", "_extend", "stat_buy", "stat_cart", "stat_view", "time"}
     form = {key: value for key, value in live.items() if key not in ignored}
     form.update(changes)
+    # Admin GET exposes defaults. POST reads the native edit controls for every property.
+    form["more"] = deepcopy(changes["more"])
+    for prop in form["more"]["baseprop"]:
+        default = prop["default"]
+        if prop["input_type"] == 4:
+            prop.setdefault("monodromy", default["monodromy"])
+        elif prop["input_type"] in (2, 3):
+            prop.setdefault("base", default["checked_item"])
+            prop.setdefault("custom", default["monodromy"])
+        else:
+            raise StateError("UNSUPPORTED_ATTRIBUTE_TYPE")
+        prop["price"] = default["price"]
     if "icon" in changes:
         form["icon"] = _positive_id(changes["icon"], "模型图片附件 ID")
     form["id"] = _positive_id(live["id"], "模型 ID")
@@ -557,8 +569,6 @@ def _validate_dynamic_readback(
     actual_props = {str(p.get("name")): p for p in actual_more.get("baseprop") or [] if isinstance(p, Mapping)}
     for expected in expected_more.get("baseprop") or []:
         name = str(expected.get("name") or "")
-        if name not in SYNCED_ATTRIBUTE_COLUMNS:
-            continue
         actual = actual_props.get(name)
         if not actual:
             raise StateError(f"DYNAMIC_READBACK_MISMATCH:{name}")
@@ -804,7 +814,7 @@ def _fetch_and_upload_image(
     if not player_id or not resource_id:
         return {"attempted": False, "status": "ea_id_missing", "reason": "EA_CARD_ID_MISSING"}
     try:
-        raw_bytes, events = fetch_card_image(player_id, resource_id)
+        raw_bytes, events = fetch_dynamic_card_image(player_id, resource_id)
         encoded, (width, height) = encode_card_image(raw_bytes, "png", settings.image_output_format)
     except (CardFetchError, StateError) as exc:
         events = exc.events if isinstance(exc, CardFetchError) else []
@@ -891,6 +901,7 @@ def execute_dynamic_update_plan(
     unknown_count = 0
     failed_count = 0
     stopped = False
+    image_access_error = ""
     current_source = None
     source_error = None
     if recheck_source:
@@ -966,8 +977,12 @@ def execute_dynamic_update_plan(
             image_result = (recovered_images or {}).get(model_id)
             if image_result is None and uploaded_only:
                 image_result = {"attempted": False, "status": "awaiting_card", "reason": "AWAITING_FULL_CARD"}
+            if image_result is None and image_access_error and item.get("image_refresh_planned"):
+                image_result = {"attempted": False, "status": "fetch_failed", "reason": "AWAITING_FULL_CARD", "fetch_events": [image_access_error]}
             if image_result is None:
                 image_result = _fetch_and_upload_image(settings, client, execution_id, item)
+                if image_result.get("reason") in {"FUTGG_PROXY_BLOCKED", "FUTGG_PROXY_RATE_LIMITED", "FUTGG_DIRECT_BLOCKED", "FUTGG_PAUSED"}:
+                    image_access_error = image_result["reason"]
         except ImageUploadError as exc:
             unknown_count += 1
             repository.set_execution_item(execution_id, model_id, "unknown",
@@ -1146,6 +1161,16 @@ def recover_rejected_update(settings: Settings, repository: Repository, client: 
             if row["status"] == "not_started" and result.get("error") == "DYNAMIC_SOURCE_CHANGED":
                 continue
             image = (entries.get(mid) or {}).get("image_result") or {}
+            if row["status"] == "verified" and image.get("status") == "uploaded":
+                live = client.get_model(mid)
+                if (extract_model_id(live) != mid or extract_futbin_id(live) != item["futbin_id"]
+                        or str(live.get("gid")) != "1327" or str(live.get("cid")) != "9627"
+                        or not image.get("attachment_id") or live.get("icon") != image["attachment_id"]
+                        or result.get("icon") != image["attachment_id"] or live.get("title") != item["title_after"]
+                        or build_dynamic_model_update(live, item["source_row"])["has_changes"]):
+                    raise StateError(f"DYNAMIC_RECOVERY_REQUIRES_READBACK:{mid}")
+                reused[mid] = image
+                continue
             if (row["status"] != "unknown" or result.get("phase") != "model_edit_or_readback"
                     or "code: 0" not in str(result.get("error"))
                     or "msg=请选择游戏！" not in str(result.get("error"))

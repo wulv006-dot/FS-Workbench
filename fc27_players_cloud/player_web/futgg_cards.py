@@ -188,6 +188,25 @@ def _relay_image(opener, entry: str, card: str,
     raise CardFetchError(reason, (*prefix, reason)) from None
 
 
+def fetch_dynamic_card_image(player_id: str, resource_id: str) -> tuple[bytes, tuple[str, ...]]:
+    """Use the configured collection route from the first request in a player update."""
+    if not all(re.fullmatch(r"[1-9][0-9]{0,11}", value) for value in (player_id, resource_id)):
+        raise StateError("EA_CARD_ID_MISSING")
+    card = f"27-{resource_id}"
+    proxy = _proxy_url()
+    channel = "proxy" if proxy else "direct"
+    opener = _proxy_opener(proxy) if proxy else urllib.request.build_opener(_NoRedirect()).open
+    try:
+        data = _direct_image(opener, f"{PAGE_ORIGIN}/players/{player_id}/{card}/",
+                             player_id, card, channel=channel)
+    except urllib.error.HTTPError as exc:
+        with exc:
+            raise StateError("FUTGG_CARD_NOT_FOUND" if exc.code == 404 else f"FUTGG_HTTP_{exc.code}") from None
+    except (OSError, HTTPException):
+        raise StateError(f"FUTGG_{channel.upper()}_UNAVAILABLE") from None
+    return data, (f"FUTGG_{channel.upper()}_OK",)
+
+
 def fetch_card_image(player_id: str, resource_id: str) -> tuple[bytes, tuple[str, ...]]:
     if not all(re.fullmatch(r"[1-9][0-9]{0,11}", value) for value in (player_id, resource_id)):
         raise StateError("EA_CARD_ID_MISSING")
