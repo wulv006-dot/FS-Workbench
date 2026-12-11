@@ -7,6 +7,9 @@ from report import unverified
 STALE_LOCK_SECONDS = 900
 EX_TEMPFAIL = 75
 
+SQLITE_LIBRARY = Path(__file__).parent/'runtime/sqlite-3.53.4/lib/libsqlite3.so.0'
+CRITICAL_OUTBOX = Path('outbox') / 'critical'
+
 def now():
     return datetime.now(timezone.utc).isoformat()
 
@@ -31,8 +34,13 @@ def atomic(path, value):
 
 def probe():
     try:
+        if not SQLITE_LIBRARY.is_file():
+            return unverified('MonitorSQLiteRuntimeMissing')
+        environment = dict(os.environ)
+        previous = environment.get('LD_LIBRARY_PATH')
+        environment['LD_LIBRARY_PATH'] = str(SQLITE_LIBRARY.parent) + (os.pathsep + previous if previous else '')
         child = subprocess.run([sys.executable,'-B',str(Path(__file__).with_name('probe_worker.py'))],
-                               capture_output=True, text=True, timeout=40)
+                               capture_output=True, text=True, timeout=40, env=environment)
         if child.returncode:
             return unverified('ProbeProcessFailed')
         value = json.loads(child.stdout)
@@ -71,8 +79,11 @@ def apply_prewrite_recovery(value):
         failed = datetime.fromisoformat(proof['failed_completed_at'].replace('Z','+00:00'))
         captured = datetime.fromisoformat(value['captured_at'].replace('Z','+00:00'))
         interval = coin.get('config',{}).get('interval_minutes')
+        same_job = (proof.get('same_failed_job_collection') is True and collection['run_id'] == job['job_id'] and
+                    datetime.fromisoformat(job['created_at'].replace('Z','+00:00')) <= newer <=
+                    datetime.fromisoformat(collection['quote_created_at'].replace('Z','+00:00')) <= failed)
         if (type(interval) is not int or interval <= 0 or newer.utcoffset() is None or failed.utcoffset() is None or
-                not failed < newer or not -60 <= (captured-newer).total_seconds() <= interval*60+900):
+                not (failed < newer or same_job) or not -60 <= (captured-newer).total_seconds() <= interval*60+900):
             return value
     except (KeyError,TypeError,ValueError):
         return value
@@ -102,7 +113,7 @@ def collect_bounded(run_probe=probe, sleep=time.sleep):
                                      'interval_seconds':10, 'maximum_total_seconds':140}
     return value
 
-def persist(directory, value):
+def persist(directory, value, *, bot_alerts=False):
     try:
         previous = json.loads((directory / 'latest.json').read_text(encoding='utf-8'))
     except (OSError, ValueError):
@@ -110,7 +121,9 @@ def persist(directory, value):
     fingerprint = signature(value)
     previous_fingerprint = signature(previous) if previous.get('status') else None
     value['incident_fingerprint'] = fingerprint
-    if fingerprint != previous_fingerprint and (value['status'] != 'healthy' or previous.get('status') in {'critical','warning','unverified'}):
+    if bot_alerts:
+        persist_critical_alerts(directory, value, previous)
+    elif fingerprint != previous_fingerprint and (value['status'] != 'healthy' or previous.get('status') in {'critical','warning','unverified'}):
         stamp = datetime.fromisoformat(value['finished_at']).strftime('%Y%m%dT%H%M%S%fZ')
         # Same transition survives a crash before latest.json is replaced.
         event_id = hashlib.sha256((str(previous.get('finished_at'))+str(previous_fingerprint)+fingerprint).encode()).hexdigest()
@@ -138,6 +151,58 @@ def persist(directory, value):
     names = sorted(name for name in os.listdir(history) if name.endswith('.json'))
     for name in names[:-8640]:
         (history / name).unlink()
+
+def enqueue_critical_event(directory, event):
+    target = directory / CRITICAL_OUTBOX / (event['event_id'] + '.json')
+    if not target.exists():
+        atomic(target, event)
+
+
+def persist_critical_alerts(directory, value, previous):
+    path = directory / 'critical-alerts.json'
+    issues = {row['code']: row for row in value.get('issues', []) if row['level'] == 'critical'}
+    state = json.loads(path.read_text(encoding='utf-8')) if path.exists() else None
+    if state is None and previous.get('status'):
+        # Existing installations adopt the first live report with the new policy.
+        active = dict.fromkeys(issues, 0)
+    else:
+        active = state['active'] if state else {}
+    if state:
+        if state.get('event'):
+            enqueue_critical_event(directory, state['event'])
+        if state['finished_at'] == value['finished_at']:
+            return
+
+    present = {row['code'] for row in value.get('issues', [])}
+    verified = value['status'] != 'unverified' and 'collection_unavailable' not in present
+    new = sorted(issues.keys() - active.keys())
+    updated = dict.fromkeys(issues, 0)
+    recovered = []
+    for code in sorted(active.keys() - issues.keys()):
+        rpg_task_unverified = code.startswith('rpg_task_failed:') and 'rpg_state_unavailable' in present
+        misses = active[code] + 1 if verified and code not in present and not rpg_task_unverified else 0
+        if misses == 2:
+            recovered.append(code)
+        else:
+            updated[code] = misses
+
+    next_state = {'finished_at': value['finished_at'], 'active': updated}
+    if new or recovered:
+        kind = 'incident' if new else 'recovery'
+        identity = {'finished_at': value['finished_at'], 'new': new, 'recovered': recovered}
+        event_id = hashlib.sha256(json.dumps(identity, sort_keys=True).encode()).hexdigest()
+        next_state['event'] = {'event_id': event_id, 'created_at': value['finished_at'],
+                               'kind': kind, 'status': value['status'],
+                               'issues': [issues[code] for code in new],
+                               'recovered_codes': recovered,
+                               'operation_ids': sorted(row['operation_id'] for row in value.get('unknown_operations') or [])
+                               if 'coin_execution_needs_reconcile' in new else [],
+                               'delivery_state': 'pending', 'attempt_count': 0, 'acknowledged_at': None}
+    # Commit the transition and event together so an interrupted enqueue can resume.
+    atomic(path, next_state)
+    if next_state.get('event'):
+        enqueue_critical_event(directory, next_state['event'])
+
 
 def persist_cycle_recovery(directory, value, previous, control):
     import uuid
@@ -203,8 +268,8 @@ def main():
             # Outbox first: a crash before control publication retries the same event ID.
             persist_cycle_recovery(args.output_dir, value, previous, controls(value, previous))
             persist_controls(args.output_dir, value)
-            persist(args.output_dir, value)
-            from delivery import deliver
+            from delivery import BOT_CONFIG, deliver
+            persist(args.output_dir, value, bot_alerts=BOT_CONFIG.exists())
             delivery = deliver(args.output_dir, args.delivery_config)
             print(json.dumps({'status':value['status'], 'finished_at':value['finished_at'],
                               'delivery_state':delivery['state'], 'delivered':False}))
