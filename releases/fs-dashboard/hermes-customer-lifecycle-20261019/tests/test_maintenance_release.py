@@ -139,6 +139,13 @@ class MaintenanceRelease(unittest.TestCase):
         }, targets)
         self.assertEqual(set(), new_files)
 
+    def test_email_wording_scope_updates_only_existing_templates_and_copy(self):
+        targets, new_files = delta.SCOPES['customer-zone-email-wording-20261211']
+        self.assertEqual(25, len(targets))
+        self.assertEqual('/opt/fs-hermes-fc/coupon-email-templates/coupon-copy.json', targets[delta.COUPON_COPY])
+        self.assertTrue(all(name.startswith('source/coupon-email-templates/') for name in targets))
+        self.assertEqual(set(), new_files)
+
     def test_campaign_preview_hotfix_stages_only_two_existing_sources(self):
         source_commit, previous_commit = '1' * 40, '2' * 40
         scope = 'customer-zone-campaign-preview-hotfix-20261207'

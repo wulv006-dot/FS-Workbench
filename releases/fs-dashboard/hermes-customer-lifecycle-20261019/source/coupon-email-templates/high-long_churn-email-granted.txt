@@ -1,6 +1,6 @@
 Hi there,
 
-It has been over two months since your last FC 27 Coins order on MMOEXP. If you are rebuilding your team for upcoming Promos or Weekend League, we added your {coupon_percent}% off return coupon to your email account, valid for {coupon_valid_days} days.
+It has been over two months since your last FC 27 Coins order on MMOEXP. If you are rebuilding your team for upcoming Promos or FUT Champions, we added your {coupon_percent}% off return coupon to your email account, valid for {coupon_valid_days} days.
 
 ----------------------------------------
 ACCOUNT COUPON (NO CODE NEEDED)
