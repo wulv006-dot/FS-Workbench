@@ -148,6 +148,19 @@ location = /dashboard/workspace-assets/workspace/shell.js {{
             (self.root / target[1:]).write_bytes(raw)
         self.assertEqual(self.release.prepare(self.root, self.root / 'no-op')['manifest']['files'], [])
 
+    def test_shared_theme_replaces_old_palette_in_existing_static_shell(self):
+        archived = MODULE.parents[3] / 'releases/fs-dashboard/ui-system-20261015/native/assets/ui/fs-tokens.css'
+        palette = archived.read_bytes().replace(b'\r\n', b'\n').split(b'\n', 1)[1].strip()
+        target = self.root / HOME[1:]
+        target.write_bytes(b'<html><head><style>' + palette + b'\n.other{display:grid}</style></head>'
+                           + b'<script src="/__hub/nav.js"></script></html>')
+        stage = self.root / 'theme'
+        self.release.prepare(self.root, stage, shared_theme=True)
+        result = (stage / 'candidate' / self.release.candidate_name(HOME)).read_bytes()
+        self.assertIn(b'ui/fs-tokens.css?v=2-20261211"', result)
+        self.assertNotIn(b'--fs-brand:#1f6f73', result)
+        self.assertIn(b'.other{display:grid}', result)
+
     def test_either_script_change_rolls_every_consumer(self):
         before = self.release.prepare(self.root, self.root / 'before')['version']
         scripts = self.root / 'scripts'

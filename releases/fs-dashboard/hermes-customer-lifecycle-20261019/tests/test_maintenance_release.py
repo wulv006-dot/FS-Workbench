@@ -104,6 +104,31 @@ class MaintenanceRelease(unittest.TestCase):
         self.assertEqual(set(), new_files)
         self.assertEqual({'source/maintenance_campaign_effects.py'}, delta.SCOPES[delta.CAMPAIGN_EFFECTS_SCOPE][1])
 
+    def test_multihue_scopes_are_static_only(self):
+        shared, new = delta.SCOPES['fs-shared-theme-20261211']
+        root = '/var/lib/fs-navigation-formal-static/'
+        self.assertEqual({
+            root + 'workspace-native-20261006-561eda9b98e2/ui/fs-tokens.css',
+            '/opt/fs-campaign-dashboard/analytics/fs-tokens.css',
+            root + 'seo-ui-1e574026955c20b0/fs-tokens.css',
+            root + 'fc-project-review-20261119-5dd53aaff318/fs-tokens.css',
+            '/opt/fs-campaign-dashboard/analytics/dashboard.css',
+            '/var/www/hub/hermes-nav.css',
+            '/var/www/hub/navigation-experience.css',
+            '/var/www/dashboard/fs-home/hubnav.css',
+            root + 'workspace-native-20261006-561eda9b98e2/ui/hubnav.css',
+            '/var/www/dashboard/tasks/styles.css',
+            '/opt/auth-portal/login.html',
+            '/opt/auth-portal/registration-runtime/20261007-ca6258ad/web/base.css',
+            root + 'management-20261103-35b15739c381/management.css',
+            root + 'management-home-profit-9f3ebcdd6009/management-live.css',
+        }, set(shared.values()))
+        self.assertFalse(new)
+        customer, new = delta.SCOPES['customer-zone-multihue-20261211']
+        self.assertEqual({release.STATIC + '/' + name for name in ('index.html', 'page.css', 'phase.js')},
+                         set(customer.values()))
+        self.assertFalse(new)
+
     def test_ui_upgrade_scope_updates_only_three_frontend_files(self):
         targets, new_files = delta.SCOPES['customer-zone-ui-upgrade-20261211']
         self.assertEqual({

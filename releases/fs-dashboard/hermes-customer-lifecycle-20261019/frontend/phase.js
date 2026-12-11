@@ -207,8 +207,9 @@
     host.append(node('h3', title), node('p', description, 'hint'));
     return host;
   }
-  function kpi(title, value, note) {
+  function kpi(title, value, note, tone = 'brand') {
     const card = node('div', undefined, 'phase-kpi');
+    card.dataset.tone = tone;
     card.append(node('span', title), node('strong', count(value)), node('small', note));
     return card;
   }
@@ -231,8 +232,8 @@
     const kpis = node('div', undefined, 'phase-kpis');
     kpis.append(kpi('维护池', membership(null), matchingConfig ? 'FC27 累计有效消费 ≥ ' + amount(matchingConfig.tiers.high) : '按最近一次日更入池'),
       ...tiers.map(tier => kpi(label(tier) + '价值', membership(tier),
-        '沉默或流失 ' + count(membership(tier, row => ['silent', 'lost', 'long_lost'].includes(row.stage))) + ' 人')),
-      kpi('待你确认', ready, '当前待发区 · 发放前会再次核验'));
+        '沉默或流失 ' + count(membership(tier, row => ['silent', 'lost', 'long_lost'].includes(row.stage))) + ' 人', {mid: 'sky', high: 'ok', ultra: 'violet'}[tier])),
+      kpi('待你确认', ready, '当前待发区 · 发放前会再次核验', 'amber'));
     const flow = board('每天怎么运转', '启用规则筛选新进入阶段的客户，由程序复核。待发区需要管理员确认或剔除。');
     const steps = node('ol', undefined, 'phase-flow');
     for (const [index, [name, value, note]] of [
@@ -385,7 +386,7 @@
       const names = [tier, stage, customer_type].map(label);
       const open = button(count(total), () => fetchPage({tier, stage, customer_type}, 1), 'fs-btn phase-group-count');
       open.setAttribute('aria-label', names.join('、') + '，查看 ' + count(total) + ' 人名单');
-      return [...names, open];
+      return [tierChip(tier), stageChip(stage), label(customer_type), open];
     });
     content.replaceChildren(table(['价值档', '阶段', '新老客', '人数'], groups, '分组名单'), results);
     showPage(data);
@@ -594,6 +595,17 @@
     });
     return form;
   }
+  function stateChip(text, tone) {
+    const chip = node('span', text, 'phase-chip');
+    chip.dataset.tone = tone;
+    return chip;
+  }
+  function tierChip(tier) {
+    return stateChip(label(tier), {ultra: 'violet', high: 'sky', mid: 'ok'}[tier] || 'neutral');
+  }
+  function stageChip(stage) {
+    return stateChip(label(stage), {recent: 'ok', silent: 'amber', lost: 'danger', long_lost: 'danger'}[stage] || 'neutral');
+  }
   function pageQueue(data) {
     const current = view();
     const showActions = current !== 'delivery';
@@ -623,7 +635,9 @@
       }
       const display = row.display || {};
       const state = node('div', undefined, 'phase-queue-state');
-      state.append(node('span', label(display.state || row.state), 'phase-chip'));
+      const receiptState = display.state || row.state;
+      state.append(stateChip(label(receiptState), {issued: 'ok', confirmed: 'ok', pending_register: 'amber',
+        ready: 'amber', unknown: 'danger', failed: 'danger'}[receiptState] || 'neutral'));
       if (row.identity_status === 'pending_identity') {
         state.append(node('span', label(row.identity_status), 'phase-chip phase-chip-alert'));
         if (row.identity_reason) evidence.prepend(node('div', label(row.identity_status) + '：' + label(row.identity_reason)));
@@ -1096,6 +1110,8 @@
     if (compact) {
       compact.textContent = target.textContent.replace('今日 ', '');
       compact.classList.toggle('phase-alert', exceeded);
+      const pill = compact.closest('button');
+      pill.dataset.tone = exceeded ? 'danger' : pill.dataset.pending === 'true' ? 'amber' : 'neutral';
     }
   }
   function localTime(row) {
@@ -1431,7 +1447,7 @@
           countdowns.push([row, clock]);
           timing.append(date, clock);
           const spend = amount(row.amount_usd) + (row.unknown_amount_orders ? ' · 含 ' + count(row.unknown_amount_orders) + ' 笔金额未知' : '');
-          return [customer, shortCell(label(row.tier)), shortCell(label(row.stage)), spend,
+          return [customer, tierChip(row.tier), stageChip(row.stage), spend,
             evidence, couponDetails(row.coupon, row.rule_id), timing];
         }), '待发区客户名单', true) : node('p', rows.length ? '当前筛选暂无条目。' : '暂无条目。复核通过的客户将出现在这里。', 'hint'));
       syncSelection();
@@ -1515,9 +1531,13 @@
       button('导出 CSV', event => exportOutreach(event.currentTarget)));
   }
   function updateTodo(data) {
-    get('zone-ready').textContent = count(data.ready);
-    get('zone-contact').textContent = count(data.pending);
-    get('zone-manual').textContent = count(data.manual);
+    for (const [id, value] of [['zone-ready', data.ready], ['zone-contact', data.pending], ['zone-manual', data.manual]]) {
+      const number = get(id);
+      number.textContent = count(value);
+      const pill = number.closest('button');
+      if (id === 'zone-contact') pill.dataset.pending = String(value > 0);
+      pill.dataset.tone = value > 0 ? 'amber' : 'neutral';
+    }
     whatsappToday(data.whatsapp_today);
   }
   function searchCustomers(host, purpose = '') {
@@ -1789,23 +1809,25 @@
   function overviewCards(data, effect, funnel) {
     const contacts = board('本周联系用了哪些渠道？', data.week + ' 起，每个渠道分别按客户去重。');
     const contactStats = node('div', undefined, 'zone-overview-metrics');
-    for (const [channel, value] of Object.entries(data.contacts || {})) contactStats.append(kpi(label(channel), value, '位客户'));
+    for (const [channel, value] of Object.entries(data.contacts || {})) contactStats.append(kpi(label(channel), value, '位客户', {whatsapp: 'ok', email: 'sky', other: 'amber'}[channel]));
     const automatic = funnel?.week === data.week ? funnel.accepted_people : null;
-    contactStats.prepend(kpi('自动邮件', automatic, automatic == null ? '回执待核' : '位受理客户'));
+    contactStats.prepend(kpi('自动邮件', automatic, automatic == null ? '回执待核' : '位受理客户', 'brand'));
     contacts.append(contactStats, button('筛出补打名单', () => {
       selectOutreachFilter('priority');
       selectZone('outreach', 'outreach', true);
     }));
     const grants = board('本周发券到哪一步？', data.week + ' 起，按原发券账本。');
     const grantStats = node('div', undefined, 'zone-overview-metrics');
-    for (const [state, title] of [['issued', '已到账'], ['pending_register', '待注册'], ['unknown', '结果待核']]) {
-      grantStats.append(kpi(title, data.dispatch?.[state] ?? 0, '张券'));
+    for (const [state, title, tone] of [['issued', '已到账', 'ok'], ['pending_register', '待注册', 'amber'], ['unknown', '结果待核', 'danger']]) {
+      grantStats.append(kpi(title, data.dispatch?.[state] ?? 0, '张券', tone));
     }
     grants.append(grantStats);
     const returned = board('联系后的客户回来了吗？', '联系后 14 天，已满窗且数据完整的客户。');
+    returned.classList.add('zone-return-card');
+    returned.dataset.tone = 'violet';
     const row = effect?.summary;
     returned.append(node('p', row && effect.status !== 'waiting' ?
-      ratio(row.return_rate, row.returned, row.mature, metricState(row)) : '数据待核'));
+      ratio(row.return_rate, row.returned, row.mature, metricState(row)) : '数据待核', 'zone-return-value'));
     if (effect?.email_receipts_missing) returned.append(node('p', '邮件回执证据缺口。', 'hint'));
     if (row?.baseline) returned.append(node('p', '同档参考（非随机） ' +
       ratio(row.baseline.rate, row.baseline.returned, row.baseline.eligible, '数据待齐'), 'hint'));
@@ -1836,13 +1858,14 @@
       ' 封，送达 ' + count(funnel.counts.delivered) + ' 封，' + count(funnel.counts.clicked) + ' 位客户点击。' : '';
     panel.append(node('p', conclusion + mailConclusion, 'zone-callout'));
     const metrics = node('div', undefined, 'zone-grid zone-effect-kpis');
-    for (const [title, text, note] of [
-      ['回购率', ratio(row.return_rate, row.returned, row.mature, metricState(row)), '成熟且订单覆盖完整'],
-      ['用券率', ratio(row.coupon_rate, row.coupon_used, row.coupon_eligible, row.coupon_missing ? '数据待齐' : metricState(row)), '有可匹配券的成熟客户'],
-      ['用券并付款（人数）', row.coupon_eligible ? count(row.coupon_paid) : '—', '按首次联系渠道归因的客户'],
-      ['回购实付 USD', row.paid_usd == null ? (row.unknown_amount_orders ? '数据待齐' : metricState(row)) : amount(row.paid_usd), '同笔有效订单只统计一次'],
+    for (const [title, text, note, tone] of [
+      ['回购率', ratio(row.return_rate, row.returned, row.mature, metricState(row)), '成熟且订单覆盖完整', 'violet'],
+      ['用券率', ratio(row.coupon_rate, row.coupon_used, row.coupon_eligible, row.coupon_missing ? '数据待齐' : metricState(row)), '有可匹配券的成熟客户', 'sky'],
+      ['用券并付款（人数）', row.coupon_eligible ? count(row.coupon_paid) : '—', '按首次联系渠道归因的客户', 'amber'],
+      ['回购实付 USD', row.paid_usd == null ? (row.unknown_amount_orders ? '数据待齐' : metricState(row)) : amount(row.paid_usd), '同笔有效订单只统计一次', 'ok'],
     ]) {
       const card = node('div', undefined, 'phase-kpi');
+      card.dataset.tone = tone;
       card.append(node('span', title), node('strong', text), node('small', note));
       metrics.append(card);
     }
@@ -2001,7 +2024,7 @@
         progress.textContent = error.message === 'campaign_task_wait' ? '预览仍在计算，请稍后重试。' : '预览失败，请重试。';
       } finally { submit.disabled = false; }
     });
-    card.append(node('p', config.enabled ? '已启用' : '未启用', 'phase-chip'));
+    card.append(stateChip(config.enabled ? '已启用' : '未启用', config.enabled ? 'ok' : 'neutral'));
     if (circuitStopped(config)) card.append(node('p', circuitReasons[config.reason], 'phase-alert'));
     card.append(edit, simulate, progress, result, node('h4', '近 7 天发送回执'));
     if (receipts?.available) {
@@ -2065,7 +2088,7 @@
       } catch (error) { progress.textContent = '模拟暂不可用。' + error.message; }
       finally { submit.disabled = false; }
     });
-    card.append(node('p', config.enabled ? '已启用' : '未启用', 'phase-chip'), edit,
+    card.append(stateChip(config.enabled ? '已启用' : '未启用', config.enabled ? 'ok' : 'neutral'), edit,
       node('p', '上线前连续记录 7 天。预计入组按客户跨日去重，每人计入首次预计入组的日期。', 'hint'),
       simulate, progress, result);
     if (config.changed_at) card.append(node('p', shanghaiTime(config.changed_at) + ' ' +
@@ -2111,7 +2134,7 @@
   function showEmail(config, receipts) {
     const host = get('zone-email-settings');
     const card = board('券到账通知', '高与超高优先，上海自然日保留 30 封。mid 的券到账通知和提醒使用剩余额度。');
-    const policy = node('p', config.enabled ? '已启用' : '未启用', 'phase-chip');
+    const policy = stateChip(config.enabled ? '已启用' : '未启用', config.enabled ? 'ok' : 'neutral');
     const edit = node('form', undefined, 'phase-form');
     const limit = control(edit, '自动邮件上海自然日总上限', 'daily_limit', 'number', config.daily_limit);
     limit.min = 1;
@@ -3412,8 +3435,7 @@
       get('zone-email-settings').replaceChildren();
       get('zone-email-receipts').replaceChildren();
       searchCustomers(get('zone-customer-search'));
-      for (const id of ['zone-ready', 'zone-contact', 'zone-manual']) get(id).textContent = '—';
-      whatsappToday({count: null, limit: 20});
+      updateTodo({ready: null, pending: null, manual: null, whatsapp_today: {count: null, limit: 20}});
       content.replaceChildren();
       status.textContent = '';
     });

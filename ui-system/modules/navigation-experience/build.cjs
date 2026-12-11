@@ -5,7 +5,13 @@ const reg=JSON.parse(process.argv[2]?fs.readFileSync(process.argv[2],'utf8').rep
 if(reg.schemaVersion!==1||!Array.isArray(reg.sections)||!Array.isArray(reg.tools))throw Error('Invalid navigation registry');
 const css=fs.readFileSync(path.join(dir,'navigation-experience.css'),'utf8').replace(/\r\n/g,'\n');
 const enhancement=fs.readFileSync(path.join(dir,'navigation-experience.js'),'utf8').replace(/\r\n/g,'\n').replace('__FS_NAV_REGISTRY__',JSON.stringify(reg));
-const style=`\n(function(){if(document.getElementById('fsNavExperienceStyle'))return;const s=document.createElement('style');s.id='fsNavExperienceStyle';s.textContent=${JSON.stringify(css)};document.head.append(s);})();\n`;
+// The external stylesheet is also used by static shells with style-src 'self'.
+const style=`\n(function(){
+  const path='/__hub/navigation-experience.css', href=path+'?v=2-20261211';
+  const existing=[...document.querySelectorAll('link[rel~="stylesheet"][href]')].find(link=>new URL(link.href).origin===location.origin && new URL(link.href).pathname===path);
+  if(existing){if(existing.getAttribute('href')!==href)existing.href=href;return;}
+  const link=document.createElement('link');link.rel='stylesheet';link.href=href;document.head.append(link);
+})();\n`;
 fs.mkdirSync(path.join(dir,'candidate'),{recursive:true});
 const hub=live.replace(/^const BUILTIN=.*;$/m,()=>'const BUILTIN='+JSON.stringify(reg)+';').replace('tree.replaceChildren(frag);',"tree.replaceChildren(frag);document.dispatchEvent(new CustomEvent('fs-nav-account-ready',{detail:{account:tree.querySelector('.hn-account')}}));");
 fs.writeFileSync(path.join(dir,'candidate','hubnav.js'),hub+style+enhancement);

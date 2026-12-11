@@ -3,6 +3,18 @@
  'use strict';
  if(window.parent!==window||window.__fsNavExperience)return;
  const nav=document.getElementById('hubNav');if(!nav){document.addEventListener('DOMContentLoaded',start,{once:true});return;}
+ // Static shells can still name the previous immutable palette. Keep the original
+ // stylesheet position so workspace styles retain their normal cascade order.
+ const tokenURL=new URL('/dashboard/workspace-assets/workspace-native-20261006-561eda9b98e2/ui/fs-tokens.css?v=2-20261211',location.origin);
+ const links=[...document.querySelectorAll('link[rel~="stylesheet"][href]')];
+ let tokens=links.find(link=>link.href===tokenURL.href);
+ for(const link of links){
+   const url=new URL(link.href);
+   if(url.origin!==location.origin || ![tokenURL.pathname,
+     '/dashboard/workspace-assets/fs-shared-sha256-c88351ce12f9ab3e3ada169bb5e9ee6fe8d82bb53f93b2073050be93f3569df6/fs-tokens.css'].includes(url.pathname) || link===tokens)continue;
+   if(tokens)link.remove();else{link.href=tokenURL.href;tokens=link;}
+ }
+ if(!tokens){tokens=document.createElement('link');tokens.rel='stylesheet';tokens.href=tokenURL.href;document.head.append(tokens);}
  window.__fsNavExperience=true;
  const registry=__FS_NAV_REGISTRY__;
  const root=document.documentElement,KEY='fs-nav-experience-v4';

@@ -4,8 +4,8 @@ body.fs-unified-navigation{margin-left:var(--fs-nav-width,236px)!important}
 .fs-unified-navigation .topbar{left:var(--fs-nav-width,236px)}
 .fs-unified-navigation #hubNav{position:fixed;inset:0 auto 0 0;width:var(--fs-nav-width,236px);overflow-y:auto;z-index:80;background:var(--fs-surface,#fff);color:var(--fs-text,#1b2632);border-right:1px solid var(--fs-line,#dce3eb);font:13px/1.55 var(--fs-font,system-ui);padding:22px 14px;text-align:left}
 #hubNav,#hubNav *{box-sizing:border-box}#hubNav a{display:block;color:inherit;text-decoration:none;border-radius:9px;padding:9px 11px;cursor:pointer}
-#hubNav a:hover,#hubNav a[aria-current]{background:var(--fs-brand-soft,#e3f0ef);color:var(--fs-brand,#1f6f73)}
-#hubNav a[aria-disabled]{color:var(--fs-muted,#596980);cursor:not-allowed}#hubNav a:focus-visible,#hubNav select:focus-visible,#hubNavToggle:focus-visible{outline:3px solid var(--fs-focus,#147a80);outline-offset:2px}
+#hubNav a:hover,#hubNav a[aria-current]{background:var(--fs-brand-soft);color:var(--fs-brand)}
+#hubNav a[aria-disabled]{color:var(--fs-muted,#596980);cursor:not-allowed}#hubNav a:focus-visible,#hubNav select:focus-visible,#hubNavToggle:focus-visible{outline:3px solid var(--fs-focus);outline-offset:2px}
 #hubNav .hn-brand{font-size:18px;font-weight:700;padding:8px 11px 24px;letter-spacing:.02em}#hubNav .hn-home{font-weight:600}
 #hubNav .hn-group{padding-top:5px;margin-top:5px}#hubNav .hn-heading{font-weight:600;display:flex;gap:11px;align-items:center}
 #hubNav .hn-icon{font-size:17px;width:21px;text-align:center;color:var(--fs-brand)}

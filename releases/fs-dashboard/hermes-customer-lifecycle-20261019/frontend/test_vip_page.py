@@ -8,6 +8,7 @@ import os
 from pathlib import Path
 from time import sleep
 import sys
+import subprocess
 from urllib.parse import parse_qs, urlparse
 
 from playwright.sync_api import expect, sync_playwright
@@ -31,10 +32,12 @@ CONFIG = {
     "customer_flags": ["new", "old"], "enabled": True, "version": 1,
 }
 SHARED = {
+    "navigation-experience.css": ("ui-system/modules/navigation-experience/navigation-experience.css", "text/css"),
     "fs-tokens.css": ("ui-system/tokens/fs-tokens.css", "text/css"),
     "fs-ui.css": ("ui-system/components/fs-ui.css", "text/css"),
     "fs-theme.js": ("ui-system/adapters/fs-theme.js", "text/javascript"),
-    "nav.js": ("releases/fs-dashboard/hermes-navigation-range-20261019/candidate/nav.js", "text/javascript"),
+    "nav.js": ("ui-system/modules/navigation-experience/candidate/nav.js", "text/javascript"),
+    "hubnav.js": ("ui-system/modules/navigation-experience/candidate/hubnav.js", "text/javascript"),
     "hermes-nav.css": ("releases/fs-dashboard/hermes-navigation-range-20261019/candidate/hermes-nav.css", "text/css"),
 }
 CUSTOMERS = [
@@ -121,9 +124,10 @@ def install(page, *, admin=True, bulk=False, weekly=True, late_phase=False, heal
                 tasks[task_id] = dict(result=result, pending=pending, error=error)
                 return request.fulfill(status=202, json=dict(task_id=task_id))
             if body['action'] == 'phase_zone':
-                return campaign_task(dict(ready=3, pending=2, manual=1, week=WEEK,
-                                          whatsapp_today=dict(count=21, limit=20), dispatch=dict(issued=1),
-                                          contacts=dict(whatsapp=2, email=1, other=0)))
+                summary = dict(ready=3, pending=2, manual=1, week=WEEK,
+                               whatsapp_today=dict(count=21, limit=20), dispatch=dict(issued=1),
+                               contacts=dict(whatsapp=2, email=1, other=0))
+                return campaign_task(summary | state.get('zone_summary', {}))
             if body['action'] == 'phase_customer_search':
                 return campaign_task(dict(items=[], total=0))
             if body['action'] == 'phase_mid_simulate':
@@ -714,13 +718,49 @@ def check_customer_zone_tabs(browser):
         page.locator('#theme').select_option(theme)
         for tab in tabs.all():
             tab.click()
-            assert page.evaluate('document.documentElement.scrollWidth === innerWidth')
+            assert page.evaluate('document.documentElement.scrollWidth <= document.documentElement.clientWidth')
     page.get_by_role('button', name='Mamba 每周同步').click()
     expect(page.get_by_text('仅模拟，写入未启用')).to_be_visible()
     expect(page.get_by_role('checkbox', name='启用每周同步')).not_to_be_checked()
     expect(page.get_by_role('cell', name='dry-run')).to_be_visible()
     assert not state['errors'], state['errors']
     page.close()
+
+
+def check_multihue(browser):
+    tabs = {'overview': '总览', 'grants': '发券中心', 'outreach': '人工触达', 'email': '自动邮件',
+            'campaigns': '活动群发', 'effects': '效果追踪', 'customers': '客户查询', 'settings': '规则与设置'}
+    for width in (1366, 390):
+        page = browser.new_page(viewport=dict(width=width, height=900 if width == 1366 else 844))
+        state = install(page, weekly=False, health=True, retention=True)
+        for theme in ('light', 'dark'):
+            page.locator('#theme').select_option(theme)
+            for key, title in tabs.items():
+                page.get_by_role('tab', name=title, exact=True).click()
+                panel = page.locator('#zone-' + key)
+                expect(panel).to_be_visible()
+                if key == 'overview':
+                    bars = panel.locator('.zone-mail-funnel-compact .zone-mail-bar-horizontal')
+                    expect(bars).to_have_count(5)
+                    expected = (['rgb(59, 91, 219)', 'rgb(4, 120, 87)', 'rgb(3, 105, 161)',
+                                 'rgb(180, 83, 9)', 'rgb(109, 40, 217)'] if theme == 'light' else
+                                ['rgb(129, 140, 248)', 'rgb(52, 211, 153)', 'rgb(56, 189, 248)',
+                                 'rgb(251, 191, 36)', 'rgb(167, 139, 250)'])
+                    assert bars.evaluate_all('(bars) => bars.map(b => getComputedStyle(b).fill)') == expected
+                    expect(page.locator('button:has(#zone-contact)')).to_have_attribute('data-tone', 'danger')
+                    expect(page.locator('button:has(#zone-ready)')).to_have_attribute('data-tone', 'amber')
+                expect(page.locator('#phase-status')).not_to_have_text('正在读取…')
+                assert page.evaluate('document.documentElement.scrollWidth <= document.documentElement.clientWidth'), (width, theme, key)
+                if CAPTURE:
+                    page.evaluate('window.scrollTo(0, 0)')
+                    page.screenshot(path=CAPTURE / f'zone-{key}-{theme}-{width}.png', animations='disabled')
+        state['zone_summary'] = dict(ready=0, manual=0, pending=0, whatsapp_today=dict(count=0, limit=20))
+        page.get_by_role('tab', name='发券中心').click()
+        expect(page.locator('#zone-ready')).to_have_text('0')
+        for number in ('ready', 'manual', 'contact'):
+            expect(page.locator(f'button:has(#zone-{number})')).to_have_attribute('data-tone', 'neutral')
+        assert not state['errors'], state['errors']
+        page.close()
 
 
 def check_phase_default_view(browser):
@@ -769,7 +809,7 @@ def check_customer_table_layout(browser):
     strategy.click()
     for width in (1920, 1366, 390):
         page.set_viewport_size(dict(width=width, height=768))
-        assert page.evaluate('document.documentElement.scrollWidth === innerWidth')
+        assert page.evaluate('document.documentElement.scrollWidth <= document.documentElement.clientWidth')
         assert outreach.get_by_role('cell', name='已到账').evaluate(
             """cell => getComputedStyle(cell).whiteSpace === 'nowrap'""")
         if width == 1920:
@@ -860,7 +900,7 @@ def check_phase(browser):
         page.set_viewport_size(dict(width=width, height=900))
         page.locator('#theme').select_option(theme)
         expect(page.locator('html')).to_have_attribute('data-fs-theme', theme)
-        assert page.evaluate('document.documentElement.scrollWidth === innerWidth')
+        assert page.evaluate('document.documentElement.scrollWidth <= document.documentElement.clientWidth')
         if width == 390:
             table = ready.get_by_role('region', name='待发区客户名单')
             table.focus()
@@ -932,7 +972,7 @@ def check_review_decisions(browser):
         assert posted['decision'] == decision
         assert posted['review_digest'] == 'a'*64
         assert posted['reason'] == '已核对订单' and len(posted['request_id']) == 32
-        assert page.evaluate('document.documentElement.scrollWidth === innerWidth')
+        assert page.evaluate('document.documentElement.scrollWidth <= document.documentElement.clientWidth')
         assert not state['errors']
         page.close()
 
@@ -951,7 +991,7 @@ def check_four_tiers(browser):
         page.set_viewport_size(dict(width=width, height=900))
         page.locator('#theme').select_option(theme)
         expect(page.locator('html')).to_have_attribute('data-fs-theme', theme)
-        assert page.evaluate('document.documentElement.scrollWidth === innerWidth')
+        assert page.evaluate('document.documentElement.scrollWidth <= document.documentElement.clientWidth')
         if CAPTURE:
             page.evaluate('scrollTo(0, 0)')
             page.screenshot(path=str(CAPTURE / f'four-tiers-{tag}.png'), full_page=True, animations='disabled')
@@ -1084,7 +1124,7 @@ def check_daily_dispatch(browser):
         page.locator('#theme').select_option(theme)
         expect(page.locator('html')).to_have_attribute('data-fs-theme', theme)
         expect(download).to_be_visible()
-        assert page.evaluate('document.documentElement.scrollWidth === innerWidth')
+        assert page.evaluate('document.documentElement.scrollWidth <= document.documentElement.clientWidth')
 
     day.fill('2026-11-18')
     preview.click()
@@ -1121,7 +1161,7 @@ def check_maintenance_health(browser):
         page.set_viewport_size(dict(width=width, height=900))
         page.locator('#theme').select_option(theme)
         expect(page.locator('html')).to_have_attribute('data-fs-theme', theme)
-        assert page.evaluate('document.documentElement.scrollWidth === innerWidth')
+        assert page.evaluate('document.documentElement.scrollWidth <= document.documentElement.clientWidth')
         if CAPTURE:
             health.screenshot(path=CAPTURE / f'maintenance-health-{theme}-{width}.png')
     health.get_by_role('button', name='查看同步历史').click()
@@ -1137,7 +1177,7 @@ def check_maintenance_health(browser):
     expect(sources.get_by_role('row', name='Mamba 退订 3')).to_be_visible()
     for table in (receipts, sources):
         assert table.evaluate('(table) => table.scrollWidth === table.clientWidth')
-    assert page.evaluate('document.documentElement.scrollWidth === innerWidth')
+    assert page.evaluate('document.documentElement.scrollWidth <= document.documentElement.clientWidth')
     if CAPTURE:
         page.set_viewport_size(dict(width=390, height=1200))
         page.locator('#zone-email-receipts').screenshot(path=CAPTURE / 'maintenance-receipts-dark-390.png')
@@ -1155,7 +1195,7 @@ def check_retention_email(browser):
 
             def capture(panel, name):
                 expect(panel).to_be_visible()
-                assert page.evaluate('document.documentElement.scrollWidth === innerWidth'), (name, width, theme)
+                assert page.evaluate('document.documentElement.scrollWidth <= document.documentElement.clientWidth'), (name, width, theme)
                 if CAPTURE:
                     page.evaluate('window.scrollTo({top: 0, behavior: "instant"})')
                     page.screenshot(path=CAPTURE / f'retention-{name}-{width}-{theme}.png', full_page=True)
@@ -1302,7 +1342,7 @@ def check_reminders(browser):
             expect(card.get_by_text('72 小时频率上限')).to_be_visible()
             for table in card.locator('.phase-table').all():
                 assert table.evaluate('table => table.scrollWidth <= table.clientWidth'), (name, width, theme)
-        assert page.evaluate('document.documentElement.scrollWidth === innerWidth'), (width, theme)
+        assert page.evaluate('document.documentElement.scrollWidth <= document.documentElement.clientWidth'), (width, theme)
         if CAPTURE:
             page.evaluate('window.scrollTo({top: 0, behavior: "instant"})')
             page.screenshot(path=CAPTURE / f'reminders-{width}-{theme}.png', full_page=True)
@@ -1407,7 +1447,7 @@ def check_campaigns(browser):
         expect(panel.get_by_text('$500.23')).to_be_visible()
         expect(panel.get_by_text('1 人待核，未计入复盘。')).to_have_count(0)
         expect(panel.get_by_text('FS 订单投影没有 utm_campaign 字段', exact=False)).to_be_visible()
-        assert page.evaluate('document.documentElement.scrollWidth === innerWidth'), (width, theme)
+        assert page.evaluate('document.documentElement.scrollWidth <= document.documentElement.clientWidth'), (width, theme)
         assert not state['errors'], state['errors']
         if CAPTURE:
             page.evaluate('window.scrollTo({top: 0, behavior: "instant"})')
@@ -1452,7 +1492,7 @@ def check_campaign_effects(browser):
         for name, value in (('GA4 会话', '0'), ('GA4 购买', '0'), ('GA4 购买收入', '$0.00')):
             card = panel.locator('.phase-kpi').filter(has=page.get_by_text(name, exact=True))
             expect(card.locator('strong')).to_have_text(value)
-        assert page.evaluate('document.documentElement.scrollWidth === innerWidth'), (width, theme)
+        assert page.evaluate('document.documentElement.scrollWidth <= document.documentElement.clientWidth'), (width, theme)
         assert not state['errors'], state['errors']
         if CAPTURE:
             page.screenshot(path=CAPTURE / f'campaign-effects-{width}-{theme}.png', full_page=True)
@@ -1480,7 +1520,7 @@ def check_mid_retention(browser):
         page.get_by_label('观察窗口').select_option('mature')
         page.get_by_role('button', name='更新结果').click()
         expect(page.get_by_label('观察窗口')).to_have_value('mature')
-        assert page.evaluate('document.documentElement.scrollWidth === innerWidth'), (width, theme)
+        assert page.evaluate('document.documentElement.scrollWidth <= document.documentElement.clientWidth'), (width, theme)
         assert not state['errors'], state['errors']
         if CAPTURE:
             page.screenshot(path=CAPTURE / f'mid-retention-{width}-{theme}.png', full_page=True)
@@ -1506,6 +1546,7 @@ def check_campaign_void(browser):
 
 
 if __name__ == "__main__":
+    subprocess.run(['node', str(ROOT / 'ui-system/modules/navigation-experience/build.cjs')], check=True)
     with sync_playwright() as playwright:
         browser = playwright.chromium.launch(executable_path=os.environ.get('FS_BROWSER_EXECUTABLE'))
         check_customer_table_layout(browser)
@@ -1513,6 +1554,7 @@ if __name__ == "__main__":
         check_narrow_and_denied(browser)
         check_history_download(browser)
         check_customer_zone_tabs(browser)
+        check_multihue(browser)
         check_phase_default_view(browser)
         check_phase(browser)
         check_review_decisions(browser)
