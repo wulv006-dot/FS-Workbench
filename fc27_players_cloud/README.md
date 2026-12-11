@@ -19,3 +19,12 @@ Coins自然跟随入口是[当前player_sync_job.py](../releases/fc-coins/fc-pri
 发布沿用 Players 当前镜像的 `requirements.lock`，在实际应用 Python 中验证 Pillow 能读写 PNG 和 WebP。输出默认是 PNG，宽度最高 440 像素，目标 60 KB，硬上限 100 KB。PNG 会按需使用透明调色板和较小尺寸。新版本文件和依赖校验随 `source_manifest.json`。
 
 2026-12-11 的生产单卡验证中，WebP 的一次 POST 未给出可用附件回执，模型 icon 读回未变。PNG 经附件 ID、图片字节和商城页面读回验证。`MODEL_IMAGE_OUTPUT_FORMAT=webp` 仅在后续获准的单卡验证通过后启用。验证时选已明确授权覆盖、可读回旧附件 ID 且有公开商品页的模型。保留新附件和绑定须在授权范围内。需回滚时，经授权把同一模型的 `icon` 恢复为记录的旧附件 ID，重新核对模型和商品页。未知上传结果沿原执行 ID 对账。
+
+## 动态球员更新（`updates.html`）
+
+在工作台顶栏平级新增第三个一级标签「球员更新」（`/tools/fc27-players/updates.html`），按用户维护的跟踪版本名单（默认首批 `Thunderstruck`，可在页面内增删）比对 8001 球员数据站与后台已上架模型：
+
+- **身份校验**：必须 FUTBIN ID 唯一命中且模型 `Version` 与数据站一致；缺 FUTBIN ID、重复 ID 或版本不匹配时只记录冲突不写入。
+- **严格写入边界**：通过 `dynamic_update_service.edit_model_dynamic_attributes`（复用 `AdminClient._edit_fields` 白名单）仅允许写入 `title`、`more`（数据库属性 + `extend.is_score`）与 `icon`（沿用现有 FUT.GG 代理优先取图、PNG ≤ 60 KB 压缩与单次 POST 上传流程），写后强制读回并校验价格、系数、折扣、标签、推荐与上下架状态未被改动。
+- **自动与手动**：支持每日北京时间 `03:00` 自动直接写回并更新卡图（CLI `python -m player_web.cli run-dynamic-updates` 或 `DYNAMIC_UPDATE_SCHEDULER_ENABLED=true` 进程内调度，均受 `DYNAMIC_UPDATES_WRITE_ENABLED` 与 `STOP_WRITES` 守卫），以及手动「立即检查变更（只读）→ 勾选确认 → 执行更新」，每轮留存回执并支持 CSV 导出。
+- **售价同步联动**：页首只读展示 Coins 侧「同步球员售价」策略状态（可选 `COINS_PLAYER_SYNC_POLICY_PATH`），并附直达 `/dashboard/fc27-coins.html` 入口，不跨模块写入金币改价链路。

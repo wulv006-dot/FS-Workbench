@@ -1,7 +1,7 @@
 <!doctype html>
 <html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>FC27 Players · 新增球员</title><link rel="stylesheet" href="app.css"></head>
-<body data-page="new"><header><div class="brand"><strong>FC27 Players</strong><span>球员维护工作台</span></div><nav><a class="active" href="index.html">新增球员</a><a href="models.html">后台模型维护</a></nav><div id="identity" class="pill">正在核对门禁</div></header>
+<body data-page="new"><header><div class="brand"><strong>FC27 Players</strong><span>球员维护工作台</span></div><nav><a class="active" href="index.html">新增球员</a><a href="models.html">后台模型维护</a><a href="updates.html">球员更新</a></nav><div id="identity" class="pill">正在核对门禁</div></header>
 <main><div class="title"><div><h1>新增球员</h1><p>按选定天数从数据源完整拉取；上架、标签、推荐各自选择。</p></div><div id="status" class="status">正在读取状态</div></div>
 <section class="card"><div class="section-head"><h2>数据源候选</h2><span id="candidateSummary" class="muted"></span></div>
 <div class="toolbar"><label>新增天数 <select id="daysNew"><option value="1">1 天</option><option value="3" selected>3 天</option><option value="7">7 天</option><option value="14">14 天</option><option value="30">30 天</option></select></label><button id="collect">完整拉取</button><button id="refresh" class="secondary">刷新当前快照</button><span id="collectionInfo" class="muted"></span></div>

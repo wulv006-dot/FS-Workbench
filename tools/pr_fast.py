@@ -637,7 +637,9 @@ def selfcheck():
     for path in ("fc27_players_cloud/player_web/media_client.py","fc27_players_cloud/player_web/model_image_service.py","fc27_players_cloud/tests_cloud/test_model_images.py",
                  "fc27_players_cloud/player_web/card_images.py", "fc27_players_cloud/player_web/futgg_cards.py", "fc27_players_cloud/player_web/static/models.html",
                  "fc27_players_cloud/player_web/direct_model_import.py", "fc27_players_cloud/player_web/direct_model_payload.py",
-                 "fc27_players_cloud/player_web/new_card_service.py", "fc27_players_cloud/player_web/static/images.js"):
+                 "fc27_players_cloud/player_web/new_card_service.py", "fc27_players_cloud/player_web/static/images.js",
+                 "fc27_players_cloud/player_web/dynamic_update_service.py", "fc27_players_cloud/player_web/static/updates.html",
+                 "fc27_players_cloud/player_web/static/updates.js", "fc27_players_cloud/tests_cloud/test_dynamic_updates.py"):
         if select([path]) != ["fc-players-cloud10"]:raise RuntimeError("players_image_mapping_missing:"+path)
     if select(['releases/fc-players/media-signer-20261107/upgrade_media_signer.py']) != ['fc-players-media-signer']:
         raise RuntimeError('players_media_signer_mapping_missing')
@@ -987,7 +989,10 @@ def select(paths):
                     "fc27_players_cloud/player_web/direct_model_import.py", "fc27_players_cloud/player_web/direct_model_payload.py",
                     "fc27_players_cloud/player_web/new_card_service.py", "fc27_players_cloud/player_web/static/images.js",
                     "fc27_players_cloud/player_web/card_images.py", "fc27_players_cloud/player_web/futgg_cards.py",
-                    "fc27_players_cloud/player_web/static/models.html") or name.startswith(("fc27_players_cloud/tests_cloud/","releases/fc-players/manual-recommend-cloud10-20261017/")):
+                    "fc27_players_cloud/player_web/static/models.html", "fc27_players_cloud/player_web/static/index.html",
+                    "fc27_players_cloud/player_web/static/app.css", "fc27_players_cloud/player_web/static/updates.html",
+                    "fc27_players_cloud/player_web/static/updates.js", "fc27_players_cloud/player_web/dynamic_update_service.py",
+                    "fc27_players_cloud/player_web/repository.py", "fc27_players_cloud/player_web/cli.py") or name.startswith(("fc27_players_cloud/tests_cloud/","releases/fc-players/manual-recommend-cloud10-20261017/")):
             groups.add("fc-players-cloud10");continue
         if name in ("releases/fs-dashboard/hermes-fc-pilot-20261013/shared_candidate/release_navigation.py",
                     "releases/fs-dashboard/hermes-fc-pilot-20261013/test_nightly_release.py",
@@ -1673,9 +1678,10 @@ def main():
             node("releases/fc-players/history-five-20261024/check_job_history.cjs")
         elif group=="fc-players-cloud10":
             units("fc27_players_cloud",["tests_cloud.test_manual_existing_recommend","tests_cloud.test_model_images",
-                "tests_cloud.test_upstream_performance"])
+                "tests_cloud.test_dynamic_updates","tests_cloud.test_upstream_performance"])
             node("fc27_players_cloud/tests_cloud/check_manual_recommend_button.cjs")
             node("fc27_players_cloud/tests_cloud/check_model_image_shortcut.cjs")
+            node("fc27_players_cloud/tests_cloud/check_updates_tab.cjs")
         elif group=="fc-evo-admin-session":
             units("releases/fc-evolutions/admin-session-20261110/tests",["test_evolutions"])
         elif group=="fc-prewrite":

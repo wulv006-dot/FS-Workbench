@@ -1,22 +1,22 @@
 {
-  "version": "2026.12.11-cloud.32",
+  "version": "2026.12.11-cloud.33",
   "files": {
-    "VERSION": "df5a143ca54e1e4853057fe940180766a147784f4034b88d2214eac22e9fe3dc",
+    "VERSION": "1d896e5dc2dfab80e7354bd61c2f35110b73826426c8d88ba450147b4242a23e",
     "player_web/__init__.py": "81ea19257665430e41cb6eb69fa47f6c63dbf97702f2a90eb4ae7e000d998e7c",
-    "player_web/cli.py": "404652e305c36f5ccd240bb6caf42ba1abc79f6de9d7a5411312afae65e5329b",
+    "player_web/cli.py": "3e9fc7893ca511551a4cbc36bd211002c1397c2565ec034664d438aa2bd5186b",
     "player_web/client_factory.py": "466696752fa56e329f54d0ea23b198e048c915a6f7045788d03811cd53585581",
     "player_web/collection.py": "c759ee202546f3a3b4ae5e8e92af29bfa1de12d89ab48a84f9574f5bfd473ead",
     "player_web/existing_action_service.py": "7fb9c393fcbba877de5ce86d832dd68af64a6c29828e77d3d5e452d3a478330b",
-    "player_web/main.py": "ab51a6495f76c564b5845038a14c1c86e88fce5bdc3853776f748100ce890eb1",
+    "player_web/main.py": "da6219978956dc4c81e66d7f2b73807ea8086aee7b92ea6c6a24e4adf68a95f2",
     "player_web/model_service.py": "41e24505c004e2ed32aeaa7e51b1415a98a95c8d104a143006913d5f5e1972a6",
     "player_web/new_card_service.py": "31735b61750c8017d7fc9a6dde4adf4e79a77fc3250ecf0e6be134091d84ce05",
     "player_web/price_lock.py": "2ae15833cf33ddb144a4d0b5b1a7f6813a6d357bfccb9519c2718ca15c7b0778",
-    "player_web/repository.py": "bd93cc2a13d0b69ddf6f42b70798c0b9e55fc2828bbcef711be80fba4839be31",
-    "player_web/settings.py": "915fdbfd81a3d22b827356bd6f946a3e2db6811e6a8e640afc5a51804281e267",
-    "player_web/static/app.css": "e6c8788119aea1558520f002d01f33214fcbdcfa9d81ad2843ca82f9c7264087",
-    "player_web/static/app.js": "5ca28b707f18b6e707d9f409ce8b0f31ab576fbe26f0bc0010cd36ea35301c51",
-    "player_web/static/index.html": "a76c2754696aa2b0c07559b62492204a1279cb291dcf443523b520d0e3d184b5",
-    "player_web/static/models.html": "0c0d7b98046ad2dc52ac0a14693637731fa3f83abea48a7134d93e6f7d05e335",
+    "player_web/repository.py": "a1358d06227a963ffa0bea8513db0d8e7d679c64b32262833e4fcbedf7191ecd",
+    "player_web/settings.py": "f8152006291bfdd45b60993e66cf75de9f9fac7646fc36607220defac015f3b7",
+    "player_web/static/app.css": "59c29d31d968fe09c7d652ecd9e12489fd40faa7b6bc0026a0be02beb1960f4b",
+    "player_web/static/app.js": "f15c3744ac6a09448ceddc8bb26b17be840d747472fb880c97d34bcff33b6f02",
+    "player_web/static/index.html": "0e982249aee79b472e5ebd9c32f7705a96580a08f84882064b83edc5f938c00c",
+    "player_web/static/models.html": "cdd5bee3f5bd886d5ae3104d17135549c947a4b2a42427388dc07e318a92f855",
     "requirements.lock": "034baf43f01db4418243a2d55d69cb89ccb6362c69c1c1a4b4d3b2f8e6277ea4",
     "球员维护工具/__init__.py": "5b3cad86ccf0c577bd59c5644978cd5820cb11ea8dc3eca4c1cc65ad2726f5e0",
     "球员维护工具/adapters.py": "2625c932f3cd2bf9a84f11d8a97fef6f03db7a08a4b1c33d0a9057cc1557f3a4",
@@ -50,6 +50,9 @@
     "player_web/direct_model_import.py": "c3648e2a9331bf7b972b9b2bf6d9098d00b789ae0b064149d28ecdfa116ea08c",
     "player_web/direct_model_payload.py": "5a187611e572a4c6edc13ad893b5f5a82083f2edd4af03be703d6572678fdde3",
     "player_web/card_images.py": "2ebf6e3beb332f2fe2af48691d8773054bd8ab2c40b1c9eac053143501d7b82c",
-    "player_web/futgg_cards.py": "84e20b62c80cd4c2506c003d1d26229399d0c1804dccb8c6ef9ff4d8408a78c0"
+    "player_web/futgg_cards.py": "84e20b62c80cd4c2506c003d1d26229399d0c1804dccb8c6ef9ff4d8408a78c0",
+    "player_web/dynamic_update_service.py": "a96947afec633b0c8ba31105494001d332e9e5f22a95da0b81fb70d9ff9f3489",
+    "player_web/static/updates.html": "de0cec308f83096158385424526fa28d00a95a18fd98122f103dcba6247e9db6",
+    "player_web/static/updates.js": "54ad7369dcdac04e80037a7de5be51fe7c21770dea85135446c9c3c893d6d6c4"
   }
 }

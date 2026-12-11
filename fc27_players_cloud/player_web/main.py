@@ -32,6 +32,16 @@ from .card_images import IMAGE_TYPES, MAX_INPUT_BYTES
 from .model_image_service import (IMAGE_FILENAME, create_auto_batch, create_batch, preview_image,
                                   stage_auto_image, stage_image, prepare_image_plan,
                                   verify_image_plan, execute_image_plan, image_resume_items)
+from .dynamic_update_service import (
+    export_receipt_csv,
+    execute_dynamic_update_plan,
+    get_dynamic_config,
+    prepare_dynamic_update_plan,
+    read_coins_linkage,
+    run_scheduled_dynamic_update,
+    save_dynamic_config,
+    should_run_scheduled_update,
+)
 
 
 STATE_MAX_ENTRIES = 1024
@@ -106,6 +116,37 @@ class App:
         self._pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix="fc27-players-writer")
         self._stops: dict[str, threading.Event] = {}
         self.last_activity = time.monotonic()
+        self._scheduler_stop = threading.Event()
+        self._scheduler_thread: threading.Thread | None = None
+        if settings.dynamic_update_scheduler_enabled and settings.shared_backend_session:
+            self._scheduler_thread = threading.Thread(
+                target=self._scheduler_loop,
+                name="fc27-players-dynamic-scheduler",
+                daemon=True,
+            )
+            self._scheduler_thread.start()
+
+    def stop_scheduler(self) -> None:
+        self._scheduler_stop.set()
+        if self._scheduler_thread and self._scheduler_thread.is_alive():
+            self._scheduler_thread.join(timeout=2)
+
+    def _scheduler_loop(self) -> None:
+        while not self._scheduler_stop.wait(60):
+            try:
+                due, _ = should_run_scheduled_update(self.settings, self.repository)
+                if not due:
+                    continue
+                with self._writer_lock:
+                    due_again, _ = should_run_scheduled_update(self.settings, self.repository)
+                    if not due_again:
+                        continue
+                    client = shared_client(self.settings)
+                    run_scheduled_dynamic_update(self.settings, self.repository, client)
+                    self._invalidate_model_maps()
+            except Exception:
+                # 定时调度单轮异常不影响服务常驻，下一轮继续核查。
+                continue
 
     def can_idle_exit(self, idle_seconds: int) -> bool:
         if time.monotonic() - self.last_activity < idle_seconds:
@@ -266,6 +307,9 @@ class App:
         if plan.get("kind") == "model_images":
             result["items"] = [{key: value for key, value in item.items() if key != "artifact_path"}
                                for item in plan.get("items") or []]
+        elif plan.get("kind") == "dynamic_updates":
+            result["items"] = [{key: value for key, value in item.items() if key != "source_row"}
+                               for item in plan.get("items") or []]
         return result
 
     def __call__(self, env: dict[str, Any], start: Callable[..., Any]) -> list[bytes]:
@@ -282,13 +326,13 @@ class App:
         self.last_activity = time.monotonic()
         sid = self._browser_sid(env)
         session_key = owner + ":" + sid if sid else ""
-        if path != "/api/bootstrap" and path not in {"/", "/index.html", "/models.html", "/app.css", "/app.js", "/images.js"}:
+        if path != "/api/bootstrap" and path not in {"/", "/index.html", "/models.html", "/updates.html", "/app.css", "/app.js", "/images.js", "/updates.js"}:
             with self._state_lock:
                 known_session = bool(session_key and self._csrf_token(session_key))
             if not known_session:
                 return self._json(start, "403 Forbidden", {"error": "BROWSER_SESSION_REQUIRED"})
         try:
-            if method == "GET" and path in {"/", "/index.html", "/models.html", "/app.css", "/app.js", "/images.js"}:
+            if method == "GET" and path in {"/", "/index.html", "/models.html", "/updates.html", "/app.css", "/app.js", "/images.js", "/updates.js"}:
                 filename = "index.html" if path == "/" else path.lstrip("/")
                 mime = ("text/html; charset=utf-8" if filename.endswith(".html") else
                         "text/css; charset=utf-8" if filename.endswith(".css") else
@@ -315,6 +359,7 @@ class App:
                     "model_image_write_enabled": self.settings.model_image_write_enabled,
                     "existing_recommend_write_enabled": self.settings.existing_action_write_enabled("recommend_enable"),
                     "existing_add_tags_write_enabled": self.settings.existing_action_write_enabled("add_tags"),
+                    "dynamic_updates_write_enabled": self.settings.can_write_dynamic_updates,
                 }, cookie_headers)
             if method == "GET" and path == "/api/status":
                 return self._json(start, "200 OK", {
@@ -328,10 +373,34 @@ class App:
                     "model_image_write_enabled": self.settings.model_image_write_enabled,
                     "existing_recommend_write_enabled": self.settings.existing_action_write_enabled("recommend_enable"),
                     "existing_add_tags_write_enabled": self.settings.existing_action_write_enabled("add_tags"),
+                    "dynamic_updates_write_enabled": self.settings.can_write_dynamic_updates,
                     "source_transport": self.settings.source_transport,
                     "source_freshness": "unknown",
                     "backend_authenticated": self._session(session_key) is not None,
                 })
+            if method == "GET" and path == "/api/updates/overview":
+                return self._json(start, "200 OK", {
+                    "config": get_dynamic_config(self.settings, self.repository),
+                    "linkage": read_coins_linkage(self.settings),
+                    "receipts": self.repository.list_dynamic_update_receipts(limit=20),
+                    "dynamic_updates_write_enabled": self.settings.can_write_dynamic_updates,
+                    "scheduler_enabled": self.settings.dynamic_update_scheduler_enabled,
+                })
+            if method == "GET" and path == "/api/updates/receipts":
+                return self._json(start, "200 OK", {
+                    "items": self.repository.list_dynamic_update_receipts(limit=30),
+                })
+            receipt_csv = re.fullmatch(r"/api/updates/receipts/([0-9a-f]{32})/export\.csv", path)
+            if method == "GET" and receipt_csv:
+                receipt = self.repository.get_dynamic_update_receipt(receipt_csv[1])
+                content = export_receipt_csv(receipt)
+                return self._bytes(
+                    start, "200 OK", content, "text/csv; charset=utf-8",
+                    [("Content-Disposition", f'attachment; filename="fc27_dynamic_update_{receipt_csv[1][:8]}.csv"')],
+                )
+            receipt_detail = re.fullmatch(r"/api/updates/receipts/([0-9a-f]{32})", path)
+            if method == "GET" and receipt_detail:
+                return self._json(start, "200 OK", self.repository.get_dynamic_update_receipt(receipt_detail[1]))
             if method == "GET" and path == "/api/candidates":
                 query = parse_qs(env.get("QUERY_STRING") or "")
                 collection_id = (query.get("collection_id") or [None])[0]
@@ -538,6 +607,24 @@ class App:
                 with self._image_stage_lock:
                     staged = stage_image(self.settings, owner, match[1], match[2], content)
                 return self._json(start, "200 OK", staged)
+            if path == "/api/updates/config":
+                body = self._body(env)
+                saved = save_dynamic_config(self.settings, self.repository, owner, body)
+                return self._json(start, "200 OK", {"config": saved})
+            if path == "/api/updates/plan":
+                client = self._session(session_key)
+                if client is None:
+                    raise StateError("AUTH_REQUIRED")
+                body = self._body(env)
+                if set(body) - {"tracked_versions", "image_refresh", "selected_model_ids"}:
+                    raise StateError("DYNAMIC_CONFIG_INVALID")
+                result = prepare_dynamic_update_plan(
+                    self.settings, self.repository, client, owner,
+                    tracked_versions=body.get("tracked_versions"),
+                    image_refresh=body.get("image_refresh"),
+                    selected_model_ids=body.get("selected_model_ids"),
+                )
+                return self._json(start, "200 OK", result)
             if path == "/api/plans/model-images":
                 client = self._session(session_key)
                 if client is None:
@@ -602,6 +689,11 @@ class App:
                     can_write = self.settings.model_image_write_enabled
                     if can_write and not plan.get("execution_id"):
                         verify_image_plan(self.settings, client, plan)
+                elif plan.get("kind") == "dynamic_updates":
+                    can_write = self.settings.can_write_dynamic_updates
+                    current_cfg = get_dynamic_config(self.settings, self.repository)
+                    if int(current_cfg.get("revision") or 0) != int(plan.get("config_revision") or -1):
+                        raise StateError("PLAN_STALE")
                 execution_id, created = self.repository.confirm(
                     plan_id, owner, str(body.get("plan_digest") or ""),
                     write_enabled=can_write,
@@ -696,6 +788,9 @@ class App:
                       "IMAGE_DUPLICATE_FILENAME", "IMAGE_FILE_CHANGED", "IMAGE_MODEL_CHANGED",
                       "IMAGE_MODEL_IDENTITY_CHANGED", "IMAGE_FIELD_UNKNOWN", "IMAGE_NO_MATCHES",
                       "IMAGE_JOB_NOT_RESUMABLE", "INVALID_IMAGE", "IMAGE_OUTPUT_TOO_LARGE", "IMAGE_ENCODER_UNAVAILABLE"}
+            known |= {"DYNAMIC_CONFIG_INVALID", "DYNAMIC_VERSIONS_INVALID", "DYNAMIC_VERSIONS_EMPTY",
+                      "DYNAMIC_SELECTION_INVALID", "DYNAMIC_RECEIPT_NOT_FOUND", "DYNAMIC_UPDATE_ALREADY_RUNNING",
+                      "PLAYER_DATABASE_UNAVAILABLE", "SOURCE_EXPORT_FAILED", "SOURCE_EXPORT_INVALID"}
             return self._json(start, "409 Conflict", {"error": code if code in known else type(exc).__name__})
         except Exception as exc:
             return self._json(start, "502 Bad Gateway", {"error": "OPERATION_FAILED",
@@ -733,6 +828,9 @@ class App:
                 elif plan.get("kind") == "model_images":
                     execute_image_plan(self.settings, self.repository, client,
                                        execution_id, plan, should_stop, resume=image_resume)
+                elif plan.get("kind") == "dynamic_updates":
+                    execute_dynamic_update_plan(self.settings, self.repository, client,
+                                                execution_id, plan, should_stop, trigger="manual")
                 else:
                     raise StateError("PLAN_BLOCKED")
             except Exception:
@@ -769,6 +867,7 @@ def serve() -> None:
                 with server.activity_lock:
                     if idle_seconds and not server.active_requests and app.can_idle_exit(idle_seconds):
                         break
+        app.stop_scheduler()
         app._pool.shutdown(wait=True)
 
 

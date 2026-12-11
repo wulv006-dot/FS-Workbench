@@ -25,11 +25,20 @@ class Settings:
     shared_backend_session: bool = False
     manual_existing_add_tags_enabled: bool = False
     image_output_format: str = "png"
+    dynamic_updates_write_enabled: bool = False
+    dynamic_update_scheduler_enabled: bool = False
+    dynamic_update_schedule_hour: int = 3
+    dynamic_update_schedule_minute: int = 0
+    coins_player_sync_policy_path: str = ""
 
     def existing_action_write_enabled(self, action: str) -> bool:
         return (self.write_enabled
                 or (self.manual_existing_recommend_enabled and action == "recommend_enable")
                 or (self.manual_existing_add_tags_enabled and action == "add_tags"))
+
+    @property
+    def can_write_dynamic_updates(self) -> bool:
+        return self.write_enabled or self.dynamic_updates_write_enabled
 
     @property
     def model_image_write_enabled(self) -> bool:
@@ -80,6 +89,10 @@ class Settings:
         image_format = os.environ.get("MODEL_IMAGE_OUTPUT_FORMAT", "png").strip().lower()
         if image_format not in {"png", "webp"}:
             raise ValueError("MODEL_IMAGE_OUTPUT_FORMAT 仅支持 png 或 webp")
+        schedule_hour = int(os.environ.get("DYNAMIC_UPDATE_SCHEDULE_HOUR", "3"))
+        schedule_minute = int(os.environ.get("DYNAMIC_UPDATE_SCHEDULE_MINUTE", "0"))
+        if not 0 <= schedule_hour <= 23 or not 0 <= schedule_minute <= 59:
+            raise ValueError("DYNAMIC_UPDATE_SCHEDULE 时间无效")
         return cls(
             data_root=root,
             player_db_base_url=source,
@@ -98,4 +111,9 @@ class Settings:
             shared_backend_session=os.environ.get("FS_SHARED_BACKEND_SESSION", "false").lower() == "true",
             manual_existing_add_tags_enabled=os.environ.get("MANUAL_EXISTING_ADD_TAGS_ENABLED", "false").lower() == "true",
             image_output_format=image_format,
+            dynamic_updates_write_enabled=os.environ.get("DYNAMIC_UPDATES_WRITE_ENABLED", "false").lower() == "true",
+            dynamic_update_scheduler_enabled=os.environ.get("DYNAMIC_UPDATE_SCHEDULER_ENABLED", "false").lower() == "true",
+            dynamic_update_schedule_hour=schedule_hour,
+            dynamic_update_schedule_minute=schedule_minute,
+            coins_player_sync_policy_path=os.environ.get("COINS_PLAYER_SYNC_POLICY_PATH", "").strip(),
         )
