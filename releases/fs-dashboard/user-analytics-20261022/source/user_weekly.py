@@ -6,6 +6,7 @@ import sqlite3
 from time import monotonic
 
 from user_contract import TZ, aggregate_only, canonical, digest, stamp
+from user_customer_types import CustomerTypeSourceContractError
 from user_store import safe
 
 CONTRACT = 'fs-users-weekly-publication-v1'
@@ -49,15 +50,17 @@ def publish_yesterday_es(store, cutoff, now):
     preview = seed(store, day, day, now=now.isoformat(), full_archive=True)
     if preview['already_indexed']:
         return dict(status='reused', reason='shared_es_yesterday_published', day=day)
+    export = {}
     if preview['missing_es_days']:
-        closed_period_bundle(dict(profile='ALL', start=day, end=day,
-                                  group_by='new_customer', status='all'), cutoff)
+        export = closed_period_bundle(dict(profile='ALL', start=day, end=day,
+                                           group_by='new_customer', status='all'), cutoff,
+                                      retry_definite_failure=True)
         # The exporter can finish asynchronously. Seed publishes only if the
         # completed closed-day workbook is available on this attempt.
     result = seed(store, day, day, apply=True, now=datetime.now(TZ).isoformat(), full_archive=True)
     if result['already_indexed'] or result.get('indexed_days'):
         return dict(status='complete', day=day, shared_es=result)
-    return dict(status='deferred', reason='shared_es_yesterday_archive_pending', day=day)
+    return dict(status='deferred', reason=export.get('reason') or 'shared_es_yesterday_archive_pending', day=day)
 
 
 def small_state(root):
@@ -206,12 +209,26 @@ def public_info(value):
 
 
 def error_state(error):
+    if isinstance(error, CustomerTypeSourceContractError):
+        return dict(error=str(error), retryable=False, source_reason=error.source_reason)
     code = str(error) if isinstance(error, (ValueError, RuntimeError)) and len(str(error)) < 120 else type(error).__name__
     if any(c not in 'abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ_:' for c in code):
         code = type(error).__name__
     retryable = not isinstance(error, (ValueError, KeyError, TypeError, PermissionError)) and not any(
         token in code.lower() for token in ('permission', 'denied', 'invalid', 'unmapped', 'contract', 'identity', 'sort', 'valueerror'))
     return dict(error=code, retryable=retryable)
+
+
+def defer_customer_types(store, state, flags, *, daily_cutoff=None):
+    reason = 'daily_customer_type_pending' if daily_cutoff else 'weekly_customer_type_pending'
+    if flags.get('reason') is not None:
+        pending = dict(error=reason, retryable=True, source_reason=flags['reason'])
+        if daily_cutoff:
+            state['daily_error'] = pending
+        else:
+            state.update(pending)
+        record_state(store, state)
+    return dict(status='deferred', reason=reason, cutoff=daily_cutoff or state['cutoff'])
 
 
 def wake(root, loader, now=None, force=False, clock=monotonic, cadence='weekly', *, shared_es=False):
@@ -302,6 +319,7 @@ def wake(root, loader, now=None, force=False, clock=monotonic, cadence='weekly',
             return dict(status='requires_reconciliation', reason=state.get('error'), cutoff=state['cutoff'])
         if not review_blocked:
             state.pop('error', None); state.pop('retryable', None)
+            state.pop('source_reason', None)
         try:
             return run(store, state, published, now, clock, force=force, shared_es=shared_es)
         except (OSError, ValueError, RuntimeError, KeyError, TypeError) as error:
@@ -386,7 +404,7 @@ def advance_daily_during_review(store, state, published, now, checkpoint, *, sha
         raise ValueError('daily_complete_day_coverage_required')
     flags = ensure_period(min(start, cutoff-timedelta(days=7)).isoformat(), cutoff.isoformat(), now, daily=True)
     if flags['status'] != 'complete':
-        return dict(status='deferred', reason='daily_customer_type_pending', cutoff=cutoff.isoformat())
+        return defer_customer_types(store, state, flags, daily_cutoff=cutoff.isoformat())
     value, evidence = publication_candidate(store, start.isoformat(), cutoff, now, 'daily')
     if value is None:
         return dict(status='deferred', reason=evidence, cutoff=cutoff.isoformat())
@@ -514,12 +532,12 @@ def run(store, state, published, now, clock, force=False, *, shared_es=False):
             if flag_start < review_start:
                 gap = ensure_period(flag_start.isoformat(), review_start.isoformat(), now, daily=True)
                 if gap['status'] != 'complete':
-                    return dict(status='deferred', reason='weekly_customer_type_pending', cutoff=state['cutoff'])
+                    return defer_customer_types(store, state, gap)
             flag_start = review_start
             options.update(daily=False, fresh_after=state['started_at'], cycle_id=review_cycle_id(state))
         result = ensure_period(flag_start.isoformat(), state['cutoff'], now, **options)
         if result['status'] != 'complete':
-            return dict(status='deferred', reason='weekly_customer_type_pending', cutoff=state['cutoff'])
+            return defer_customer_types(store, state, result)
         state['phase'] = 'publish'; record_state(store, state)
         if checkpoint():return dict(status='continuing', phase=state['phase'], cutoff=state['cutoff'])
     if state['phase'] == 'publish':

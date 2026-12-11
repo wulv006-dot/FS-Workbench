@@ -1,20 +1,22 @@
 """Direct API export keeps the original durable unknown-attempt boundary."""
-import ast,hashlib,json,re,sys,tempfile,time,unittest
+import ast,hashlib,json,os,re,sys,tempfile,time,unittest
 from datetime import datetime,timedelta,timezone
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import Mock,patch
+from urllib.parse import urlencode, urlsplit
 
 SOURCE=Path(__file__).resolve().parents[1]/'source/es_order_structure.py'
 tree=ast.parse(SOURCE.read_text('utf-8'))
 scope=dict(Path=Path,hashlib=hashlib,json=json,re=re,time=time,datetime=datetime,timezone=timezone,RULE_VERSION='existing-rule',
     checked_query=lambda q:dict(q),SHANGHAI=timezone(timedelta(hours=8)))
-nodes=[n for n in tree.body if isinstance(n,(ast.FunctionDef,ast.ClassDef)) and n.name in {'ESReader','api_dataset','_server_bundle','retained_bundle','export_bundle','_archived_dataset','cache_seconds','reclaim_projection_slot','_permission_denial','_receipt_paths','_read_receipt','_permission_recovered','recheck_permission'}]
+nodes=[n for n in tree.body if isinstance(n,(ast.FunctionDef,ast.ClassDef)) and n.name in {'ESReader','api_dataset','_server_bundle','retained_bundle','export_bundle','_archived_dataset','cache_seconds','reclaim_projection_slot','_permission_denial','_receipt_paths','_read_receipt','_permission_recovered','recheck_permission','_retry_failed_export','_excel_atomic','_excel_sync'}]
 from copy import deepcopy
 scope['deepcopy']=deepcopy
 import threading
 scope['threading']=threading
 scope['SERVER_LOCK']=threading.RLock()
+scope.update(urlencode=urlencode, urlsplit=urlsplit)
 exec(compile(ast.Module(body=nodes,type_ignores=[]),str(SOURCE),'exec'),scope)
 Q={'profile':'FC27','start':'2026-10-27','end':'2026-10-27','group_by':'new_customer','status':'all'}
 
@@ -37,6 +39,105 @@ class DirectES(unittest.TestCase):
             self.assertFalse(list(Path(folder).glob('*.attempt')))
             with patch.object(time,'time',return_value=1031):self.assertEqual(scope['_server_bundle'](Q,Path(folder),read)['status'],'available')
             self.assertEqual(read.call_count,2)
+    def test_closed_day_retries_explicit_manifest_failure_after_six_hours(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            index, attempt, _ = scope['_receipt_paths'](Q, root)
+            refusal = dict(kind='es_order_structure_bundle', status='unavailable',
+                           reason='es_export_manifest_invalid', stage='export_sent', retryable=False)
+            source = Mock(side_effect=[refusal, self.bundle()])
+            run = scope['_server_bundle']
+            with patch.object(time, 'time', return_value=1000):
+                self.assertEqual(run(Q, root, source, retry_definite_failure=True)['reason'], refusal['reason'])
+            original_index, original_attempt = index.read_bytes(), attempt.read_bytes()
+            with patch.object(time, 'time', return_value=22599):
+                self.assertEqual(run(Q, root, source, retry_definite_failure=True)['reason'], refusal['reason'])
+            source.assert_called_once()
+            with patch.object(time, 'time', return_value=22600):
+                self.assertEqual(run(Q, root, source, retry_definite_failure=True)['status'], 'available')
+            self.assertEqual(source.call_count, 2)
+            self.assertFalse(attempt.exists())
+            self.assertEqual([path.read_bytes() for path in root.glob('.failed-exports/*/' + index.name)],
+                             [original_index])
+            self.assertEqual([path.read_bytes() for path in root.glob('.failed-exports/*/' + attempt.name)],
+                             [original_attempt])
+
+    def test_available_snapshot_refresh_failure_reexports_once_after_six_hours(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            initial = self.bundle()
+            initial['snapshots'][0]['value']['source_version'] = 'a' * 64
+            updated = self.bundle()
+            updated['snapshots'][0]['value']['source_version'] = 'b' * 64
+            refusal = dict(kind='es_order_structure_bundle', status='unavailable',
+                           reason='es_export_manifest_invalid', stage='export_sent', retryable=False)
+            source = Mock(side_effect=[initial, refusal, updated])
+            def refresh(at):
+                with patch.object(time, 'time', return_value=at):
+                    return scope['_server_bundle'](Q, root, source, retry_definite_failure=True)
+            self.assertEqual(refresh(1000), initial)
+            for at in (22600, 44199):
+                retained = refresh(at)['snapshots'][0]['value']
+                self.assertEqual(retained['source_version'], 'a' * 64)
+                self.assertEqual(retained['quality']['last_attempt_reason'], refusal['reason'])
+            self.assertEqual(source.call_count, 2)
+            self.assertEqual(refresh(44200), updated)
+            self.assertEqual(refresh(44201), updated)
+            self.assertEqual(source.call_count, 3)
+            self.assertEqual(len(list(root.glob('.failed-exports/*'))), 1)
+
+    def test_closed_day_unknown_after_retry_preserves_new_attempt_without_third_send(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            refusal = dict(kind='es_order_structure_bundle', status='unavailable',
+                           reason='es_export_manifest_invalid', stage='export_sent', retryable=False)
+            source = Mock(side_effect=[refusal, TimeoutError()])
+            run = scope['_server_bundle']
+            with patch.object(time, 'time', return_value=1000):
+                run(Q, root, source, retry_definite_failure=True)
+            with patch.object(time, 'time', return_value=22600):
+                self.assertIn('unknown', run(Q, root, source, retry_definite_failure=True)['reason'])
+            _, attempt, _ = scope['_receipt_paths'](Q, root)
+            original = attempt.read_bytes()
+            with patch.object(time, 'time', return_value=100000):
+                self.assertIn('unknown', run(Q, root, source, retry_definite_failure=True)['reason'])
+            self.assertEqual(source.call_count, 2)
+            self.assertEqual(attempt.read_bytes(), original)
+
+    def test_refresh_failure_cannot_retire_a_claim_replaced_while_export_was_running(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            index, attempt, _ = scope['_receipt_paths'](Q, root)
+            def replaced_claim(*args):
+                attempt.write_text(json.dumps(dict(query=Q, started_at='different-attempt')))
+                return dict(kind='es_order_structure_bundle', status='unavailable',
+                            reason='es_export_manifest_invalid', stage='export_sent')
+            source = Mock(side_effect=replaced_claim)
+            with patch.object(time, 'time', return_value=1000):
+                scope['_server_bundle'](Q, root, source, retry_definite_failure=True)
+            original = attempt.read_bytes()
+            with patch.object(time, 'time', return_value=22600):
+                scope['_server_bundle'](Q, root, source, retry_definite_failure=True)
+            source.assert_called_once()
+            self.assertEqual(attempt.read_bytes(), original)
+            self.assertFalse((root / '.failed-exports').exists())
+
+    def test_old_manifest_receipt_never_retires_a_newer_unknown_claim(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            index, attempt, _ = scope['_receipt_paths'](Q, root)
+            source = Mock(return_value=dict(kind='es_order_structure_bundle', status='unavailable',
+                                           reason='es_export_manifest_invalid', stage='export_sent'))
+            run = scope['_server_bundle']
+            with patch.object(time, 'time', return_value=1000):
+                run(Q, root, source, retry_definite_failure=True)
+            os.utime(attempt, ns=(attempt.stat().st_atime_ns, index.stat().st_mtime_ns + 1000000000))
+            original = attempt.read_bytes()
+            with patch.object(time, 'time', return_value=22600):
+                run(Q, root, source, retry_definite_failure=True)
+            source.assert_called_once()
+            self.assertEqual(attempt.read_bytes(), original)
+            self.assertFalse((root / '.failed-exports').exists())
     def test_direct_client_generation_is_single_send_and_closes_on_unknown(self):
         client=Mock();client.admin.get.side_effect=[SimpleNamespace(status_code=200,content=b'{"code":1}'),TimeoutError()]
         auth=SimpleNamespace(Session=lambda:client,ADMIN_API='http://127.0.0.1:8912',UA='existing-client')
@@ -59,6 +160,16 @@ class DirectES(unittest.TestCase):
             manager=SimpleNamespace(lock=threading.RLock(),token=None,identity_ok=lambda token:True,request=lambda *args,**kwargs:(status,json.dumps({'code':code}).encode()))
             value=scope['export_bundle'](manager,Q,{},None,deadline=time.monotonic()+150)
             self.assertEqual((value['reason'],value['stage'],value['retryable']),('es_export_permission_denied','not_generated',False))
+    def test_explicit_business_failure_or_invalid_url_manifest_never_downloads(self):
+        for payload in ({'code': 0}, {'code': 1, 'data': {'urls': [{'invalid': True}]}},
+                        {'code': 1, 'data': {'urls': ['http://admin-api.p2pah.cn/report.xlsx']}}):
+            with self.subTest(payload=payload):
+                manager = SimpleNamespace(lock=threading.RLock(), token=None, identity_ok=lambda token: True,
+                                          request=Mock(return_value=(200, json.dumps(payload).encode())))
+                download = Mock()
+                value = scope['export_bundle'](manager, Q, {}, download)
+                self.assertEqual((value['reason'], value['stage']), ('es_export_manifest_invalid', 'export_sent'))
+                download.assert_not_called()
     def token_manager(self,files,download_token=None):
         payload=json.dumps({'code':1,'data':{'files':files}}).encode()
         manager=SimpleNamespace(lock=threading.RLock(),token=None,identity_ok=lambda token:True,request=Mock(return_value=(200,payload)))

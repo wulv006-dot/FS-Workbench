@@ -89,13 +89,14 @@ class SharedFacts(unittest.TestCase):
             dict(already_indexed=[], missing_es_days=['2026-11-13']),
             dict(already_indexed=[], indexed_days=[]),
             dict(already_indexed=['2026-11-13'], missing_es_days=[]),
-        ]) as seed, patch('user_customer_types.closed_period_bundle') as export:
+        ]) as seed, patch('user_customer_types.closed_period_bundle',
+                          return_value={'status': 'unavailable', 'reason': 'es_export_manifest_invalid'}) as export:
             first = weekly.publish_yesterday_es(self.store, cutoff, now)
             second = weekly.publish_yesterday_es(self.store, cutoff, now)
-        self.assertEqual(first['status'], 'deferred')
+        self.assertEqual(first, dict(status='deferred', reason='es_export_manifest_invalid', day='2026-11-13'))
         self.assertEqual(second['status'], 'reused')
         export.assert_called_once_with(dict(profile='ALL', start='2026-11-13', end='2026-11-13',
-                                            group_by='new_customer', status='all'), cutoff)
+                                            group_by='new_customer', status='all'), cutoff, retry_definite_failure=True)
         self.assertEqual(seed.call_count, 3)
 
     def setUp(self):

@@ -511,7 +511,13 @@ def run(db, plan_id, now):
     monday=week_start(now)
     if now.astimezone(LOCAL).weekday()!=0:return dict(status='not_monday')
     from .average_discount_v6 import yesterday_es_ready
-    if not yesterday_es_ready(now):return dict(status='waiting_for_yesterday_es')
+    es_status = 'ready' if yesterday_es_ready(now) else 'waiting_for_yesterday_es'
+    observation = dict(status=es_status, local_date=monday.isoformat(), plan_id=plan_id,
+                       revision=plan['revision'])
+    if db.get('metadata', 'weekly-ladder-es') != observation:
+        db.put('metadata', 'weekly-ladder-es', observation)
+    if es_status == 'waiting_for_yesterday_es':
+        return dict(status=es_status)
     key='weekly-ladder-control:'+plan_id
     control=db.get('metadata',key)
     ids=[str(uuid.uuid5(uuid.NAMESPACE_URL,'fc-weekly-ladder:'+monday.isoformat()+':'+p)) for p in PLATFORMS]
