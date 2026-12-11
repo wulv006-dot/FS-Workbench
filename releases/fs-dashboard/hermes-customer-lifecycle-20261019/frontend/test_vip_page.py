@@ -1437,6 +1437,14 @@ def check_campaign_effects(browser):
         expect(page.get_by_text('¥600.00', exact=True)).to_be_visible()
         expect(page.get_by_text('GA4 购买收入', exact=True)).to_be_visible()
         expect(page.get_by_text('该窗口尚未结束。', exact=True)).to_be_visible()
+        expect(page.get_by_text('mamba 或 mambasend', exact=False)).to_be_visible()
+        state['campaign_effects']['windows'][0]['ga4'].update(
+            state='no_rows', sessions=0, purchases=0, revenue_usd='0.00')
+        page.get_by_role('button', name='查询复盘').click()
+        expect(page.get_by_text('GA4 无数据', exact=False)).to_be_visible()
+        for name, value in (('GA4 会话', '0'), ('GA4 购买', '0'), ('GA4 购买收入', '$0.00')):
+            card = page.locator('.phase-kpi').filter(has=page.get_by_text(name, exact=True))
+            expect(card.locator('strong')).to_have_text(value)
         assert page.evaluate('document.documentElement.scrollWidth === innerWidth'), (width, theme)
         assert not state['errors'], state['errors']
         if CAPTURE:
