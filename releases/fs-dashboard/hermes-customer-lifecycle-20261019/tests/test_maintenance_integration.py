@@ -416,24 +416,115 @@ class Integration(unittest.TestCase):
                 self.assertNotIn('max discount', text)
                 self.assertNotIn('coupon_cap_usd', text)
 
-    def test_mid_template_covers_neon_copy_for_both_stages_and_registration_states(self):
+    def test_mid_templates_use_stage_percentage_and_the_coins_page(self):
         from maintenance_email import sample_coupon, selected_message
 
-        for stage, slug, percent, cap, intro in (
-                ('lost', 'churn', 6, 12, 'over a month'), ('long_lost', 'long_churn', 7, 15, 'a couple of months')):
-            for state, path in (('issued', '/Ucenter/coupon.html'),
-                                ('pending_register', '/events/fc27-coupon-signup.html')):
+        for stage, slug, percent, cap in (('lost', 'churn', 6, 12), ('long_lost', 'long_churn', 7, 15)):
+            for state in ('issued', 'pending_register'):
                 with self.subTest(stage=stage, state=state):
                     result = selected_message('mid', stage, state, sample_coupon('mid', stage), now=self.now)
-                    self.assertIn(f'{percent}% FC 27 Coins coupon', result['subject'])
+                    self.assertIn(f'{percent}% ', result['subject'])
+                    self.assertNotIn('—', result['subject'])
                     for body in (unescape(result['html']), result['text']):
                         self.assertNotIn('up to $', body.lower())
                         self.assertNotIn(f'${cap}', re.sub(r'<[^>]+>', '', body))
-                        self.assertIn(intro, body)
-                        self.assertIn(path, body)
-                        self.assertIn(f'utm_medium=retention&utm_campaign=coupon_{state}_mid_{slug}', body)
+                        self.assertIn('/Fc-27/Coins.html?', body)
+                        self.assertIn(f'utm_medium=retention&utm_campaign=coupon_{state}_mid_{slug}_a', body)
                         self.assertIn('{{{user_defined_unsubscribe_link}}}', body)
-                        self.assertEqual(stage == 'long_lost', 'No worries if you are taking a break' in body)
+                        if state == 'pending_register':
+                            self.assertIn('Register or sign in with this email at checkout', body)
+
+    def test_weekly_content_is_reread_and_invalid_files_fall_back_as_a_unit(self):
+        from maintenance_email import SAMPLE, selected_message
+
+        path = self.path.with_name('weekly.json')
+        def message():
+            with patch('maintenance_weekly_content.WEEKLY_PATH', path):
+                return selected_message('mid', 'lost', 'issued', SAMPLE, now=INIT)
+
+        fallback = message()
+        self.assertNotIn('weekly-images', fallback['html'])
+        image = dict(url='https://assets.mmoexp.com/cards/example.png', width=160, height=220,
+                     alt='Card "A"', caption='Attack & pace')
+        entry = {'mid-churn-issued': {'subject': 'This week: {coupon_percent}% off'}}
+        content = dict(week_of='2026-10-12', expires_at='2026-10-19T00:00:00Z', variants={'a': entry},
+                       images=dict(hero=image, cards=[image]))
+        path.write_text(json.dumps(content), 'utf8')
+        live = message()
+        self.assertEqual('This week: 10% off', live['subject'])
+        self.assertIn('weekly-images', live['html'])
+        self.assertEqual(2, live['html'].count('alt="Card &quot;A&quot;"'))
+        self.assertIn('Attack &amp; pace', live['html'])
+        self.assertNotIn(image['url'], live['text'])
+        self.assertNotIn('Attack & pace', live['text'])
+        invalid_files = [dict(content, expires_at=INIT.isoformat()), dict(content, images={'cards': []}),
+                         dict(content, week_of='2026-11-02'), dict(content, images={'hero': dict(image, width=False)})]
+        for url in ('http://www.mmoexp.com/a', 'https://www.mmoexp.com.example.invalid/a',
+                    'https://outside.invalid@www.mmoexp.com/a', 'https://outside.invalid/a'):
+            invalid_files.append(dict(content, images={'cards': [dict(image, url=url)]}))
+        for field, value in [('subject', 'Bad — title'), ('preheader', 'Bad — preview'), ('intro', 'Up to $10'),
+                             ('cta', 'CAPPED'), ('subject', 'Max discount'), ('intro', '{coupon_cap_usd}'),
+                             ('subject', '{expiry_utc.__class__}'), ('intro', '{coupon_percent:100}'),
+                             ('preheader', '{{expiry_utc}}'), ('subject', 'unexpected\nsplit')]:
+            invalid_files.append(dict(content, variants={'b': {'reminder-expiry': {field: value}}}))
+        for invalid in invalid_files:
+            with self.subTest(invalid=invalid):
+                path.write_text(json.dumps(invalid), 'utf8')
+                self.assertEqual(fallback, message())
+        path.write_text('[', 'utf8')
+        self.assertEqual(fallback, message())
+
+    def test_weekly_cli_validates_and_previews_every_variant_and_key(self):
+        from maintenance_weekly_content import main
+        path = self.path.with_name('weekly.json')
+        out = self.path.with_name('previews')
+        config = dict(week_of='2026-10-12', expires_at='2026-10-19T00:00:00Z',
+                      variants={'b': {'mid-long_churn-issued': {'cta': 'Weekly {coupon_percent}% offer'}}})
+        path.write_text(json.dumps(config), 'utf8')
+        with patch('sys.stdout', new_callable=io.StringIO):
+            self.assertEqual(0, main(['validate', str(path)], now=INIT))
+            self.assertEqual(0, main(['preview', str(path), '--out', str(out)], now=INIT))
+        self.assertEqual(12, len(list(out.glob('*.html'))))
+        for variant in 'ab':
+            for key in ('mid-churn-issued', 'mid-long_churn-issued', 'mid-churn-pending_register',
+                        'mid-long_churn-pending_register', 'reminder-register', 'reminder-expiry'):
+                html = (out / f'{key}-{variant}.html').read_text('utf8')
+                self.assertRegex(unescape(html), r'/Fc-27/Coins\.html\?[^"]+_' + variant + '"')
+                self.assertEqual(key == 'mid-long_churn-issued' and variant == 'b', 'Weekly 7% offer' in html)
+                self.assertNotIn('weekly-images', html)
+                self.assertNotRegex(re.search(r'<title>(.*?)</title>', html)[1], '—')
+                preheader = re.search(r'mso-hide:all;">(.*?)&#847;', html)[1]
+                self.assertNotIn('—', preheader)
+                self.assertNotRegex(html.lower(), r'up\s+to\s*\$|\bcapped\b|max\s+discount')
+        path.write_text('{"expires_at":42}', 'utf8')
+        with patch('sys.stderr', new_callable=io.StringIO):
+            self.assertNotEqual(0, main(['validate', str(path)], now=INIT))
+
+    def test_weekly_coupon_assignment_follows_customer_across_messages(self):
+        from maintenance_email import SAMPLE, selected_message
+        variants = set()
+        for customer_id in ('sample-1', 'sample-2', 'sample-3', 'sample-4'):
+            messages = [selected_message(tier, 'lost', state, SAMPLE, now=INIT, reminder=reminder,
+                                         customer_id=customer_id, email=address)
+                        for tier, state, reminder, address in (
+                            ('mid', 'issued', None, 'first@example.invalid'),
+                            ('mid', 'pending_register', None, 'second@example.invalid'),
+                            ('high', 'pending_register', 'register', 'third@example.invalid'),
+                            ('ultra', 'issued', 'expiry', 'fourth@example.invalid'))]
+            variant = messages[0]['variant']
+            variants.add(variant)
+            for message in messages:
+                self.assertEqual(variant, message['variant'])
+                self.assertTrue(message['template'].endswith('-' + variant))
+                link = next(line.split(': ', 1)[1] for line in message['text'].splitlines()
+                            if ': https://www.mmoexp.com/Fc-27/Coins.html?' in line)
+                self.assertEqual(2, unescape(message['html']).count(f'href="{link}"'))
+                self.assertTrue(parse_qs(urlsplit(link).query)['utm_campaign'][0].endswith('_' + variant))
+        self.assertEqual({'a', 'b'}, variants)
+        def by_email(address):
+            return selected_message('mid', 'lost', 'issued', SAMPLE, now=INIT, email=address)['variant']
+        self.assertEqual(by_email(' SAMPLE@example.invalid '), by_email('sample@EXAMPLE.INVALID'))
+        self.assertEqual({'a', 'b'}, {by_email(f'sample{i}@example.invalid') for i in range(12)})
 
     def setUp(self):
         root = TemporaryDirectory()
@@ -1770,7 +1861,11 @@ class Integration(unittest.TestCase):
         self.assertEqual(['d-ready@example.invalid'], [payload['emails'] for payload in deliveries])
         self.assertEqual({'request_id', 'campaign_id', 'from', 'from_name', 'reply_to', 'emails', 'total',
                           'subject', 'content'}, set(deliveries[0]))
-        self.assertIn('utm_campaign=reminder_register_high_silent', deliveries[0]['content'])
+        self.assertIn('utm_campaign=reminder_register_high_silent_a', deliveries[0]['content'])
+        with channel.connect() as db:
+            fingerprint, = db.execute('SELECT fingerprint FROM sends WHERE id=?',
+                                      (deliveries[0]['request_id'],)).fetchone()
+        self.assertRegex(fingerprint, r'^a-[0-9a-f]{64}$')
         self.assertEqual(1, reminders.receipts()['register']['recent']['accepted'])
         funnel = self.service.email_funnel_view(7, {}, current_week=True)
         self.assertEqual(1, funnel['by_mode']['maintenance_reminder_register']['counts']['accepted'])

@@ -123,6 +123,14 @@ EMAIL_COPY_TARGETS = {
        if name.startswith('source/coupon-email-templates/') and '-email-granted.' in name},
     COUPON_COPY: RETENTION_EFFECTS_TARGETS[COUPON_COPY],
 }
+WEEKLY_SCOPE = 'customer-zone-email-weekly-20261211'
+WEEKLY_SOURCE = 'source/maintenance_weekly_content.py'
+WEEKLY_TARGETS = {
+    **{name: target for name, target in EMAIL_COPY_TARGETS.items() if not name.endswith('.txt')},
+    'source/maintenance_email.py': EMAIL_TARGETS['source/maintenance_email.py'],
+    REMINDER_SOURCE: REMINDER_TARGETS[REMINDER_SOURCE],
+    WEEKLY_SOURCE: '/opt/fs-hermes-fc/maintenance_weekly_content.py',
+}
 RANGE_CANDIDATE = 'runtime/range_api.py'
 RANGE_SOURCE = 'releases/fs-dashboard/daily-archive-20261021/source/range_api.py'
 RANGE_TARGET = '/opt/fs-exact-range-20261001/range_api.py'
@@ -141,6 +149,7 @@ SCOPES = {SCOPE: (TARGETS, NEW_FILES), EMAIL_SCOPE: (EMAIL_TARGETS, EMAIL_FILES)
           REMINDER_SCOPE: (REMINDER_TARGETS, {REMINDER_SOURCE}),
           MID_SCOPE: (MID_TARGETS, MID_NEW),
           EMAIL_COPY_SCOPE: (EMAIL_COPY_TARGETS, set()),
+          WEEKLY_SCOPE: (WEEKLY_TARGETS, {WEEKLY_SOURCE}),
           'customer-zone-mail-domains-20261209': ({
               'source/maintenance_email.py': EMAIL_TARGETS['source/maintenance_email.py'],
               'source/maintenance_outreach.py': TARGETS['source/maintenance_outreach.py']}, set()),

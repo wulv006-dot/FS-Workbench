@@ -1,45 +1,63 @@
 {
-  "mid-churn-issued": {
-    "subject": "Your {coupon_percent}% FC 27 Coins coupon is in your account",
-    "preheader": "{coupon_percent}% off your next FC 27 Coins order before {expiry_utc}. Sign in and apply it at checkout.",
-    "intro": "It has been over a month since your last FC 27 Coins order on MMOEXP. If you are updating your squad for the upcoming Weekend League or a new SBC, we added a {coupon_percent}% off coupon directly to the account tied to this email.",
+  "mid-issued": {
     "instructions": "Sign in and select the coupon at checkout before {expiry_utc}. No promo code is needed, and Comfort Trade delivery runs 24/7 on PS, Xbox, and PC.",
-    "cta": "Use My Coupon"
+    "a": {
+      "subject": "Weekend League prep: {coupon_percent}% off FC 27 Coins is ready",
+      "preheader": "Already in your account until {expiry_utc}. Pick it at checkout, no code needed, delivered by Comfort Trade.",
+      "intro": "Weekend League and this week's SBCs eat through coins fast. We added a {coupon_percent}% off coupon to your MMOEXP account so your next top-up costs less.",
+      "cta": "Shop FC 27 Coins"
+    },
+    "b": {
+      "subject": "FC 27 Coins cost less now, plus {coupon_percent}% off for you",
+      "preheader": "Coin prices have dropped since launch. Your {coupon_percent}% coupon applies on top until {expiry_utc}, already in your account.",
+      "intro": "Coin prices on MMOEXP are well below where they were at launch, and your {coupon_percent}% coupon applies on top. A good time to fill the gaps in your squad before the next Weekend League.",
+      "cta": "See Today's Coin Prices"
+    }
   },
-  "mid-churn-pending_register": {
-    "subject": "Claim your {coupon_percent}% FC 27 Coins coupon with quick signup",
-    "preheader": "Reserved under this email until {expiry_utc}. Create an account to load it automatically.",
-    "intro": "It has been over a month since your last FC 27 Coins order on MMOEXP. If you are updating your squad for the upcoming Weekend League or a new SBC, we reserved a {coupon_percent}% off coupon under this email.",
-    "instructions": "Register with this email and the coupon will appear automatically in My Coupons. Select it at checkout before {expiry_utc}. No promo code is needed, and Comfort Trade delivery runs 24/7 on PS, Xbox, and PC.",
-    "cta": "Register & Claim Coupon"
-  },
-  "mid-long_churn-issued": {
-    "subject": "Your {coupon_percent}% FC 27 Coins coupon is in your account",
-    "preheader": "{coupon_percent}% off your next FC 27 Coins order before {expiry_utc}. Sign in and apply it at checkout.",
-    "intro": "It has been a couple of months since your last FC 27 Coins order on MMOEXP. If you are updating your squad for the upcoming Weekend League or a new SBC, we added a {coupon_percent}% off coupon directly to the account tied to this email.",
-    "instructions": "Sign in and select the coupon at checkout before {expiry_utc}. No promo code is needed, and Comfort Trade delivery runs 24/7 on PS, Xbox, and PC. No worries if you are taking a break from FC 27 right now.",
-    "cta": "Use My Coupon"
-  },
-  "mid-long_churn-pending_register": {
-    "subject": "Claim your {coupon_percent}% FC 27 Coins coupon with quick signup",
-    "preheader": "Reserved under this email until {expiry_utc}. Create an account to load it automatically.",
-    "intro": "It has been a couple of months since your last FC 27 Coins order on MMOEXP. If you are updating your squad for the upcoming Weekend League or a new SBC, we reserved a {coupon_percent}% off coupon under this email.",
-    "instructions": "Register with this email and the coupon will appear automatically in My Coupons. Select it at checkout before {expiry_utc}. No promo code is needed, and Comfort Trade delivery runs 24/7 on PS, Xbox, and PC. No worries if you are taking a break from FC 27 right now.",
-    "cta": "Register & Claim Coupon"
+  "mid-pending_register": {
+    "instructions": "Register or sign in with this email at checkout. The coupon appears automatically. Select it before {expiry_utc}.",
+    "a": {
+      "subject": "Your {coupon_percent}% FC 27 Coins coupon is saved for this email",
+      "preheader": "Check out with this email before {expiry_utc} and it loads automatically. No code needed.",
+      "intro": "Gearing up for Weekend League or a new SBC? We saved a {coupon_percent}% off FC 27 Coins coupon for this email. Sign up with it when you check out and the coupon is ready to use.",
+      "cta": "Claim My {coupon_percent}% Off"
+    },
+    "b": {
+      "subject": "Coins are cheaper now. Claim your extra {coupon_percent}% off",
+      "preheader": "Saved for this email until {expiry_utc}. Sign up at checkout with this email and the coupon is waiting.",
+      "intro": "FC 27 coin prices have come down since launch, and we saved an extra {coupon_percent}% off for this email. Sign up with it at checkout to use the coupon on your next order.",
+      "cta": "Claim My {coupon_percent}% Off"
+    }
   },
   "reminder-register": {
-    "subject": "Quick reminder: your {coupon_percent}% FC 27 coupon is still waiting",
-    "preheader": "Takes 30 seconds: sign up with this email to unlock your {coupon_percent}% off coupon.",
-    "intro": "Just a quick heads-up: the {coupon_percent}% off FC 27 coupon we reserved for you hasn't been claimed yet.",
-    "instructions": "Because you checked out as a guest before, it just needs a quick signup using this exact email address. Once you register, the coupon loads into My Coupons automatically (valid until {expiry_utc}). After signing up, open My Coupons or go straight to FC 27 Coins — your discount applies at checkout.",
-    "cta": "Register & Claim Coupon"
+    "instructions": "Register or sign in with this email at checkout. The coupon appears automatically. Select it before {expiry_utc}.",
+    "a": {
+      "subject": "Your {coupon_percent}% FC 27 coupon is still unclaimed",
+      "preheader": "Check out with this email before {expiry_utc} to use it. Nothing to copy, it applies at checkout.",
+      "intro": "Quick one: the {coupon_percent}% off coupon we saved for you hasn't been claimed yet. It's tied to this email, so signing up with it at checkout is all you need.",
+      "cta": "Claim My {coupon_percent}% Off"
+    },
+    "b": {
+      "subject": "Still building your squad? {coupon_percent}% off is waiting",
+      "preheader": "Saved for this email until {expiry_utc}. One quick signup at checkout and it shows up.",
+      "intro": "The {coupon_percent}% off FC 27 Coins coupon we saved for you is still here. Sign up with this email at checkout and it's ready on your order.",
+      "cta": "Claim My {coupon_percent}% Off"
+    }
   },
   "reminder-expiry": {
-    "subject": "2 days left on your {coupon_percent}% FC 27 coupon",
-    "preheader": "Expires {expiry_utc}. {coupon_percent}% off your next FC 27 Coins order.",
-    "intro": "Friendly reminder that your {coupon_percent}% off FC 27 coupon expires on {expiry_utc}.",
     "instructions": "If you don't need coins right now, no worries at all — feel free to ignore this. If you're planning to restock before the weekend, it's already sitting in My Coupons ready to use at checkout.",
-    "cta": "Go to My Coupons"
+    "a": {
+      "subject": "2 days left on your {coupon_percent}% FC 27 Coins coupon",
+      "preheader": "Ends {expiry_utc}. Use it on any FC 27 Coins order and pick it at checkout, no code needed.",
+      "intro": "Your {coupon_percent}% off FC 27 Coins coupon ends on {expiry_utc}. If you're topping up for Weekend League this week, it's still in your account.",
+      "cta": "Use My {coupon_percent}% Off"
+    },
+    "b": {
+      "subject": "Your {coupon_percent}% off ends in 2 days. Coins are cheaper now",
+      "preheader": "Coin prices are down since launch and your coupon stacks on top. It ends {expiry_utc}.",
+      "intro": "Your {coupon_percent}% coupon ends on {expiry_utc}, and coin prices are lower than at launch. Using it now gets you the most coins per dollar.",
+      "cta": "Shop FC 27 Coins"
+    }
   },
   "ultra-silent-issued": {
     "subject": "We added your {coupon_percent}% FC 27 coupon to your account",
