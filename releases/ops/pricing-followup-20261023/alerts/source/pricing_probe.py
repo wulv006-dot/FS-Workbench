@@ -304,11 +304,14 @@ def waiting_for_shared_es(now, root=Path('/var/lib/fc27-cloud')):
     with closing(sqlite3.connect('file:'+str(root/'v3/control.sqlite3')+'?mode=ro', uri=True, timeout=2)) as db:
         db.execute('PRAGMA query_only=ON')
         plans = [p for p in fully_owned_plans(db) if p['state']=='ACTIVE' and p.get('write_protocol')=='fc27_curve_v6']
-        if now.astimezone(timezone(timedelta(hours=8))).weekday()==0 and any(
-                p.get('smart_strategy_version')=='market-anchor-v1'
-                and {'base:PS','base:XBOX','base:PC'} <= set(p['resources']) for p in plans):
-            return True  # The Monday ladder has the same ES precondition.
         active = {(p['plan_id'], p['revision']) for p in plans}
+        row = db.execute("SELECT body FROM metadata WHERE id='weekly-ladder-es'").fetchone()
+        if row:
+            weekly = json.loads(row[0])
+            if (weekly.get('status') == 'waiting_for_yesterday_es'
+                    and weekly.get('local_date') == now.astimezone(timezone(timedelta(hours=8))).date().isoformat()
+                    and (weekly.get('plan_id'), weekly.get('revision')) in active):
+                return True
         for (raw,) in db.execute("SELECT body FROM durable_jobs WHERE kind='cycle' AND state IN ('queued','running')"):
             body = json.loads(raw)
             if (body.get('plan_id'), body.get('revision')) in active and body.get('deferred_reason')=='waiting_for_yesterday_es':

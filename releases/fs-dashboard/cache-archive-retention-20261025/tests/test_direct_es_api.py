@@ -62,6 +62,30 @@ class DirectES(unittest.TestCase):
             self.assertEqual([path.read_bytes() for path in root.glob('.failed-exports/*/' + attempt.name)],
                              [original_attempt])
 
+    def test_available_snapshot_refresh_failure_reexports_once_after_six_hours(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            initial = self.bundle()
+            initial['snapshots'][0]['value']['source_version'] = 'a' * 64
+            updated = self.bundle()
+            updated['snapshots'][0]['value']['source_version'] = 'b' * 64
+            refusal = dict(kind='es_order_structure_bundle', status='unavailable',
+                           reason='es_export_manifest_invalid', stage='export_sent', retryable=False)
+            source = Mock(side_effect=[initial, refusal, updated])
+            def refresh(at):
+                with patch.object(time, 'time', return_value=at):
+                    return scope['_server_bundle'](Q, root, source, retry_definite_failure=True)
+            self.assertEqual(refresh(1000), initial)
+            for at in (22600, 44199):
+                retained = refresh(at)['snapshots'][0]['value']
+                self.assertEqual(retained['source_version'], 'a' * 64)
+                self.assertEqual(retained['quality']['last_attempt_reason'], refusal['reason'])
+            self.assertEqual(source.call_count, 2)
+            self.assertEqual(refresh(44200), updated)
+            self.assertEqual(refresh(44201), updated)
+            self.assertEqual(source.call_count, 3)
+            self.assertEqual(len(list(root.glob('.failed-exports/*'))), 1)
+
     def test_closed_day_unknown_after_retry_preserves_new_attempt_without_third_send(self):
         with tempfile.TemporaryDirectory() as folder:
             root = Path(folder)
@@ -79,6 +103,24 @@ class DirectES(unittest.TestCase):
                 self.assertIn('unknown', run(Q, root, source, retry_definite_failure=True)['reason'])
             self.assertEqual(source.call_count, 2)
             self.assertEqual(attempt.read_bytes(), original)
+
+    def test_refresh_failure_cannot_retire_a_claim_replaced_while_export_was_running(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            index, attempt, _ = scope['_receipt_paths'](Q, root)
+            def replaced_claim(*args):
+                attempt.write_text(json.dumps(dict(query=Q, started_at='different-attempt')))
+                return dict(kind='es_order_structure_bundle', status='unavailable',
+                            reason='es_export_manifest_invalid', stage='export_sent')
+            source = Mock(side_effect=replaced_claim)
+            with patch.object(time, 'time', return_value=1000):
+                scope['_server_bundle'](Q, root, source, retry_definite_failure=True)
+            original = attempt.read_bytes()
+            with patch.object(time, 'time', return_value=22600):
+                scope['_server_bundle'](Q, root, source, retry_definite_failure=True)
+            source.assert_called_once()
+            self.assertEqual(attempt.read_bytes(), original)
+            self.assertFalse((root / '.failed-exports').exists())
 
     def test_old_manifest_receipt_never_retires_a_newer_unknown_claim(self):
         with tempfile.TemporaryDirectory() as folder:

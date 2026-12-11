@@ -644,11 +644,12 @@ def _retry_failed_export(args, root, index, attempt, legacy, receipt_sha):
         if legacy.exists() or legacy.is_symlink():
             return None
         try:
-            _, current_sha = _read_receipt(index)
-            original, _ = _read_receipt(attempt)
+            current, current_sha = _read_receipt(index)
+            original, claim_sha = _read_receipt(attempt)
         except FileNotFoundError:
             return None
         if (current_sha != receipt_sha or original.get('query') != args
+                or claim_sha != current.get('failed_claim_sha256', claim_sha)
                 or attempt.stat().st_mtime_ns > index.stat().st_mtime_ns):
             return None
         parent = root / '.failed-exports'
@@ -660,10 +661,20 @@ def _retry_failed_export(args, root, index, attempt, legacy, receipt_sha):
         shutil.copy2(attempt, backup / attempt.name)
         with (backup / attempt.name).open('rb+') as archived:
             os.fsync(archived.fileno())
-        os.replace(index, backup / index.name)
+        retained = current['value'].get('status') == 'available'
+        if retained:
+            shutil.copy2(index, backup / index.name)
+            with (backup / index.name).open('rb+') as archived:
+                os.fsync(archived.fileno())
+        else:
+            os.replace(index, backup / index.name)
         _excel_sync(backup)
         _excel_sync(parent)
         _excel_sync(root)
+        if retained:
+            # Keep the readable snapshot if the new export crashes or times out.
+            _excel_atomic(index, dict(saved_at=current['saved_at'], value=current['value'],
+                                      last_attempt='es_export_previous_attempt_unknown_requires_reconcile'))
         _excel_atomic(attempt, {'query': args, 'started_at': datetime.now(timezone.utc).isoformat()})
         info = attempt.stat()
         return info.st_dev, info.st_ino
@@ -723,15 +734,15 @@ def _server_bundle(args,root,source,recheck_sha=None,*,retry_definite_failure=Fa
         return dict(retained_bundle(previous,'es_export_permission_denied'),reason='es_export_permission_denied',stage='not_generated',retryable=False)
     created_attempt=None
     if saved and recheck_sha is None:
+        failure = saved.get('last_attempt_result') or previous or {}
         if (retry_definite_failure and args['start']==args['end'] and pending_attempt
-                and (previous or {}).get('status')=='unavailable'
-                and previous.get('stage')=='export_sent'
-                and previous.get('reason')==saved.get('last_attempt')=='es_export_manifest_invalid'
+                and failure.get('status')=='unavailable' and failure.get('stage')=='export_sent'
+                and failure.get('reason')==saved.get('last_attempt')=='es_export_manifest_invalid'
                 and 0<saved.get('next_retry_at',0)<=now):
             created_attempt=_retry_failed_export(args,root,index,attempt,legacy_attempt,receipt_sha)
-            if created_attempt is not None:
-                saved=previous=None
-    if saved and recheck_sha is None:
+            if created_attempt is None:
+                return retained_bundle(previous,'es_export_previous_attempt_unknown_requires_reconcile')
+    if saved and recheck_sha is None and created_attempt is None:
         if saved.get('next_retry_at',0)>now:
             out=retained_bundle(previous,saved['last_attempt']) if previous and previous.get('status')=='available' else dict(previous or {},retryable=saved.get('retryable',False))
             if saved.get('retryable'):out.update(refresh_pending=True,retryAfter=max(3,saved['next_retry_at']-now))
@@ -767,6 +778,7 @@ def _server_bundle(args,root,source,recheck_sha=None,*,retry_definite_failure=Fa
         if poll_only:
             return retained_bundle(previous,'es_export_previous_attempt_unknown_requires_reconcile')
         else:
+            claim_sha = _read_receipt(attempt)[1]
             value=(source or api_dataset)(args,time.monotonic()+150)
             if value.get('_private_dataset'):
                 projection=aggregate_rows(value['rows'],value['hashes'],value['parse_failures'],args,value['declared_files'],value['failed_files'])
@@ -787,7 +799,9 @@ def _server_bundle(args,root,source,recheck_sha=None,*,retry_definite_failure=Fa
         retry=not denied and value.get('retryable') is True and value.get('stage')=='not_generated'
         reason=value.get('reason','es_source_unavailable')
         record={'saved_at':saved['saved_at'] if saved and previous and previous.get('status')=='available' else now,'value':previous if previous and previous.get('status')=='available' else value,'last_attempt':reason,'next_retry_at':now+(30 if retry else 21600),'retryable':retry}
-        if denied:record['last_attempt_result']={k:value[k] for k in ('status','reason','stage','retryable') if k in value}
+        record['last_attempt_result']={k:value[k] for k in ('status','reason','stage','retryable') if k in value}
+        if reason=='es_export_manifest_invalid' and value.get('stage')=='export_sent':
+            record['failed_claim_sha256']=claim_sha
         if denial_history:record['permission_denial']=denial_history
         save(record)
         if retry or denied:release_unsent()
