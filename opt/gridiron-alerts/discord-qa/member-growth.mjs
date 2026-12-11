@@ -53,6 +53,44 @@ export function growthLedger(files) {
     }
   };
   return {
+    inviteCoverage(now, partial = false, games = ['gta6']) {
+      const date = dayOf(now);
+      if (games.every(game=>{
+        const current = state.days[date]?.[game];
+        return current && (!partial || current.partial);
+      })) return;
+      update(next => {
+        for (const game of games) {
+          const counts = row(next,date)[game] ??= {people:0, exits:0, members:{}};
+          if (partial) counts.partial = true;
+        }
+      });
+    },
+    inviteEvent(type, data, now, game = 'gta6') {
+      const date = dayOf(now);
+      const key = hash(date,data.user.id);
+      const daily = state.days[date];
+      const previous = daily?.[game]?.members?.[key];
+      if (type === 'GUILD_MEMBER_REMOVE' && (!previous || previous.exited || previous.joined > now)) return;
+      if (type === 'GUILD_MEMBER_ADD' && (daily?.fc27?.members?.[key] || daily?.gta6?.members?.[key])) return;
+      update(next => {
+        const counts = row(next,date)[game] ??= {people:0, exits:0, members:{}};
+        if (type === 'GUILD_MEMBER_ADD') {
+          const exited = daily?.members?.[key]?.sameDayExited === true;
+          counts.members[key] = {joined:Date.parse(data.joined_at), exited};
+          counts.people++;
+          if (exited) counts.exits++;
+        } else {
+          counts.members[key].exited = true;
+          counts.exits++;
+        }
+      });
+    },
+    inviteTotals(date, game = 'gta6') { return state.days[date]?.[game]; },
+    inviteFinish(date, games = ['gta6']) {
+      const open = games.filter(game=>state.days[date]?.[game] && !state.days[date][game].closed);
+      if (open.length) update(next=>{for (const game of open) next.days[date][game].closed = true;});
+    },
     tick(now, ready, gap = false, resumed = false) {
       update(next => {
         const today = dayOf(now);
@@ -73,11 +111,15 @@ export function growthLedger(files) {
           if (!retained.includes(date)) delete next.days[date];
           else if (date < daysEnding(today,2)[0]) {
             const members = next.days[date].members;
-            if (!members) continue;
-            for (const [key, member] of Object.entries(members)) {
-              if (!member.sameDayExitChecks?.length) delete members[key];
+            if (members) {
+              for (const [key, member] of Object.entries(members)) {
+                if (!member.sameDayExitChecks?.length) delete members[key];
+              }
+              if (!Object.keys(members).length) delete next.days[date].members;
             }
-            if (!Object.keys(members).length) delete next.days[date].members;
+            for (const game of ['gta6','fc27']) {
+              if (next.days[date][game]) delete next.days[date][game].members;
+            }
           }
         }
       });
@@ -181,6 +223,8 @@ export function growthLedger(files) {
         for (const [date, counts] of Object.entries(next.days)) {
           const key = hash(date, id);
           const member = counts.members?.[key];
+          if (counts.gta6?.members) delete counts.gta6.members[key];
+          if (counts.fc27?.members) delete counts.fc27.members[key];
           if (!member) continue;
           // The aggregate survives erasure, so a later snapshot cannot safely deduplicate this day.
           if (member.joined !== undefined || member.snapshot) counts.reconcilable = false;
@@ -213,7 +257,8 @@ const shown = value => value ?? '—';
 const voluntaryShown = row => row.likelyVoluntary === undefined ? '—' :
   row.exitReviewOpen ? (row.likelyVoluntary ? row.likelyVoluntary+'+' : '待核') : row.likelyVoluntary;
 const shortTime = time=>new Date(time+8*3600000).toISOString().slice(11,16);
-export function growthCard(ledger, dates, now, {shared=false, healthy=true, updateDelayed=false}={}) {
+export function growthCard(ledger, dates, now, {shared=false, healthy=true, updateDelayed=false,
+    gta6=false, inviteGames=gta6 ? ['gta6'] : []}={}) {
   const today = dayOf(now);
   const current = ledger.totals(today);
   const lines = dates.map(date=>{
@@ -231,15 +276,31 @@ export function growthCard(ledger, dates, now, {shared=false, healthy=true, upda
     return check || coverage || uncertainty ? [date.slice(5)+' '+[check,coverage,uncertainty].filter(Boolean).join(' · ')] : [];
   });
   const notes = details.length ? '\n\n**覆盖与对账**\n'+details.join('\n').slice(0,1650) : '';
+  const splitCampaigns = inviteGames.includes('fc27') && inviteGames.includes('gta6');
+  const campaignLine = (date, game) => {
+    const row = ledger.inviteTotals(date,game);
+    if (!splitCampaigns) return row && !row.partial && (date===today || row.closed) ?
+      `${date} ｜ ${row.people} ｜ ${row.exits}` : `${date} ｜ — ｜ —`;
+    const all = ledger.totals(date);
+    const gta = ledger.inviteTotals(date,'gta6');
+    if (!all || !gta || gta.people>all.people) return `${date} ｜ — ｜ —`;
+    const people = game==='gta6' ? gta.people : all.people-gta.people;
+    const exits = game==='gta6' ? gta.exits : all.exitPeople-gta.exits;
+    return `${date} ｜ ${people} ｜ ${Number.isInteger(exits) && exits>=0 && exits<=people ? exits : '—'}`;
+  };
   return {
     embeds:[{
       title:shared?'📊 MMOEXP Official Club · 成员增长':'📊 成员增长 · '+dates[0]+(dates.length>1?' 至 '+dates.at(-1):''),
       color:healthy?0x5279df:0xd79d39,
       description:summary+'\x60\x60\x60\n日期   入群  加入  当日入群后退出  其中疑似主动\n'+lines.join('\n')+'\n\x60\x60\x60\n* 数据不完整。入群和当日入群后退出分别按账号当天去重。加入次数含名单补回的已知加入。\n疑似主动为审计日志未匹配到管理移除的账号。待核或 + 表示有退出未分类，— 表示缺少去重历史。'+notes,
-      ...(shared ? {fields:[{
+      ...(shared || inviteGames.length ? {fields:[...(shared ? [{
         name:'历史补录 · 查询时仍在群的人数',
         value:'2026-11-27：60 人 · 11-28：47 人 · 11-29：45 人\n按入群日期统计，查询时间为 2026-11-30 11:06（北京时间）。排除机器人及查询前已退群的成员。此项不参与自动回填。',
-      }]} : {}),
+      }] : []), ...inviteGames.map(game=>({
+        name:splitCampaigns && game==='fc27' ? 'FC27 默认归属 · 入群统计' : game.toUpperCase()+' 专用邀请 · 入群统计',
+        value:'日期 ｜ 入群 ｜ 当日入群后退出\n'+dates.map(date=>campaignLine(date,game)).join('\n')+
+          (splitCampaigns ? (game==='fc27' ? '\n含其他邀请及来源不明的已记录入群。' : '\n仅含可确认的专用邀请入群。') : '\n— 表示未采集或邀请来源无法完整确认。'),
+      }))]} : {}),
       footer:{text:'北京时间 UTC+8 · '+(updateDelayed?'卡片刷新曾延迟 · ':'')+(healthy?'更新于 ':'采集待核 · 检查于 ')+new Date(now).toLocaleString('sv-SE',{timeZone:'Asia/Shanghai'})},
     }],
     components:shared?[button]:[],
@@ -281,7 +342,111 @@ async function snapshotAccounts(client, date) {
   }
 }
 
-export function installMemberGrowth({client, files, channelId, memberIntent, warn, clock=Date.now}) {
+export function observeInviteGrowth({client, ledger, code, codes={gta6:code}, warn}) {
+  const byCode = new Map(Object.entries(codes).map(([game,inviteCode])=>[inviteCode,game]));
+  const games = [...byCode.values()];
+  const mark = (at, partial) => ledger.inviteCoverage(at,partial,games);
+  let baseline, active = false, running = false, generation = 0, overlapping = false;
+  let warning = false, lastCheck, pendingJoin;
+  const failed = now => {
+    baseline = undefined;
+    mark(now,true);
+    if (!warning) warn('Campaign invite growth: invite counters are unavailable');
+    warning = true;
+  };
+  async function snapshot() {
+    const rows = await client.rest.get('/guilds/'+mainGuild+'/invites');
+    if (!Array.isArray(rows) || rows.some(row=>typeof row.code!=='string' ||
+        !Number.isSafeInteger(row.uses) || row.uses<0)) throw Error('Invalid invite counters');
+    const uses = new Map(rows.map(row=>[row.code,row.uses]));
+    if ([...byCode.keys()].some(inviteCode=>!uses.has(inviteCode))) throw Error('Configured campaign invite not found');
+    return uses;
+  }
+  return {
+    down(now) {
+      if (active) mark(now,true);
+      active = false;
+      baseline = undefined;
+      lastCheck = undefined;
+      generation++;
+    },
+    async tick(now) {
+      if (!client.isReady()) return;
+      if (!active) {
+        active = true;
+        mark(now,true);
+      } else if (baseline && !running) {
+        if (lastCheck !== undefined) {
+          if (now-lastCheck>75000) {
+            mark(lastCheck,true);
+            mark(now,true);
+          } else if (dayOf(lastCheck)!==dayOf(now)) ledger.inviteFinish(dayOf(lastCheck),games);
+        }
+        mark(now);
+        lastCheck = now;
+      }
+      if (baseline || running) return;
+      running = true;
+      overlapping = false;
+      const started = generation;
+      try {
+        const fresh = await snapshot();
+        if (generation===started && active && !overlapping) { baseline = fresh; warning = false; lastCheck = now; }
+      } catch { if (generation===started && active) failed(now); }
+      finally { running = false; }
+    },
+    async onEvent(type, data, now, {recorded=true, uncertainExitTime=false}={}) {
+      if (data.guild_id!==mainGuild || !data.user?.id || data.user.bot) return;
+      if (type==='GUILD_MEMBER_REMOVE') {
+        if (uncertainExitTime) return;
+        if (pendingJoin?.id===data.user.id) pendingJoin.exitAt ??= now;
+        else {
+          for (const game of games) ledger.inviteEvent(type,data,now,game);
+          if (!active || !baseline) mark(now,true);
+        }
+        return;
+      }
+      const joined = Date.parse(data.joined_at);
+      if (!recorded || running || !active || !baseline || !Number.isFinite(joined) || joined>now || dayOf(joined)!==dayOf(now)) {
+        if (running) overlapping = true;
+        baseline = undefined;
+        mark(now,true);
+        return;
+      }
+      running = true;
+      overlapping = false;
+      pendingJoin = {id:data.user.id};
+      const started = generation;
+      try {
+        const fresh = await snapshot();
+        if (generation!==started || !active) return;
+        if (overlapping) {
+          baseline = undefined;
+          mark(now,true);
+          return;
+        }
+        const previous = baseline;
+        baseline = fresh;
+        const changed = [...fresh].filter(([key,uses])=>(previous.get(key)??0)!==uses);
+        const attributable = changed.length===1 && previous.has(changed[0][0]) &&
+          changed[0][1]-previous.get(changed[0][0])===1 &&
+          [...previous.keys()].every(key=>fresh.has(key));
+        if (!attributable) mark(now,true);
+        else if (byCode.has(changed[0][0])) {
+          const game = byCode.get(changed[0][0]);
+          ledger.inviteEvent(type,data,now,game);
+          const {exitAt} = pendingJoin;
+          if (exitAt!==undefined && dayOf(exitAt)===dayOf(now)) ledger.inviteEvent('GUILD_MEMBER_REMOVE',data,exitAt,game);
+        }
+        warning = false;
+      } catch { if (generation===started && active) failed(now); }
+      finally { running = false; pendingJoin = undefined; }
+    },
+  };
+}
+
+export function installMemberGrowth({client, files, channelId, memberIntent, warn, clock=Date.now,
+    gta6InviteCode=process.env.CLUB_GTA6_INVITE_CODE, fc27InviteCode=process.env.CLUB_FC27_INVITE_CODE}) {
   if (!/^\d{17,20}$/.test(channelId||'') || !memberIntent) {
     if(channelId)warn('Member growth disabled: check channel ID and Server Members Intent');
     return;
@@ -289,11 +454,19 @@ export function installMemberGrowth({client, files, channelId, memberIntent, war
   let ledger;
   try { ledger = growthLedger(files); }
   catch { warn('Member growth disabled: failed to read encrypted statistics'); return; }
+  const codes = Object.fromEntries(Object.entries({gta6:gta6InviteCode,fc27:fc27InviteCode})
+    .filter(([,code])=>/^[A-Za-z0-9-]{5,32}$/.test(code || '')));
+  const inviteGames = Object.keys(codes);
+  const distinctCodes = new Set(Object.values(codes)).size===inviteGames.length;
+  if (!distinctCodes) warn('Campaign invite growth disabled: each game needs a distinct invite');
+  const inviteGrowth = inviteGames.length && distinctCodes ?
+    observeInviteGrowth({client,ledger,codes,warn}) : undefined;
   let started=false, collectionFailed=false, updateDelayed=false, lastEdit=0, timer, busy=false;
   let disconnectedAt, lastReadyAt, recoverySignal, nextSnapshotAttempt=0, snapshotRunning=false;
   let reviewing=false, auditWarning=false;
   const fail=()=>{if(!collectionFailed)warn('Member growth event storage failed');collectionFailed=true;};
-  const cardStatus=()=>({healthy:!collectionFailed && disconnectedAt===undefined,updateDelayed});
+  const cardStatus=()=>({healthy:!collectionFailed && disconnectedAt===undefined,updateDelayed,
+    inviteGames:inviteGrowth ? inviteGames : []});
   async function reconcileYesterday() {
     const now = clock();
     const [yesterday,today] = daysEnding(dayOf(now),2);
@@ -381,15 +554,24 @@ export function installMemberGrowth({client, files, channelId, memberIntent, war
     } catch {fail();}
     void classifyExits();
     void reconcileYesterday();
+    void inviteGrowth?.tick(now).catch(fail);
     schedule();
   }
   client.on('raw',packet=>{
     if(!started || !['GUILD_MEMBER_ADD','GUILD_MEMBER_REMOVE'].includes(packet.t))return;
     const now = clock();
     const uncertainExitTime = disconnectedAt!==undefined && dayOf(disconnectedAt)!==dayOf(now);
-    try {if(ledger.event(packet.t,packet.d,now,{uncertainExitTime,replayed:disconnectedAt!==undefined}))schedule();}catch{fail();}
+    try {
+      const recorded = ledger.event(packet.t,packet.d,now,{uncertainExitTime,replayed:disconnectedAt!==undefined});
+      if (recorded) schedule();
+      void inviteGrowth?.onEvent(packet.t,packet.d,now,{recorded,uncertainExitTime}).then(schedule).catch(fail);
+    } catch {fail();}
   });
-  const disconnect=()=>{if(started)disconnectedAt ??= lastReadyAt ?? clock();};
+  const disconnect=()=>{
+    if (!started) return;
+    disconnectedAt ??= lastReadyAt ?? clock();
+    try { inviteGrowth?.down(disconnectedAt); } catch { fail(); }
+  };
   client.on('shardDisconnect',disconnect);
   client.on('shardReconnecting',disconnect);
   client.on('invalidated',disconnect);
