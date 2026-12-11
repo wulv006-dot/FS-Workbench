@@ -384,6 +384,18 @@ class Repository:
             payload = json.loads(row["payload_json"])
             return {**payload, "plan_digest": row["digest"], "status": row["status"], "execution_id": row["execution_id"]}
 
+    def latest_dynamic_update_plan(self, owner: str) -> dict[str, Any] | None:
+        with self.connection() as db:
+            row = db.execute(
+                "SELECT p.payload_json, p.digest FROM plans p WHERE p.id=("
+                "SELECT object_id FROM audit WHERE actor=? AND event='dynamic_update_plan_prepared' "
+                "ORDER BY seq DESC LIMIT 1) AND p.owner=? AND p.status='ready' AND p.expires_at>?",
+                (owner, owner, now()),
+            ).fetchone()
+        if row:
+            return {**json.loads(row["payload_json"]), "plan_digest": row["digest"]}
+        return None
+
     def confirm(self, plan_id: str, owner: str, plan_digest: str, *, write_enabled: bool) -> tuple[str, bool]:
         if not write_enabled:
             raise StateError("WRITE_DISABLED")

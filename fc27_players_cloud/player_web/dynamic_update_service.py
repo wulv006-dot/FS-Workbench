@@ -35,6 +35,7 @@ from .settings import Settings
 
 BEIJING_TZ = timezone(timedelta(hours=8))
 DEFAULT_TRACKED_VERSIONS = ["Thunderstruck"]
+DYNAMIC_PREVIEW_TTL_SECONDS = 24 * 60 * 60
 MAX_TRACKED_VERSIONS = 30
 SYNCED_ATTRIBUTE_COLUMNS = {
     prop_name: col_name
@@ -592,7 +593,7 @@ def prepare_dynamic_update_plan(
     image_refresh: bool | None = None,
     selected_model_ids: Sequence[Any] | None = None,
     source_client: Any = None,
-    ttl_seconds: int = 1800,
+    ttl_seconds: int = DYNAMIC_PREVIEW_TTL_SECONDS,
 ) -> dict[str, Any]:
     """拉取 8001 数据站与后台在售模型，生成只读差异清单；有可写项时保存冻结计划。"""
     if not getattr(client, "authenticated", False):
@@ -767,6 +768,7 @@ def prepare_dynamic_update_plan(
             "conflicts": conflict_items,
             "summary": summary,
             "blockers": blockers,
+            "available_versions": available_versions,
         }
         saved_plan = repository.save_plan(owner, plan_payload, ttl_seconds=ttl_seconds)
 
@@ -850,6 +852,7 @@ def execute_dynamic_update_plan(
     *,
     trigger: str = "manual",
     schedule_date: str | None = None,
+    recheck_source: bool = False,
 ) -> dict[str, Any]:
     """逐模型写回动态球员属性、标题与卡图，每条写后强制读回核验并记录回执。"""
     if not settings.can_write_dynamic_updates or (settings.data_root / "STOP_WRITES").exists():
@@ -888,6 +891,13 @@ def execute_dynamic_update_plan(
     unknown_count = 0
     failed_count = 0
     stopped = False
+    current_source = None
+    source_error = None
+    if recheck_source:
+        try:
+            current_source = _load_source_players(settings)["by_futbin"]
+        except StateError as exc:
+            source_error = exc
 
     for item in items:
         model_id = int(item["model_id"])
@@ -904,13 +914,25 @@ def execute_dynamic_update_plan(
 
         # 1. 写前实时重读并校验身份与最新差异
         try:
+            if source_error:
+                raise source_error
+            source_row = item["source_row"]
+            if current_source is not None:
+                matches = current_source.get(fid, [])
+                if len(matches) != 1 or matches[0] != source_row:
+                    raise StateError("DYNAMIC_SOURCE_CHANGED")
             live_before = client.get_model(model_id)
             if (extract_model_id(live_before) != model_id
                     or extract_futbin_id(live_before) != fid
                     or str(live_before.get("gid")) != "1327"
                     or str(live_before.get("cid")) != "9627"):
                 raise StateError("MODEL_IDENTITY_CHANGED")
-            fresh_diff = build_dynamic_model_update(live_before, item["source_row"])
+            fresh_diff = build_dynamic_model_update(live_before, source_row)
+            if (recheck_source and fresh_diff["has_changes"]
+                    and (not _is_listed_model(ExistingModelRow.from_mapping(live_before))
+                         or fresh_diff["changes"] != item["changes"] or fresh_diff["next_title"] != item["title_after"]
+                         or (item["image_refresh_planned"] and live_before.get("icon") != item["icon_before"]))):
+                raise StateError("DYNAMIC_MODEL_CHANGED")
         except (StateError, ValueError, AdminHttpError, AdminContractError, OSError) as exc:
             failed_count += 1
             repository.set_execution_item(execution_id, model_id, "not_started",

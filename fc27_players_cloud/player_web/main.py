@@ -153,7 +153,11 @@ class App:
             return False
         with self.repository.connection() as db:
             active = db.execute("SELECT 1 FROM executions WHERE status IN ('queued','running','waiting_price_lock') LIMIT 1").fetchone()
-            preview = db.execute("SELECT 1 FROM plans WHERE status='ready' AND expires_at>? LIMIT 1", (now(),)).fetchone()
+            preview = db.execute(
+                "SELECT 1 FROM plans p WHERE p.status='ready' AND p.expires_at>? AND NOT EXISTS ("
+                "SELECT 1 FROM audit a WHERE a.event='dynamic_update_plan_prepared' AND a.object_id=p.id"
+                ") LIMIT 1", (now(),),
+            ).fetchone()
         return not active and not preview
 
     @staticmethod
@@ -379,8 +383,13 @@ class App:
                     "backend_authenticated": self._session(session_key) is not None,
                 })
             if method == "GET" and path == "/api/updates/overview":
+                config = get_dynamic_config(self.settings, self.repository)
+                plan = self.repository.latest_dynamic_update_plan(owner) if role == "admin" else None
+                if plan and plan.get("config_revision") != config["revision"]:
+                    plan = None
                 return self._json(start, "200 OK", {
-                    "config": get_dynamic_config(self.settings, self.repository),
+                    "config": config,
+                    "latest_plan": self._plan_preview(plan) if plan else None,
                     "linkage": read_coins_linkage(self.settings),
                     "receipts": self.repository.list_dynamic_update_receipts(limit=20),
                     "dynamic_updates_write_enabled": self.settings.can_write_dynamic_updates,
@@ -691,9 +700,8 @@ class App:
                         verify_image_plan(self.settings, client, plan)
                 elif plan.get("kind") == "dynamic_updates":
                     can_write = self.settings.can_write_dynamic_updates
-                    current_cfg = get_dynamic_config(self.settings, self.repository)
-                    if int(current_cfg.get("revision") or 0) != int(plan.get("config_revision") or -1):
-                        raise StateError("PLAN_STALE")
+                    if get_dynamic_config(self.settings, self.repository)["revision"] != plan.get("config_revision"):
+                        raise StateError("DYNAMIC_CONFIG_CHANGED")
                 execution_id, created = self.repository.confirm(
                     plan_id, owner, str(body.get("plan_digest") or ""),
                     write_enabled=can_write,
@@ -788,7 +796,7 @@ class App:
                       "IMAGE_DUPLICATE_FILENAME", "IMAGE_FILE_CHANGED", "IMAGE_MODEL_CHANGED",
                       "IMAGE_MODEL_IDENTITY_CHANGED", "IMAGE_FIELD_UNKNOWN", "IMAGE_NO_MATCHES",
                       "IMAGE_JOB_NOT_RESUMABLE", "INVALID_IMAGE", "IMAGE_OUTPUT_TOO_LARGE", "IMAGE_ENCODER_UNAVAILABLE"}
-            known |= {"DYNAMIC_CONFIG_INVALID", "DYNAMIC_VERSIONS_INVALID", "DYNAMIC_VERSIONS_EMPTY",
+            known |= {"DYNAMIC_CONFIG_INVALID", "DYNAMIC_CONFIG_CHANGED", "DYNAMIC_VERSIONS_INVALID", "DYNAMIC_VERSIONS_EMPTY",
                       "DYNAMIC_SELECTION_INVALID", "DYNAMIC_RECEIPT_NOT_FOUND", "DYNAMIC_UPDATE_ALREADY_RUNNING",
                       "PLAYER_DATABASE_UNAVAILABLE", "SOURCE_EXPORT_FAILED", "SOURCE_EXPORT_INVALID"}
             return self._json(start, "409 Conflict", {"error": code if code in known else type(exc).__name__})
@@ -830,7 +838,8 @@ class App:
                                        execution_id, plan, should_stop, resume=image_resume)
                 elif plan.get("kind") == "dynamic_updates":
                     execute_dynamic_update_plan(self.settings, self.repository, client,
-                                                execution_id, plan, should_stop, trigger="manual")
+                                                execution_id, plan, should_stop, trigger="manual",
+                                                recheck_source=True)
                 else:
                     raise StateError("PLAN_BLOCKED")
             except Exception:
