@@ -26,7 +26,7 @@ def read_job(job, email, batch):
 
 def reconcile(ledger, clock, lookup=read_job):
     ledger.recover_dispatches(clock(), RECOVERY_AGE)
-    for row in ledger.reconcile_queue():
+    for row in ledger.reconcile_queue(clock()):
         try:
             receipt = lookup(row['job_id'], row['email'].lower(), row['batch'])
         except Exception as error:

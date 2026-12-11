@@ -60,6 +60,51 @@ class DispatchTest(unittest.TestCase):
         self.assertEqual('unknown', self.ledger.entry(entry)['state'])
         self.assertEqual('unknown', self.ledger.manual_queue()[0]['state'])
 
+    def test_registration_backoff_survives_restart_and_stops_after_validity_plus_grace(self):
+        entry = self.approved()
+        self.ledger.claim(entry, NOW)
+        self.ledger.result(entry, 'dispatching', dict(state='pending_register', job_id='original'), NOW)
+        checked = []
+
+        def lookup(job, email, batch):
+            checked.append(job)
+            return dict(state='pending_register')
+
+        for minute, count in [(0, 1), (4, 1), (5, 2), (60, 3), (119, 3), (120, 4),
+                              (7 * 1440 + 1, 5), (8 * 1440 + 1, 5)]:
+            with self.subTest(minute=minute):
+                ledger = ledger_test.Ledger(self.connection)
+                reconcile(ledger, lambda: NOW + timedelta(minutes=minute), lookup)
+                self.assertEqual(count, len(checked))
+        self.assertEqual('pending_register', self.ledger.entry(entry)['state'])
+
+    def test_legacy_check_row_is_due_on_first_run_with_upgraded_schema(self):
+        entry = self.approved()
+        self.ledger.claim(entry, NOW)
+        self.ledger.result(entry, 'dispatching', dict(state='pending_register', job_id='original'), NOW)
+        with self.connection() as db:
+            db.execute('DROP TABLE maintenance_reconcile_checks')
+            db.execute('CREATE TABLE maintenance_reconcile_checks(sequence INTEGER PRIMARY KEY AUTOINCREMENT, '
+                       'entry_id TEXT UNIQUE NOT NULL)')
+            db.execute('INSERT INTO maintenance_reconcile_checks(entry_id) VALUES(?)', (entry,))
+        ledger = ledger_test.Ledger(self.connection)
+        self.assertEqual([entry], [row['id'] for row in ledger.reconcile_queue(NOW)])
+        reconcile(ledger, lambda: NOW, lambda *args: dict(state='pending_register'))
+        self.assertEqual([], ledger.reconcile_queue(NOW))
+
+    def test_wakeup_observes_original_job_and_coupon_state_after_commit(self):
+        entry = self.approved()
+        self.ledger.claim(entry, NOW)
+        seen = []
+        def committed(state, new_job):
+            row = self.ledger.entry(entry)
+            seen.append((state, new_job, row['state'], row['job_id']))
+        self.ledger.on_result = committed
+        self.ledger.result(entry, 'dispatching', dict(state='pending_register', job_id='original'), NOW)
+        reconcile(self.ledger, lambda: NOW, lambda *args: dict(state='confirmed', member_coupon_id='10'))
+        self.assertEqual([('pending_register', True, 'pending_register', 'original'),
+                          ('issued', False, 'issued', 'original')], seen)
+
     def test_template_changed_after_rule_approval(self):
         bridge = Bridge()
         bridge.template['days'] = 21

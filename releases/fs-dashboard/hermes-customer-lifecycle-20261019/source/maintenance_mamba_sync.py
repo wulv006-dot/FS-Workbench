@@ -353,12 +353,24 @@ class WeeklySync:
     def run(self):
         now, first, stop = self.window()
         week = first.isoformat()
+        stale = (now - timedelta(minutes=20)).isoformat()
+        with self.maintenance.ledger.db() as db:
+            unresolved = bool(self._unresolved(db, now))
+            work = db.execute("""SELECT 1 FROM maintenance_mamba_sync_config c WHERE c.id=1 AND (
+                EXISTS (SELECT 1 FROM maintenance_mamba_sync_runs WHERE state='running' AND updated_at<?)
+                OR EXISTS (SELECT 1 FROM maintenance_mamba_sync_runs WHERE week=? AND state='queued'
+                           AND (mode='dry_run' OR c.enabled=1))
+                OR (c.enabled=1 AND NOT EXISTS
+                    (SELECT 1 FROM maintenance_mamba_sync_runs WHERE week=? AND mode='live')))""",
+                              (stale, week, week)).fetchone()
+        if unresolved:
+            self.alerts.notify('mamba_sync_unknown')
+        if not work:
+            return
         with self.maintenance.ledger.db(write=True) as db:
             settings = db.execute('SELECT enabled,revision FROM maintenance_mamba_sync_config WHERE id=1').fetchone()
-            stale = (now - timedelta(minutes=20)).isoformat()
             interrupted = db.execute("UPDATE maintenance_mamba_sync_runs SET state='interrupted' WHERE state='running' "
                                      "AND updated_at<?", (stale,)).rowcount
-            unresolved = bool(self._unresolved(db, now))
             queued = db.execute("SELECT 1 FROM maintenance_mamba_sync_runs WHERE week=? AND mode='dry_run' "
                                 "AND state='queued'", (week,)).fetchone()
             mode = 'dry_run' if queued or not settings['enabled'] else 'live'
@@ -370,8 +382,6 @@ class WeeklySync:
                                  (now.isoformat(), week, mode)).rowcount
         if interrupted:
             self.alerts.notify('mamba_sync_failed')
-        if unresolved:
-            self.alerts.notify('mamba_sync_unknown')
         if not current:
             return
         counts = dict(new=0, update=0, skip=0, written=0, replayed=0)

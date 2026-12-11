@@ -7,7 +7,7 @@ import json
 import re
 import sqlite3
 
-from maintenance_review import REVIEW_ACTOR, canonical, digest
+from maintenance_review import REVIEW_ACTOR, canonical, coupon_time, digest
 
 
 SHANGHAI = timezone(timedelta(hours=8))
@@ -58,7 +58,7 @@ CREATE TABLE IF NOT EXISTS maintenance_dispatch_checks (
     entry_id TEXT PRIMARY KEY, retry_at TEXT, identity_checked_at TEXT, identity_reason TEXT
 );
 CREATE TABLE IF NOT EXISTS maintenance_reconcile_checks (
-    sequence INTEGER PRIMARY KEY AUTOINCREMENT, entry_id TEXT UNIQUE NOT NULL
+    sequence INTEGER PRIMARY KEY AUTOINCREMENT, entry_id TEXT UNIQUE NOT NULL, retry_at TEXT
 );
 CREATE TABLE IF NOT EXISTS maintenance_review_retries (
     entry_id TEXT PRIMARY KEY, day TEXT NOT NULL, failures INTEGER NOT NULL,
@@ -85,6 +85,22 @@ def stamp(at):
     if at.utcoffset() is None:
         raise ValueError('maintenance_timezone_required')
     return at.astimezone(timezone.utc).isoformat(timespec='microseconds')
+
+
+def within_reconcile_window(row, at):
+    template = row['rule_body'].get('template') or {}
+    mode = str(template.get('time_effect'))
+    try:
+        if mode == '1':
+            end = coupon_time(template['end_time'])
+        elif mode == '2' and int(template['days']) > 0:
+            end = coupon_time(row['dispatch_at']) + timedelta(days=int(template['days']))
+        else:
+            return True
+        return at <= end + timedelta(days=1)
+    except (ValueError, KeyError, TypeError, OverflowError):
+        # An unverified legacy expiry is insufficient evidence to stop recovery.
+        return True
 
 
 def marks(values):
@@ -193,8 +209,13 @@ def quota_used(db, rule_id, day):
 class Ledger:
     def __init__(self, connection):
         self.connection = connection
+        self.on_result = None
         with self.db() as db:
             db.executescript(SCHEMA)
+            if not any(col['name'] == 'retry_at' for col in db.execute('PRAGMA table_info(maintenance_reconcile_checks)')):
+                db.execute('BEGIN IMMEDIATE')
+                if not any(col['name'] == 'retry_at' for col in db.execute('PRAGMA table_info(maintenance_reconcile_checks)')):
+                    db.execute('ALTER TABLE maintenance_reconcile_checks ADD COLUMN retry_at TEXT')
 
     @contextmanager
     def db(self, write=False):
@@ -474,8 +495,6 @@ class Ledger:
             if conflicts:
                 return transition(db, row, 'unknown', source, at,
                                   {'identity_conflicts': conflicts, 'bridge_state': 'unknown'})
-            if reconciled and row['job_id']:
-                db.execute('INSERT OR REPLACE INTO maintenance_reconcile_checks(entry_id) VALUES(?)', (ident,))
             job = row['job_id'] or job
             state = {
                 'confirmed': 'issued' if re.fullmatch(r'[1-9][0-9]*', coupon_id) else 'unknown',
@@ -484,6 +503,14 @@ class Ledger:
                 'limit': 'limited',
                 'rejected': 'rejected',
             }.get(receipt_state, 'unknown')
+            if reconciled and row['job_id']:
+                retry_at = None
+                if expected == 'pending_register' or state == 'pending_register':
+                    age = at - coupon_time(row['dispatch_at'] or row['created_at'])
+                    delay = timedelta(minutes=5) if age < timedelta(hours=1) else timedelta(hours=1)
+                    retry_at = stamp(at + delay)
+                db.execute('INSERT OR REPLACE INTO maintenance_reconcile_checks(entry_id,retry_at) VALUES(?,?)',
+                           (ident, retry_at))
             if expected != 'dispatching' and state in ('dispatching', 'unknown', 'pending_register'):
                 return False
             details = {'bridge_state': receipt_state if isinstance(receipt_state, str) else 'unknown'}
@@ -497,7 +524,9 @@ class Ledger:
             if updated and state in IN_FLIGHT and job and not row['job_id']:
                 # First lookup joins the same queue as subsequent lookups.
                 db.execute('INSERT OR IGNORE INTO maintenance_reconcile_checks(entry_id) VALUES(?)', (ident,))
-            return updated
+        if updated and self.on_result:
+            self.on_result(state, bool(job and not row['job_id'] and state in IN_FLIGHT))
+        return updated
 
     def manual_result(self, ident, state, actor, at, proof):
         if state not in ('issued', 'rejected', 'manually_closed') or not proof:
@@ -570,15 +599,17 @@ class Ledger:
                       (entry['result'] or {}).get('identity_conflicts') is not None)
             return list(islice(manual, offset, offset + limit))
 
-    def reconcile_queue(self):
+    def reconcile_queue(self, at):
         with self.db() as db:
             rows = db.execute(f'SELECT e.* FROM maintenance_entries e '
                               'LEFT JOIN maintenance_reconcile_checks c ON c.entry_id=e.id '
                               f'WHERE e.state IN ({marks(IN_FLIGHT)}) AND e.job_id IS NOT NULL '
-                              'ORDER BY c.sequence,e.created_at,e.id', IN_FLIGHT)
+                              'AND (c.retry_at IS NULL OR c.retry_at<=?) '
+                              'ORDER BY c.sequence,e.created_at,e.id', (*IN_FLIGHT, stamp(at)))
             entries = (entry_view(row) for row in rows)
             automatic = (entry for entry in entries if (entry['result'] or {}).get('identity_conflicts') is None)
-            return list(islice(automatic, 100))
+            due = (row for row in automatic if within_reconcile_window(row, at))
+            return list(islice(due, 100))
 
     def recover_dispatches(self, at, maximum_age):
         rows = self.queue(('dispatching',), sql_filter='AND job_id IS NULL AND dispatch_at<=?',
