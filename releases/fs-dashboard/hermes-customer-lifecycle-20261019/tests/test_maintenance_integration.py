@@ -2324,7 +2324,48 @@ class Integration(unittest.TestCase):
         self.assertEqual((2, '35.00', 1, None), tuple(fourteen['outcomes'][k] for k in
                          ('orders', 'amount_usd', 'unknown_gross_orders', 'gross_cny')))
 
-    def test_campaign_ga4_uses_exact_utm_session_fields_and_excludes_thresholded_results(self):
+    def test_campaign_ga4_accepts_empty_reports_without_metric_headers(self):
+        from maintenance_campaign_effects import ga4_reports
+
+        start = datetime(2026, 12, 11, 9, tzinfo=SH)
+        metadata = dict(timeZone='Asia/Shanghai', currencyCode='USD')
+        reports = [dict(kind='analyticsData#runReport', metadata=metadata),
+                   dict(kind='analyticsData#runReport', metadata=metadata, rowCount=0, rows=[])]
+        reader = SimpleNamespace(request=lambda *_: dict(reports=reports))
+        result = ga4_reports(reader, 'CAMP-20261211-price-drop', start,
+                             {7: start + timedelta(days=7), 14: start + timedelta(days=14)})
+
+        for days, through_date in ((7, '2026-12-18'), (14, '2026-12-25')):
+            self.assertEqual(dict(state='no_rows', sessions=0, purchases=0, revenue_usd='0.00',
+                                  from_date='2026-12-11', through_date=through_date,
+                                  timezone='Asia/Shanghai'), result[days])
+
+    def test_campaign_ga4_rejects_malformed_reports(self):
+        from maintenance_campaign_effects import ga4_reports
+
+        start = datetime(2026, 12, 11, 9, tzinfo=SH)
+        metadata = dict(timeZone='Asia/Shanghai', currencyCode='USD')
+        metrics = [dict(name=k) for k in ('sessions', 'ecommercePurchases', 'purchaseRevenue')]
+        for report in (
+            {},
+            dict(metadata=dict(timeZone='Asia/Shanghai')),
+            dict(metadata=metadata, rowCount=1),
+            dict(metadata=metadata, rowCount=False),
+            dict(metadata=metadata, rows=None),
+            dict(metadata=metadata, metricHeaders=None),
+            dict(metadata=metadata, rowCount=1, rows=[dict(metricValues=[dict(value='1')] * 3)]),
+            dict(metadata=metadata, rowCount=1, metricHeaders=metrics, rows=[{}]),
+            dict(metadata=metadata, rowCount=1, metricHeaders=metrics, rows=[dict(metricValues=[])]),
+        ):
+            with self.subTest(report=report):
+                reader = SimpleNamespace(request=lambda *_: dict(reports=[report]))
+                result = ga4_reports(reader, 'CAMP-20261211-price-drop', start,
+                                     {7: start + timedelta(days=7)})[7]
+                self.assertEqual(('unavailable', 'GA4_INVALID_RESPONSE'),
+                                 (result['state'], result.get('reason')))
+                self.assertNotIn('sessions', result)
+
+    def test_campaign_ga4_counts_mambasend_with_exact_utm_fields_and_excludes_thresholded_results(self):
         from maintenance_campaign_effects import ga4_reports
 
         start = datetime(2026, 12, 11, 9, tzinfo=SH)
@@ -2337,21 +2378,24 @@ class Integration(unittest.TestCase):
             self.assertEqual([dict(startDate='2026-12-11', endDate='2026-12-18')], seven['dateRanges'])
             self.assertEqual([dict(startDate='2026-12-11', endDate='2026-12-25')], fourteen['dateRanges'])
             for report in (seven, fourteen):
-                filters = [item['filter'] for item in report['dimensionFilter']['andGroup']['expressions']]
-                self.assertEqual({'sessionManualSource': 'mamba', 'sessionManualMedium': 'email',
-                                  'sessionManualCampaignName': tag},
-                                 {item['fieldName']: item['stringFilter']['value'] for item in filters})
+                filters = {item['filter']['fieldName']: item['filter']
+                           for item in report['dimensionFilter']['andGroup']['expressions']}
+                self.assertEqual(dict(values=['mamba', 'mambasend'], caseSensitive=True),
+                                 filters.pop('sessionManualSource').get('inListFilter'))
+                self.assertEqual({'sessionManualMedium': 'email', 'sessionManualCampaignName': tag},
+                                 {field: item['stringFilter']['value'] for field, item in filters.items()})
                 self.assertTrue(all(item['stringFilter']['caseSensitive'] and
-                                    item['stringFilter']['matchType'] == 'EXACT' for item in filters))
+                                    item['stringFilter']['matchType'] == 'EXACT' for item in filters.values()))
             metrics = [dict(name=k) for k in ('sessions', 'ecommercePurchases', 'purchaseRevenue')]
+            # The fixture has attributed sessions only under the historical mambasend source.
             return dict(reports=[dict(rowCount=1, metricHeaders=metrics, rows=[
-                dict(metricValues=[dict(value='12'), dict(value='2'), dict(value='38.75')])],
+                dict(metricValues=[dict(value='56'), dict(value='2'), dict(value='38.75')])],
                 metadata=dict(timeZone='Asia/Shanghai', currencyCode='USD')),
                 dict(metadata=dict(subjectToThresholding=True))])
 
         result = ga4_reports(SimpleNamespace(request=request), tag, start,
                              {7: start + timedelta(days=7), 14: start + timedelta(days=14)})
-        self.assertEqual(dict(state='ready', sessions=12, purchases=2, revenue_usd='38.75',
+        self.assertEqual(dict(state='ready', sessions=56, purchases=2, revenue_usd='38.75',
                               from_date='2026-12-11', through_date='2026-12-18', timezone='Asia/Shanghai'), result[7])
         self.assertEqual('GA4_INCOMPLETE_REPORT', result[14]['reason'])
         self.assertNotIn('sessions', result[14])

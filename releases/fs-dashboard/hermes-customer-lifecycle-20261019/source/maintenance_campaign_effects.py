@@ -85,11 +85,12 @@ def order_metrics(measured):
 
 def ga4_reports(reader, tag, start, ends):
     # The GA4 property uses whole Beijing dates. The FS order windows keep the exact send time.
-    fields = dict(sessionManualSource=UTM_PARAMS['utm_source'], sessionManualMedium=UTM_PARAMS['utm_medium'],
-                  sessionManualCampaignName=tag)
-    filters = [dict(filter=dict(fieldName=field,
-                                stringFilter=dict(matchType='EXACT', value=value, caseSensitive=True)))
-               for field, value in fields.items()]
+    fields = dict(sessionManualMedium=UTM_PARAMS['utm_medium'], sessionManualCampaignName=tag)
+    filters = [dict(filter=dict(fieldName='sessionManualSource',
+                                inListFilter=dict(values=[UTM_PARAMS['utm_source'], 'mambasend'], caseSensitive=True)))]
+    filters.extend(dict(filter=dict(fieldName=field,
+                                    stringFilter=dict(matchType='EXACT', value=value, caseSensitive=True)))
+                   for field, value in fields.items())
     ranges = {days: (start.date().isoformat(), (end - timedelta(microseconds=1)).date().isoformat())
               for days, end in ends.items()}
     requests = [dict(dateRanges=[dict(startDate=first, endDate=last)],
@@ -97,30 +98,45 @@ def ga4_reports(reader, tag, start, ends):
                      dimensionFilter=dict(andGroup=dict(expressions=filters)))
                 for first, last in ranges.values()]
     response = reader.request('ga4', GA_URL, dict(requests=requests))
-    reports = response['reports']
-    if len(reports) != len(ranges):
+    reports = response.get('reports') if isinstance(response, dict) else None
+    if not isinstance(reports, list) or len(reports) != len(ranges):
         raise ValueError('GA4_INVALID_RESPONSE')
     results = {}
     for (days, (first, last)), report in zip(ranges.items(), reports):
-        meta = report.get('metadata', {})
-        result = dict(from_date=first, through_date=last, timezone=meta.get('timeZone'))
+        meta = report.get('metadata') if isinstance(report, dict) else None
+        timezone = meta.get('timeZone') if isinstance(meta, dict) else None
+        result = dict(from_date=first, through_date=last, timezone=timezone)
+        results[days] = dict(result, state='unavailable', reason='GA4_INVALID_RESPONSE')
+        if not isinstance(meta, dict):
+            continue
         rows = report.get('rows', [])
+        row_count = report.get('rowCount', 0)
+        headers = report.get('metricHeaders', [])
+        restrictions = meta.get('schemaRestrictionResponse', {})
+        if (not isinstance(rows, list) or type(row_count) is not int or len(rows) != row_count
+                or len(rows) > 1 or not isinstance(headers, list) or not isinstance(restrictions, dict)):
+            continue
         if (meta.get('subjectToThresholding') or meta.get('dataLossFromOtherRow') or meta.get('samplingMetadatas')
-                or meta.get('schemaRestrictionResponse', {}).get('activeMetricRestrictions')):
+                or restrictions.get('activeMetricRestrictions')):
             results[days] = dict(result, state='unavailable', reason='GA4_INCOMPLETE_REPORT')
             continue
-        if (meta.get('timeZone') != 'Asia/Shanghai' or meta.get('currencyCode') != 'USD'
-                or len(rows) != report.get('rowCount', 0) or len(rows) > 1
-                or tuple(item['name'] for item in report.get('metricHeaders', [])) != GA_METRICS):
-            results[days] = dict(result, state='unavailable', reason='GA4_INVALID_RESPONSE')
+        if timezone != 'Asia/Shanghai' or meta.get('currencyCode') != 'USD':
+            continue
+        # GA4 can omit metric headers when the report contains no rows.
+        if (rows or 'metricHeaders' in report) and (
+                any(not isinstance(item, dict) for item in headers)
+                or tuple(item.get('name') for item in headers) != GA_METRICS):
             continue
         if not rows:
             results[days] = dict(result, state='no_rows', sessions=0, purchases=0, revenue_usd='0.00')
             continue
-        sessions, purchases, revenue = (number(item['value']) for item in rows[0]['metricValues'])
+        values = rows[0].get('metricValues') if isinstance(rows[0], dict) else None
+        if (not isinstance(values, list) or len(values) != len(GA_METRICS)
+                or any(not isinstance(item, dict) or not isinstance(item.get('value'), str) for item in values)):
+            continue
+        sessions, purchases, revenue = (number(item['value']) for item in values)
         if (sessions is None or purchases is None or revenue is None or sessions < 0 or purchases < 0
                 or sessions != int(sessions) or purchases != int(purchases)):
-            results[days] = dict(result, state='unavailable', reason='GA4_INVALID_RESPONSE')
             continue
         results[days] = dict(result, state='ready', sessions=int(sessions), purchases=int(purchases),
                              revenue_usd=money(revenue))
@@ -163,8 +179,9 @@ def _main():
         reason = 'GA4_READER_NOT_INSTALLED'
     except (OSError, ValueError, KeyError, TypeError) as error:
         detail = str(error)
-        reason = detail if re.fullmatch(r'HTTP_\d{3}|CONTROLLED_CREDENTIAL_REQUIRED|SERVICE_ACCOUNT_IDENTITY_REQUIRED',
-                                        detail) else 'GA4_READER_UNAVAILABLE'
+        reason = detail if re.fullmatch(
+            r'HTTP_\d{3}|CONTROLLED_CREDENTIAL_REQUIRED|SERVICE_ACCOUNT_IDENTITY_REQUIRED|GA4_INVALID_RESPONSE',
+            detail) else 'GA4_READER_UNAVAILABLE'
     return {days: dict(state='unavailable', reason=reason) for days in ends}
 
 
