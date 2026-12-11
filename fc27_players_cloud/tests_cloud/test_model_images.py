@@ -6,16 +6,20 @@ import json
 import tempfile
 import time
 import unittest
+import urllib.error
 from dataclasses import replace
+from email.message import Message
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
 
 from PIL import Image
+from player_web.card_images import decode_image
 from player_web.main import App
-from player_web.media_client import ImageUploadNotStarted, upload_png, edit_model_icon
-from player_web.model_image_service import (create_batch, stage_png, prepare_image_plan,
-                                            verify_image_plan, execute_image_plan, image_resume_items, validate_png)
+from player_web.futgg_cards import fetch_card_image
+from player_web.media_client import ImageUploadNotStarted, upload_image, edit_model_icon
+from player_web.model_image_service import (create_batch, stage_image, prepare_image_plan,
+                                            verify_image_plan, execute_image_plan, image_resume_items)
 from player_web.model_service import refresh_models
 from player_web.repository import Repository, StateError
 from tests_cloud.test_feature_parity import Backend, configuration
@@ -32,7 +36,8 @@ class ModelImageTests(unittest.TestCase):
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory()
         self.root = Path(self.temp.name)
-        self.settings = replace(configuration(self.root), manual_model_images_enabled=True)
+        self.settings = replace(configuration(self.root), player_db_base_url='https://isolated.invalid',
+                                manual_model_images_enabled=True, image_output_format='webp')
         self.repo = Repository(self.root / 'db/control.sqlite3')
         self.repo.initialize()
         self.backend = Backend(3)
@@ -56,7 +61,7 @@ class ModelImageTests(unittest.TestCase):
         batch = self.batch(names, overwrite)
         for item in batch['items']:
             if item['status'] == 'matched':
-                stage_png(self.settings, 'operator', batch['batch_id'], item['name'], self.content)
+                stage_image(self.settings, 'operator', batch['batch_id'], item['name'], self.content)
         return prepare_image_plan(self.settings, self.repo, self.backend, 'operator', batch['batch_id'])
 
     def execution(self, plan):
@@ -78,8 +83,60 @@ class ModelImageTests(unittest.TestCase):
         self.assertEqual(plan['items'][0]['before'], {'icon': 99})
         self.assertTrue(plan['overwrite'])
 
+    def test_folder_png_plan_stages_transparent_webp_with_the_final_digest(self):
+        plan = self.plan()
+        item = plan['items'][0]
+        artifact = Path(item['artifact_path'])
+        self.assertEqual(artifact.name, '400000.webp')
+        self.assertEqual(item['sha256'], hashlib.sha256(artifact.read_bytes()).hexdigest())
+        self.assertLessEqual(artifact.stat().st_size, 60_000)
+        with Image.open(artifact) as image:
+            self.assertEqual(image.format, 'WEBP')
+            self.assertEqual(image.size, (24, 32))
+            self.assertEqual(image.convert('RGBA').getpixel((12, 16))[3], 200)
+        self.assertEqual(self.backend.writes, [])
+
+    def test_folder_webp_is_accepted_when_admin_output_uses_compact_png(self):
+        output = io.BytesIO()
+        with Image.open(io.BytesIO(self.content)) as image:
+            image.save(output, 'WEBP', lossless=True)
+        self.content = output.getvalue()
+        self.settings = replace(self.settings, image_output_format='png')
+        plan = self.plan(('400000.webp',))
+        item = plan['items'][0]
+        artifact = Path(item['artifact_path'])
+        self.assertEqual(artifact.name, '400000.png')
+        self.assertEqual(item['sha256'], hashlib.sha256(artifact.read_bytes()).hexdigest())
+        self.assertLessEqual(artifact.stat().st_size, 60_000)
+        with Image.open(artifact) as image:
+            self.assertEqual(image.format, 'PNG')
+            self.assertEqual(image.convert('RGBA').getpixel((12, 16))[3], 200)
+
+    def test_auto_plan_only_fetches_a_unique_ea_card_for_eligible_selected_models(self):
+        from player_web.model_image_service import create_auto_batch, stage_auto_image
+
+        source = SimpleNamespace(list_players=lambda **kwargs: SimpleNamespace(total=4, items=[
+            {'futbin_id': 400000, 'resource_id': 117649843, 'playerid': 209331},
+            {'futbin_id': 400001, 'resource_id': 231747, 'playerid': 231747},
+            {'futbin_id': 400002, 'resource_id': 83899823, 'playerid': 13743},
+            {'futbin_id': 400002, 'resource_id': 83899824, 'playerid': 13743},
+        ]))
+        fetch = unittest.mock.Mock(return_value=self.content)
+        with patch('player_web.model_image_service.player_client', return_value=source), \
+             patch('player_web.model_image_service.fetch_card_image', fetch):
+            batch = create_auto_batch(self.settings, self.repo, self.backend, 'operator', self.snapshot,
+                                      [300000, 300001, 300002])
+            rows = [stage_auto_image(self.settings, self.backend, 'operator', batch['batch_id'], model)
+                    for model in (300000, 300001, 300002)]
+        self.assertEqual([row['status'] for row in rows], ['matched', 'existing_image_skipped', 'ambiguous_card'])
+        fetch.assert_called_once_with('209331', '117649843')
+        plan = prepare_image_plan(self.settings, self.repo, self.backend, 'operator', batch['batch_id'])
+        self.assertEqual(plan['scope_ids'], ['400000'])
+        self.assertEqual(plan['items'][0]['resource_id'], '117649843')
+        self.assertEqual(self.backend.writes, [])
+
     def test_duplicate_basename_and_case_duplicate_rejected(self):
-        for names in [('400000.png', '400000.png'), ('400000.png', '400000.PNG')]:
+        for names in [('400000.png', '400000.png'), ('400000.png', '400000.PNG'), ('400000.png', '400000.webp')]:
             with self.assertRaisesRegex(StateError, 'IMAGE_DUPLICATE_FILENAME'):
                 self.batch(names)
 
@@ -91,22 +148,22 @@ class ModelImageTests(unittest.TestCase):
     def test_foreign_owner_and_expired_batch_cannot_stage(self):
         batch = self.batch()
         with self.assertRaisesRegex(StateError, 'IMAGE_BATCH_EXPIRED'):
-            stage_png(self.settings, 'someone', batch['batch_id'], '400000.png', self.content)
+            stage_image(self.settings, 'someone', batch['batch_id'], '400000.png', self.content)
         path = self.root / 'image_batches' / batch['batch_id'] / 'manifest.json'
         batch['expires_at'] = '2000-01-01T00:00:00+00:00'
         path.write_text(json.dumps(batch))
         with self.assertRaisesRegex(StateError, 'IMAGE_BATCH_EXPIRED'):
-            stage_png(self.settings, 'operator', batch['batch_id'], '400000.png', self.content)
+            stage_image(self.settings, 'operator', batch['batch_id'], '400000.png', self.content)
 
     def test_content_hash_png_format_and_staging_idempotency(self):
         batch = self.batch()
         args = (self.settings, 'operator', batch['batch_id'], '400000.png')
         with self.assertRaisesRegex(StateError, 'IMAGE_FILE_CHANGED'):
-            stage_png(*args, self.content + b'x')
-        self.assertEqual(stage_png(*args, self.content), stage_png(*args, self.content))
+            stage_image(*args, self.content + b'x')
+        self.assertEqual(stage_image(*args, self.content), stage_image(*args, self.content))
         for content in (b'not png', self.content[:30], self.content + b'x' * 2097152):
-            with self.assertRaisesRegex(StateError, 'INVALID_PNG'):
-                validate_png(content)
+            with self.assertRaisesRegex(StateError, 'INVALID_IMAGE'):
+                decode_image(content, 'png')
 
     def test_artifact_tamper_and_live_model_change_block_before_upload(self):
         plan = self.plan()
@@ -126,7 +183,7 @@ class ModelImageTests(unittest.TestCase):
         plan = self.plan(('400000.png', '400002.png'))
         job = self.execution(plan)
         old = {key: dict(row) for key, row in self.backend.rows.items()}
-        with patch('player_web.model_image_service.upload_png', return_value={'attachment_id': 777, 'url': ''}) as upload, \
+        with patch('player_web.model_image_service.upload_image', return_value={'attachment_id': 777, 'url': ''}) as upload, \
              patch('player_web.model_image_service.edit_model_icon', side_effect=self.bind):
             execute_image_plan(self.settings, self.repo, self.backend, job, plan)
         self.assertEqual(upload.call_count, 2)
@@ -151,7 +208,7 @@ class ModelImageTests(unittest.TestCase):
                     raise failure
             return get_model(model_id)
 
-        with patch('player_web.model_image_service.upload_png', return_value={'attachment_id': 777, 'url': ''}) as upload, \
+        with patch('player_web.model_image_service.upload_image', return_value={'attachment_id': 777, 'url': ''}) as upload, \
              patch('player_web.model_image_service.edit_model_icon', side_effect=self.bind) as edit, \
              patch.object(self.backend, 'get_model', side_effect=read_model):
             execute_image_plan(self.settings, self.repo, self.backend, job, plan)
@@ -164,7 +221,7 @@ class ModelImageTests(unittest.TestCase):
     def test_lost_upload_response_stops_batch_and_keeps_scope_no_retry(self):
         plan = self.plan(('400000.png', '400002.png'))
         job = self.execution(plan)
-        with patch('player_web.model_image_service.upload_png', side_effect=AdminContractError('IMAGE_UPLOAD_UNKNOWN')) as upload, \
+        with patch('player_web.model_image_service.upload_image', side_effect=AdminContractError('IMAGE_UPLOAD_UNKNOWN')) as upload, \
              patch('player_web.model_image_service.edit_model_icon') as edit:
             with self.assertRaises(AdminContractError):
                 execute_image_plan(self.settings, self.repo, self.backend, job, plan)
@@ -181,7 +238,7 @@ class ModelImageTests(unittest.TestCase):
     def test_pre_dispatch_failure_releases_scope_without_claiming_upload(self):
         plan = self.plan(('400000.png', '400002.png'))
         job = self.execution(plan)
-        with patch('player_web.model_image_service.upload_png', side_effect=ImageUploadNotStarted('IMAGE_UPLOAD_PRECHECK_FAILED')), \
+        with patch('player_web.model_image_service.upload_image', side_effect=ImageUploadNotStarted('IMAGE_UPLOAD_PRECHECK_FAILED')), \
              patch('player_web.model_image_service.edit_model_icon') as edit:
             with self.assertRaises(ImageUploadNotStarted):
                 execute_image_plan(self.settings, self.repo, self.backend, job, plan)
@@ -195,7 +252,7 @@ class ModelImageTests(unittest.TestCase):
     def test_readback_failure_preserves_attachment_id_and_does_not_repeat(self):
         plan = self.plan()
         job = self.execution(plan)
-        with patch('player_web.model_image_service.upload_png', return_value={'attachment_id': 777, 'url': ''}) as upload, \
+        with patch('player_web.model_image_service.upload_image', return_value={'attachment_id': 777, 'url': ''}) as upload, \
              patch('player_web.model_image_service.edit_model_icon') as edit:
             with self.assertRaisesRegex(StateError, 'IMAGE_READBACK_INCOMPLETE'):
                 execute_image_plan(self.settings, self.repo, self.backend, job, plan)
@@ -208,7 +265,7 @@ class ModelImageTests(unittest.TestCase):
         self.backend.rows[300000]['icon'] = 777
         self.repo.set_execution(job, 'queued', 'image_resume_queued')
         frozen = self.repo.get_plan(plan['plan_id'], 'operator')
-        with patch('player_web.model_image_service.upload_png') as upload, \
+        with patch('player_web.model_image_service.upload_image') as upload, \
              patch('player_web.model_image_service.edit_model_icon') as edit:
             execute_image_plan(self.settings, self.repo, self.backend, job, frozen, resume=True)
             upload.assert_not_called()
@@ -225,7 +282,7 @@ class ModelImageTests(unittest.TestCase):
                 raise AdminHttpError('timed out')
             return get_model(model_id)
 
-        with patch('player_web.model_image_service.upload_png', return_value={'attachment_id': 777, 'url': ''}) as upload, \
+        with patch('player_web.model_image_service.upload_image', return_value={'attachment_id': 777, 'url': ''}) as upload, \
              patch('player_web.model_image_service.edit_model_icon') as edit, \
              patch.object(self.backend, 'get_model', side_effect=read_model):
             with self.assertRaises(AdminHttpError):
@@ -235,7 +292,7 @@ class ModelImageTests(unittest.TestCase):
         self.backend.rows[300000]['icon'] = 321
         self.repo.set_execution(job, 'queued', 'image_resume_queued')
         frozen = self.repo.get_plan(plan['plan_id'], 'operator')
-        with patch('player_web.model_image_service.upload_png') as upload, \
+        with patch('player_web.model_image_service.upload_image') as upload, \
              patch('player_web.model_image_service.edit_model_icon') as edit:
             with self.assertRaisesRegex(StateError, 'IMAGE_MODEL_CHANGED'):
                 execute_image_plan(self.settings, self.repo, self.backend, job, frozen, resume=True)
@@ -247,7 +304,7 @@ class ModelImageTests(unittest.TestCase):
         self.backend.rows[300000]['icon'] = '777'
         self.repo.set_execution(job, 'queued', 'image_resume_queued')
         frozen = self.repo.get_plan(plan['plan_id'], 'operator')
-        with patch('player_web.model_image_service.upload_png') as upload, \
+        with patch('player_web.model_image_service.upload_image') as upload, \
              patch('player_web.model_image_service.edit_model_icon') as edit:
             execute_image_plan(self.settings, self.repo, self.backend, job, frozen, resume=True)
             upload.assert_not_called()
@@ -256,19 +313,20 @@ class ModelImageTests(unittest.TestCase):
         self.assertEqual(result['status'], 'completed_readback')
         self.assertEqual(result['items'][0]['after']['icon'], '777')
 
-    def test_resume_reconciles_unstarted_model_only_when_existing_png_bytes_match(self):
+    def test_resume_reconciles_unstarted_model_only_when_existing_webp_bytes_match(self):
         plan = self.plan()
         job = self.execution(plan)
         frozen = self.repo.get_plan(plan['plan_id'], 'operator')
-        url = 'https://b2c-static.p2pah.cn/images/202611/example.png'
+        staged = Path(plan['items'][0]['artifact_path']).read_bytes()
+        url = 'https://b2c-static.p2pah.cn/images/202611/example.webp'
         self.backend.rows[300000].update(icon=777, full_url=url)
-        for content in (b'different image', self.content):
+        for content in (b'different image', staged):
             self.repo.set_execution(job, 'queued', 'image_resume_queued')
             with patch('player_web.model_image_service.urllib.request.build_opener') as opener, \
-                 patch('player_web.model_image_service.upload_png') as upload, \
+                 patch('player_web.model_image_service.upload_image') as upload, \
                  patch('player_web.model_image_service.edit_model_icon') as edit:
                 opener.return_value.open.return_value = io.BytesIO(content)
-                if content == self.content:
+                if content == staged:
                     execute_image_plan(self.settings, self.repo, self.backend, job, frozen, resume=True)
                 else:
                     with self.assertRaisesRegex(StateError, 'IMAGE_MODEL_CHANGED'):
@@ -292,7 +350,7 @@ class ModelImageTests(unittest.TestCase):
             return set_execution(execution_id, status, *args, **kwargs)
 
         with patch.object(self.repo, 'set_execution', side_effect=interrupt_before_finish), \
-             patch('player_web.model_image_service.upload_png', return_value={'attachment_id': 777, 'url': ''}), \
+             patch('player_web.model_image_service.upload_image', return_value={'attachment_id': 777, 'url': ''}), \
              patch('player_web.model_image_service.edit_model_icon', side_effect=self.bind):
             with self.assertRaises(SystemExit):
                 execute_image_plan(self.settings, self.repo, self.backend, job, plan)
@@ -315,7 +373,7 @@ class ModelImageTests(unittest.TestCase):
                 raise AdminHttpError('timed out')
             return get_model(model_id)
 
-        with patch('player_web.model_image_service.upload_png', return_value={'attachment_id': 777, 'url': ''}) as upload, \
+        with patch('player_web.model_image_service.upload_image', return_value={'attachment_id': 777, 'url': ''}) as upload, \
              patch('player_web.model_image_service.edit_model_icon') as edit, \
              patch.object(self.backend, 'get_model', side_effect=read_model):
             with self.assertRaisesRegex(StateError, 'IMAGE_STOPPED_AFTER_UPLOAD'):
@@ -329,7 +387,7 @@ class ModelImageTests(unittest.TestCase):
     def test_write_switch_and_stop_before_upload(self):
         plan = self.plan()
         job = self.execution(plan)
-        with patch('player_web.model_image_service.upload_png') as upload:
+        with patch('player_web.model_image_service.upload_image') as upload:
             with self.assertRaisesRegex(StateError, 'WRITE_DISABLED'):
                 execute_image_plan(replace(self.settings, manual_model_images_enabled=False), self.repo, self.backend, job, plan)
             execute_image_plan(self.settings, self.repo, self.backend, job, plan, lambda: True)
@@ -350,7 +408,8 @@ class ModelImageTests(unittest.TestCase):
             response = {}
             def start(status, values):
                 response.update(status=status, headers=dict(values))
-            response['body'] = json.loads(b''.join(app(env, start)))
+            content = b''.join(app(env, start))
+            response['body'] = json.loads(content) if response['headers']['Content-Type'].startswith('application/json') else content
             return response
         gate = {'HTTP_X_FC27_USER':'operator', 'HTTP_X_FC27_ROLE':'admin'}
         boot = call('/api/bootstrap', headers=gate)
@@ -366,6 +425,11 @@ class ModelImageTests(unittest.TestCase):
         batch = call('/api/image-batches', payload, headers)['body']
         staged = call('/api/image-batches/' + batch['batch_id'] + '/files/400000.png', headers=headers, raw=self.content)
         self.assertTrue(staged['body']['staged'])
+        preview_path = '/api/image-batches/' + batch['batch_id'] + '/preview/300000'
+        self.assertEqual(call(preview_path, headers={**headers, 'HTTP_X_FC27_ROLE':'readonly'})['body']['error'], 'ROLE_REQUIRED')
+        image_preview = call(preview_path, headers=headers)
+        self.assertEqual(image_preview['headers']['Content-Type'], 'image/webp')
+        self.assertEqual(hashlib.sha256(image_preview['body']).hexdigest(), staged['body']['sha256'])
         plan = call('/api/plans/model-images', {'batch_id':batch['batch_id']}, headers)['body']
         self.assertNotIn('artifact_path', plan['items'][0])
         with patch.object(app._pool, 'submit') as submit:
@@ -379,13 +443,33 @@ class ModelImageTests(unittest.TestCase):
 
 
 class MediaContractTests(unittest.TestCase):
+    def test_missing_picture_is_distinct_from_a_redacted_upstream_rejection(self):
+        script = b'const UPLOAD_AUTH_SECRET="synthetic-test-material";'
+        responses = (
+            ({'data': {}}, 'IMAGE_UPLOAD_RECEIPT_MISSING', {}),
+            ({'upload': {'picture': {'code': 415, 'msg': 'unsupported image type; token=synthetic-secret'}}},
+             'IMAGE_UPLOAD_REJECTED', {'upstream_code': 415, 'upstream_reason': 'unsupported_file_format'}),
+        )
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / '400000.png'
+            path.write_bytes(png())
+            for response, error, diagnostic in responses:
+                opening = unittest.mock.Mock(side_effect=[io.BytesIO(script), io.BytesIO(json.dumps(response).encode())])
+                with self.subTest(error=error), \
+                     patch('player_web.media_client.AUTH_MODULE_SHA', hashlib.sha256(script).hexdigest()), \
+                     patch('player_web.media_client.urllib.request.build_opener', return_value=SimpleNamespace(open=opening)):
+                    with self.assertRaisesRegex(AdminContractError, error) as caught:
+                        upload_image(SimpleNamespace(authenticated=True, timeout=3), path)
+                    self.assertEqual(caught.exception.diagnostic or {}, diagnostic)
+                    self.assertEqual([call.args[0].get_method() for call in opening.call_args_list], ['GET', 'POST'])
+
     def test_get_failure_is_definitely_not_dispatched(self):
         import urllib.error
         response = io.BytesIO(b'not found')
         opening = unittest.mock.Mock(side_effect=urllib.error.HTTPError('https://example.test/module.js', 404, 'missing', {}, response))
         with patch('player_web.media_client.urllib.request.build_opener', return_value=SimpleNamespace(open=opening)):
             with self.assertRaisesRegex(ImageUploadNotStarted, 'IMAGE_UPLOAD_SIGNER_NOT_FOUND'):
-                upload_png(SimpleNamespace(authenticated=True, timeout=3), Path('unused.png'))
+                upload_image(SimpleNamespace(authenticated=True, timeout=3), Path('unused.png'))
         self.assertEqual(opening.call_count, 1)
         self.assertEqual(opening.call_args.args[0].get_method(), 'GET')
         self.assertTrue(response.closed)
@@ -394,7 +478,7 @@ class MediaContractTests(unittest.TestCase):
         opening = unittest.mock.Mock(return_value=io.BytesIO(b'changed module'))
         with patch('player_web.media_client.urllib.request.build_opener', return_value=SimpleNamespace(open=opening)):
             with self.assertRaisesRegex(ImageUploadNotStarted, 'IMAGE_UPLOAD_CONTRACT_CHANGED'):
-                upload_png(SimpleNamespace(authenticated=True, timeout=3), Path('unused.png'))
+                upload_image(SimpleNamespace(authenticated=True, timeout=3), Path('unused.png'))
         self.assertEqual(opening.call_count, 1)
 
     def test_post_timeout_remains_unknown_and_is_not_retried(self):
@@ -406,7 +490,7 @@ class MediaContractTests(unittest.TestCase):
             with patch('player_web.media_client.AUTH_MODULE_SHA', hashlib.sha256(script).hexdigest()), \
                  patch('player_web.media_client.urllib.request.build_opener', return_value=SimpleNamespace(open=opening)):
                 with self.assertRaisesRegex(AdminContractError, 'IMAGE_UPLOAD_UNKNOWN') as caught:
-                    upload_png(SimpleNamespace(authenticated=True, timeout=3), path)
+                    upload_image(SimpleNamespace(authenticated=True, timeout=3), path)
                 self.assertNotIsInstance(caught.exception, ImageUploadNotStarted)
         self.assertEqual([call.args[0].get_method() for call in opening.call_args_list], ['GET', 'POST'])
 
@@ -414,8 +498,8 @@ class MediaContractTests(unittest.TestCase):
         import urllib.error
         material = 'synthetic-test-material'
         script = ('const UPLOAD_AUTH_SECRET=' + json.dumps(material) + ';').encode()
-        current_module = 'https://admin.p2pah.cn/assets/uploadAuth-fd8deac1.js'
-        retired_module = 'https://admin.p2pah.cn/assets/uploadAuth-e88263af.js'
+        current_module = 'https://admin.p2pah.cn/assets/uploadAuth-016d2418.js'
+        retired_module = 'https://admin.p2pah.cn/assets/uploadAuth-fd8deac1.js'
         fixed_time = 1793980000.125
         expected_timestamp = 1793980000125
         response = {'upload':{'picture':{'code':200,'file':{'id':778,'full_url':'https://example.test/778.png'}}}}
@@ -437,7 +521,7 @@ class MediaContractTests(unittest.TestCase):
             with patch('player_web.media_client.AUTH_MODULE_SHA', hashlib.sha256(script).hexdigest()), \
                  patch('player_web.media_client.time.time', return_value=fixed_time), \
                  patch('player_web.media_client.urllib.request.build_opener', return_value=SimpleNamespace(open=opening)):
-                result = upload_png(SimpleNamespace(authenticated=True, timeout=3), path)
+                result = upload_image(SimpleNamespace(authenticated=True, timeout=3), path)
         self.assertEqual(result['attachment_id'], 778)
         self.assertEqual([request.get_method() for request in calls], ['GET', 'POST'])
         self.assertFalse(any(name.lower() == 'ba-token' for name in calls[-1].headers))
@@ -458,6 +542,49 @@ class MediaContractTests(unittest.TestCase):
         edit_model_icon(client, 123, 778)
         self.assertEqual(calls[0][0], ('/admin/goods.GoodsMould/edit', {'id':123, 'icon':778}))
         self.assertEqual(calls[0][1]['allowed_fields'], {'icon'})
+
+
+class FutggCardsTests(unittest.TestCase):
+    @staticmethod
+    def response(data, mime):
+        response = io.BytesIO(data)
+        response.headers = Message()
+        response.headers['Content-Type'] = mime
+        return response
+
+    def test_exact_card_uses_canonical_page_and_full_card_cdn(self):
+        base = 'https://www.fut.gg/players/209331/27-117649843/'
+        canonical = '/players/209331-mohamed-salah/27-117649843/'
+        card = '2027/futgg-player-item-card/27-117649843.' + 'a' * 64 + '.webp'
+        other = '2027/futgg-player-item-card/27-209331.' + 'b' * 64 + '.webp'
+        portrait = card.replace('futgg-player-item-card', 'player-item')
+        html = self.response(f'{other} {card} {portrait} {card}'.encode(), 'text/html')
+        image = self.response(png(), 'image/png')
+        redirect = urllib.error.HTTPError(base, 301, 'moved', {'Location': canonical}, io.BytesIO())
+        opening = unittest.mock.Mock(side_effect=[redirect, html, image])
+        with patch('player_web.futgg_cards.urllib.request.build_opener', return_value=SimpleNamespace(open=opening)), \
+             patch('player_web.futgg_cards.time.sleep'):
+            self.assertEqual(fetch_card_image('209331', '117649843'), png())
+        self.assertEqual([call.args[0].full_url for call in opening.call_args_list], [
+            base, 'https://www.fut.gg' + canonical,
+            'https://game-assets.fut.gg/cdn-cgi/image/quality=92,width=440,format=png/' + card,
+        ])
+        self.assertTrue(all(call.args[0].get_method() == 'GET' for call in opening.call_args_list))
+
+    def test_wrong_card_redirect_and_ambiguous_card_assets_are_skipped(self):
+        wrong_target = '/players/209331-mohamed-salah/27-209331/'
+        assets = b' '.join(b'2027/futgg-player-item-card/27-117649843.' + letter * 64 + b'.webp'
+                           for letter in (b'a', b'b'))
+        for first, error in ((urllib.error.HTTPError('https://www.fut.gg', 301, 'moved',
+                                                    {'Location': wrong_target}, io.BytesIO()), 'FUTGG_IDENTITY_MISMATCH'),
+                             (self.response(assets, 'text/html'), 'FUTGG_CARD_AMBIGUOUS')):
+            with self.subTest(error=error):
+                opening = unittest.mock.Mock(side_effect=[first])
+                with patch('player_web.futgg_cards.urllib.request.build_opener', return_value=SimpleNamespace(open=opening)), \
+                     patch('player_web.futgg_cards.time.sleep'):
+                    with self.assertRaisesRegex(StateError, error):
+                        fetch_card_image('209331', '117649843')
+                opening.assert_called_once()
 
 
 if __name__ == '__main__':

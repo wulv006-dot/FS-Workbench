@@ -34,10 +34,9 @@ jobs:
           PR_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
         run: |
           set -euo pipefail
-          if git -c core.quotePath=false diff --name-only "$PR_BASE" "$PR_HEAD" | grep -Eq '^(fc27_players_cloud/(player_web/|tests_cloud/|球员维护工具/admin_client\.py$)|releases/fc-players/direct-json-20261029/)'; then
-            python -m pip install --disable-pip-version-check --no-deps Pillow==9.0.1
-          fi
-          if git -c core.quotePath=false diff --name-only "$PR_BASE" "$PR_HEAD" | grep -Eq '^(fc27_players_cloud/(player_web/model_service\.py|球员维护工具/admin_client\.py)$|releases/(fc-players/direct-json-20261029/|fs-dashboard/hermes-conversation-20261018/|fs-dashboard/hermes-customer-lifecycle-20261019/))'; then
+          if git -c core.quotePath=false diff --name-only "$PR_BASE" "$PR_HEAD" | grep -Eq '^(fc27_players_cloud/(player_web/|tests_cloud/|(VERSION|requirements\.lock|source_manifest\.json|球员维护工具/admin_client\.py)$)|releases/fc-players/direct-json-20261029/)'; then
+            python -m pip install --disable-pip-version-check --no-deps -r fc27_players_cloud/requirements.lock
+          elif git -c core.quotePath=false diff --name-only "$PR_BASE" "$PR_HEAD" | grep -Eq '^releases/fs-dashboard/(hermes-conversation-20261018/|hermes-customer-lifecycle-20261019/)'; then
             python -m pip install --disable-pip-version-check --no-deps openpyxl==3.1.5 et_xmlfile==2.0.0
           fi
       - name: Prepare affected Lucky Loot runtime dependency

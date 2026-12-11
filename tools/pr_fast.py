@@ -633,6 +633,7 @@ def selfcheck():
     for path,group in [("releases/fc-coins/browser-readiness-20261016/fc27_chrome_collector/lootbar_server_collector.py","fc-browser-readiness"),("releases/fc-coins/result-read-20261016/source/fc27-quote-cloud.js","fc-result-read"),("releases/fs-dashboard/business-refresh-20261016/source/live_summary.py","fs-business-refresh"),("fc27_players_cloud/player_web/main.py","fc-players-cloud10"),("releases/fs-dashboard/deployed-source-backfill-20261017/test_inventory.py","deployed-source-backfill")]:
         if select([path]) != [group]:raise RuntimeError("deployed_source_mapping_missing:"+path)
     for path in ("fc27_players_cloud/player_web/media_client.py","fc27_players_cloud/player_web/model_image_service.py","fc27_players_cloud/tests_cloud/test_model_images.py",
+                 "fc27_players_cloud/player_web/card_images.py", "fc27_players_cloud/player_web/futgg_cards.py", "fc27_players_cloud/player_web/static/models.html",
                  "fc27_players_cloud/player_web/direct_model_import.py", "fc27_players_cloud/player_web/direct_model_payload.py",
                  "fc27_players_cloud/player_web/new_card_service.py", "fc27_players_cloud/player_web/static/images.js"):
         if select([path]) != ["fc-players-cloud10"]:raise RuntimeError("players_image_mapping_missing:"+path)
@@ -981,7 +982,9 @@ def select(paths):
             groups.add("fs-ui-system");continue
         if name in ("fc27_players_cloud/player_web/existing_action_service.py","fc27_players_cloud/player_web/main.py","fc27_players_cloud/player_web/settings.py","fc27_players_cloud/player_web/static/app.js","fc27_players_cloud/player_web/media_client.py","fc27_players_cloud/player_web/model_image_service.py","fc27_players_cloud/VERSION","fc27_players_cloud/source_manifest.json",
                     "fc27_players_cloud/player_web/direct_model_import.py", "fc27_players_cloud/player_web/direct_model_payload.py",
-                    "fc27_players_cloud/player_web/new_card_service.py", "fc27_players_cloud/player_web/static/images.js") or name.startswith(("fc27_players_cloud/tests_cloud/","releases/fc-players/manual-recommend-cloud10-20261017/")):
+                    "fc27_players_cloud/player_web/new_card_service.py", "fc27_players_cloud/player_web/static/images.js",
+                    "fc27_players_cloud/player_web/card_images.py", "fc27_players_cloud/player_web/futgg_cards.py",
+                    "fc27_players_cloud/player_web/static/models.html") or name.startswith(("fc27_players_cloud/tests_cloud/","releases/fc-players/manual-recommend-cloud10-20261017/")):
             groups.add("fc-players-cloud10");continue
         if name in ("releases/fs-dashboard/hermes-fc-pilot-20261013/shared_candidate/release_navigation.py",
                     "releases/fs-dashboard/hermes-fc-pilot-20261013/test_nightly_release.py",

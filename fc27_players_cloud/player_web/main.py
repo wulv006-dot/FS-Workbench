@@ -28,8 +28,10 @@ from .repository import Repository, StateError, now
 from .settings import Settings
 from .shared_session import shared_client
 from .direct_model_import import _bound_plan
-from .model_image_service import (create_batch, stage_png, prepare_image_plan,
-                                  verify_image_plan, execute_image_plan, image_resume_items, MAX_PNG_BYTES)
+from .card_images import IMAGE_TYPES, MAX_INPUT_BYTES
+from .model_image_service import (IMAGE_FILENAME, create_auto_batch, create_batch, preview_image,
+                                  stage_auto_image, stage_image, prepare_image_plan,
+                                  verify_image_plan, execute_image_plan, image_resume_items)
 
 
 STATE_MAX_ENTRIES = 1024
@@ -95,6 +97,7 @@ class App:
         self._sessions = OrderedDict()
         self._last_challenge = OrderedDict()
         self._state_lock = threading.RLock()
+        self._image_stage_lock = threading.Lock()
         self._next_state_sweep = time.monotonic() + STATE_SWEEP_INTERVAL
         self._model_maps = {}
         self._model_map_lock = threading.Lock()
@@ -412,6 +415,14 @@ class App:
                 return self._json(start, "200 OK", {**job, "events": events, "can_resume": resumable, "image_resume": image_resume})
             if method == "GET" and path == "/api/jobs":
                 return self._json(start, "200 OK", {"items": self.repository.list_executions(owner)})
+            preview = re.fullmatch(r"/api/image-batches/([0-9a-f]{32})/preview/([1-9][0-9]*)", path)
+            if method == "GET" and preview:
+                if role != "admin":
+                    raise PermissionError("ROLE_REQUIRED")
+                if self._session(session_key) is None:
+                    raise StateError("AUTH_REQUIRED")
+                content, mime = preview_image(self.settings, owner, preview[1], int(preview[2]))
+                return self._bytes(start, "200 OK", content, mime)
             if method != "POST":
                 return self._json(start, "404 Not Found", {"error": "NOT_FOUND"})
             self._post_guard(env, session_key, role)
@@ -507,15 +518,25 @@ class App:
                     return self._json(start, "200 OK", create_batch(
                         self.settings, self.repository, client, owner,
                         str(body.get("snapshot_id") or ""), body.get("files"), body.get("overwrite", False)))
-                match = re.fullmatch(r"/api/image-batches/([0-9a-f]{32})/files/([1-9][0-9]*\.[pP][nN][gG])", path)
+                if path == "/api/image-batches/auto":
+                    body = self._body(env)
+                    return self._json(start, "200 OK", create_auto_batch(
+                        self.settings, self.repository, client, owner, str(body.get("snapshot_id") or ""),
+                        body.get("selected_model_ids"), body.get("overwrite", False)))
+                auto = re.fullmatch(r"/api/image-batches/([0-9a-f]{32})/auto/([1-9][0-9]*)", path)
+                if auto:
+                    with self._image_stage_lock:
+                        result = stage_auto_image(self.settings, client, owner, auto[1], int(auto[2]))
+                    return self._json(start, "200 OK", result)
+                match = re.fullmatch(r"/api/image-batches/([0-9a-f]{32})/files/(" + IMAGE_FILENAME + ")", path, re.I)
                 if not match:
                     raise StateError("IMAGE_BATCH_INVALID")
                 length = int(env.get("CONTENT_LENGTH") or 0)
-                if not 1 <= length <= MAX_PNG_BYTES or env.get("CONTENT_TYPE", "").split(";", 1)[0] != "image/png":
-                    raise StateError("INVALID_PNG")
+                if not 1 <= length <= MAX_INPUT_BYTES or env.get("CONTENT_TYPE", "").split(";", 1)[0] != IMAGE_TYPES[match[4].lower()]:
+                    raise StateError("INVALID_IMAGE")
                 content = env["wsgi.input"].read(length)
-                with self._state_lock:
-                    staged = stage_png(self.settings, owner, match[1], match[2], content)
+                with self._image_stage_lock:
+                    staged = stage_image(self.settings, owner, match[1], match[2], content)
                 return self._json(start, "200 OK", staged)
             if path == "/api/plans/model-images":
                 client = self._session(session_key)
@@ -674,7 +695,7 @@ class App:
             known |= {"IMAGE_BATCH_INVALID", "IMAGE_BATCH_EXPIRED", "IMAGE_BATCH_TOO_LARGE",
                       "IMAGE_DUPLICATE_FILENAME", "IMAGE_FILE_CHANGED", "IMAGE_MODEL_CHANGED",
                       "IMAGE_MODEL_IDENTITY_CHANGED", "IMAGE_FIELD_UNKNOWN", "IMAGE_NO_MATCHES",
-                      "IMAGE_JOB_NOT_RESUMABLE", "INVALID_PNG"}
+                      "IMAGE_JOB_NOT_RESUMABLE", "INVALID_IMAGE", "IMAGE_OUTPUT_TOO_LARGE", "IMAGE_ENCODER_UNAVAILABLE"}
             return self._json(start, "409 Conflict", {"error": code if code in known else type(exc).__name__})
         except Exception as exc:
             return self._json(start, "502 Bad Gateway", {"error": "OPERATION_FAILED",
