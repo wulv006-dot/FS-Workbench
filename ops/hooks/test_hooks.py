@@ -324,7 +324,7 @@ class Faults(unittest.TestCase):
                 value=hooks.extend_report(value,'http://127.0.0.1:'+str(server.server_port),root,root/'business')
                 self.assertEqual(value['exact_range']['status'],'unavailable')
                 self.assertIn('exact_range_health_unavailable',[x['code'] for x in value['issues']])
-                c=hooks.persist_controls(root,value);persist(root,value)
+                c=hooks.persist_controls(root,value);persist(root,value,bot_alerts=True)
                 self.assertFalse(c['platforms']['PS']['reasons'])
                 marker=root/'bot';marker.touch();calls=[]
                 cfg={'activated_at':'2020-01-01T00:00:00+00:00'}
@@ -336,11 +336,11 @@ class Faults(unittest.TestCase):
 
     def test_notification_failure_keeps_pending(self):
         with tempfile.TemporaryDirectory() as name:
-            root=Path(name);marker=root/'bot';marker.touch();v=healthy()|{'status':'critical','issues':[{'level':'critical','code':'fault'}]};persist(root,v)
+            root=Path(name);marker=root/'bot';marker.touch();v=healthy()|{'status':'critical','issues':[{'level':'critical','code':'fault'}]};persist(root,v,bot_alerts=True)
             def fail(*args):raise OSError('private upstream text must not leak')
             r=deliver_bot(root,marker,fail,lambda _:{'activated_at':'2020-01-01T00:00:00+00:00'})
             self.assertEqual(r['state'],'unconfirmed');self.assertNotIn('private',str(r))
-            event=json.loads(next((root/'outbox').glob('*.json')).read_text());self.assertEqual(event['delivery_state'],'pending')
+            event=json.loads(next((root/'outbox'/'critical').glob('*.json')).read_text());self.assertEqual(event['delivery_state'],'pending')
 
     def test_gate_fails_closed_before_fake_writer_and_manual_unchanged(self):
         # Load only the added function so tests don't depend on pricing algorithms/imports.
