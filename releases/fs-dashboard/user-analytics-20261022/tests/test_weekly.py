@@ -20,6 +20,7 @@ from user_http import get
 import user_weekly as weekly
 import user_customer_types as types
 import user_jobs as jobs
+import shared_es_facts as facts
 
 FRIDAY = stamp('2026-10-30T21:18:00+08:00')
 MONDAY = stamp('2026-11-02T04:18:00+08:00')
@@ -289,6 +290,52 @@ class Worker(WeeklyFixture):
             self.assertEqual(weekly.stored_publication(self.store)['cutoff'], failed['cutoff'])
             self.assertEqual(self.synced, synced)
             export.assert_not_called()
+
+    def test_daily_tick_recovers_blocked_flags_from_archive_without_retrying_history(self):
+        now = stamp('2026-10-31T04:18:00+08:00')
+        self.ensure.side_effect = self.real_ensure_period
+        with self.store.db() as db:
+            facts.retain_pending(db, self.publication, '2026-10-19', '2026-10-26', '2026-10-19')
+        history = facts.pending_publications(self.store)[0]
+        facts.record_pending_error(self.store, history, dict(error='KeyError', retryable=False))
+        history = facts.pending_publications(self.store)[0]
+
+        with patch.object(facts, 'fc_pricing_missing_days', return_value=[]), \
+                patch.object(types, 'read_flags', return_value=({}, dict(status='partial'))) as read, \
+                patch.object(types, 'closed_period_bundle', return_value=dict(
+                    status='unavailable', reason='es_response_contract')) as export, \
+                patch.object(facts, 'complete_pending') as retry, \
+                patch.object(facts, 'refresh_discounts_due') as discounts:
+            first = self.wake(now, cadence='daily', shared_es=True)
+            self.assertEqual(first['status'], 'requires_reconciliation')
+            failed = weekly.small_state(self.store.root)
+            self.assertEqual(failed['phase'], 'flags')
+            self.assertFalse(failed['retryable'])
+            self.assertEqual(failed['base_publication'], self.publication['publication_id'])
+            self.assertEqual(weekly.stored_publication(self.store), self.publication)
+            synced = list(self.synced)
+            export.reset_mock()
+
+            self.flag_info['status'] = 'partial'
+            waiting = self.wake(now + timedelta(minutes=15), cadence='daily', shared_es=True)
+            self.assertEqual(waiting['status'], 'requires_reconciliation')
+            self.assertEqual(weekly.small_state(self.store.root), failed)
+
+            read.return_value = ({}, dict(status='complete'))
+            self.flag_info['status'] = 'complete'
+            resumed = self.wake(stamp('2026-11-01T04:18:00+08:00'), cadence='daily', shared_es=True)
+            self.assertEqual(resumed['status'], 'complete')
+            self.assertEqual(weekly.small_state(self.store.root)['phase'], 'complete')
+            published = weekly.stored_publication(self.store)
+            self.assertEqual(published['cutoff'], failed['cutoff'])
+            self.assertNotEqual(published['publication_id'], self.publication['publication_id'])
+            self.assertEqual([item['pin']['publication_id'] for item in facts.pending_publications(self.store)],
+                             [published['publication_id'], history['pin']['publication_id']])
+            self.assertEqual(facts.pending_publications(self.store)[1], history)
+            self.assertEqual(self.synced, synced)
+            export.assert_not_called()
+            retry.assert_not_called()
+            discounts.assert_not_called()
 
     def test_daily_tick_keeps_es_permission_denial_for_reconciliation(self):
         now = stamp('2026-10-31T04:18:00+08:00')
