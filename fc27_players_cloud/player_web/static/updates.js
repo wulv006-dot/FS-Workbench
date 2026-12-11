@@ -25,7 +25,10 @@
   const errorText = {
     AUTH_REQUIRED: "请先连接或登录后台账号。",
     WRITE_DISABLED: "当前环境未开启动态更新写入开关或存在停写标记（STOP_WRITES）。",
-    PLAN_STALE: "配置已变更或预览已过期，请重新点击「立即检查变更」。",
+    PLAN_STALE: "此预览已失效，请重新点击「立即检查变更」。",
+    DYNAMIC_CONFIG_CHANGED: "跟踪设置已变更，请重新检查并核对差异。",
+    DYNAMIC_SOURCE_CHANGED: "球员库数据已变化，请重新检查。",
+    DYNAMIC_MODEL_CHANGED: "后台模型与已核对的差异不一致，请重新检查。",
     PLAN_BLOCKED: "存在未决锁定或阻断项，不能确认执行。",
     DYNAMIC_VERSIONS_EMPTY: "请至少保留一个跟踪版本后再检查变更。",
     DYNAMIC_VERSIONS_INVALID: "版本名称无效或数量超限。",
@@ -58,7 +61,7 @@
     if (String(reason || "").startsWith("UNRESOLVED_ATTRIBUTE:")) {
       return "后台属性下拉缺少选项（" + String(reason).slice("UNRESOLVED_ATTRIBUTE:".length) + "）";
     }
-    return String(reason || "身份核对未通过");
+    return reason ? labelError(reason) : "身份核对未通过";
   }
 
   function node(tag, text, cls) {
@@ -88,6 +91,10 @@
     } catch {
       return String(iso);
     }
+  }
+
+  function planExpired(plan) {
+    return !!plan?.expires_at && Date.parse(plan.expires_at) <= Date.now();
   }
 
   let recovering = null;
@@ -278,6 +285,10 @@
     $("kpiConflicts").textContent = String(s.conflict_count ?? 0);
     $("kpiConflictsSub").textContent = (s.conflict_count ?? 0) > 0 ? "身份冲突自动跳过，不写入" : "全部命中模型身份一致";
     $("planMeta").textContent = "快照 " + fmtTime(s.checked_at) + "，扫描在售 " + (s.listed_matched ?? 0) + " 张";
+    if (plan.expires_at) {
+      const expires = new Date(plan.expires_at).toLocaleString("zh-CN", { hour12: false, timeZone: "Asia/Shanghai" });
+      $("planMeta").textContent += " · 可审核至北京时间 " + expires;
+    }
     $("unchangedMeta").textContent = "无变化已跳过 " + (s.unchanged_count ?? 0) + " 张";
 
     renderVersionChips();
@@ -308,12 +319,14 @@
       list.append(node("div", emptyMsg, "upd-empty"));
     }
 
-    if (plan.blockers?.length) {
+    if (planExpired(plan)) {
+      setMsg("planMessage", "预览已到审核截止时间，请重新检查变更。", "warn");
+    } else if (plan.blockers?.length) {
       setMsg("planMessage", "存在阻断项：" + plan.blockers.map(labelError).join("，") + "，当前不能确认写入。", "error");
     } else if (!ready.length) {
       setMsg("planMessage", "检查完成：没有需要写入后台的属性变更。", "ok");
     } else {
-      setMsg("planMessage", "只读差异已生成，请核对后勾选确认并执行更新。", "ok");
+      setMsg("planMessage", "差异清单已保存。可稍后返回，核对并勾选下方确认框后执行。", "ok");
     }
     updateButtons();
   }
@@ -541,11 +554,11 @@
     $("toggleAddVersion").disabled = !isAdmin || state.busy;
     $("saveConfig").disabled = !isAdmin || state.busy;
     $("addVersionBtn").disabled = !isAdmin || state.busy;
-    $("scopeChecked").disabled = !isAdmin || !state.auth || !state.plan || readyCount === 0 || !state.canWrite || !!state.plan?.blockers?.length || state.busy;
+    $("scopeChecked").disabled = !isAdmin || !state.auth || !state.plan?.plan_id || planExpired(state.plan)
+      || readyCount === 0 || !state.canWrite || !!state.plan?.blockers?.length || state.busy;
     if ($("scopeChecked").disabled) $("scopeChecked").checked = false;
 
-    const canConfirm = isAdmin && state.auth && state.canWrite && !state.busy
-      && state.plan && readyCount > 0 && !state.plan.blockers?.length && $("scopeChecked").checked;
+    const canConfirm = !$("scopeChecked").disabled && $("scopeChecked").checked;
     const label = readyCount > 0 ? ("确认执行更新 (" + readyCount + ")") : "确认执行更新";
     for (const id of ["confirmTop", "confirmBottom"]) {
       $(id).disabled = !canConfirm;
@@ -556,7 +569,7 @@
     }
   }
 
-  async function loadOverview() {
+  async function loadOverview({ restorePlan = false } = {}) {
     const data = await api("/api/updates/overview");
     state.config = data.config;
     state.linkage = data.linkage;
@@ -564,6 +577,9 @@
     state.canWrite = !!data.dynamic_updates_write_enabled;
     state.schedulerEnabled = !!data.scheduler_enabled;
     renderOverview();
+    if (restorePlan && data.latest_plan) {
+      showPlan(data.latest_plan);
+    }
   }
 
   async function saveConfigPayload(payload, okMessage) {
@@ -612,11 +628,7 @@
     updateButtons();
     setMsg("planMessage", "正在拉取 8001 球员数据站与后台在售模型并逐字段比对…", "muted");
     try {
-      const data = await api("/api/updates/plan", "POST", {});
-      state.plan = data;
-      state.selectedIds = new Set((data.items || []).map(item => item.model_id));
-      $("scopeChecked").checked = false;
-      renderPlan();
+      showPlan(await api("/api/updates/plan", "POST", {}));
     } catch (err) {
       setMsg("planMessage", labelError(err.message), "error");
     } finally {
@@ -625,8 +637,19 @@
     }
   }
 
+  function showPlan(plan) {
+    state.plan = plan;
+    state.selectedIds = new Set((plan.items || []).map(item => item.model_id));
+    $("scopeChecked").checked = false;
+    renderPlan();
+  }
+
   async function confirmUpdates() {
     if (!state.plan || !$("scopeChecked").checked || !state.selectedIds.size) return;
+    if (planExpired(state.plan)) {
+      renderPlan();
+      return;
+    }
     state.busy = true;
     updateButtons();
     setMsg("planMessage", "正在提交更新任务…", "muted");
@@ -801,7 +824,7 @@
     if (state.shared && state.role === "admin" && !state.auth) {
       await connectShared();
     }
-    await loadOverview();
+    await loadOverview({ restorePlan: true });
   }
 
   bootstrap().catch(err => setMsg("planMessage", labelError(err.message), "error"));
