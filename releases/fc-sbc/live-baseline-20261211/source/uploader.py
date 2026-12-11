@@ -24,7 +24,7 @@ from admin_client import CID_SBC_ADD, GID_FC27, AdminClient, AdminError
 from fetch_sbc import http_download
 from iconfix import SUPPORTED_EXT, TARGET_EDGE, fix_icon
 from workbook import (BASE_FEE, DEFAULT_MARKUP, NON_REPEATABLE_SUFFIX, PRICE_FLOOR,
-                      SbcRow, effective_title, PACKS_PRICE_CIDS, pack_coin_title,
+                      SbcRow, effective_title, PACKS_PRICE_CIDS, pack_coin_title, sbc_set_id,
                       DEFAULT_CID, CID_SBC_PLAYERS, CID_SBC_ICONS)
 
 JPEG_EXT = (".png", ".jpg", ".jpeg", ".webp", ".gif")
@@ -144,10 +144,10 @@ def build_extend_list(row: SbcRow) -> list[dict]:
             pairs.append((key, value))
 
     if not any(k == "set_id" for k, _ in pairs):
-        for key, value in pairs:
-            if key == "sbc_id" and value.isdigit():
-                pairs.append(("set_id", value))
-                break
+        set_id = sbc_set_id(row) if row.cid in SBC_LISTING_CIDS else next(
+            (value for key, value in pairs if key == "sbc_id" and value.isdigit()), None)
+        if set_id:
+            pairs.append(("set_id", set_id))
 
     seen: set[str] = set()
     out: list[dict] = []

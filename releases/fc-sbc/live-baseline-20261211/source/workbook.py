@@ -33,7 +33,7 @@ BASE_HEADERS = [
     "收货价格(¥)", "是否推荐", "是否热门", "是否启用", "产品摘要", "产品描述", "扩展属性",
     "分类ID（勿改）",
 ]
-REF_HEADERS = ["SBC ID", "金币价格", "平台", "到期", "FUTBIN 链接", "备注"]
+REF_HEADERS = ["SBC ID", "金币价格", "平台", "到期", "FUTBIN 链接", "备注", "PC 金币价格"]
 HEADERS = BASE_HEADERS + REF_HEADERS
 
 # 判定目标工作表时至少要能认出的表头
@@ -123,6 +123,7 @@ class SbcRow:
     expires: str = ""
     futbin_url: str = ""
     remark: str = ""
+    coins_pc: Optional[int] = None
 
     include: bool = True
     status: str = "待处理"
@@ -284,6 +285,7 @@ def read_rows(path: str | Path) -> list[SbcRow]:
                 expires=_as_text(cell(row_number, "到期")),
                 futbin_url=_as_text(cell(row_number, "FUTBIN 链接")),
                 remark=_as_text(cell(row_number, "备注")),
+                coins_pc=_to_coins(cell(row_number, "PC 金币价格")),
                 raw_row=row_number,
             )
             rows.append(row)
@@ -309,11 +311,11 @@ def _row_values(row: SbcRow, price: Optional[Decimal]) -> list:
         float(price) if price is not None else None,
         row.discount, row.min_qty, row.receiving_price, row.is_rec, row.is_hot,
         row.enabled, row.summary, row.description, row.extend, row.cid,
-        row.sbc_id, row.coins, row.platform, row.expires, row.futbin_url, row.remark,
+        row.sbc_id, row.coins, row.platform, row.expires, row.futbin_url, row.remark, row.coins_pc,
     ]
 
 
-_COLUMN_WIDTHS = [10, 10, 10, 34, 60, 10, 8, 12, 14, 10, 10, 10, 40, 50, 26, 14, 12, 12, 12, 12, 52, 24]
+_COLUMN_WIDTHS = [10, 10, 10, 34, 60, 10, 8, 12, 14, 10, 10, 10, 40, 50, 26, 14, 12, 12, 12, 25, 52, 24, 16]
 
 
 def write_template(
@@ -375,8 +377,24 @@ def save_rows(path: str | Path, rows: Sequence[SbcRow], *, backup: bool = True) 
     return target, backup_path
 
 
+def sbc_set_id(row: SbcRow) -> Optional[str]:
+    """取显式 set_id，兼容旧表的扩展属性和采集编号。"""
+    pairs = {}
+    for part in str(row.extend or "").replace("，", ",").split(","):
+        key, _, value = part.partition("=")
+        pairs[key.strip()] = value.strip()
+    for key in ("set_id", "sbc_id"):
+        value = pairs.get(key, "")
+        if value.isascii() and value.isdigit():
+            return value
+    sid = str(row.sbc_id or "")
+    if sid.startswith("gg") and sid[2:].isascii() and sid[2:].isdigit():
+        return sid[2:]
+    return None
+
+
 def append_rows(path: str | Path, rows: Sequence[SbcRow]) -> tuple[Path, int, int]:
-    """把新行追加到已有导入表（按产品名称去重）。返回 (路径, 新增数, 跳过数)。"""
+    """把新行追加到已有导入表，SBC 采集行按期次去重。"""
 
     target = Path(path)
     if not target.is_file():
@@ -396,15 +414,30 @@ def append_rows(path: str | Path, rows: Sequence[SbcRow]) -> tuple[Path, int, in
         for r in range(2, sheet.max_row + 1)
         if _as_text(sheet.cell(r, 4).value)
     }
+    headers = {cell.value: cell.column for cell in sheet[1] if cell.value}
+    id_column = headers.get("SBC ID")
+    existing_ids = {
+        _as_text(sheet.cell(r, id_column).value)
+        for r in range(2, sheet.max_row + 1)
+    } if id_column else set()
+    pc_column = headers.get("PC 金币价格")
+    if not pc_column and any(row.coins_pc is not None for row in rows):
+        pc_column = len(HEADERS)
+        sheet.cell(1, pc_column, "PC 金币价格")
     added = skipped = 0
     for row in rows:
-        if row.title in existing:
+        is_sbc = str(row.sbc_id or "").startswith("gg")
+        duplicate = row.sbc_id in existing_ids if is_sbc else row.title in existing
+        if duplicate:
             skipped += 1
             continue
-        sheet.append(_row_values(row, row.price_usd))
+        sheet.append(_row_values(row, row.price_usd)[:-1])
+        if pc_column and row.coins_pc is not None:
+            sheet.cell(sheet.max_row, pc_column, row.coins_pc)
         for column in range(1, len(HEADERS) + 1):
             sheet.cell(sheet.max_row, column).alignment = Alignment(vertical="center", wrap_text=column in (13, 14))
         existing.add(row.title)
+        existing_ids.add(row.sbc_id)
         added += 1
     workbook.save(target)
     workbook.close()

@@ -35,3 +35,25 @@
 ## 已定的改造口径
 
 见 [本轮计划](../../../docs/planning/fc27-sbc-db-sync-20261211/PLAN.md)。
+
+## 采集来源与并跑
+
+- `sbc_source` 默认 `legacy`。流水线和手动采集继续使用 fut.gg → FUTGenie 的结果，数据站只向 `output/sbc_source_shadow.jsonl` 追加对比。每次 SBC 采集先调用数据站的异步采集入口，沿用 5 秒等待。
+- `db` 采集按 `set_id` 取未过期且主机金币价高于门槛的期次。主机和 PC 分别取 `ps_price`、`pc_price`，PC 金币价在导入表单列作为参考。现有期次保留原分类，新期次按奖励版本与挑战类型判断，待确认的分类查 FUTGenie。图标沿用 FUTGenie 卡图和占位图。
+- 数据站失败、空列表、无合格期次、分类无法确认或最新 `updated_at` 超过 `sbc_db_max_age_hours`（默认 3 小时）时，切回既有采集链路并记录原因。切源和加成修改由人工在并跑验收后操作。
+- 并跑报告每期一行，包含 `observed_at_utc`、`set_id`、`presence`、`legacy`、`db`、`legacy_over_db`。两侧各记录名称、主机和 PC 金币价、UTC 截止时间及分类 ID。比值为旧源除以数据站。单边缺失或来源没有提供对应币价时记录 `null`。
+
+## 模型与调度
+
+上架和填金币先匹配模型 `set_id`。同名的新一期在身份唯一、原期次已离开本轮导入表且原模型仍在售时沿用该模型。换期回执保存在 `output/sbc_set_id_receipts.json`，确认包括 Admin 扩展属性读回和按模型保存的金币数读回。出现 `unknown` 时停止本轮，下一次核对同一模型与原操作。自动下架按 `time_left` 的 UTC 时间点判断，日志显示北京时间。已绑定模型的截止缺失或数据站快照过旧时保留，未绑定的模型和 Packs 沿用标题检查。
+
+默认北京时间 02:30 起每 4 小时运行一轮。两项自动化使用 `schedule_anchor` 和 `schedule_interval_hours`，各自保留启用开关，每个时段各记一次。自动下架保留原 90 分钟窗口，采集改价启用时等本时段流水线成功后执行。旧文件中的 02:25、01:00 迁移到 02:30，有其他自定义采集时间时沿用为锚点。历史运行记录按原开始时间归入时段，旧默认定时回执继承到同日首轮。
+
+## 离线验证
+
+分类夹具仅保留 12 月 11 日 16:09 对比中数据站的公开 SBC 字段，以及同批现役导入表的 27 个期次分类。测试使用假 Admin 和数据站响应，覆盖来源选择、对比、导入表、写后读回与下架。
+
+```powershell
+python -m pip install -r releases/fc-sbc/live-baseline-20261211/source/requirements.txt
+python -m unittest discover -s releases/fc-sbc/live-baseline-20261211/tests
+```

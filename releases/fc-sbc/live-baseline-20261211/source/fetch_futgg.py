@@ -27,15 +27,14 @@ import json
 import re
 import shutil
 import time
-import unicodedata
 import urllib.request
-from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Callable, Iterable, Mapping, Optional
 
 import fetch_sbc
 import sbc_index
+from sbc_db import Catalog, CatalogUnavailable, DEFAULT_MAX_AGE_HOURS, parse_time
 from fetch_sbc import SbcInfo, USER_AGENT
 import workbook
 from workbook import (
@@ -145,140 +144,6 @@ def _parse_int_text(text: str) -> Optional[int]:
 
 
 # --------------------------------------------------------------------------- #
-# futbin set_id（用户 2026-10-15 口径：上架时模型的「更多扩展属性」要带
-# 键名 set_id、键值 = futbin 详情页后缀数字，如 https://www.futbin.com/27/
-# squad-building-challenge/1000026 里的 1000026）
-# --------------------------------------------------------------------------- #
-
-def _norm_name(text: str) -> str:
-    """名字归一化：去重音（Espí→Espi）、大小写折叠、**去掉所有非字母数字**
-    （fut.gg 写 ``LALIGA POTM September``、futbin 写 ``La Liga POTM September``，
-    空格差异必须吃掉）。"""
-    cleaned = unicodedata.normalize("NFKD", text or "")
-    cleaned = "".join(ch for ch in cleaned if not unicodedata.combining(ch))
-    return "".join(ch for ch in cleaned.casefold() if ch.isalnum())
-
-
-def _match_set_id(
-    name: str,
-    mapping: dict[str, str],
-    tokens: dict[str, dict[str, str]],
-    *,
-    log: Callable[[str], None] = print,
-) -> tuple[Optional[str], str]:
-    """把 fut.gg/futgenie 的 SBC 名对上 futbin 的 set_id。
-
-    两级（**宁可给不出，也不给错** —— set_id 会写进后台模型，给错比没有更糟）：
-
-    1. **精确**：去重音、去所有非字母数字后完全相等；
-    2. **保守模糊**：前两个词相同 + 词集重合率 ≥ 50%（futbin 常把 SBC 名写成
-       球员名：``Serie A POTM September`` ↔ ``Serie A POTM Malen``、
-       ``Süper Lig Future Stars Pick`` ↔ ``Super Lig Player Pick``）。
-       命中会**在日志里把配对原样打出来**，方便人工核对。
-    """
-    key = _norm_name(name)
-    if key in mapping:
-        return mapping[key], "exact"
-
-    parts = [p for p in re.split(r"[^0-9a-z]+", _ascii_fold(name).casefold()) if p]
-    if len(parts) < 2:
-        return None, ""
-    prefix = tuple(parts[:2])
-    best_id: Optional[str] = None
-    best_name = ""
-    best_score = 0.0
-    want = set(parts)
-    for cand_key, cand_id in mapping.items():
-        entry = tokens.get(cand_key) or {}
-        cand_parts = entry.get("parts")
-        if not cand_parts:
-            continue
-        if tuple(cand_parts[:2]) != prefix:
-            continue
-        have = set(cand_parts)
-        score = len(want & have) / max(1, len(want | have))
-        if score > best_score:
-            best_score, best_id, best_name = score, cand_id, entry.get("name", cand_key)
-    if best_id and best_score >= 0.5:
-        log(f"  set_id 模糊配对：{name!r} ↔ futbin {best_name!r}（{best_id}，相似度 {best_score:.0%}）")
-        return best_id, "fuzzy"
-    return None, ""
-
-
-def _ascii_fold(text: str) -> str:
-    return "".join(ch for ch in unicodedata.normalize("NFKD", text or "")
-                   if not unicodedata.combining(ch))
-
-
-def futbin_set_id_map(
-    *,
-    max_pages: int = 5,
-    cache_path: Optional[Path] = None,
-    log: Callable[[str], None] = print,
-) -> tuple[dict[str, str], dict[str, dict[str, str]]]:
-    """futbin 列表页 → （归一化名字→set_id 映射, 词表缓存）。
-
-    * set_id = futbin 详情页 URL 最后那串数字（如
-      ``https://www.futbin.com/27/squad-building-challenge/1000026`` → 1000026），
-      列表页卡片的链接里带着同一个数字，所以只抓列表（每页一次请求，不进详情页）；
-    * **futbin 挂 Cloudflare、封数据中心 IP**（play187 实测 403）—— 云端取不到时
-      **退回上次成功的缓存**（本地采集跑一次就会刷新它）。
-    """
-    cached_map: dict[str, str] = {}
-    cached_tokens: dict[str, dict[str, str]] = {}
-    cache_file = Path(cache_path) if cache_path else None
-    if cache_file and cache_file.is_file():
-        try:
-            loaded = json.loads(cache_file.read_text(encoding="utf-8"))
-            # scheme 2 = 去非字母数字的键（scheme 1 是旧的空格分词，直接弃用）
-            if isinstance(loaded, dict) and loaded.get("scheme") == 2:
-                cached_map = {str(k): str(v) for k, v in (loaded.get("map") or {}).items()}
-                for k, entry in (loaded.get("tokens") or {}).items():
-                    parts = entry.get("parts") if isinstance(entry, Mapping) else None
-                    if isinstance(parts, list) and all(isinstance(part, str) for part in parts):
-                        cached_tokens[str(k)] = dict(entry)
-        except (OSError, ValueError, AttributeError, TypeError):
-            cached_map, cached_tokens = {}, {}
-
-    mapping: dict[str, str] = {}
-    tokens: dict[str, dict[str, str]] = {}
-    for page in range(1, max_pages + 1):
-        url = fetch_sbc.SBC_LIST_URL if page == 1 else f"{fetch_sbc.SBC_LIST_URL}?page={page}"
-        try:
-            cards = fetch_sbc.parse_list(fetch_sbc.http_get(url))
-        except Exception as exc:  # This lookup only supplies optional set_id values.
-            log(f"futbin 列表第 {page} 页抓取失败：{type(exc).__name__}；继续采集 SBC")
-            break
-        for card in cards:
-            if not card.name or not card.sbc_id:
-                continue
-            key = _norm_name(card.name)
-            mapping.setdefault(key, str(card.sbc_id))
-            parts = [p for p in re.split(r"[^0-9a-z]+", _ascii_fold(card.name).casefold()) if p]
-            tokens.setdefault(key, {"name": card.name, "parts": parts})
-        if not cards:
-            break
-
-    if mapping:
-        if cache_file:
-            try:
-                cache_file.parent.mkdir(parents=True, exist_ok=True)
-                cache_file.write_text(json.dumps(
-                    {"scheme": 2, "map": mapping, "tokens": tokens},
-                    ensure_ascii=False, indent=1), encoding="utf-8")
-            except OSError:
-                pass
-        return mapping, tokens
-
-    if cached_map:
-        log(f"⚠️ futbin 取不到（大概率 Cloudflare 封 IP），退回上次缓存的名字对照表"
-            f"（{len(cached_map)} 条；新增 SBC 会暂时缺 set_id，等下次能连上 futbin 刷新）")
-    else:
-        log("⚠️ futbin 取不到且没有缓存 —— 本次采集的 SBC 先不带 set_id")
-    return cached_map, cached_tokens
-
-
-# --------------------------------------------------------------------------- #
 # SBC（fut.gg API）
 # --------------------------------------------------------------------------- #
 
@@ -383,8 +248,6 @@ def collect_sbc_futgg(
     log: Callable[[str], None] = print,
     stats: Optional[dict] = None,
     complete: Optional[list[bool]] = None,
-    futbin_cache_path: Optional[Path] = None,
-    index_cache_path: Optional[Path] = None,
 ) -> list[SbcInfo]:
     """抓全量 SBC。**唯一的闸门是金币价 > min_coins**（用户 2026-10-15 口径，
     futbin 时代的 Completed / Item Score / 只看新上架那些闸全部不再存在）。
@@ -414,9 +277,7 @@ def collect_sbc_futgg(
             f"（同一套 id 与口径；本机/家宽环境不会走到这里）")
         st["source"] = "futgenie"
         return collect_sbc_futgenie(min_coins=min_coins, log=log, stats=st,
-                                    complete=complete,
-                                    futbin_cache_path=futbin_cache_path,
-                                    index_cache_path=index_cache_path)
+                                    complete=complete)
 
     items = parse_sbc_json(payload)
     st["scanned"] = len(items)
@@ -444,22 +305,6 @@ def collect_sbc_futgg(
         log(f"图标已统一为 FUTGenie 卡面图：{replaced}/{len(items)} 个"
             f"（其余保留 fut.gg 自带图）")
 
-    # set_id（futbin 详情页 URL 末尾的数字，用户口径）：上架时写进模型的更多扩展属性
-    id_map, token_index = futbin_set_id_map(cache_path=futbin_cache_path, log=log)
-    with_id = fuzzy = 0
-    missing: list[str] = []
-    for item in items:
-        futbin_id, how = _match_set_id(item.name, id_map, token_index, log=log)
-        item.raw_extra["futbin_id"] = futbin_id
-        if futbin_id:
-            with_id += 1
-            fuzzy += how == "fuzzy"
-        else:
-            missing.append(item.name)
-    log(f"set_id（futbin）：{with_id}/{len(items)} 个匹配到"
-        f"（其中模糊配对 {fuzzy} 个）"
-        + (f"；没匹配到的（先不带 set_id）：{'、'.join(missing[:6])}" if missing else ""))
-
     kept: list[SbcInfo] = []
     for item in items:
         if item.coins is None:
@@ -482,6 +327,12 @@ def collect_sbc_futgg(
     return sorted(kept, key=lambda x: (x.coins or 0), reverse=True)
 
 
+def _sbc_cid(item: SbcInfo) -> int:
+    return item.raw_extra.get("cid") or (
+        workbook.CID_SBC_ICONS if item.raw_extra.get("futgenie_icons") else
+        CID_SBC_PLAYERS if item.raw_extra.get("players") else CID_SBC_DEFAULT)
+
+
 def build_rows_futgg(
     items: Iterable[SbcInfo],
     *,
@@ -502,22 +353,22 @@ def build_rows_futgg(
             summary, description = "", ""
         remark = " · ".join(x for x in [
             "New" if item.is_new else "",
-            f"FUT.GG {item.raw_extra.get('category', '')}".strip(),
+            ("SBC 数据站" if item.raw_extra.get("source") == "db"
+             else f"FUT.GG {item.raw_extra.get('category', '')}".strip()),
         ] if x)
-        # 扩展属性（用户口径 2026-10-15）：**只写 set_id**（futbin 详情页后缀数字），
-        # 不再写内部的 sbc_id；futbin 上没有对应项时留空（上架时就不带扩展属性）。
-        futbin_id = item.raw_extra.get("futbin_id")
-        extend = f"set_id={futbin_id}" if futbin_id else ""
+        # FUTGenie、fut.gg 与数据站使用相同的期次编号。
+        set_id = item.sbc_id.removeprefix(SBC_PREFIX)
+        extend = f"set_id={set_id}" if set_id.isdigit() else ""
         rows.append(SbcRow(
             title=item.name,
             icon_url=item.icon_url,
             summary=summary[:200],
             description=description[:1000],
             extend=extend,
-            cid=(workbook.CID_SBC_ICONS if item.raw_extra.get("futgenie_icons") else
-                 CID_SBC_PLAYERS if item.raw_extra.get("players") else CID_SBC_DEFAULT),
+            cid=_sbc_cid(item),
             sbc_id=item.sbc_id,
             coins=item.coins,
+            coins_pc=item.coins_pc,
             platform=item.platform,
             expires=item.expires,
             futbin_url=item.detail_url,
@@ -642,25 +493,12 @@ def parse_sbc_futgenie_detail(html_text: str) -> dict:
     }
 
 
-def _read_sbc_set_id_index(*, trigger: bool, cache_path: Optional[Path],
-                           log: Callable[[str], None]) -> dict[str, dict[str, str]]:
-    """Degrade to no IDs if the optional data source fails or returns invalid data."""
-    try:
-        data = sbc_index.fetch_index(trigger=trigger, log=log, cache_path=cache_path)
-        return {key: row for key, row in data.items() if isinstance(row, dict)}
-    except Exception as exc:  # An optional-ID source cannot abort SBC collection.
-        log(f"数据站 set_id 暂不可用（{type(exc).__name__}），继续采集 SBC")
-        return {}
-
-
 def collect_sbc_futgenie(
     *,
     min_coins: int = MIN_COINS_DEFAULT,
     log: Callable[[str], None] = print,
     stats: Optional[dict] = None,
     complete: Optional[list[bool]] = None,
-    futbin_cache_path: Optional[Path] = None,
-    index_cache_path: Optional[Path] = None,
 ) -> list[SbcInfo]:
     """FUTGenie 的 SBC（回退源）：列表页过闸（近似价）→ 详情页拿全名/精确价/分类。
 
@@ -676,12 +514,6 @@ def collect_sbc_futgenie(
     st.setdefault("upgrades", 0)
     st.setdefault("detail_error", 0)
     st["source"] = "futgenie"
-
-    # set_id（用户口径 2026-10-17）：**从数据站取**（云端访问 futbin 网页被 Cloudflare 挡）。
-    # 数据站不是实时更新 ⇒ 先点一下它的「采集 SBC」（POST /api/sbc/crawl）。
-    # futbin 对照表保留为**兜底**（数据站挂了/没有这条时还能给）。
-    index = _read_sbc_set_id_index(trigger=True, cache_path=index_cache_path, log=log)
-    futbin_map, futbin_tokens = futbin_set_id_map(cache_path=futbin_cache_path, log=log)
 
     html_text = _get(_FUTGENIE_SBC_URL)
     icon_ids = _futgenie_icon_sbc_ids(html_text)
@@ -749,26 +581,13 @@ def collect_sbc_futgenie(
                                    or str(detail.get("category") or "").casefold() == "icons"),
                 "category": detail.get("category", ""),
                 "end_time": detail.get("end_time", ""),
-                "futbin_id": (sbc_index.set_id_of(index, name)
-                              or _match_set_id(name, futbin_map, futbin_tokens, log=log)[0]),
+                "futbin_id": tile["id"],
             },
         ))
         if players:
             st["players"] += 1
         else:
             st["upgrades"] += 1
-
-    # Detail collection gives the asynchronous index crawl more time to finish.
-    missing_ids = [item for item in kept if not item.raw_extra.get("futbin_id")]
-    if missing_ids:
-        latest = _read_sbc_set_id_index(trigger=False, cache_path=index_cache_path, log=log)
-        recovered = 0
-        for item in missing_ids:
-            set_id = sbc_index.set_id_of(latest, item.name)
-            if set_id:
-                item.raw_extra["futbin_id"] = set_id
-                recovered += 1
-        log(f"数据站复查 set_id：补回 {recovered} 条，仍缺 {len(missing_ids) - recovered} 条")
 
     st["passed"] = len(kept)
     log(f"FUTGenie（SBC 回退源）：列表 {st['scanned']} 个在架 SBC，"
@@ -974,6 +793,7 @@ def _scoped_sync(
     adopted: list[str] = []
     kept_blind = 0
 
+    fields = (*_REFRESH_FIELDS, "coins_pc") if adopt_by_title else _REFRESH_FIELDS
     for row in rows:
         if not in_scope(row):
             keep.append(row)
@@ -982,7 +802,9 @@ def _scoped_sync(
         sid = str(row.sbc_id or "").strip()
         new = fresh_by_id.get(sid)
         if new is None and adopt_by_title:
-            legacy = fresh_by_title.get((row.title or "").strip().lower())
+            old_id = workbook.sbc_set_id(row) or (sid if sid.isdigit() else None)
+            same_title = fresh_by_title.get((row.title or "").strip().lower())
+            legacy = fresh_by_id.get(f"{SBC_PREFIX}{old_id}") if old_id else same_title
             if legacy is not None and sid and not sid.startswith((SBC_PREFIX, PACKS_PREFIX)):
                 # 旧源（futbin 数字 id）的行按标题收编：换 id / 刷参考列 / cid 按新口径 /
                 # 图标地址无条件换新源的（用户口径：采集行一律用采集站的图）
@@ -992,7 +814,7 @@ def _scoped_sync(
                     changed = ["sbc_id", "icon_url"]
                 else:
                     changed = ["sbc_id"]
-                for field in _REFRESH_FIELDS:
+                for field in fields:
                     if getattr(row, field) != getattr(legacy, field):
                         changed.append(field)
                     setattr(row, field, getattr(legacy, field))
@@ -1012,7 +834,7 @@ def _scoped_sync(
             keep.append(row)
             continue
 
-        changed = [f for f in _REFRESH_FIELDS if getattr(row, f) != getattr(new, f)]
+        changed = [f for f in fields if getattr(row, f) != getattr(new, f)]
         for field in changed:
             setattr(row, field, getattr(new, field))
         # 标题自愈：历史版本曾把 futgenie 属性文本原样入库（"League &amp; Nation Advanced"，
@@ -1164,6 +986,84 @@ def _run_fetch_common(
     return target, added
 
 
+def _collect_db(target, *, min_coins, max_age_hours, legacy=(), with_images=False, log, stats=None):
+    catalog = Catalog.fetch(trigger=False, log=log, max_age_hours=max_age_hours)
+    previous = workbook.read_rows(target) if target.is_file() else []
+    existing = {workbook.sbc_set_id(row): row.cid for row in previous
+                if row.cid in (CID_SBC_PLAYERS, CID_SBC_DEFAULT, workbook.CID_SBC_ICONS)}
+    legacy_cids = {item.sbc_id[len(SBC_PREFIX):]: _sbc_cid(item) for item in legacy}
+    details = {}
+
+    def detail(set_id):
+        if set_id not in details:
+            try:
+                details[set_id] = parse_sbc_futgenie_detail(_get(f"{FUTGENIE_BASE}/sbc/{set_id}"))
+            except FetchError as exc:
+                log(f"备用源 SBC {set_id} 详情不可用：{exc}")
+                details[set_id] = {}
+        return details[set_id]
+
+    def identify(set_id):
+        if set_id in legacy_cids:
+            return legacy_cids[set_id]
+        category = str(detail(set_id).get("category") or "").casefold()
+        return {"icons": workbook.CID_SBC_ICONS, "players": CID_SBC_PLAYERS,
+                "upgrades": CID_SBC_DEFAULT, "challenges": CID_SBC_DEFAULT,
+                "foundations": CID_SBC_DEFAULT}.get(category)
+
+    counts = {}
+    items = catalog.collect(min_coins=min_coins, existing_categories=existing,
+                            identify=identify, log=log, stats=counts)
+    if not items:
+        raise CatalogUnavailable("数据站没有未过期且达到门槛的 SBC")
+    if stats is not None:
+        stats.update(counts)
+    if with_images:
+        images = _futgenie_sbc_image_map(log=log)
+        for item in items:
+            set_id = item.sbc_id[len(SBC_PREFIX):]
+            item.detail_url = f"{FUTGENIE_BASE}/sbc/{set_id}"
+            image = images.get(set_id)
+            if not image:
+                image = detail(set_id).get("img", "")
+                if image.startswith("/"):
+                    image = FUTGENIE_BASE + image
+            if image and not sbc_index.probe_image(image):
+                image = detail(set_id).get("fallback_img", "") or image
+            item.icon_url = image
+        log(f"SBC 数据站：扫描 {counts['scanned']} 期，采集 {len(items)} 期")
+    return items
+
+
+def _write_source_shadow(path, legacy, db, *, log):
+    def entry(item):
+        deadline = parse_time(item.raw_extra.get("end_time"))
+        return {"name": item.name, "coins": item.coins, "coins_pc": item.coins_pc,
+                "deadline_utc": deadline.astimezone(timezone.utc).isoformat() if deadline else None,
+                "cid": _sbc_cid(item)}
+
+    sides = [{item.sbc_id[len(SBC_PREFIX):]: entry(item) for item in items}
+             for items in (legacy, db)]
+    legacy_by_id, db_by_id = sides
+    observed = datetime.now(timezone.utc).isoformat(timespec="seconds")
+    lines = []
+    for set_id in sorted(legacy_by_id.keys() | db_by_id.keys(), key=int):
+        old, new = legacy_by_id.get(set_id), db_by_id.get(set_id)
+        ratios = {field: old[field] / new[field] if old and new and old[field] and new[field] else None
+                  for field in ("coins", "coins_pc")}
+        lines.append(json.dumps({
+            "observed_at_utc": observed, "set_id": set_id, "legacy": old, "db": new,
+            "presence": "both" if old and new else "legacy_only" if old else "db_only",
+            "legacy_over_db": ratios,
+        }, ensure_ascii=False))
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with path.open("a", encoding="utf-8") as report:
+        report.write("\n".join(lines) + "\n")
+    log(f"SBC 数据站并跑：共同 {len(legacy_by_id.keys() & db_by_id.keys())} 期，"
+        f"仅旧源 {len(legacy_by_id.keys() - db_by_id.keys())} 期，"
+        f"仅数据站 {len(db_by_id.keys() - legacy_by_id.keys())} 期；报告 {path.name}")
+
+
 def run_fetch_sbc(
     output_path: str | Path,
     *,
@@ -1172,17 +1072,39 @@ def run_fetch_sbc(
     fill_text: bool = False,
     append: bool = True,
     sync_live: bool = True,
-    futbin_map_path: Optional[Path] = None,
-    index_map_path: Optional[Path] = None,
     log: Callable[[str], None] = print,
     stats: Optional[dict] = None,
     sync_out: Optional[dict] = None,
+    sbc_source: str = "legacy",
+    db_max_age_hours: int = DEFAULT_MAX_AGE_HOURS,
+    shadow_path: Optional[Path] = None,
 ) -> tuple[Path, int]:
-    """抓 FUT.GG 全量 SBC（唯一闸门：金币价 > min_coins）→ 追加进导入表。"""
+    """仅将本轮实际来源写入导入表，旧源模式额外记录数据站对比。"""
+    target = Path(output_path)
+    if sbc_index.trigger_crawl(log=log):
+        time.sleep(5)
     complete: list[bool] = []
-    items = collect_sbc_futgg(min_coins=min_coins, log=log, stats=stats,
-                              complete=complete, futbin_cache_path=futbin_map_path,
-                              index_cache_path=index_map_path)
+    items = []
+    if sbc_source == "db":
+        try:
+            items = _collect_db(target, min_coins=min_coins, max_age_hours=db_max_age_hours,
+                                with_images=True, log=log, stats=stats)
+            complete.append(True)
+        except CatalogUnavailable as exc:
+            log(f"SBC 数据站采集失败，回退 legacy：{exc}")
+            if stats is not None:
+                stats["fallback_reason"] = str(exc)
+    if not items:
+        items = collect_sbc_futgg(min_coins=min_coins, log=log, stats=stats,
+                                  complete=complete)
+    if sbc_source == "legacy":
+        try:
+            db = _collect_db(target, min_coins=min_coins, max_age_hours=db_max_age_hours,
+                             legacy=items, log=log)
+            _write_source_shadow(shadow_path or target.parent / "sbc_source_shadow.jsonl",
+                                 items, db, log=log)
+        except (CatalogUnavailable, OSError) as exc:
+            log(f"SBC 数据站并跑未完成，旧源继续使用：{exc}")
     rows = build_rows_futgg(items, fill_text=fill_text)
     return _run_fetch_common(
         items, rows,

@@ -77,12 +77,27 @@ def trigger_crawl(log: Callable[[str], None] = print) -> bool:
             payload = json.loads(raw.decode("utf-8", "replace"))
         except (UnicodeDecodeError, json.JSONDecodeError):
             payload = {}
+        if not isinstance(payload, dict):
+            payload = {}
         note = payload.get("message") or payload.get("msg") or payload.get("status") or "已触发"
         log(f"数据站：已点「采集 SBC」（{str(note)[:60]}）")
         return True
     except (urllib.error.URLError, TimeoutError, OSError) as exc:
         log(f"⚠️ 数据站触发采集失败（不影响 set_id 读取）：{exc}")
         return False
+
+
+def fetch_items(*, trigger: bool, log: Callable[[str], None]) -> list[dict]:
+    """读取完整列表，保留同名的不同 set_id。"""
+    if trigger and trigger_crawl(log=log):
+        # 数据站异步采集，沿用原有等待时间。
+        time.sleep(5)
+    payload = json.loads(_request(f"{BASE}/api/sbc").decode("utf-8"))
+    if not isinstance(payload, dict) or not isinstance(payload.get("items"), list):
+        raise ValueError("SBC 数据站响应缺少 items 列表")
+    if "total" in payload and payload["total"] != len(payload["items"]):
+        raise ValueError("SBC 数据站列表未返回完整")
+    return payload["items"]
 
 
 def fetch_index(*, trigger: bool = True, log: Callable[[str], None] = print,
@@ -93,13 +108,8 @@ def fetch_index(*, trigger: bool = True, log: Callable[[str], None] = print,
     读不到时退回本机缓存（``cache_path``），再不行返回空字典（调用方自己兜底：
     futbin 对照表 / 不带 set_id）。**绝不猜**：名字对不上就是没有。
     """
-    if trigger and trigger_crawl(log=log):
-        # SBC crawl is asynchronous and the provider has no SBC completion endpoint.
-        time.sleep(5)
     try:
-        raw = _request(f"{BASE}/api/sbc")
-        data = json.loads(raw.decode("utf-8", "replace"))
-        items = data.get("items") or []
+        items = fetch_items(trigger=trigger, log=log)
         # ⚠️ 同名不唯一（例：数据站里 `Marquee Matchups` 有两条）。随便取一条会**给错 set_id**，
         # 而 set_id 是直接写进后台模型的 —— 所以按"优先还在架的、其次 id 更大的（= 更新的一期）"取舍。
         index: dict[str, dict[str, str]] = {}
@@ -119,7 +129,7 @@ def fetch_index(*, trigger: bool = True, log: Callable[[str], None] = print,
             prev = index.get(key)
             if prev is None or _prefer(cand, prev):
                 index[key] = cand
-        log(f"数据站：拿到 {len(index)} 个 SBC 的 set_id（共 {data.get('total', len(items))} 条）")
+        log(f"数据站：拿到 {len(index)} 个 SBC 的 set_id（共 {len(items)} 条）")
         if cache_path is not None:
             try:
                 Path(cache_path).parent.mkdir(parents=True, exist_ok=True)
@@ -129,7 +139,7 @@ def fetch_index(*, trigger: bool = True, log: Callable[[str], None] = print,
             except OSError:
                 pass
         return index
-    except (urllib.error.URLError, TimeoutError, OSError, json.JSONDecodeError) as exc:
+    except (OSError, ValueError) as exc:
         log(f"⚠️ 数据站取 set_id 失败：{exc}；改用上次缓存")
         return load_cached(cache_path, log=log)
 

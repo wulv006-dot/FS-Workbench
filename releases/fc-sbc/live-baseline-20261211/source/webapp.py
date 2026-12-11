@@ -16,7 +16,6 @@ import io
 import json
 import os
 import sys
-import tempfile
 import threading
 import time
 import traceback
@@ -67,6 +66,8 @@ import auto_flow  # noqa: E402
 import iconfix  # noqa: E402
 import pricing  # noqa: E402
 import repricer  # noqa: E402
+import sbc_db  # noqa: E402
+import sbc_models  # noqa: E402
 import watermark  # noqa: E402
 import workbook as wb  # noqa: E402
 import uploader  # noqa: E402 —— 还要用它的 normalize_title / build_title_index（跨类目去重）
@@ -158,6 +159,7 @@ class Session:
         # 改价：设置 + 最近一次拉到的在售行
         self.reprice_settings = repricer.Settings(REPRICE_SETTINGS)
         self.goods_rows: list[repricer.GoodsRow] = []
+        self.sbc_coins_ready: set[int] = set()
 
     def log(self, message: str) -> None:
         """打一条操作日志。**每条都带 HH:MM:SS 时间戳**（2026-10-15 用户要求）——
@@ -378,6 +380,7 @@ def _row_payload(row: wb.SbcRow) -> dict:
         "title": row.title,
         "cid": row.cid,
         "coins": row.coins,
+        "coins_pc": row.coins_pc,
         "price": str(row.price_usd) if row.price_usd is not None else "",
         "sbc_id": row.sbc_id,
         "model_id": row.model_id or "",
@@ -1411,28 +1414,21 @@ def do_reprice(body: dict) -> dict:
 
 
 def do_fetch(body: dict) -> dict:
-    """① 开始采集 SBC —— 2026-10-15 起源站换成 **FUT.GG**（用户指定）。
-
-    * 全种类都采（Players / Upgrades / Challenges / Foundations），**唯一闸门 =
-      金币价 > min_coins**（用户口径），futbin 时代的 Completed / Item Score /
-      只看新上架闸门随源一起退役（后端参数仅保留兼容）。
-    * 链接带 ``/sbc/players/`` 的归 10203 SBC Players，其余归 9971 Upgrade。
-    * 图 / 名字 / 金币价全部取 fut.gg；同表同步对齐（下架删、在架刷、旧 futbin
-      行按标题收编）。
-    """
+    """按设置采集 SBC，按期次同步导入表。"""
+    settings = _auto_settings_load().data
     target = _workbook_path(body.get("path") or DEFAULT_XLSX)
     stats: dict = {}
     sync: dict = {}
     path, added = fetch_futgg.run_fetch_sbc(
         target,
         history_path=HISTORY_PATH,
-        min_coins=int(body.get("min_coins") or fetch_futgg.MIN_COINS_DEFAULT),
+        min_coins=int(body.get("min_coins") or settings["min_coins"]),
+        sbc_source=settings["sbc_source"],
+        db_max_age_hours=settings["sbc_db_max_age_hours"],
+        shadow_path=OUTPUT_DIR / "sbc_source_shadow.jsonl",
         fill_text=bool(body.get("fill_text", False)),
         append=bool(body.get("append", True)),
         sync_live=_truthy(body.get("sync_live", True)),
-        futbin_map_path=OUTPUT_DIR / "futbin_id_map.json",
-        # set_id 的主源：SBC 数据站（2026-10-17；数据站不是实时更新，采集时会先点它的「采集 SBC」）
-        index_map_path=OUTPUT_DIR / "sbc_index.json",
         log=SESSION.log,
         stats=stats,
         sync_out=sync,
@@ -1506,23 +1502,7 @@ def _all_models(cid: int) -> list[dict]:
 
 
 def do_delist(body: dict) -> dict:
-    """自动下架：本轮**采集到的** SBC+Packs 与后台在架模型比对，没采到的（过期）下架。
-
-    下架方式 = 用户指定：产品模型管理（goodsMould）游戏 1327、类目 9625 SBC / 9629
-    packs 的「状态」开关点灭。程序化等价物是 ``edit_model_status(mid, 0)``
-    （单字段快路径，见 admin_client.edit_model_status）。
-
-    ``body["dry_run"]=true``：**只看不动** —— 把「会被下架 / 会被保留」的名单列出来，
-    一个字节都不写后台（2026-10-15 加的：上线前先看影响面，别拿正式商品试刀）。
-
-    护栏：
-    * 只比**标题**；导入表里**任何一行**（含手工行）的标题都算「还在产」——
-      手工行不是采集来的，不该被「没采到」误杀。
-    * 后台模型行没带 ``status`` 字段 → 一个都不敢动（判不了亮灭）。
-    * 已经是灭的模型跳过（重复发 0 无害但没意义）。
-    * 每个下架写完回读核对；回读失败只记警告，不回滚（写已发生，如实报告）。
-    """
-
+    """按 set_id 和数据站的精确截止下架；无 set_id 的 SBC 与 Packs 沿用标题判断。"""
     dry_run = _truthy(body.get("dry_run", False))
     if not SESSION.logged_in:
         return {"ok": False, "error": "尚未登录后台，拒绝下架"}
@@ -1542,34 +1522,30 @@ def do_delist(body: dict) -> dict:
     # 后台 9971 里的 ``X(Non-repeatable)`` 与表里归 10203 的 ``X`` 是同一个 SBC，
     # 必须一起保护；否则上架刚复用了旧模型、下架转头就把它灭掉。
     protected = {uploader.normalize_title(r.title) for r in SESSION.rows if r.title}
+    settings = _auto_settings_load().data
     protect_patterns = [uploader.normalize_title(x) for x in
-                        (_auto_settings_load().data.get("delist_protect") or [])
-                        if str(x).strip()]
-
-    def _is_protected(title: str) -> bool:
-        norm = uploader.normalize_title(title)
-        if norm in protected:
-            return True
-        return any(fnmatch.fnmatchcase(norm, pat) for pat in protect_patterns)
+                        (settings.get("delist_protect") or []) if str(x).strip()]
 
     try:
-        models = _all_models(ac.CID_SBC) + _all_models(ac.CID_PACKS)
+        models = [(model, True) for model in _all_models(ac.CID_SBC)]
+        models.extend((model, False) for model in _all_models(ac.CID_PACKS))
     except RuntimeError as exc:
-        # 「列表没拉全」是硬闸 —— 拒绝执行，一个都不许动
         SESSION.log(f"自动下架：{exc}")
         return {"ok": False, "error": str(exc)}
     if not models:
         SESSION.log("自动下架：后台没有返回任何模型，未做任何改动")
         return {"ok": True, "delisted": 0, "kept": 0, "skipped": 0, "details": []}
 
-    status_missing = sum(1 for m in models if m.get("status") in (None, ""))
+    status_missing = sum(1 for m, _ in models if m.get("status") in (None, ""))
     if status_missing == len(models):
         return {"ok": False,
                 "error": "后台模型列表没有返回 status 字段，判不了亮灭 —— 拒绝下架"}
 
     details: list[dict] = []
     delisted = kept = skipped = 0
-    for model in models:
+    catalog = None
+    fetched_catalog = False
+    for model, is_sbc in models:
         mid_raw = model.get("id")
         title = str(model.get("title") or "").strip()
         if not title or mid_raw in (None, "", 0, "0"):
@@ -1578,7 +1554,9 @@ def do_delist(body: dict) -> dict:
             mid = int(mid_raw)
         except (TypeError, ValueError):
             continue
-        if _is_protected(title):
+        normal_title = uploader.normalize_title(title)
+        if (any(fnmatch.fnmatchcase(normal_title, pattern) for pattern in protect_patterns)
+                or (not is_sbc and normal_title in protected)):
             kept += 1
             continue
         if model.get("status") in (None, ""):
@@ -1588,10 +1566,39 @@ def do_delist(body: dict) -> dict:
         if int(model.get("status")) != 1:
             skipped += 1          # 本来就是灭的
             continue
+        deadline_note = ""
+        if is_sbc:
+            try:
+                detail = model if isinstance(model.get("more"), Mapping) else sbc_models.read_model(SESSION.client, mid)
+                set_id = sbc_models.model_set_id(detail)
+            except Exception as exc:
+                kept += 1
+                SESSION.log(f"自动下架｜模型 {mid} 无法确认 set_id，保留：{exc}")
+                continue
+            if set_id is None:
+                if normal_title in protected:
+                    kept += 1
+                    continue
+            else:
+                if not fetched_catalog:
+                    fetched_catalog = True
+                    try:
+                        catalog = sbc_db.Catalog.fetch(trigger=False, log=SESSION.log,
+                                                       max_age_hours=settings["sbc_db_max_age_hours"])
+                    except sbc_db.CatalogUnavailable as exc:
+                        SESSION.log(f"自动下架｜数据站截止不可用，保留已绑定期次的 SBC：{exc}")
+                deadline = catalog.deadline(set_id) if catalog else None
+                if not deadline or deadline > catalog.now:
+                    kept += 1
+                    if catalog and not deadline:
+                        SESSION.log(f"自动下架｜模型 {mid} 的 set_id={set_id} 缺少截止，保留")
+                    continue
+                local = deadline.astimezone(sbc_db.BEIJING).isoformat(sep=" ", timespec="seconds")
+                deadline_note = f"（set_id={set_id}，北京时间 {local} 到期）"
         if dry_run:
             delisted += 1
-            details.append({"mid": mid, "title": title, "ok": True,
-                            "detail": "预览：将会下架（未写入）"})
+            details.append({"mid": mid, "title": title, "ok": True, "will_delist": True,
+                            "detail": "预览：将会下架（未写入）" + deadline_note})
             continue
         try:
             receipt = {"mid": mid, "title": title, "state": "unknown",
@@ -1623,8 +1630,8 @@ def do_delist(body: dict) -> dict:
         receipt["state"] = "confirmed"
         _save_delist_receipts(receipts)
         delisted += 1
-        details.append({"mid": mid, "title": title, "ok": True, "detail": note or "已下架"})
-        SESSION.log(f"自动下架｜{title}（模型 {mid}）已把状态点灭{note}")
+        details.append({"mid": mid, "title": title, "ok": True, "detail": "已下架" + deadline_note})
+        SESSION.log(f"自动下架｜{title}（模型 {mid}）已把状态点灭{deadline_note}")
 
     if dry_run:
         SESSION.log(f"自动下架【预览】：后台模型 {len(models)} 个，将会下架 {delisted}、"
@@ -1638,23 +1645,7 @@ def do_delist(body: dict) -> dict:
 
 
 def _save_delist_receipts(receipts) -> None:
-    DELIST_RECEIPTS.parent.mkdir(parents=True, exist_ok=True)
-    fd, name = tempfile.mkstemp(prefix=".delist-receipts-", dir=str(DELIST_RECEIPTS.parent))
-    try:
-        with os.fdopen(fd, "w", encoding="utf-8") as stream:
-            json.dump(receipts, stream, ensure_ascii=False)
-            stream.flush()
-            os.fsync(stream.fileno())
-        os.replace(name, DELIST_RECEIPTS)
-        if os.name == "posix":
-            directory = os.open(str(DELIST_RECEIPTS.parent), os.O_RDONLY | os.O_DIRECTORY)
-            try:
-                os.fsync(directory)
-            finally:
-                os.close(directory)
-    finally:
-        if os.path.exists(name):
-            os.unlink(name)
+    sbc_models.write_receipts(DELIST_RECEIPTS, receipts)
 
 
 # ---- 列表编辑（勾选 / 删除 / 改标题 / 换图 / 保存） ----
@@ -2318,11 +2309,9 @@ def _plan_now(body: dict):
         row.price_usd = row.explicit_price
         groups.setdefault(int(row.cid or 0), []).append(row)
 
-    # SBC always checks both categories and reserves each selected title once per batch.
-    sbc_index = {}
-    if uploader.SBC_LISTING_CIDS.intersection(groups):
-        sbc_index = uploader.build_title_index(
-            SESSION.client, sorted(uploader.SBC_LISTING_CIDS), log=SESSION.log)
+    sbc_rows = [row for row in rows if row.cid in uploader.SBC_LISTING_CIDS]
+    matches = (sbc_models.match_listings(SESSION.client, _all_models(ac.CID_SBC), sbc_rows)
+               if sbc_rows else {})
     pack_index = {}
     if skip_existing and wb.PACKS_PRICE_CIDS.intersection(groups):
         pack_index = uploader.build_title_index(
@@ -2330,13 +2319,23 @@ def _plan_now(body: dict):
     planned_sbc_titles: set[str] = set()
 
     plan = Plan()
+    for row in sbc_rows:
+        match = matches.get(id(row))
+        if match:
+            row.model_id = match.mid
+            row.status = match.message
+            row.include = False
+            row.price_usd = row.effective_price(per_coin, sbc_markup, base_fee)
+            plan.duplicates.append(row)
     plans: dict[int, tuple[Uploader, Plan]] = {}
-    # If two new rows share a title, give the confirmed Icons row its category.
+    # 同名新行先按已有类目顺序规划，避免在同一轮重复建模。
     for cid in sorted(groups, key=lambda value: (value != wb.CID_SBC_ICONS, value)):
-        index = sbc_index if cid in uploader.SBC_LISTING_CIDS else pack_index
-        up = _uploader(cid, title_index=index)
+        remaining = [row for row in groups[cid] if id(row) not in matches]
+        if not remaining:
+            continue
+        up = _uploader(cid, title_index=pack_index if cid in wb.PACKS_PRICE_CIDS else None)
         part = up.plan(
-            groups[cid],
+            remaining,
             per_coin=per_coin,
             markup=pack_markup if cid in wb.PACKS_PRICE_CIDS else sbc_markup,
             base_fee=base_fee,
@@ -2347,7 +2346,8 @@ def _plan_now(body: dict):
         plan.ready.extend(part.ready)
         plan.duplicates.extend(part.duplicates)
         plan.invalid.extend(part.invalid)
-    return rows, plans, plan
+    changes = [(row, matches[id(row)]) for row in sbc_rows if id(row) in matches and matches[id(row)].change]
+    return rows, plans, plan, changes
 
 
 def _plan_summary(plan, rows) -> dict:
@@ -2368,7 +2368,7 @@ def _plan_summary(plan, rows) -> dict:
 
 def do_preview(body: dict) -> dict:
     _ensure_rows(body)
-    rows, plans, plan = _plan_now(body)
+    rows, plans, plan, _ = _plan_now(body)
     info = _plan_summary(plan, rows)
     SESSION.log(
         f"预览：共 {info['total']} 行，勾选 {info['selected']} 条 → "
@@ -2376,28 +2376,6 @@ def do_preview(body: dict) -> dict:
         f"（全部行中无效 {info['invalid']}）"
     )
     return {"ok": True, **_list_state(), **info}
-
-
-# ---- set_id 补齐（2026-10-15 用户口径：模型的「更多扩展属性」要带
-#      set_id = futbin 详情页后缀数字；上架时新增的已随 payload 带上，
-#      这里负责给**已有模型**补齐缺失的） ----
-
-
-def _row_set_id(row: wb.SbcRow) -> Optional[str]:
-    """从行的扩展属性列拿 set_id：显式 ``set_id=…`` 优先；
-    旧 futbin 行的 ``sbc_id=纯数字``（当年的 futbin 后缀）镜像；都没有 → None。"""
-
-    pairs: list[tuple[str, str]] = []
-    for part in str(row.extend or "").replace("，", ",").split(","):
-        key, _, value = part.strip().partition("=")
-        pairs.append((key.strip(), value.strip()))
-    for key, value in pairs:
-        if key == "set_id" and value:
-            return value
-    for key, value in pairs:
-        if key == "sbc_id" and value.isdigit():
-            return value
-    return None
 
 
 def _locate_more(payload: Any) -> Optional[Mapping]:
@@ -2415,67 +2393,6 @@ def _locate_more(payload: Any) -> Optional[Mapping]:
         if isinstance(candidate, Mapping) and isinstance(candidate.get("more"), Mapping):
             return candidate["more"]
     return None
-
-
-def repair_set_ids(rows: list[wb.SbcRow]) -> dict:
-    """给**已有模型**补缺失的 set_id（读模型 more.extend → 缺就追加 → 写回 → 回读）。
-
-    护栏：行没有 model_id / 拿不到 set_id / 模型已有 set_id → 跳过；
-    模型详情里找不到 more 结构 → 跳过并记日志（绝不猜结构盲写）。
-    """
-    fixed = skipped = failed = 0
-    details: list[str] = []
-    for row in rows:
-        mid = row.model_id
-        set_id = _row_set_id(row)
-        if not mid or not set_id:
-            skipped += 1
-            continue
-        try:
-            more = _locate_more(SESSION.client.get_model(int(mid)))
-            if more is None:
-                failed += 1
-                details.append(f"{row.title}：模型详情里找不到 more 结构，跳过")
-                continue
-            extend = more.get("extend") if isinstance(more.get("extend"), list) else []
-            already = any(isinstance(i, Mapping) and
-                          str(i.get("key", "")).strip().lower() == "set_id"
-                          for i in extend)
-            if already:
-                skipped += 1
-                continue
-            new_more = dict(more)
-            new_more["extend"] = list(extend) + [{"key": "set_id", "value": str(set_id)}]
-            SESSION.client.edit_model_more(int(mid), new_more)
-            after = _locate_more(SESSION.client.get_model(int(mid)))
-            after_ids = [i.get("value") for i in ((after or {}).get("extend") or [])
-                         if isinstance(i, Mapping) and str(i.get("key", "")).lower() == "set_id"]
-            if set_id in [str(v) for v in after_ids]:
-                fixed += 1
-                details.append(f"{row.title}（模型 {mid}）：set_id={set_id} 已写入并回读一致")
-            else:
-                failed += 1
-                details.append(f"{row.title}（模型 {mid}）：⚠️ 写后回读不一致，请人工核对")
-        except Exception as exc:  # noqa: BLE001 —— 单个失败不拖垮整批
-            failed += 1
-            details.append(f"{row.title}：{type(exc).__name__}: {exc}")
-            SESSION.log(f"补 set_id｜{row.title} 失败：{exc}")
-    if fixed or failed:
-        SESSION.log(f"补 set_id 完成：写入 {fixed}、已有跳过 {skipped}、失败 {failed}")
-    return {"fixed": fixed, "skipped": skipped, "failed": failed, "details": details}
-
-
-def _set_id_pass() -> dict:
-    """补 set_id 这一趟 —— **有新增 / 没新增都要走**（2026-10-16 修）。
-
-    以前它写在 do_execute 的末尾，而「没有可勾选/可新增的行」会提前 return ⇒
-    模型已存在（= 最需要补 set_id 的情况）时永远补不上。
-    """
-    try:
-        return repair_set_ids([r for r in SESSION.rows if r.model_id])
-    except Exception as exc:  # noqa: BLE001 —— 补齐失败不影响上架结果本身
-        SESSION.log(f"补 set_id 整体失败：{exc}")
-        return {}
 
 
 def _pack_title_pass() -> dict:
@@ -2525,8 +2442,21 @@ def do_execute(body: dict) -> dict:
     _ensure_rows(body)
     # 每一轮上架都从零开始记「本轮上架过哪些模型」（自动流程的水印只看这一份）
     SESSION.shelved_mids = []
-    rows, plans, plan = _plan_now(body)
+    try:
+        writes = sbc_models.SetIdWrites(SESSION.client, SESSION.reprice_settings,
+                                        OUTPUT_DIR / "sbc_set_id_receipts.json", SESSION.log)
+        writes.reconcile()
+        rows, plans, plan, changes = _plan_now(body)
+        for row, match in changes:
+            writes.apply(row, match)
+    except (RuntimeError, ValueError, OSError) as exc:
+        SESSION.log(f"SBC 上架已停止：{exc}")
+        result = {"ok": False, "error": str(exc), "created": 0, "shelved": 0}
+        if str(exc).startswith("unknown"):
+            result["state"] = "unknown"
+        return result
     info = _plan_summary(plan, rows)
+    set_id_result = {"fixed": len(changes)}
 
     # 只处理「勾选 且 规划为可新增」的行，并按 cid 分组（每组一个 Uploader / 一个类目）
     todo_by_cid: dict[int, list[wb.SbcRow]] = {}
@@ -2536,9 +2466,9 @@ def do_execute(body: dict) -> dict:
 
     total = sum(len(v) for v in todo_by_cid.values())
     if not total:
-        SESSION.log("没有勾选任何可新增的行，未做任何写入；下面仍会补一遍 set_id。")
+        SESSION.log(f"没有勾选任何可新增的行，已确认 {len(changes)} 个模型的 set_id 更新。")
         return {"ok": True, "created": 0, "shelved": 0,
-                "set_id": _set_id_pass(),
+                "set_id": set_id_result,
                 "pack_zh_title": _pack_title_pass(),
                 **_list_state(), **info}
 
@@ -2566,9 +2496,6 @@ def do_execute(body: dict) -> dict:
     if last_shelf:
         SESSION.log(f"上架接口返回：{last_shelf.get('msg') or last_shelf}")
     SESSION.log("执行完成，请到后台列表页核对（上架是异步任务，稍后刷新可见）")
-    # set_id 补齐（用户口径 2026-10-15）：本轮新建的模型在 payload 里已带；
-    # 这里再把**表里已有模型**缺 set_id 的一并补上（读模型 → 缺就追加 → 回读核对）。
-    set_id_result: dict = _set_id_pass()
     return {
         "ok": True,
         "created": len(created),
@@ -2837,9 +2764,8 @@ def _auto_settings_load() -> auto_flow.AutoSettings:
 
 
 def _step_fetch_sbc() -> dict:
-    """① 开始采集 SBC（FUT.GG，唯一闸门 = 金币价 > 10000）。"""
-    st = _auto_settings_load()
-    return do_fetch({"min_coins": int(st.data.get("min_coins") or 10000)})
+    """① 按当前设置采集 SBC。"""
+    return do_fetch({})
 
 
 def _step_fetch_packs() -> dict:
@@ -2848,7 +2774,7 @@ def _step_fetch_packs() -> dict:
 
 
 def _step_execute() -> dict:
-    """② 上架（全部勾选行按 cid 分组；后台已存在的同名模型自动跳过）。"""
+    """③ 上架新模型，按 set_id 识别已有模型并处理同名换期。"""
     st = _auto_settings_load()
     body = {"markup": st.data["markup"], "pack_markup": st.data["pack_markup"]}
     if st.data.get("fee"):
@@ -2926,36 +2852,27 @@ def _step_fetch_rates() -> dict:
 
 
 def _step_fill_coins() -> dict:
-    """⑥ 用采集的金币价：按**归一化标题**把采集表的金币数填进在售行并持久化。
-
-    ⚠️ **必须剥掉 (Non-repeatable) 后缀再比**（用户口径 2026-10-15）：
-    后台模型叫 ``TOTW Upgrade(Non-repeatable)``、采集表里是 ``TOTW Upgrade`` ——
-    直接比原始标题**一个都对不上**，那些非 Players 的 SBC 就永远用不上采集金币价。
-    """
-    by_title: dict[str, int] = {}
-    for row in SESSION.rows:
-        if row.title and row.coins:
-            by_title.setdefault(uploader.normalize_title(row.title), int(row.coins))
-    items: list[dict] = []
-    for goods_row in SESSION.goods_rows:
-        coins = by_title.get(uploader.normalize_title(goods_row.title or ""))
-        if coins and goods_row.model_id:
-            items.append({"model_id": goods_row.model_id,
-                          "title": goods_row.title, "coins": coins})
+    """⑦ 按 SBC 模型 set_id 填金币。没有 set_id 的模型沿用标题匹配。"""
+    SESSION.sbc_coins_ready.clear()
+    items = sbc_models.collected_coins(SESSION.client, SESSION.rows, SESSION.goods_rows, SESSION.log)
     if not items:
         return {"ok": True, "filled": 0, "message": "没有匹配到任何采集金币价"}
     result = do_save_settings({"items": items})
     if result.get("ok"):
+        SESSION.sbc_coins_ready.update(item["model_id"] for item in items if "title" not in item)
         result["filled"] = len(items)
-        result["message"] = f"按标题匹配（忽略 (Non-repeatable) 后缀）并写入 {len(items)} 个模型的金币数"
+        result["message"] = f"已写入 {len(items)} 条本轮匹配的金币数"
     return result
 
 
 def _step_reprice() -> dict:
-    """⑦ 改价：全部亮行按引擎算目标价（金币数=采集的、每金币价=刚取的、口径=设置里的）。"""
+    """⑧ 改价：SBC 使用本轮按模型匹配的金币数，Packs 沿用原流程。"""
     if not SESSION.goods_rows:
         return {"ok": False, "error": "还没有拉取后台现价，改不了"}
-    items = [{"goods_id": row.goods_id} for row in SESSION.goods_rows]
+    items = [{"goods_id": row.goods_id} for row in SESSION.goods_rows
+             if row.kind != "SBC" or row.model_id in SESSION.sbc_coins_ready]
+    if not items:
+        return {"ok": True, "updated": 0, "message": "本时段没有匹配到采集金币价的在售商品"}
     return do_reprice({"items": items})
 
 
@@ -3186,19 +3103,15 @@ PAGE = (
     '        <label>输出文件</label><input id="xlsx" class="w-lg">\n'
     '      </div>\n'
     '      <div class="row">\n'
-    '        <button class="primary" onclick="doFetch()">开始采集 SBC（FUT.GG）</button>\n'
+    '        <button class="primary" onclick="doFetch()">开始采集 SBC</button>\n'
     '        <button class="primary" onclick="doFetchPacks()">采集 Packs（FUTGenie）</button>\n'
     '      </div>\n'
-    '      <div class="hint"><b>SBC 源 = fut.gg</b>（2026-10-15 起）：<b>全种类都采</b>\n'
-    '        （Players / Icons / Upgrades / Challenges / Foundations），\n'
-    '        <b>唯一的闸门是金币价 &gt; 下限</b>（保留<b>比它贵</b>的，想收便宜的把下限调小）。\n'
-    '        图 / 名字 / 金币价全部取 fut.gg。详情链接带 <b>players</b> 的归类到\n'
-    '        <b>10203 SBC Players</b>，FUTGenie 的 <b>Icons</b> 归 <b>10931 Icons</b>，其余归 <b>9971 Upgrade</b>。<br>\n'
+    '      <div class="hint">SBC 按自动化设置选择来源，按 set_id 同步，主机金币价须高于下限。<br>\n'
     '        <b>Packs 源 = futgenie.gg</b>：只收列表页<b>右上角有倒计时</b>的 pack\n'
     '        （还在架上架中的），进详情页采<b>全名</b>与<b>精确金币价</b>，\n'
     '        归 <b>10255 In-Game Packs</b>（上架不收手续费）。<br>\n'
     '        采集同时会和采集站<b>对齐</b>：已下架的行删掉、还在架的行刷新 ——\n'
-    '        SBC 行与 Packs 行<b>各管各的</b>，旧 futbin 行首次会按标题收编进来。<br>\n'
+    '        SBC 按期次刷新，Packs 继续按原规则同步。<br>\n'
     '        图标会自动修复：下载后<b>自动裁掉透明边、放大到 400×400 并锐化</b>，\n'
     '        原始图另存在 cache/icons_raw 不动。</div>\n'
     '    </div>\n'
@@ -3372,10 +3285,19 @@ PAGE = (
     '            <span class="auto-state" id="auto_pipeline_state">已停用</span>\n'
     '          </div>\n'
     '          <div class="row">\n'
-    '            <label>每天</label>\n'
-    '            <input type="time" id="auto_run_at" value="01:00" class="w-sm" onchange="autoSave({run_at: this.value})">\n'
-    '            <label>执行</label>\n'
+    '            <label for="auto_schedule_anchor">北京时间锚点</label>\n'
+    '            <input type="time" id="auto_schedule_anchor" value="02:30" class="w-sm" onchange="autoSave({schedule_anchor: this.value})">\n'
+    '            <label for="auto_schedule_interval">间隔（小时）</label>\n'
+    '            <input type="number" id="auto_schedule_interval" min="1" max="24" step="1" value="4" class="w-xs" onchange="autoSave({schedule_interval_hours: this.value})">\n'
     '            <button onclick="autoRun(\'pipeline\')">立即运行一轮</button>\n'
+    '          </div>\n'
+    '          <div class="row">\n'
+    '            <label for="auto_sbc_source">SBC 来源</label>\n'
+    '            <select id="auto_sbc_source" onchange="autoSave({sbc_source: this.value})">\n'
+    '              <option value="legacy">现有来源 + 数据站对比</option><option value="db">SBC 数据站</option>\n'
+    '            </select>\n'
+    '            <label for="auto_sbc_db_age">数据站有效期（小时）</label>\n'
+    '            <input type="number" id="auto_sbc_db_age" min="1" max="24" step="1" value="3" class="w-xs" onchange="autoSave({sbc_db_max_age_hours: this.value})">\n'
     '          </div>\n'
     '          <div class="row">\n'
     '            <label>上架计价</label>\n'
@@ -3384,10 +3306,10 @@ PAGE = (
     '            <label class="hint-inline">手续费</label><input id="auto_fee" class="w-xs" placeholder="默认 0.24" onchange="autoSave({fee: this.value})">\n'
     '          </div>\n'
     '          <div class="auto-steps" id="auto_steps"></div>\n'
-    '          <div class="hint">到点自动执行整条链：<b>① 采集 SBC（FUT.GG）→ ② 采集 Packs（FUTGenie）→\n'
+    '          <div class="hint">到点自动执行整条链：<b>① 采集 SBC→ ② 采集 Packs（FUTGenie）→\n'
     '            ③ 上架 → ④ 拉取后台各区现价 → ⑤ 一键添加水印 → ⑥ 按 MMOEXP 取回最新每金币价 →\n'
     '            ⑦ 用采集的金币价 → ⑧ 改价</b>。\n'
-    '            上架时后台已存在的同名模型自动跳过（含另一 SBC 类目里带 (Non-repeatable) 的旧版）；\n'
+    '            上架先匹配 set_id，同名新一期符合条件时沿用原在售模型。\n'
     '            <b>水印只加本轮新上架的那几个模型</b>（台账幂等，已加印的自动跳过）；\n'
     '            取每金币价<b>不覆盖</b>你单独手改过的行；改价只动「状态亮的」行。\n'
     '            你正在用工具时（面板忙）会自动推迟，不会抢锁。</div>\n'
@@ -3400,9 +3322,7 @@ PAGE = (
     '            <span class="auto-state" id="auto_delist_state">已停用</span>\n'
     '          </div>\n'
     '          <div class="row">\n'
-    '            <label>每天</label>\n'
-    '            <input type="time" id="auto_delist_at" value="01:00" class="w-sm" onchange="autoSave({delist_at: this.value})">\n'
-    '            <label>执行</label>\n'
+    '            <span class="hint">同一时段内，流水线成功后执行</span>\n'
     '            <button onclick="delistDryRun()">预览（不下架）</button>\n'
     '            <button onclick="autoRun(\'delist\')">立即比对下架</button>\n'
     '          </div>\n'
@@ -3429,10 +3349,8 @@ PAGE = (
     '            <div id="auto_hist" class="auto-steps" style="margin-top:6px"><span class="hint">还没有运行历史</span></div>\n'
     '            <div class="hint">采集改价 / 自动下架各算一轮；页面日志只保留最近 600 条，更早的就看这里。</div>\n'
     '          </details>\n'
-    '          <div class="hint">拿<b>本轮采集到的 SBC 与 Packs</b> 和<b>后台拉取的模型</b>（产品模型管理 ·\n'
-    '            游戏 1327 · 类目 9625 / 9629）按标题比对：<b>没采到的 = 过期</b>，\n'
-    '            程序把它的「状态」开关<b>点灭下架</b>。比对时会<b>剥掉 (Non-repeatable) 后缀</b>、\n'
-    '            不分类目 —— 后台任一 SBC 类目里有同名就算「还在产」；\n'
+    '          <div class="hint">有 set_id 的 SBC 按数据站的精确截止时间下架。\n'
+    '            无 set_id 的 SBC 和 Packs 继续按导入表标题核对，忽略重复规则后缀。\n'
     '            <b>手工建的商品请写进上面的「永不自动下架」</b>；\n'
     '            模型列表没拉全时拒绝执行；每个下架都会回读核对。<br>\n'
     '            点「预览（不下架）」可以先看名单再决定 —— 预览一个字节都不写后台。</div>\n'
@@ -3860,7 +3778,7 @@ PAGE = (
     "      syncLines.push(`已下架、删掉 ${y.dropped.length} 行：${y.dropped.join('、')}`);\n"
     '    }\n'
     '    if (y.adopted && y.adopted.length) {\n'
-    "      syncLines.push(`按标题收编旧 futbin 行 ${y.adopted.length} 行：${y.adopted.slice(0, 6).join('、')}${y.adopted.length > 6 ? ' 等' : ''}`);\n"
+    "      syncLines.push(`收编旧 futbin 行 ${y.adopted.length} 行：${y.adopted.slice(0, 6).join('、')}${y.adopted.length > 6 ? ' 等' : ''}`);\n"
     '    }\n'
     '    if (y.refreshed && y.refreshed.length) {\n'
     "      const names = y.refreshed.slice(0, 6).map(r => r[0]).join('、');\n"
@@ -3875,14 +3793,14 @@ PAGE = (
     "      lines.push('被挡掉的：');\n"
     "      gates.forEach(g => lines.push('· ' + g));\n"
     "      lines.push('');\n"
-    "      lines.push('⚠️ 唯一的闸门是「金币价下限」，保留的是**比它贵**的，想收便宜的把下限调小。');\n"
+    "      lines.push('金币价必须高于下限。');\n"
     '    }\n'
     '    if (syncLines.length) {\n'
     "      if (lines.length) lines.push('');\n"
     "      lines.push('和采集站对齐：');\n"
     "      syncLines.forEach(l => lines.push('· ' + l));\n"
     "      lines.push('');\n"
-    "      lines.push('（旧行删掉后，同名的新一期 SBC 才能进表 —— 否则会被「按产品名称去重」挡住。）');\n"
+    "      lines.push('（同名的不同期次按 set_id 分别记录。）');\n"
     '    }\n'
     '    if (lines.length) {\n'
     "      alert(`扫描 ${s.scanned ?? '?'} 个 SBC，通过 ${s.passed ?? data.added ?? 0} 个（Players ${s.players ?? 0} / 其余 ${s.upgrades ?? 0}）。\\n\\n` + lines.join('\\n'));\n"
@@ -4931,12 +4849,14 @@ PAGE = (
     '  autoStaleBanner(false);\n'
     '  const st = data.settings || {};\n'
     "  document.getElementById('auto_enabled').checked = !!st.enabled;\n"
-    "  document.getElementById('auto_run_at').value = st.run_at || '01:00';\n"
+    "  document.getElementById('auto_schedule_anchor').value = st.schedule_anchor || '02:30';\n"
+    "  document.getElementById('auto_schedule_interval').value = st.schedule_interval_hours ?? 4;\n"
+    "  document.getElementById('auto_sbc_source').value = st.sbc_source || 'legacy';\n"
+    "  document.getElementById('auto_sbc_db_age').value = st.sbc_db_max_age_hours ?? 3;\n"
     "  document.getElementById('auto_markup').value = st.markup || '';\n"
     "  document.getElementById('auto_pack_markup').value = st.pack_markup ?? st.markup ?? '';\n"
     "  document.getElementById('auto_fee').value = st.fee || '';\n"
     "  document.getElementById('auto_delist_enabled').checked = !!st.delist_enabled;\n"
-    "  document.getElementById('auto_delist_at').value = st.delist_at || '01:00';\n"
     "  document.getElementById('auto_delist_protect').value = (st.delist_protect || []).join('\\n');\n"
     '  RP_PROTECT = (st.delist_protect || []).slice();   // ⑤ 表的「🚫 不下架」按钮要用\n'
     '  rpProtectCount();\n'
@@ -5028,7 +4948,7 @@ PAGE = (
     '\n'
     'async function autoRun(kind) {\n'
     "  if (!confirm(kind === 'delist'\n"
-    "    ? '立即比对并下架「没采到的」过期模型？\\n（导入表里还有的、手工建的都不会动）'\n"
+    "    ? '立即核对 SBC 截止与其余商品的导入表状态，并执行下架？\\n（保护名单继续生效）'\n"
     "    : '立即跑一整轮：采集 → 上架 → 拉现价 → 水印 → 取每金币价 → 用采集金币价 → 改价？\\n（全程可能需要几分钟）')) return;\n"
     "  const data = await api('/api/auto/run', { kind });\n"
     '  if (data.ok) { autoWasRunning = kind; autoPoll(); }\n'
@@ -5038,7 +4958,7 @@ PAGE = (
     'async function delistDryRun() {\n'
     "  const data = await api('/api/delist', { dry_run: true });\n"
     '  if (!data.ok) return;\n'
-    '  const names = (data.details || []).map(d => `· ${d.title}（模型 ${d.mid}）`);\n'
+    '  const names = (data.details || []).map(d => `· ${d.title}（模型 ${d.mid}） ${d.detail}`);\n'
     '  alert(`【预览·不会下架】\\n后台模型 ${data.total} 个：\\n` +\n'
     '        `将会下架 ${data.delisted} 个、在产保留 ${data.kept} 个、原本就是灭的 ${data.skipped} 个。\\n\\n` +\n'
     "        (names.length ? '会被下架的清单：\\n' + names.slice(0, 40).join('\\n') +\n"

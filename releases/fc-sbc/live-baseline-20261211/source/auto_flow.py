@@ -10,8 +10,8 @@
 * **锁**：全应用只有一把 ``SESSION.busy``。自动化是重任务，照 ``run(gate=True)``
   的语义占锁 —— 占不到（用户正在操作）就本轮跳过、下一轮重试，绝不抢。
 * **设置落盘**：``output/auto_settings.json``，结构见 :class:`AutoSettings`。
-* **触发时机**：每 20 秒醒一次。判断「今天 configured 的 HH:MM 已过 且 今天还没跑过」
-  —— 这样服务哪怕 01:30 才启动、设置的是 01:00，也会补跑当天那一轮。
+* **触发时机**：每 20 秒醒一次。按北京时间的锚点与间隔判定当前时段。
+  服务重启最多补跑当前时段，下架仍受原执行窗口约束。
 
 ## 顺序
 
@@ -36,14 +36,16 @@ from typing import Any, Callable, Optional
 _DEFAULTS: dict[str, Any] = {
     # —— 自动采集改价 ——
     "enabled": False,
-    "run_at": "01:00",            # 每日执行时间（服务器本地时间 HH:MM）
+    "schedule_anchor": "02:30",    # 北京时间 HH:MM
+    "schedule_interval_hours": 4,
+    "sbc_source": "legacy",
+    "sbc_db_max_age_hours": 3,
     "markup": "",                 # SBC 上架加成；空 = 用 pricing.DEFAULT_MARKUP
     "pack_markup": "",            # Pack 上架加成；空 = 用 pricing.DEFAULT_MARKUP
     "fee": "",                    # 上架计价手续费；空 = 用 pricing.BASE_FEE
     "min_coins": 10000,           # SBC 唯一闸门
     # —— 自动下架 ——
     "delist_enabled": False,
-    "delist_at": "01:00",
     # 永不自动下架的标题（每项一条；支持 * 通配，大小写不敏感）。
     # 采集表里没有 ≠ 过期 —— 手工建的商品（球员包 / 赛季通行证之类）不在采集表里，
     # 没有这张名单就会被误下架（2026-10-15 预览实测发现）。
@@ -59,12 +61,11 @@ settings_write_lock = threading.Lock()
 
 
 def _valid_time(text: Any) -> str:
-    s = str(text or "").strip()
+    text = str(text or "").strip()
     try:
-        datetime.strptime(s, _TIME_FMT)
+        return datetime.strptime(text, _TIME_FMT).strftime(_TIME_FMT)
     except ValueError:
         raise ValueError(f"时间格式应为 HH:MM（如 01:00），收到 {text!r}") from None
-    return s
 
 
 class AutoSettings:
@@ -84,6 +85,14 @@ class AutoSettings:
                     merged.update(stored)
                     if "pack_markup" not in stored:
                         merged["pack_markup"] = merged["markup"]
+                    old_anchor = stored.get("run_at") or stored.get("delist_at")
+                    if "schedule_anchor" not in stored and old_anchor not in (None, "01:00", "02:25"):
+                        merged["schedule_anchor"] = _valid_time(old_anchor)
+                    for key, old_key in (("last_pipeline", "run_at"), ("last_delist", "delist_at")):
+                        old_at = merged.pop(old_key, None)
+                        record = merged.get(key)
+                        if old_at and record and not record.get("slot"):
+                            merged[key] = _migrate_record(record, old_at, merged)
             except (OSError, ValueError):
                 # 坏文件当默认值（这是设置文件，不是用户数据，无需 raise）
                 pass
@@ -115,21 +124,30 @@ class AutoSettings:
             if value != self.data["enabled"]:
                 changed.append("enabled")
             self.data["enabled"] = value
-        if "run_at" in body:
-            value = _valid_time(body.get("run_at"))
-            if value != self.data["run_at"]:
-                changed.append("run_at")
-            self.data["run_at"] = value
         if "delist_enabled" in body:
             value = bool(body["delist_enabled"])
             if value != self.data["delist_enabled"]:
                 changed.append("delist_enabled")
             self.data["delist_enabled"] = value
-        if "delist_at" in body:
-            value = _valid_time(body.get("delist_at"))
-            if value != self.data["delist_at"]:
-                changed.append("delist_at")
-            self.data["delist_at"] = value
+        for key in ("schedule_anchor", "schedule_interval_hours", "sbc_source", "sbc_db_max_age_hours"):
+            if key not in body:
+                continue
+            value = body[key]
+            if key == "schedule_anchor":
+                value = _valid_time(value)
+            elif key == "sbc_source":
+                if value not in ("legacy", "db"):
+                    raise ValueError("SBC 来源应为 legacy 或 db")
+            else:
+                try:
+                    value = int(str(value))
+                except (ValueError, TypeError):
+                    raise ValueError(f"{key} 应为 1 到 24 的整数") from None
+                if not 1 <= value <= 24:
+                    raise ValueError(f"{key} 应为 1 到 24 的整数")
+            if self.data[key] != value:
+                changed.append(key)
+            self.data[key] = value
         pricing_labels = {"markup": "SBC 加成", "pack_markup": "Pack 加成", "fee": "手续费"}
         for key, label in pricing_labels.items():
             if key in body:
@@ -178,39 +196,56 @@ def _parse_at(text: str) -> tuple[int, int]:
     return int(hh), int(mm)
 
 
-def is_due(now: datetime, at: str, done_date: Optional[str],
+def _anchor_today(now: datetime, anchor: str) -> datetime:
+    hours, minutes = _parse_at(anchor)
+    return now.replace(hour=hours, minute=minutes, second=0, microsecond=0)
+
+
+def slot_at(now: datetime, anchor: str, interval_hours: int) -> datetime:
+    """返回本时段的北京时间起点，每日从锚点重新排时刻。"""
+    start = _anchor_today(now, anchor)
+    if now < start:
+        start -= timedelta(days=1)
+    interval = timedelta(hours=interval_hours)
+    return start + ((now - start) // interval) * interval
+
+
+def _slot_key(slot: datetime) -> str:
+    return slot.isoformat(timespec="minutes")
+
+
+def _migrate_record(record: dict, old_at: str, settings: dict) -> dict:
+    try:
+        date = datetime.fromisoformat(record["date"])
+        time = str(record.get("started_at") or "").partition(" ")[2] or old_at
+        hours, minutes = _parse_at(time[:5])
+        started = date.replace(hour=hours, minute=minutes)
+        anchor = settings["schedule_anchor"]
+        # 现役 02:25 和原默认 01:00 的定时回执继承到该自然日首轮。
+        if old_at in ("02:25", "01:00") and record.get("trigger", "auto") == "auto":
+            started = max(started, _anchor_today(started, anchor))
+        slot = slot_at(started, anchor, settings["schedule_interval_hours"])
+        return {**record, "slot": _slot_key(slot)}
+    except (KeyError, TypeError, ValueError):
+        return record
+
+
+def is_due(now: datetime, anchor: str, interval_hours: int, done_slot: Optional[str],
            *, window_minutes: Optional[int] = None) -> bool:
-    """「今天 configured 时刻已过 且 今天还没跑过」。
-
-    用"当天已跑"而不是"距上次 24h"：凌晨 1 点的任务，白天重启服务不该再跑一遍。
-
-    ``window_minutes``：只在**到点后的这段时间内**算"到点"。
-    **销毁性**任务（自动下架）必须带窗口 —— 否则白天手动打开开关、或服务重启，
-    会立刻触发一轮"补跑"下架：2026-10-16 就踩过（21:51 打开开关 → 21:54 立刻灭掉 9 个商品）。
-    """
-    hh, mm = _parse_at(at)
-    target = now.replace(hour=hh, minute=mm, second=0, microsecond=0)
-    if now < target:
-        return False
-    if (done_date or "") == now.strftime("%Y-%m-%d"):
-        return False
-    if window_minutes is not None and (now - target) > timedelta(minutes=window_minutes):
-        return False
-    return True
+    """当前时段未执行，且仍在指定窗口内。"""
+    slot = slot_at(now, anchor, interval_hours)
+    return done_slot != _slot_key(slot) and (
+        window_minutes is None or now - slot <= timedelta(minutes=window_minutes))
 
 
-#: 自动下架的执行窗口（分钟）。到点后超过这个时长就不再补跑 —— 销毁性任务宁可不跑。
 DELIST_WINDOW_MINUTES = 90
 
 
-def next_run_text(at: str, now: Optional[datetime] = None) -> str:
-    """下一次会执行的时刻（人看的）：今天没跑且已过点 → 就是现在；否则明天该时刻。"""
-    now = now or datetime.now()
-    hh, mm = _parse_at(at)
-    target = now.replace(hour=hh, minute=mm, second=0, microsecond=0)
-    if now >= target:
-        target = target + timedelta(days=1)
-    return target.strftime("%m-%d %H:%M")
+def next_run_text(now: datetime, anchor: str, interval_hours: int) -> str:
+    today = _anchor_today(now, anchor)
+    next_anchor = today if now < today else today + timedelta(days=1)
+    next_slot = slot_at(now, anchor, interval_hours) + timedelta(hours=interval_hours)
+    return min(next_slot, next_anchor).strftime("%m-%d %H:%M")
 
 
 # --------------------------------------------------------------------------- #
@@ -267,9 +302,9 @@ class Automation:
                 st = AutoSettings(self.settings_path).load()
                 _host_get(self._host, "log")(
                     "⑥ 自动化调度已启动："
-                    + (f"自动采集改价 每日 {st.data['run_at']}；" if st.enabled
+                    + (f"自动采集改价 {st.data['schedule_anchor']} 起每 {st.data['schedule_interval_hours']} 小时；" if st.enabled
                        else "自动采集改价 已停用；")
-                    + (f"自动下架 每日 {st.data['delist_at']}（每 20 秒检查一次）"
+                    + ("自动下架同一时段，在流水线之后（每 20 秒检查一次）"
                        if st.delist_enabled else "自动下架 已停用（每 20 秒检查一次）"))
             except Exception:  # noqa: BLE001 —— 启动日志失败不影响调度
                 pass
@@ -280,13 +315,14 @@ class Automation:
 
     def status(self) -> dict:
         st = AutoSettings(self.settings_path).load()
+        next_slot = next_run_text(datetime.now(), st.data["schedule_anchor"], st.data["schedule_interval_hours"])
         return {
             "settings": {k: st.data.get(k) for k in (
-                "enabled", "run_at", "markup", "pack_markup", "fee", "min_coins",
-                "delist_enabled", "delist_at", "delist_protect")},
+                "enabled", "schedule_anchor", "schedule_interval_hours", "markup", "pack_markup", "fee",
+                "min_coins", "delist_enabled", "delist_protect", "sbc_source", "sbc_db_max_age_hours")},
             "running": self._job_running,
-            "next_pipeline": next_run_text(st.data["run_at"]) if st.enabled else None,
-            "next_delist": next_run_text(st.data["delist_at"]) if st.delist_enabled else None,
+            "next_pipeline": next_slot if st.enabled else None,
+            "next_delist": next_slot if st.delist_enabled else None,
             "last_pipeline": st.data.get("last_pipeline"),
             "last_delist": st.data.get("last_delist"),
             # 最近几轮执行历史（页面日志只留 600 行，回看靠它）
@@ -309,52 +345,49 @@ class Automation:
             return
         st = AutoSettings(self.settings_path).load()
         now = datetime.now()
-        if st.enabled and is_due(now, st.data["run_at"],
-                                 (st.data.get("last_pipeline") or {}).get("date")):
-            self.run_pipeline(trigger="auto")
+        anchor, interval = st.data["schedule_anchor"], st.data["schedule_interval_hours"]
+        slot = _slot_key(slot_at(now, anchor, interval))
+        last_pipeline = st.data.get("last_pipeline") or {}
+        last_delist = st.data.get("last_delist") or {}
+        if st.enabled and is_due(now, anchor, interval, last_pipeline.get("slot")):
+            self.run_pipeline(trigger="auto", slot=slot)
             return
-        if st.delist_enabled and is_due(now, st.data["delist_at"],
-                                        (st.data.get("last_delist") or {}).get("date"),
-                                        window_minutes=DELIST_WINDOW_MINUTES):
-            self.run_delist(trigger="auto")
-        elif (st.delist_enabled
-              and (st.data.get("last_delist") or {}).get("date") != now.strftime("%Y-%m-%d")
-              and (now - now.replace(hour=_parse_at(st.data["delist_at"])[0],
-                                     minute=_parse_at(st.data["delist_at"])[1],
-                                     second=0, microsecond=0)) > timedelta(minutes=DELIST_WINDOW_MINUTES)
-              and getattr(self, "_delist_window_note", "") != now.strftime("%Y-%m-%d")):
-            # 到点很久了才想起来（比如白天才打开开关）→ 明确说一句"今晚不补跑"，
-            # 否则用户会以为开关坏了（其实是**故意**不跑）。
-            self._delist_window_note = now.strftime("%Y-%m-%d")
-            self._log(f"自动下架：已过每日 {st.data['delist_at']} 的 {DELIST_WINDOW_MINUTES} 分钟"
-                      f"执行窗口，今天**不补跑**（要立刻比对请点「立即比对下架」）")
+        if not st.delist_enabled or last_delist.get("slot") == slot:
+            return
+        if not is_due(now, anchor, interval, last_delist.get("slot"), window_minutes=DELIST_WINDOW_MINUTES):
+            note = f"自动下架：已过 {slot} 的 {DELIST_WINDOW_MINUTES} 分钟执行窗口，本时段不补跑"
+        elif st.enabled and (last_pipeline.get("slot") != slot or not last_pipeline.get("ok")):
+            note = f"自动下架：{slot} 流水线未成功，本时段暂停下架"
+        else:
+            self.run_delist(trigger="auto", slot=slot)
+            return
+        if getattr(self, "_delist_window_note", "") != slot:
+            self._delist_window_note = slot
+            self._log(note)
 
     # -- 手动触发（界面按钮 / 测试） --
-    def run_pipeline(self, *, trigger: str = "manual") -> dict:
-        if self._job_lock.acquire(blocking=False):
-            try:
-                if self._job_running:
-                    return {"ok": False, "error": "已有一轮自动化在跑"}
-                self._job_running = "pipeline"
-            finally:
-                self._job_lock.release()
-        thread = threading.Thread(target=self._pipeline_job, kwargs={"trigger": trigger},
-                                  name="fc27-auto-pipeline", daemon=True)
+    def _start_job(self, kind: str, job, trigger: str, slot: Optional[str]) -> dict:
+        if not self._job_lock.acquire(blocking=False):
+            return {"ok": False, "error": "已有一轮自动化在跑"}
+        try:
+            if self._job_running:
+                return {"ok": False, "error": "已有一轮自动化在跑"}
+            if slot is None:
+                st = AutoSettings(self.settings_path).load()
+                slot = _slot_key(slot_at(datetime.now(), st.data["schedule_anchor"], st.data["schedule_interval_hours"]))
+            self._job_running = kind
+        finally:
+            self._job_lock.release()
+        thread = threading.Thread(target=job, kwargs={"trigger": trigger, "slot": slot},
+                                  name=f"fc27-auto-{kind}", daemon=True)
         thread.start()
-        return {"ok": True, "started": "pipeline"}
+        return {"ok": True, "started": kind}
 
-    def run_delist(self, *, trigger: str = "manual") -> dict:
-        if self._job_lock.acquire(blocking=False):
-            try:
-                if self._job_running:
-                    return {"ok": False, "error": "已有一轮自动化在跑"}
-                self._job_running = "delist"
-            finally:
-                self._job_lock.release()
-        thread = threading.Thread(target=self._delist_job, kwargs={"trigger": trigger},
-                                  name="fc27-auto-delist", daemon=True)
-        thread.start()
-        return {"ok": True, "started": "delist"}
+    def run_pipeline(self, *, trigger: str = "manual", slot: Optional[str] = None) -> dict:
+        return self._start_job("pipeline", self._pipeline_job, trigger, slot)
+
+    def run_delist(self, *, trigger: str = "manual", slot: Optional[str] = None) -> dict:
+        return self._start_job("delist", self._delist_job, trigger, slot)
 
     # -- 执行体 --
     def _acquire_busy(self) -> bool:
@@ -379,7 +412,7 @@ class Automation:
             pass
 
     _PIPELINE_STEPS = (
-        ("① 采集 SBC（FUT.GG）", "fetch_sbc"),
+        ("① 采集 SBC", "fetch_sbc"),
         ("② 采集 Packs（FUTGenie）", "fetch_packs"),
         ("③ 上架（含补 set_id）", "execute"),
         ("④ 拉取后台各区现价", "pull_goods"),
@@ -390,15 +423,15 @@ class Automation:
     )
 
     @staticmethod
-    def _record(trigger: str) -> dict:
+    def _record(trigger: str, slot: str) -> dict:
         return {
             "date": datetime.now().strftime("%Y-%m-%d"),
             "started_at": datetime.now().strftime("%m-%d %H:%M:%S"),
-            "trigger": trigger, "ok": False, "steps": [],
+            "trigger": trigger, "slot": slot, "ok": False, "steps": [],
         }
 
-    def _pipeline_job(self, *, trigger: str) -> None:
-        record = self._record(trigger)
+    def _pipeline_job(self, *, trigger: str, slot: str) -> None:
+        record = self._record(trigger, slot)
         got = False
         postponed = False
         try:
@@ -418,13 +451,17 @@ class Automation:
                 try:
                     result = _host_get(self._host, key)()
                     entry["ok"] = bool(result.get("ok", True)) if isinstance(result, dict) else True
-                    entry["detail"] = _summarize(name, result)
+                    entry["detail"] = (_summarize(name, result) if entry["ok"] else
+                                       str(result.get("error") or result.get("message") or "步骤失败"))
                 except Exception as exc:  # noqa: BLE001 —— 单步失败要留下原因
                     entry["detail"] = f"{type(exc).__name__}: {exc}"
                     steps.append(entry)
                     self._log(f"自动化｜{name} 失败：{exc}")
                     break
                 steps.append(entry)
+                if not entry["ok"]:
+                    self._log(f"自动化｜{name} 失败：{entry['detail']}")
+                    break
                 self._log(f"自动化｜{name} 完成：{entry['detail']}")
             else:
                 record["ok"] = True
@@ -445,8 +482,8 @@ class Automation:
             if got:
                 self._release_busy()
 
-    def _delist_job(self, *, trigger: str) -> None:
-        record = self._record(trigger)
+    def _delist_job(self, *, trigger: str, slot: str) -> None:
+        record = self._record(trigger, slot)
         got = False
         postponed = False
         try:
@@ -520,6 +557,7 @@ def _append_history(settings_path: Path, key: str, record: dict) -> None:
     path = _history_path(settings_path)
     row = {
         "date": record.get("date"),
+        "slot": record.get("slot"),
         "kind": "delist" if key == "last_delist" else "pipeline",
         "started_at": record.get("started_at"),
         "finished_at": record.get("finished_at"),
