@@ -1,11 +1,13 @@
 """Weekly business epochs: invented facts, actual SQLite, no live Admin or services."""
 from contextlib import ExitStack, nullcontext
 from copy import deepcopy
+from datetime import timedelta
 import hashlib
 import json
 from pathlib import Path
 import sys
 import tempfile
+from types import SimpleNamespace
 import unittest
 from unittest.mock import Mock, patch
 
@@ -213,6 +215,7 @@ class Worker(WeeklyFixture):
             return dict(status='complete')
         self.sync = self.stack.enter_context(patch.object(jobs, 'synchronize_day', side_effect=sync))
         self.targeted = self.stack.enter_context(patch.object(jobs, 'targeted_refresh', return_value=dict(status='complete')))
+        self.real_ensure_period = types.ensure_period
         self.ensure = self.stack.enter_context(patch.object(types, 'ensure_period', return_value=dict(status='complete')))
         self.compact = self.stack.enter_context(patch.object(types, 'compact_after_publication', create=True,
             side_effect=lambda *a,**k:dict(plan_sha256='c'*64,applied=bool(k.get('apply')),removed_manifests=1,removed_files=1)))
@@ -259,6 +262,53 @@ class Worker(WeeklyFixture):
         self.sync.side_effect=TimeoutError('fixture source timeout')
         self.assertEqual(self.wake(stamp('2026-10-31T04:18:00+08:00'),cadence='daily')['status'],'deferred')
         self.assertEqual(weekly.stored_publication(self.store),self.publication)
+
+    def test_daily_tick_resumes_flags_after_failed_es_export_is_repaired(self):
+        now = stamp('2026-10-31T04:18:00+08:00')
+        source_reason = 'es_export_manifest_invalid'
+        self.ensure.side_effect = self.real_ensure_period
+        es = SimpleNamespace(archived_dataset=Mock(side_effect=OSError('shared_archive_not_in_fixture')))
+        with patch.dict(sys.modules, es_order_structure=es), \
+                patch('shared_es_facts.fc_pricing_missing_days', return_value=[]), \
+                patch.object(types, 'read_flags', return_value=({}, dict(status='partial'))) as read, \
+                patch.object(types, 'closed_period_bundle',
+                             return_value=dict(status='unavailable', reason=source_reason, retryable=False)) as export:
+            first = self.wake(now, cadence='daily', shared_es=True)
+            self.assertEqual(first['status'], 'deferred')
+            failed = weekly.small_state(self.store.root)
+            self.assertEqual(failed['phase'], 'flags')
+            self.assertTrue(failed['retryable'])
+            self.assertEqual(failed['source_reason'], source_reason)
+            self.assertEqual(weekly.stored_publication(self.store), self.publication)
+            synced = list(self.synced)
+
+            read.return_value = ({}, dict(status='complete'))
+            export.reset_mock()
+            second = self.wake(now + timedelta(minutes=15), cadence='daily', shared_es=True)
+            self.assertEqual(second['status'], 'complete')
+            self.assertEqual(weekly.stored_publication(self.store)['cutoff'], failed['cutoff'])
+            self.assertEqual(self.synced, synced)
+            export.assert_not_called()
+
+    def test_daily_tick_keeps_es_permission_denial_for_reconciliation(self):
+        now = stamp('2026-10-31T04:18:00+08:00')
+        source_reason = 'es_export_permission_denied'
+        self.ensure.side_effect = self.real_ensure_period
+        with patch.object(types, 'read_flags', return_value=({}, dict(status='partial'))) as read, \
+                patch.object(types, 'closed_period_bundle',
+                             return_value=dict(status='unavailable', reason=source_reason, retryable=False)):
+            first = self.wake(now, cadence='daily')
+            self.assertEqual(first['status'], 'requires_reconciliation')
+            failed = weekly.small_state(self.store.root)
+            self.assertEqual(failed['error'], 'weekly_customer_type_source_contract')
+            self.assertEqual(failed['source_reason'], source_reason)
+            self.assertFalse(failed['retryable'])
+
+            read.reset_mock()
+            second = self.wake(now + timedelta(minutes=15), cadence='daily')
+            self.assertEqual(second['status'], 'requires_reconciliation')
+            self.assertEqual(weekly.stored_publication(self.store), self.publication)
+            read.assert_not_called()
 
     def test_daily_publication_rejects_private_identity_in_source_receipt(self):
         receipt = self.store.root / 'history-backfill.json'
@@ -654,11 +704,15 @@ class FlagPeriods(unittest.TestCase):
         self.assertEqual(value['status'], 'pending')
         self.assertEqual(export.call_args.args[0]['end'], '2026-10-31')
 
-    def test_export_permission_error_is_not_automatically_polled(self):
-        export = Mock(return_value=dict(status='failed',reason='permission_denied'))
-        with patch.object(types,'read_flags',return_value=({},dict(status='partial'))),patch.object(types,'closed_period_bundle',export):
-            with self.assertRaisesRegex(ValueError,'weekly_customer_type_source_contract'):
-                types.ensure_period('2026-10-26','2026-11-02',MONDAY)
+    def test_explicit_export_contract_errors_keep_the_source_reason(self):
+        with patch.object(types, 'read_flags', return_value=({}, dict(status='partial'))), \
+                patch.object(types, 'closed_period_bundle') as export:
+            for reason in ('permission_denied', 'es_response_contract'):
+                with self.subTest(reason=reason):
+                    export.return_value = dict(status='failed', reason=reason)
+                    with self.assertRaisesRegex(ValueError, 'weekly_customer_type_source_contract') as raised:
+                        types.ensure_period('2026-10-26', '2026-11-02', MONDAY)
+                    self.assertEqual(raised.exception.source_reason, reason)
 
     def test_uninitialized_week_is_unavailable_not_zero(self):
         with tempfile.TemporaryDirectory() as directory:
