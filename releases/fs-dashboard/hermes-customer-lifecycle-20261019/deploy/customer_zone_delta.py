@@ -132,6 +132,8 @@ SCOPES = {SCOPE: (TARGETS, NEW_FILES), EMAIL_SCOPE: (EMAIL_TARGETS, EMAIL_FILES)
           CAMPAIGN_SCOPE: (CAMPAIGN_TARGETS, CAMPAIGN_NEW),
           CAMPAIGN_ASYNC_SCOPE: (CAMPAIGN_ASYNC_TARGETS, set()),
           CAMPAIGN_EFFECTS_SCOPE: (CAMPAIGN_EFFECTS_TARGETS, {CAMPAIGN_EFFECTS_SOURCE}),
+          'customer-zone-campaign-ga4-update-20261211': ({name: CAMPAIGN_EFFECTS_TARGETS[name] for name in (
+              CAMPAIGN_EFFECTS_SOURCE, 'frontend/index.html', 'frontend/phase.js')}, set()),
           'customer-zone-mail-recovery-20261209': ({name: REMINDER_TARGETS[name] for name in (
               REMINDER_SOURCE, 'frontend/index.html', 'frontend/phase.js')}, set()),
           REMINDER_SCOPE: (REMINDER_TARGETS, {REMINDER_SOURCE}),

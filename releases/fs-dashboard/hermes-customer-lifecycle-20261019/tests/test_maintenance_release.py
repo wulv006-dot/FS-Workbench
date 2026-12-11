@@ -94,6 +94,16 @@ def exercise_rollback_runtime(root):
 
 
 class MaintenanceRelease(unittest.TestCase):
+    def test_campaign_ga4_update_requires_three_installed_files(self):
+        targets, new_files = delta.SCOPES['customer-zone-campaign-ga4-update-20261211']
+        self.assertEqual({
+            'source/maintenance_campaign_effects.py': '/opt/fs-hermes-fc/maintenance_campaign_effects.py',
+            'frontend/index.html': release.STATIC + '/index.html',
+            'frontend/phase.js': release.STATIC + '/phase.js',
+        }, targets)
+        self.assertEqual(set(), new_files)
+        self.assertEqual({'source/maintenance_campaign_effects.py'}, delta.SCOPES[delta.CAMPAIGN_EFFECTS_SCOPE][1])
+
     def test_campaign_preview_hotfix_stages_only_two_existing_sources(self):
         source_commit, previous_commit = '1' * 40, '2' * 40
         scope = 'customer-zone-campaign-preview-hotfix-20261207'
