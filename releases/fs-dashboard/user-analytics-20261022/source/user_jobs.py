@@ -364,7 +364,7 @@ def targeted_refresh(store, site, now, reader=shared_correct, lock_path=SOURCE_L
 
 
 
-def prewarm_published_users(budget):
+def prewarm_published_users(budget, *, recheck=False):
     from user_query import Service
     from user_weekly import stored_publication
 
@@ -388,7 +388,7 @@ def prewarm_published_users(budget):
                 return dict(status='waiting_for_publication')
             service = Service(store, lambda _user, _query, _private: False)
             return service.v4.prewarm(publication['config'], publication, stamp(publication['cutoff']),
-                                      budget_seconds=budget)
+                                      budget_seconds=budget, recheck=recheck)
         except PrewarmDeadline:
             return dict(status='partial', reason='prewarm_budget')
         finally:
@@ -413,7 +413,7 @@ def main():
         budget = min(90, 480 - (monotonic() - started))
         if budget > 0 and result.get('reason') != 'user_job_active':
             try:
-                print(canonical({'users_v4_prewarm': prewarm_published_users(budget)}), flush=True)
+                print(canonical({'users_v4_prewarm': prewarm_published_users(budget, recheck=args.recheck)}), flush=True)
             except (OSError, ValueError, RuntimeError, SQLiteError) as error:
                 print(canonical({'users_v4_prewarm': {'status': 'failed', 'error_type': type(error).__name__}}),
                       flush=True)

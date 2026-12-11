@@ -322,6 +322,36 @@ class V4Snapshot(unittest.TestCase):
 
 @unittest.skipIf(sys.platform == 'win32', 'requires POSIX private-store permissions')
 class PublishedCohortArchive(unittest.TestCase):
+    def test_proven_size_limit_keeps_slot_pending_without_rereading_frozen_facts(self):
+        from tempfile import TemporaryDirectory
+        from unittest.mock import patch
+        from user_query import Service
+        from user_store import Store
+
+        config = json.loads((ROOT / 'source/user_config.json').read_text('utf-8'))
+        cutoff = stamp('2026-11-25')
+        publication = dict(data_version='0', jobs=[], flag_manifests=[], publication_id='first')
+        with TemporaryDirectory() as folder, patch(
+                'user_customer_types.read_pinned_flags', return_value=({}, {'status': 'complete'})), patch(
+                'user_query_v4.WARM_MAX_BYTES', 1):
+            store = Store(Path(folder) / 'facts', b'a' * 32, config)
+            def warm(pin, **options):
+                return Service(store, lambda *_: False).v4.prewarm(config, pin, cutoff, **options)
+            expected = dict(status='partial', prepared=0, pending=8)
+            self.assertEqual(warm(publication), expected)
+            with patch.object(store, 'read_at', wraps=store.read_at) as read:
+                self.assertEqual(warm(publication), expected)
+                read.assert_not_called()
+                self.assertEqual(warm(publication, recheck=True), expected)
+                read.assert_called_once()
+                read.reset_mock()
+                self.assertEqual(warm(dict(publication, publication_id='corrected')), expected)
+                read.assert_called_once()
+            with patch('user_query_v4.WARM_MAX_BYTES', 16 * 1024 * 1024):
+                with patch.object(store, 'write_v4_archive', side_effect=OSError('fixture disk unavailable')):
+                    self.assertEqual(warm(publication), expected)
+                self.assertEqual(warm(publication), dict(status='ready', prepared=8, pending=0))
+
     def test_warm_page_reuses_disk_after_restart_and_advances_month_with_the_publication(self):
         from tempfile import TemporaryDirectory
         from time import perf_counter

@@ -1,5 +1,6 @@
 """Bounded low-priority reads through existing routes, with durable read receipts."""
 from datetime import date, datetime, timedelta, timezone
+from contextlib import closing
 from pathlib import Path
 from urllib.parse import urlencode
 from urllib.request import Request, build_opener, ProxyHandler
@@ -16,7 +17,7 @@ import time
 
 sys.path.append('/opt/fs-hermes-fc')
 
-from daily_archive import Archive, ROOT, TZ, cutoff, encoded, complete_native, complete_summary, native_key, summary_key, whole_site_reader, capture_time, fresh_after_denial, ARCHIVE_ACTOR
+from daily_archive import Archive, ROOT, TZ, cutoff, encoded, complete_native, complete_summary, native_key, summary_key, whole_site_reader, whole_site_key, capture_time, fresh_after_denial, payload_identity, ARCHIVE_ACTOR
 
 
 
@@ -159,6 +160,78 @@ def summary_fresh(cached,summary_query,now):
     return 0<=age<ttl
 
 
+class ArchiveCoverage:
+    """Reuse a verified payload while its catalog pointer, file and freshness still agree."""
+    def __init__(self, store, cadence):
+        self.path = ROOT / (cadence + '-coverage.json')
+        self.pointers = {}
+        self.indexed = False
+        self.blocked_days = set()
+        self.proofs = {}
+        self.changed = False
+        import daily_archive
+        self.context = hashlib.sha256(Path(__file__).read_bytes() + Path(daily_archive.__file__).read_bytes()).hexdigest()
+        try:
+            saved = json.loads(self.path.read_bytes())
+            if isinstance(saved, dict) and saved.get('context') == self.context and isinstance(saved.get('proofs'), dict):
+                self.proofs = saved['proofs']
+        except (OSError, ValueError):
+            pass  # Only a successfully verified archive can create a new proof.
+        if not (ROOT / 'catalog.sqlite3').is_file():
+            return
+        connection = store.database()
+        if connection is None:
+            return
+        with closing(connection) as db:
+            db.execute('BEGIN')
+            self.pointers = {key: (version, path) for key, version, path in db.execute(
+                """SELECT l.key,v.version,v.path FROM latest l LEFT JOIN versions v ON v.version=l.version
+                   WHERE v.family IN ('summary','native') OR v.version IS NULL""")}
+            tables = {row[0] for row in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+            if 'summary_native_denials' in tables:
+                self.blocked_days.update(row[0] for row in db.execute('SELECT DISTINCT day FROM summary_native_denials'))
+            if 'summary_cleanup' in tables:
+                self.blocked_days.update(row[0] for row in db.execute('SELECT DISTINCT day FROM summary_cleanup WHERE removed=0'))
+        self.indexed = True
+
+    def identity(self, store, family, selector, key, shared):
+        row = self.pointers.get(key)
+        if not row or not row[0]:
+            return None
+        if shared:
+            day = selector['start']
+            canonical = self.pointers.get(store.identity('summary', whole_site_key(day)))
+            if day in self.blocked_days or (canonical is not None and canonical != row):
+                return None
+        version, relative = row
+        path = ROOT / family / selector['profile'] / (selector['start'] + '_' + selector['end']) / (version + '.json.gz')
+        if Path(relative) != path.relative_to(ROOT) or any(p.is_symlink() for p in (path, *path.parents)):
+            return None
+        try:
+            return [version, key, *payload_identity(path.stat())]
+        except OSError:
+            return None
+
+    def matches(self, key, identity, query, now):
+        proof = self.proofs.get(key)
+        return (identity is not None and isinstance(proof, dict) and proof.get('identity') == identity
+                and (query is None or summary_fresh(proof, query, now)))
+
+    def remember(self, key, identity, cached):
+        if identity is not None and (cached.get('archive') or {}).get('version') == identity[0]:
+            proof = dict(identity=identity, generatedAt=cached.get('generatedAt'))
+            if self.proofs.get(key) != proof:
+                self.proofs[key] = proof
+                self.changed = True
+
+    def save(self, active_keys):
+        for key in self.proofs.keys() - active_keys:
+            del self.proofs[key]
+            self.changed = True
+        if self.changed:
+            atomic(self.path, dict(context=self.context, proofs=self.proofs))
+
+
 def candidates(today,definitions,daily):
     end=(today-timedelta(days=1)).isoformat()
     if daily:
@@ -206,6 +279,11 @@ def run_once(daily=False,budget=480):
     except (OSError,sqlite3.Error,ValueError) as error:refresh_error=str(error) if isinstance(error,ValueError) else type(error).__name__
     next_admission=0
     cadence='daily' if daily else 'history'
+    coverage = None
+    try:
+        coverage = ArchiveCoverage(store, cadence)
+    except (OSError, sqlite3.Error, ValueError):
+        pass  # Run the original per-item coverage and failure classification.
     authorization_scope='actor:'+hashlib.sha256(ARCHIVE_ACTOR.encode()).hexdigest()
     work=[(hashlib.sha256(encoded({'cadence':cadence,'query':args})).hexdigest(),args) for args in candidates(now.date(),definition,daily)]
     def oldest(item):
@@ -228,8 +306,10 @@ def run_once(daily=False,budget=480):
                 reused+=1;continue
         if port in limited_ports and prior.get('status')!='pending':continue
         prior_at=prior.get('at')
-        correction_day=prior.get('correctionDay') or (prior_at[:10] if isinstance(prior_at,str) else '')
-        if daily and prior.get('status')=='complete' and correction_day==now.date().isoformat():continue
+        prior_day=prior.get('correctionDay') or (prior_at[:10] if isinstance(prior_at,str) else '')
+        correction_day=prior_day
+        corrected = daily and prior.get('status')=='complete' and correction_day==now.date().isoformat()
+        if corrected and marketing:continue
         if prior.get('status')=='failed' and prior.get('retryable') is False and prior.get('reason')=='invalid_archive_arguments':continue
         requested=prior.get('requestedAt') or datetime.now(timezone.utc).isoformat()
         base=dict(prior,query=args,cadence=cadence,family=family,requestedAt=requested)
@@ -255,6 +335,19 @@ def run_once(daily=False,budget=480):
                         denied_at=capture_time(prior['summaryDeniedAt'])
                     elif prior.get('reason')=='permission_denied':
                         denied_at=observed_at(prior) or now
+                lookup = store.identity(family, selector) if coverage and coverage.indexed else None
+                identity = coverage.identity(store, family, selector, lookup, shared_summary) if lookup and not (repair or denied_at) else None
+                if lookup and lookup not in coverage.pointers and not shared_summary and retry_at(prior)>time.time():
+                    continue  # Keep the gap visible. A committed pointer wins even before retryAfter.
+                # A successful daily route may have no local payload. Its dated receipt
+                # stands until a local pointer appears. A previously verified file must exist.
+                if (corrected and coverage and lookup not in coverage.pointers and key not in coverage.proofs
+                        and prior.get('reason') == 'complete' and not (repair or denied_at or shared_summary)):
+                    continue
+                if (coverage and prior.get('status') == 'complete' and (not daily or corrected)
+                        and coverage.matches(key, identity, summary_q, now)):
+                    reused += int(not corrected)
+                    continue
                 if denied_at:
                     cached=store.get_summary(selector)
                     if cached and any(capture_time(cached['sources'][n]['capturedAt'])<=denied_at for n in ('Admin','Order','Shipping')):
@@ -271,6 +364,8 @@ def run_once(daily=False,budget=480):
                 state[key]=dict(base,status='failed',reason='invalid_archived_source',retryable=False,failures=prior.get('failures',0)+1,retryAfter=0,at=now.isoformat(),lastObservedAt=datetime.now(timezone.utc).isoformat())
                 atomic(state_path,state);deferred[port]='failed';continue
             if cached_complete:
+                if coverage:
+                    coverage.remember(key, identity, cached)
                 if prior.get('status')!='complete' or (daily and correction_day!=now.date().isoformat()):
                     updated=dict(base,status='complete',reason='existing_complete_archive',retryable=False,failures=0,retryAfter=0,at=now.isoformat(),lastObservedAt=datetime.now(timezone.utc).isoformat())
                     updated.pop('summaryDeniedAt',None)
@@ -278,7 +373,7 @@ def run_once(daily=False,budget=480):
                     if daily:updated['correctionDay']=now.date().isoformat()
                     state[key]=updated
                     atomic(state_path,state)
-                reused+=1;continue
+                reused+=int(not corrected);continue
         if port in limited_ports:continue
         if not denied_at and not repair and prior.get('retryable') is False and prior.get('status')=='failed':continue
         if retry_at(prior)>time.time():continue
@@ -317,7 +412,12 @@ def run_once(daily=False,budget=480):
         elif daily and marketing and prior.get('refreshPending') is True:params['refresh']='true'
         if time.monotonic()>=deadline:break
         had_prior=key in state
-        state[key]=dict(base,status='pending',reason='source_pending',retryable=True,retryAfter=0,correctionDay=correction_day,refreshPending=False,attemptStartedAt=attempt_at,failures=prior.get('failures',0));atomic(state_path,state)
+        pending=dict(base,status='pending',reason='source_pending',retryable=True,retryAfter=0,correctionDay=correction_day,refreshPending=False,attemptStartedAt=attempt_at,failures=prior.get('failures',0))
+        # A due observation of the same durable intent needs only the reply write.
+        already_pending = 'refresh' not in params and dict(prior, retryAfter=0, correctionDay=prior_day) == pending
+        state[key]=pending
+        if not already_pending:
+            atomic(state_path,state)
         try:
             code,value=catalog_failed if catalog_failed is not None else read_route(params,port,deadline=deadline)
         except RouteBudgetExhausted as error:
@@ -325,7 +425,8 @@ def run_once(daily=False,budget=480):
                 # The pending receipt must not suppress a refresh that never started.
                 if had_prior:state[key]=prior
                 else:del state[key]
-                atomic(state_path,state)
+                if not already_pending:
+                    atomic(state_path,state)
             break
         if port==8931 and prior.get('status')!='pending' and code==202:next_admission=time.monotonic()+10
         if code==429:limited_ports.add(port)
@@ -379,6 +480,12 @@ def run_once(daily=False,budget=480):
     if expired:
         for key in expired:del state[key]
         atomic(state_path,state)
+    coverage_error = None
+    if coverage:
+        try:
+            coverage.save(active_keys)
+        except OSError as error:
+            coverage_error = type(error).__name__
     finished=time.monotonic()
     budget_exhausted=finished>=deadline
     missing=[{k:state[key].get(k) for k in ('query','family','status','reason','retryable','failures','retryAfter')} for key,args in work if key in state and state[key].get('status')!='complete']
@@ -386,6 +493,7 @@ def run_once(daily=False,budget=480):
     result=dict(status='deferred' if missing or unobserved or budget_exhausted else 'budget_finished',completed=completed,reused=reused,seconds=round(finished-begin,3),missingCount=len(missing),unobservedCount=unobserved,terminalCount=sum(v.get('retryable') is False for v in missing),repeatedFailureCount=sum(v.get('failures',0)>=3 for v in missing),missing=missing[:64],stateFile=str(state_path))
     if deferred:result.update(reason=next(iter(deferred.values())),deferredSources=deferred)
     if refresh_error:result['summaryRefreshError']=refresh_error
+    if coverage_error:result['coverageCacheError']=coverage_error
     if budget_exhausted:result['reason']='budget_exhausted'
     return result
 

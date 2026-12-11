@@ -310,6 +310,30 @@ class Worker(WeeklyFixture):
             self.assertEqual(weekly.stored_publication(self.store), self.publication)
             read.assert_not_called()
 
+    def test_tick_recheck_resumes_blocked_facts_before_prewarm_in_the_recovery_window(self):
+        from contextlib import redirect_stdout
+        from io import StringIO
+        now = stamp('2026-10-31T04:18:00+08:00')
+        with patch('shared_es_facts.fc_pricing_missing_days', return_value=[]), \
+                patch('shared_es_facts.complete_pending', return_value=None) as retry, \
+                patch('shared_es_facts.refresh_discounts_due', return_value={}):
+            self.ensure.side_effect = ValueError('weekly_customer_type_source_contract')
+            blocked = self.wake(now, cadence='daily', shared_es=True)
+            self.assertEqual(blocked['status'], 'requires_reconciliation')
+            self.ensure.side_effect = None
+            def prewarm(budget, *, recheck):
+                self.assertTrue(recheck)
+                retry.assert_called_once()
+                self.assertEqual(weekly.stored_publication(self.store)['cutoff'], blocked['cutoff'])
+                return dict(status='ready')
+            with patch.object(jobs, 'ROOT', self.store.root), patch.object(jobs, 'load_store', return_value=self.store), \
+                    patch.object(jobs, 'datetime') as clock, patch.object(jobs, 'prewarm_published_users', side_effect=prewarm) as warm, \
+                    patch.object(sys, 'argv', ['user_jobs.py', 'tick', '--recheck']), redirect_stdout(StringIO()) as out:
+                clock.now.return_value = now
+                jobs.main()
+            self.assertEqual(json.loads(out.getvalue().splitlines()[0])['status'], 'complete')
+            warm.assert_called_once()
+
     def test_daily_publication_rejects_private_identity_in_source_receipt(self):
         receipt = self.store.root / 'history-backfill.json'
         receipt.write_text(json.dumps({'source_rows': {'email': 'private@example.test'}}), encoding='utf-8')

@@ -28,6 +28,7 @@ COHORT_TYPES = ('new', 'old', 'all', 'compare')
 SEGMENTS_PATH = '/var/lib/fs-customer-segments/segments.json'
 CACHE_VERSION = 1
 WARM_GAMES = ('all', 'series:FC')
+WARM_MAX_BYTES = 16 * 1024 * 1024
 DEFAULT_WINDOWS = (30, 90, 180)
 LOGGER = logging.getLogger(__name__)
 
@@ -260,7 +261,7 @@ class UsersV4:
         finally:
             self.service.summary_slot.release()
 
-    def prewarm(self, config, publication, cutoff, *, budget_seconds=90):
+    def prewarm(self, config, publication, cutoff, *, budget_seconds=90, recheck=False):
         # The existing low-priority tick calls this after the publication lock is released.
         segments, version, source = self.segment_context()
         revision = publication['data_version']
@@ -277,6 +278,9 @@ class UsersV4:
                 slot = self.warm_slot(query)
                 if self.store.cached_v4_snapshot(key) or self.store.v4_archive(slot, key, check_only=True):
                     continue
+                if not recheck and self.store.v4_size_limited(slot, key, WARM_MAX_BYTES):
+                    pending += 1
+                    continue
                 if monotonic() >= deadline:
                     pending += 1
                     continue
@@ -286,7 +290,7 @@ class UsersV4:
                         return dict(status='waiting_for_customer_flags', prepared=written)
                 result = self.calculate(query, config, cutoff, publication, revision, segments, version, source,
                                         facts, stage_cache=stage_cache)
-                if self.archive(slot, key, result, 16 * 1024 * 1024):
+                if self.archive(slot, key, result, WARM_MAX_BYTES):
                     written += 1
                 else:
                     pending += 1
