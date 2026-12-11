@@ -407,6 +407,7 @@ def install(page, *, admin=True, bulk=False, weekly=True, late_phase=False, heal
             else:
                 value = dict(state='ready', result=task['result'])
         elif view == 'phase_contact_effect':
+            assert query.get('tier') != ['mid']
             value = dict(days=int(query.get('days', ['14'])[0]), items=[], weeks=[],
                          summary=dict(mature=0, observing=1, missing=0, coupon_missing=0, unknown_amount_orders=0,
                                       baseline=dict(method='non_random', eligible=0, rate=None)))
@@ -425,17 +426,26 @@ def install(page, *, admin=True, bulk=False, weekly=True, late_phase=False, heal
                              observation_date='2026-11-19', updated_at=NOW, email_auto_whatsapp_followup=8)
         elif view == 'phase_email_funnel':
             weekly = query.get('period') == ['week']
+            mid_only = query.get('tier') == ['mid']
             counts = dict(accepted=26, delivered=25, opened=14, clicked=8, coupon_paid=5, pending_register=5, registered=2)
             if not weekly:
                 counts = dict(accepted=52, delivered=50, opened=29, clicked=16, coupon_paid=11, pending_register=11, registered=5)
                 assert 'channel' not in query
+            mid_counts = dict(accepted=12, delivered=11) if weekly else dict(accepted=20, delivered=19)
+            if mid_only:
+                counts = dict(**mid_counts, opened=10, clicked=6, coupon_paid=0, pending_register=3, registered=1)
             value = dict(status='ready', channel='email_auto', days=int(query['days'][0]), counts=counts,
                          observing=9, coupon_paid_missing=0, coupon_paid_through=NOW, email_auto_whatsapp_followup=8,
-                         accepted_people=23 if weekly else 47)
-            value['by_mode'] = {mode: dict(counts=counts, coupon_paid_missing=0) for mode in
+                         accepted_people=23 if weekly else 47, mid_counts=mid_counts,
+                         coupon_paid_excluded_mid=mid_counts['accepted'])
+            value['by_mode'] = {mode: dict(counts=counts, coupon_paid_missing=0,
+                                          coupon_paid_excluded_mid=mid_counts['accepted']) for mode in
                                 ('maintenance_coupon', 'maintenance_reminder_register', 'maintenance_reminder_expiry')}
             if state.get('email_receipts_missing'):
-                value.update(status='partial', email_receipts_missing=True, email_receipts_as_of=NOW)
+                counts.update(accepted=counts['accepted'] - mid_counts['accepted'],
+                              delivered=counts['delivered'] - mid_counts['delivered'])
+                value.update(status='partial', email_receipts_missing=True, email_receipts_as_of=NOW,
+                             mid_counts=None, coupon_paid_excluded_mid=0)
             if weekly:
                 value['week'] = WEEK
         elif view == 'phase_customer':
@@ -1203,6 +1213,7 @@ def check_retention_email(browser):
             overview = page.get_by_role('tabpanel', name='总览')
             week = overview.get_by_role('region', name='自动邮件本周漏斗')
             expect(week.get_by_text('26 封', exact=True)).to_be_visible()
+            expect(week.get_by_text('含中档 12 封。中档用券付款另见实验追踪。', exact=True)).to_be_visible()
             channel_summary = overview.get_by_role('heading', name='本周联系用了哪些渠道？').locator('..')
             expect(channel_summary.get_by_text('23', exact=True)).to_be_visible()
             assert len(week.locator('[data-step]').all()) == 5
@@ -1222,6 +1233,7 @@ def check_retention_email(browser):
             expect(detail).to_have_count(0)
             effects.get_by_role('group', name='聚焦渠道').get_by_role('button', name='自动邮件', exact=True).click()
             expect(detail.get_by_text('52 封', exact=True)).to_be_visible()
+            expect(detail.get_by_text('含中档 20 封。中档用券付款另见实验追踪。', exact=True)).to_be_visible()
             assert [row.get_attribute('data-step') for row in detail.locator('[data-step]').all()] == [
                 'accepted', 'delivered', 'opened', 'clicked', 'coupon_paid']
             expect(detail.get_by_text('待注册 → 已注册', exact=True)).to_be_visible()
@@ -1236,6 +1248,17 @@ def check_retention_email(browser):
             assert modes.evaluate('table => table.scrollWidth <= table.clientWidth'), (width, theme)
             expect(effects.get_by_text('当前邮件漏斗有 11 张券付款，自动邮件渠道卡有 6 位客户用券付款。', exact=True)).to_be_visible()
             capture(effects, 'effects')
+            tier = effects.get_by_label('价值档')
+            tier.select_option('mid')
+            effects.get_by_role('button', name='查询', exact=True).click()
+            expect(detail.get_by_text('20 封', exact=True)).to_be_visible()
+            expect(detail.locator('[data-step="coupon_paid"]').get_by_text('未纳入', exact=True)).to_be_visible()
+            expect(effects.get_by_role('heading', name='分渠道横比')).to_have_count(0)
+            capture(effects, 'effects-mid')
+            effects.get_by_role('button', name='全部渠道', exact=True).click()
+            expect(tier).to_have_value('')
+            expect(effects.get_by_role('heading', name='分渠道横比')).to_be_visible()
+            effects.get_by_role('group', name='聚焦渠道').get_by_role('button', name='自动邮件', exact=True).click()
 
             page.get_by_role('tab', name='人工触达').click()
             outreach = page.get_by_role('tabpanel', name='人工触达')
@@ -1277,8 +1300,8 @@ def check_retention_email(browser):
             assert state['recommendation_queries'][-1]['email_auto_filter'] == 'clicked'
             state['email_receipts_missing'] = True
             page.get_by_role('tab', name='效果追踪').click()
-            expect(detail.get_by_text('邮件回执证据缺口', exact=False)).to_be_visible()
-            expect(detail.get_by_text('52 封', exact=True)).to_be_visible()
+            expect(detail.get_by_text('中档邮件回执待核', exact=False)).to_be_visible()
+            expect(detail.get_by_text('32 封', exact=True)).to_be_visible()
             assert not state['phase_posts'] and not state['errors'], state['errors']
             page.close()
 

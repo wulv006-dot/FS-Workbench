@@ -819,6 +819,57 @@ class Integration(unittest.TestCase):
         _, longer = controller.get('admin', query)
         self.assertEqual(1, longer['counts']['clicked'])
 
+    def test_email_funnel_includes_mid_receipts_without_counting_experiment_payments_as_missing(self):
+        ledger = self.receipt_ledger()
+        self.create()
+        at = self.now + timedelta(hours=2)
+        delivered = [('delivery', at), ('open', at + timedelta(minutes=5))]
+        high_batch = 'FCSM_' + 'A' * 32
+        self.receipt_grant('customer-A', high_batch, at)
+        self.receipt_send(ledger, high_batch, at, events=delivered)
+        mid_batch = self.record_coupon_for_email('mid-fixture', at, {})
+        with self.db() as db:
+            db.execute('UPDATE maintenance_events SET body=? WHERE id=?',
+                       (json.dumps(dict(tier='mid', origin='mid', stage='silent', config_version=0)), 'mid-fixture'))
+            db.execute('UPDATE maintenance_entries SET rule_id=? WHERE id=?', ('mid-lost', 'mid-fixture'))
+            db.execute('INSERT INTO maintenance_mid_enrollments VALUES(?,?,?,?,?,?,?)',
+                       ('fixture', 'mid-fixture', at.isoformat(), '200-499', 'silent', 'treatment', 'mid-fixture'))
+        self.receipt_send(ledger, mid_batch, at, address='mid-fixture@example.invalid', events=delivered)
+        controller = TrackingController(self.path.parent / 'mid-funnel', lambda user: user == 'admin', auto_start=False)
+        controller.maintenance = self.service
+        query = dict(mode=['hermes'], structure=['customer_tracking'], view=['phase_email_funnel'], days=['7'])
+
+        self.tick(1, run=False)
+        self.service.update_effects()
+        _, weekly = controller.get('admin', dict(query, period=['week']))
+        self.assertEqual((2, 2, 2), tuple(weekly['counts'][step] for step in ('accepted', 'delivered', 'opened')))
+        self.assertEqual({'accepted': 1, 'delivered': 1}, weekly['mid_counts'])
+        self.assertEqual((0, 1, 'ready'), (weekly['coupon_paid_missing'], weekly['coupon_paid_excluded_mid'], weekly['status']))
+        _, observing = controller.get('admin', query)
+        self.assertEqual((0, 2), (observing['counts']['accepted'], observing['observing']))
+
+        self.tick(8, run=False)
+        self.service.update_effects()
+        _, mature = controller.get('admin', query)
+        self.assertEqual((2, 2), (mature['counts']['accepted'], mature['counts']['delivered']))
+        self.assertEqual({'accepted': 1, 'delivered': 1}, mature['mid_counts'])
+        self.assertEqual((0, 1, 'ready'), (mature['coupon_paid_missing'], mature['coupon_paid_excluded_mid'], mature['status']))
+        _, mid = controller.get('admin', dict(query, tier=['mid']))
+        self.assertEqual((1, 1, 1), (mid['counts']['accepted'], mid['counts']['delivered'], mid['coupon_paid_excluded_mid']))
+        _, high = controller.get('admin', dict(query, tier=['high']))
+        self.assertEqual((1, 1, 0), (high['counts']['accepted'], high['counts']['delivered'], high['coupon_paid_excluded_mid']))
+        effect = dict(query, view=['phase_contact_effect'], channel=['email_auto'])
+        _, contacts = controller.get('admin', effect)
+        self.assertEqual(['high'], [row['tier'] for row in contacts['items']])
+        with self.assertRaisesRegex(ValueError, 'maintenance_contact_effect_query'):
+            controller.get('admin', dict(effect, tier=['mid']))
+        with patch('maintenance_email._coupon_receipt_db', side_effect=OSError):
+            _, fallback = controller.get('admin', query)
+            self.assertEqual(('partial', 1, None),
+                             (fallback['status'], fallback['counts']['accepted'], fallback['mid_counts']))
+            _, unavailable = controller.get('admin', dict(query, tier=['mid']))
+            self.assertEqual(('unavailable', None), (unavailable['status'], unavailable['counts']))
+
     def test_outreach_filters_latest_automatic_email_at_the_48_hour_boundary(self):
         ledger = self.receipt_ledger()
         entry = self.create()
