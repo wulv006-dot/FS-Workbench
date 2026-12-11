@@ -21,6 +21,13 @@ ASSET_ROOT = "https://game-assets.fut.gg/cdn-cgi/image/quality=92,width=440,form
 READER_ROOT = "https://r.jina.ai/"
 IMAGE_RELAY = "https://images.weserv.nl/"
 MAX_PAGE_BYTES = 4 * 1024 * 1024
+DEFAULT_UA = "FS-Workbench/1.0"
+BROWSER_UA = ("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
+              "(KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36")
+PROXY_TRIES = 10
+PROXY_GAP_SECONDS = 0.3
+RETRYABLE_PROXY_REASONS = {"FUTGG_PROXY_BLOCKED", "FUTGG_PROXY_RATE_LIMITED",
+                           "FUTGG_PROXY_UNAVAILABLE"}
 _REQUEST_LOCK = threading.Lock()
 _next_request = 0.0
 _pauses: dict[str, tuple[float, str]] = {}
@@ -43,19 +50,31 @@ def _pause(channel: str, *, rate_limited: bool = False) -> StateError:
     return StateError(reason)
 
 
-def _read(opener, url: str, limit: int, mime: str, *, channel: str = "direct") -> bytes:
+def _blocked(channel: str, *, rate_limited: bool = False) -> StateError:
+    if channel == "proxy":
+        # A rotating proxy fails on some exit IPs; the caller retries another IP.
+        return StateError("FUTGG_PROXY_RATE_LIMITED" if rate_limited else "FUTGG_PROXY_BLOCKED")
+    return _pause(channel, rate_limited=rate_limited)
+
+
+def _read(opener, url: str, limit: int, mime: str, *, channel: str = "direct",
+          ua: str = DEFAULT_UA) -> bytes:
     global _next_request
     with _REQUEST_LOCK:
         tick = time.monotonic()
         until, reason = _pauses.get(channel, (0.0, ""))
         if tick < until:
             raise StateError(reason)
+        timeout = 4 if channel == "direct" else 12
+        gap = 1
+        if channel == "proxy":
+            timeout, gap = 15, 0.2
         time.sleep(max(0, _next_request - tick))
         try:
-            request = urllib.request.Request(url, headers={"User-Agent": "FS-Workbench/1.0", "Accept": mime})
-            with opener(request, timeout=4 if channel == "direct" else 12) as response:
+            request = urllib.request.Request(url, headers={"User-Agent": ua, "Accept": mime})
+            with opener(request, timeout=timeout) as response:
                 if response.headers.get("cf-mitigated", "").lower() == "challenge":
-                    raise _pause(channel)
+                    raise _blocked(channel)
                 if response.headers.get_content_type() != mime:
                     raise StateError("FUTGG_RESPONSE_FORMAT")
                 data = response.read(limit + 1)
@@ -66,9 +85,9 @@ def _read(opener, url: str, limit: int, mime: str, *, channel: str = "direct") -
             if exc.code not in (403, 429) and exc.headers.get("cf-mitigated", "").lower() != "challenge":
                 raise
             with exc:
-                raise _pause(channel, rate_limited=exc.code == 429) from None
+                raise _blocked(channel, rate_limited=exc.code == 429) from None
         finally:
-            _next_request = time.monotonic() + 1
+            _next_request = time.monotonic() + gap
 
 
 def _asset_path(page: bytes, card: str) -> str:
@@ -79,10 +98,11 @@ def _asset_path(page: bytes, card: str) -> str:
     return paths.pop().decode("ascii")
 
 
-def _direct_image(opener, entry: str, player_id: str, card: str) -> bytes:
+def _page_html(opener, entry: str, player_id: str, card: str, *,
+               channel: str = "direct", ua: str = DEFAULT_UA) -> bytes:
     canonical = re.compile(rf"{re.escape(PAGE_ORIGIN)}/players/{player_id}-[a-z0-9%_-]+/{card}/")
     try:
-        html = _read(opener, entry, MAX_PAGE_BYTES, "text/html")
+        return _read(opener, entry, MAX_PAGE_BYTES, "text/html", channel=channel, ua=ua)
     except urllib.error.HTTPError as exc:
         if exc.code not in (301, 302, 307, 308):
             raise
@@ -90,11 +110,60 @@ def _direct_image(opener, entry: str, player_id: str, card: str) -> bytes:
             target = urljoin(entry, exc.headers.get("Location", ""))
             if not canonical.fullmatch(target):
                 raise StateError("FUTGG_IDENTITY_MISMATCH") from None
-        html = _read(opener, target, MAX_PAGE_BYTES, "text/html")
-    return _read(opener, ASSET_ROOT + _asset_path(html, card), MAX_INPUT_BYTES, "image/png")
+        return _read(opener, target, MAX_PAGE_BYTES, "text/html", channel=channel, ua=ua)
 
 
-def _relay_image(opener, entry: str, card: str, direct_reason: str) -> tuple[bytes, tuple[str, ...]]:
+def _asset_bytes(opener, path: str, *, channel: str = "direct", ua: str = DEFAULT_UA) -> bytes:
+    return _read(opener, ASSET_ROOT + path, MAX_INPUT_BYTES, "image/png", channel=channel, ua=ua)
+
+
+def _direct_image(opener, entry: str, player_id: str, card: str, *,
+                  channel: str = "direct", ua: str = DEFAULT_UA) -> bytes:
+    html = _page_html(opener, entry, player_id, card, channel=channel, ua=ua)
+    return _asset_bytes(opener, _asset_path(html, card), channel=channel, ua=ua)
+
+
+def _proxy_url() -> str:
+    return os.environ.get("FUTGG_PROXY", "").strip()
+
+
+def _proxy_opener(proxy: str):
+    handler = urllib.request.ProxyHandler({"http": proxy, "https": proxy})
+    return urllib.request.build_opener(_NoRedirect(), handler).open
+
+
+def _proxy_retry(operation, prefix: tuple[str, ...]) -> bytes:
+    reason = "FUTGG_PROXY_BLOCKED"
+    for attempt in range(PROXY_TRIES):
+        try:
+            return operation()
+        except urllib.error.HTTPError as exc:
+            with exc:
+                if exc.code == 404:
+                    raise StateError("FUTGG_CARD_NOT_FOUND") from None
+                reason = f"FUTGG_PROXY_HTTP_{exc.code}"
+        except StateError as exc:
+            reason = str(exc)
+            if reason not in RETRYABLE_PROXY_REASONS:
+                raise
+        except (OSError, HTTPException):
+            reason = "FUTGG_PROXY_UNAVAILABLE"
+        if attempt + 1 < PROXY_TRIES:
+            time.sleep(PROXY_GAP_SECONDS)
+    raise CardFetchError(reason, (*prefix, reason))
+
+
+def _proxy_image(opener, entry: str, player_id: str, card: str,
+                 prefix: tuple[str, ...]) -> tuple[bytes, tuple[str, ...]]:
+    html = _proxy_retry(lambda: _page_html(opener, entry, player_id, card,
+                                           channel="proxy", ua=BROWSER_UA), prefix)
+    path = _asset_path(html, card)
+    content = _proxy_retry(lambda: _asset_bytes(opener, path, channel="proxy", ua=BROWSER_UA), prefix)
+    return content, (*prefix, "FUTGG_PROXY_OK")
+
+
+def _relay_image(opener, entry: str, card: str,
+                 prefix: tuple[str, ...]) -> tuple[bytes, tuple[str, ...]]:
     step = "FUTGG_RELAY_READER"
     try:
         page = _read(opener, READER_ROOT + entry, MAX_PAGE_BYTES, "text/plain", channel="relay")
@@ -108,7 +177,7 @@ def _relay_image(opener, entry: str, card: str, direct_reason: str) -> tuple[byt
                     raise StateError("INVALID_IMAGE")
         except StateError:
             raise StateError("FUTGG_RELAY_INVALID_IMAGE") from None
-        return content, (direct_reason, "FUTGG_RELAY_OK")
+        return content, (*prefix, "FUTGG_RELAY_OK")
     except StateError as exc:
         reason = str(exc)
     except urllib.error.HTTPError as exc:
@@ -116,7 +185,7 @@ def _relay_image(opener, entry: str, card: str, direct_reason: str) -> tuple[byt
             reason = f"{step}_HTTP_{exc.code}"
     except (OSError, HTTPException):
         reason = f"{step}_UNAVAILABLE"
-    raise CardFetchError(reason, (direct_reason, reason)) from None
+    raise CardFetchError(reason, (*prefix, reason)) from None
 
 
 def fetch_card_image(player_id: str, resource_id: str) -> tuple[bytes, tuple[str, ...]]:
@@ -136,6 +205,15 @@ def fetch_card_image(player_id: str, resource_id: str) -> tuple[bytes, tuple[str
             raise
     except (OSError, HTTPException):
         direct_reason = "FUTGG_UNAVAILABLE"
+    events: tuple[str, ...] = (direct_reason,)
+    proxy = _proxy_url()
+    if proxy:
+        try:
+            return _proxy_image(_proxy_opener(proxy), entry, player_id, card, events)
+        except CardFetchError as exc:
+            events = exc.events
     if os.environ.get("FUTGG_RELAY_ENABLED", "1").strip().lower() in {"0", "false", "no", "off"}:
-        raise StateError(direct_reason)
-    return _relay_image(opener, entry, card, direct_reason)
+        if len(events) > 1:
+            raise CardFetchError(events[-1], events)
+        raise StateError(events[-1])
+    return _relay_image(opener, entry, card, events)

@@ -14,7 +14,7 @@ Coins自然跟随入口是[当前player_sync_job.py](../releases/fc-coins/fc-pri
 
 在已有模型页选中球员后点击「为已选模型自动取图」。行内「取这张图」会将选择替换为当前模型并直接生成预览。模型的 FUTBIN ID 必须在后台快照和球员库中分别唯一。球员库的 `playerid` 和 `resource_id` 对应 FUT.GG 的 Player ID 和 Item ID。取 2027 的完整卡图，缺失、有歧义或已配图的模型在预览中逐条显示。覆盖已有图片须显式勾选。也可选文件名为 FUTBIN ID 的 PNG / WebP 文件夹，两种来源共用相同的压缩、预览和人工确认上传流程。
 
-自动取图先直连 `www.fut.gg`、`game-assets.fut.gg`。直连遇到 403、Cloudflare challenge 或网络错误时，默认由 `r.jina.ai` 读取公开球员页文本，再由 `images.weserv.nl` 取对应的透明 PNG。直连及中继请求共用串行队列，间隔至少一秒。403、challenge 和 429 触发各自通道一分钟冷却，直连 429 当次停止。预览逐模型显示取图结果。设置 `FUTGG_RELAY_ENABLED=0` 可关闭中继。
+自动取图先直连 `www.fut.gg`、`game-assets.fut.gg`。直连遇到 403、Cloudflare challenge 或网络错误时，先走出口代理（`FUTGG_PROXY=http://用户:密码@主机:端口`）：代理每次请求换出口 IP，页面和图片分别最多重试 10 次，命中的通道记为 `FUTGG_PROXY_OK`。代理未配置或重试耗尽后，默认由 `r.jina.ai` 读取公开球员页文本，再由 `images.weserv.nl` 取对应的透明 PNG。直连及中继请求共用串行队列，间隔至少一秒（代理通道 0.2 秒）。直连与中继的 403、challenge 和 429 触发各自通道一分钟冷却，直连 429 当次停止；代理通道不冷却，直接换线重试。预览逐模型显示取图结果。设置 `FUTGG_RELAY_ENABLED=0` 可关闭中继，只保留直连和代理。
 
 发布沿用 Players 当前镜像的 `requirements.lock`，在实际应用 Python 中验证 Pillow 能读写 PNG 和 WebP。输出默认是 PNG，宽度最高 440 像素，目标 60 KB，硬上限 100 KB。PNG 会按需使用透明调色板和较小尺寸。新版本文件和依赖校验随 `source_manifest.json`。
 
