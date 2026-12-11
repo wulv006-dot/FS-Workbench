@@ -121,7 +121,7 @@ class ModelImageTests(unittest.TestCase):
             {'futbin_id': 400002, 'resource_id': 83899823, 'playerid': 13743},
             {'futbin_id': 400002, 'resource_id': 83899824, 'playerid': 13743},
         ]))
-        fetch = unittest.mock.Mock(return_value=self.content)
+        fetch = unittest.mock.Mock(return_value=(self.content, ('FUTGG_DIRECT_OK',)))
         with patch('player_web.model_image_service.player_client', return_value=source), \
              patch('player_web.model_image_service.fetch_card_image', fetch):
             batch = create_auto_batch(self.settings, self.repo, self.backend, 'operator', self.snapshot,
@@ -133,6 +133,35 @@ class ModelImageTests(unittest.TestCase):
         plan = prepare_image_plan(self.settings, self.repo, self.backend, 'operator', batch['batch_id'])
         self.assertEqual(plan['scope_ids'], ['400000'])
         self.assertEqual(plan['items'][0]['resource_id'], '117649843')
+        self.assertEqual(self.backend.writes, [])
+
+    def test_blocked_direct_fetch_stages_relay_png_and_records_both_outcomes(self):
+        from player_web.model_image_service import create_auto_batch, preview_image, stage_auto_image
+
+        self.settings = replace(self.settings, image_output_format='png')
+        source = SimpleNamespace(list_players=lambda **kwargs: SimpleNamespace(total=1, items=[
+            {'futbin_id': 400000, 'resource_id': 117649843, 'playerid': 209331},
+        ]))
+        page = 'https://www.fut.gg/players/209331/27-117649843/'
+        asset = '2027/futgg-player-item-card/27-117649843.' + 'a' * 64 + '.webp'
+        blocked = urllib.error.HTTPError(page, 403, 'blocked', {'cf-mitigated': 'challenge'}, io.BytesIO())
+        response = FutggCardsTests.response
+        opening = unittest.mock.Mock(side_effect=[blocked, response(asset.encode(), 'text/plain'),
+                                                   response(self.content, 'image/png')])
+        with patch('player_web.model_image_service.player_client', return_value=source), \
+             patch('player_web.futgg_cards.urllib.request.build_opener', return_value=SimpleNamespace(open=opening)), \
+             patch('player_web.futgg_cards._pauses', {}), \
+             patch('player_web.futgg_cards.time.sleep'):
+            batch = create_auto_batch(self.settings, self.repo, self.backend, 'operator', self.snapshot, [300000])
+            row = stage_auto_image(self.settings, self.backend, 'operator', batch['batch_id'], 300000)
+        self.assertEqual(row['status'], 'matched', row)
+        plan = prepare_image_plan(self.settings, self.repo, self.backend, 'operator', batch['batch_id'])
+        self.assertEqual(plan['items'][0]['fetch_events'], ['FUTGG_DIRECT_BLOCKED', 'FUTGG_RELAY_OK'])
+        content, mime = preview_image(self.settings, 'operator', batch['batch_id'], 300000)
+        self.assertEqual(mime, 'image/png')
+        self.assertLessEqual(len(content), 60_000)
+        with Image.open(io.BytesIO(content)) as image:
+            self.assertEqual(image.convert('RGBA').getextrema()[3], (200, 200))
         self.assertEqual(self.backend.writes, [])
 
     def test_duplicate_basename_and_case_duplicate_rejected(self):
@@ -545,6 +574,30 @@ class MediaContractTests(unittest.TestCase):
 
 
 class FutggCardsTests(unittest.TestCase):
+    page = 'https://www.fut.gg/players/209331/27-117649843/'
+    asset = '2027/futgg-player-item-card/27-117649843.' + 'a' * 64 + '.webp'
+
+    def setUp(self):
+        self.tick = 10.0
+        self.opening = unittest.mock.Mock()
+        patches = (
+            patch('player_web.futgg_cards.urllib.request.build_opener', return_value=SimpleNamespace(open=self.opening)),
+            patch('player_web.futgg_cards._pauses', {}),
+            patch('player_web.futgg_cards._next_request', 0.0),
+            patch('player_web.futgg_cards.time.monotonic', side_effect=lambda: self.tick),
+            patch('player_web.futgg_cards.time.sleep', side_effect=self.advance),
+            patch.dict('os.environ', FUTGG_RELAY_ENABLED='1'),
+        )
+        for fixture in patches:
+            fixture.start()
+            self.addCleanup(fixture.stop)
+
+    def advance(self, seconds):
+        self.tick += seconds
+
+    def fetch(self):
+        return fetch_card_image('209331', '117649843')
+
     @staticmethod
     def response(data, mime):
         response = io.BytesIO(data)
@@ -553,23 +606,20 @@ class FutggCardsTests(unittest.TestCase):
         return response
 
     def test_exact_card_uses_canonical_page_and_full_card_cdn(self):
-        base = 'https://www.fut.gg/players/209331/27-117649843/'
         canonical = '/players/209331-mohamed-salah/27-117649843/'
-        card = '2027/futgg-player-item-card/27-117649843.' + 'a' * 64 + '.webp'
+        card = self.asset
         other = '2027/futgg-player-item-card/27-209331.' + 'b' * 64 + '.webp'
         portrait = card.replace('futgg-player-item-card', 'player-item')
         html = self.response(f'{other} {card} {portrait} {card}'.encode(), 'text/html')
         image = self.response(png(), 'image/png')
-        redirect = urllib.error.HTTPError(base, 301, 'moved', {'Location': canonical}, io.BytesIO())
-        opening = unittest.mock.Mock(side_effect=[redirect, html, image])
-        with patch('player_web.futgg_cards.urllib.request.build_opener', return_value=SimpleNamespace(open=opening)), \
-             patch('player_web.futgg_cards.time.sleep'):
-            self.assertEqual(fetch_card_image('209331', '117649843'), png())
-        self.assertEqual([call.args[0].full_url for call in opening.call_args_list], [
-            base, 'https://www.fut.gg' + canonical,
+        redirect = urllib.error.HTTPError(self.page, 301, 'moved', {'Location': canonical}, io.BytesIO())
+        self.opening.side_effect = [redirect, html, image]
+        self.assertEqual(self.fetch(), (png(), ('FUTGG_DIRECT_OK',)))
+        self.assertEqual([call.args[0].full_url for call in self.opening.call_args_list], [
+            self.page, 'https://www.fut.gg' + canonical,
             'https://game-assets.fut.gg/cdn-cgi/image/quality=92,width=440,format=png/' + card,
         ])
-        self.assertTrue(all(call.args[0].get_method() == 'GET' for call in opening.call_args_list))
+        self.assertTrue(all(call.args[0].get_method() == 'GET' for call in self.opening.call_args_list))
 
     def test_wrong_card_redirect_and_ambiguous_card_assets_are_skipped(self):
         wrong_target = '/players/209331-mohamed-salah/27-209331/'
@@ -579,12 +629,79 @@ class FutggCardsTests(unittest.TestCase):
                                                     {'Location': wrong_target}, io.BytesIO()), 'FUTGG_IDENTITY_MISMATCH'),
                              (self.response(assets, 'text/html'), 'FUTGG_CARD_AMBIGUOUS')):
             with self.subTest(error=error):
-                opening = unittest.mock.Mock(side_effect=[first])
-                with patch('player_web.futgg_cards.urllib.request.build_opener', return_value=SimpleNamespace(open=opening)), \
-                     patch('player_web.futgg_cards.time.sleep'):
-                    with self.assertRaisesRegex(StateError, error):
-                        fetch_card_image('209331', '117649843')
-                opening.assert_called_once()
+                self.opening.reset_mock(side_effect=True)
+                self.opening.side_effect = [first]
+                with self.assertRaisesRegex(StateError, error):
+                    self.fetch()
+                self.opening.assert_called_once()
+
+    def test_relay_reader_rate_limit_keeps_both_outcomes_and_pauses_each_channel(self):
+        from urllib.parse import parse_qs, urlsplit
+        from player_web.futgg_cards import CardFetchError
+
+        reader = 'https://r.jina.ai/' + self.page
+        challenge = self.response(b'challenge', 'text/html')
+        challenge.headers['cf-mitigated'] = 'challenge'
+        limited = urllib.error.HTTPError(reader, 429, 'rate limited', {}, io.BytesIO())
+        responses = iter([challenge, limited, self.response(self.asset.encode(), 'text/plain'),
+                          self.response(png(), 'image/png')])
+        calls = []
+
+        def open_at(request, **kwargs):
+            calls.append((self.tick, request.full_url, kwargs['timeout']))
+            response = next(responses)
+            if isinstance(response, Exception):
+                raise response
+            return response
+
+        self.opening.side_effect = open_at
+        with self.assertRaisesRegex(CardFetchError, '^FUTGG_RELAY_RATE_LIMITED$') as first:
+            self.fetch()
+        self.assertEqual(first.exception.events, ('FUTGG_DIRECT_BLOCKED', 'FUTGG_RELAY_RATE_LIMITED'))
+        with self.assertRaisesRegex(CardFetchError, '^FUTGG_RELAY_PAUSED$') as second:
+            self.fetch()
+        self.assertEqual(second.exception.events, ('FUTGG_DIRECT_COOLDOWN', 'FUTGG_RELAY_PAUSED'))
+        self.assertEqual(calls, [(10.0, self.page, 4), (11.0, reader, 12)])
+
+        # A different fetch can start after the pauses expire.
+        self.advance(61)
+        self.opening.side_effect = [TimeoutError(), self.response(self.asset.encode(), 'text/plain'),
+                                    self.response(png(), 'image/png')]
+        self.assertEqual(self.fetch(), (png(), ('FUTGG_UNAVAILABLE', 'FUTGG_RELAY_OK')))
+        self.assertEqual(self.tick, 74.0)
+        relay = urlsplit(self.opening.call_args.args[0].full_url)
+        self.assertEqual((relay.scheme, relay.netloc, relay.path), ('https', 'images.weserv.nl', '/'))
+        self.assertEqual(parse_qs(relay.query), {'url': ['game-assets.fut.gg/' + self.asset],
+                                                'w': ['440'], 'output': ['png']})
+
+    def test_relay_rejects_invalid_opaque_and_oversized_png(self):
+        from player_web.futgg_cards import CardFetchError
+
+        def encode(size, color):
+            buffer = io.BytesIO()
+            Image.new('RGBA', size, color).save(buffer, format='PNG')
+            return buffer.getvalue()
+
+        for content in (b'<html>error</html>', encode((24, 32), (30, 60, 90, 255)),
+                        encode((441, 600), (30, 60, 90, 200))):
+            with self.subTest(content_size=len(content)):
+                self.opening.side_effect = [TimeoutError(), self.response(self.asset.encode(), 'text/plain'),
+                                            self.response(content, 'image/png')]
+                with self.assertRaisesRegex(CardFetchError, '^FUTGG_RELAY_INVALID_IMAGE$'):
+                    self.fetch()
+
+    def test_relay_can_be_disabled_and_direct_429_pauses_without_relay(self):
+        with patch.dict('os.environ', FUTGG_RELAY_ENABLED='0'):
+            self.opening.side_effect = [TimeoutError()]
+            with self.assertRaisesRegex(StateError, '^FUTGG_UNAVAILABLE$'):
+                self.fetch()
+            self.opening.assert_called_once()
+        self.opening.reset_mock(side_effect=True)
+        self.opening.side_effect = [urllib.error.HTTPError(self.page, 429, 'rate limited', {}, io.BytesIO())]
+        for _ in range(2):
+            with self.assertRaisesRegex(StateError, '^FUTGG_PAUSED$'):
+                self.fetch()
+        self.opening.assert_called_once()
 
 
 if __name__ == '__main__':
