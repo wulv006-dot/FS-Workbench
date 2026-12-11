@@ -28,12 +28,15 @@ class CriticalAlertTests(unittest.TestCase):
         self.at = datetime.now(timezone.utc) - timedelta(minutes=30)
         self.activated_at = config()['activated_at']
 
-    def scan(self, *critical, warnings=(), unverified=False):
-        self.at += timedelta(minutes=1)
+    def scan(self, *critical, warnings=()):
         issues = [{'level':'critical','code':code} for code in critical]
         issues += [{'level':'warning','code':code} for code in warnings]
-        status = 'unverified' if unverified else 'critical' if critical else 'warning' if warnings else 'healthy'
-        persist(self.root, {'status':status,'issues':issues,'finished_at':self.at.isoformat()}, bot_alerts=True)
+        status = 'critical' if critical else 'warning' if warnings else 'healthy'
+        return self.save_report({'status':status, 'issues':issues})
+
+    def save_report(self, report):
+        self.at += timedelta(minutes=1)
+        persist(self.root, report | {'finished_at':self.at.isoformat()}, bot_alerts=True)
         return self.deliver()
 
     def deliver(self):
@@ -69,10 +72,16 @@ class CriticalAlertTests(unittest.TestCase):
         self.assertEqual([item['code'] for item in self.calls[2]['issues']], [worker])
 
     def test_failed_or_inconclusive_round_does_not_confirm_recovery(self):
+        from probe_worker import main as probe
+
         code = 'gallery_task_unconfirmed'
         self.scan(code)
         self.scan()
-        self.scan('collection_unavailable', unverified=True)
+        with patch('probe_worker.fc_report', side_effect=TimeoutError), \
+                patch('probe_worker.rpg_probe', return_value={'issues':[]}):
+            failed = probe()
+        self.save_report(failed)
+        self.save_report(failed)
         self.scan(warnings=(code,))
         self.scan()
         self.assertFalse(any(code in event['recovered_codes'] for event in self.calls))

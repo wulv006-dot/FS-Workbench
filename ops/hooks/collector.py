@@ -174,11 +174,12 @@ def persist_critical_alerts(directory, value, previous):
             return
 
     present = {row['code'] for row in value.get('issues', [])}
+    verified = value['status'] != 'unverified' and 'collection_unavailable' not in present
     new = sorted(issues.keys() - active.keys())
     updated = dict.fromkeys(issues, 0)
     recovered = []
     for code in sorted(active.keys() - issues.keys()):
-        misses = 0 if code in present or value['status'] == 'unverified' else active[code] + 1
+        misses = active[code] + 1 if verified and code not in present else 0
         if misses == 2:
             recovered.append(code)
         else:
