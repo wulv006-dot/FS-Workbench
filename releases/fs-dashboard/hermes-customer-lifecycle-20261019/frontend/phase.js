@@ -67,8 +67,8 @@
   let deliverySource = '';
   let sequence = 0;
   let pending = false;
-  const zoneModes = {overview: 'overview', review: 'ready', outreach: 'outreach', grants: 'delivery',
-    email: 'email', effects: 'contact_effect', customers: 'groups', settings: 'rules'};
+  const zoneModes = {overview: 'overview', grants: 'ready', outreach: 'outreach',
+    email: 'email', campaigns: 'campaigns', effects: 'contact_effect', customers: 'groups', settings: 'rules'};
   let zone = 'overview';
   const view = () => manual ? 'manual' : zoneModes[zone];
   const node = (tag, text, className) => {
@@ -2428,53 +2428,26 @@
     panel.append(form);
     return panel;
   }
-  function showCampaignReview(outcome, report) {
+  function showCampaignReview(outcome, report, activeWindowDays = 7) {
     const pct = value => value == null ? '未取得' : mailRateFormat.format(value);
     const cny = new Intl.NumberFormat('zh-CN', {style: 'currency', currency: 'CNY'});
-    const metric = (title, value, note) => {
-      const card = kpi(title, null, note);
-      card.querySelector('strong').textContent = value;
-      return card;
+    const makeCell = (title, value, detail, tone) => {
+      const cell = node('div', undefined, 'camp-cell phase-kpi');
+      cell.append(node('div', title, 'camp-cell-k'));
+      const strong = node('strong', value, 'camp-cell-v');
+      if (tone) strong.dataset.tone = tone;
+      cell.append(strong);
+      if (detail) cell.append(node('div', detail, 'camp-cell-d'));
+      return cell;
     };
     const mamba = report.mamba;
-    const clicked = mamba.events.clicked;
-    const clickSummary = clicked?.count == null ? '等待回填 Mamba 点击人数。' :
-      '邮件实发 ' + count(mamba.sent) + ' 人，' + count(clicked.count) + ' 人点击，点击率 ' + pct(clicked.rate) + '。';
-    outcome.append(node('h4', 'Mamba 邮件回执'), node('p', clickSummary),
-      node('p', mamba.as_of ? '最近回填 ' + shanghaiTime(mamba.as_of) + '（北京时间）' : '回执时间未记录。', 'hint'));
-    const cards = node('div', undefined, 'phase-kpis');
-    for (const [key, name] of [['clicked','点击'], ...campaignReceipts.filter(([key]) => key !== 'clicked')]) {
-      const {count: people, rate} = mamba.events[key] ?? {};
-      const card = metric(name + '人数', people == null ? '未取得' : count(people), name + '率');
-      card.append(node('b', pct(rate)));
-      if (rate != null) {
-        const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
-        svg.setAttribute('viewBox', '0 0 100 4');
-        svg.setAttribute('preserveAspectRatio', 'none');
-        svg.setAttribute('aria-hidden', 'true');
-        const bar = document.createElementNS(svg.namespaceURI, 'rect');
-        bar.setAttribute('width', Math.min(100, rate * 100));
-        bar.setAttribute('height', '4');
-        svg.append(bar);
-        card.append(svg);
-      }
-      cards.append(card);
-    }
-    outcome.append(cards);
-    if (mamba.links && Object.keys(mamba.links).length) {
-      const list = node('ul', undefined, 'phase-campaign-links');
-      for (const [url, value] of Object.entries(mamba.links)) {
-        const item = node('li');
-        item.append(node('span', url), node('span', count(value.count) + ' 人，' + pct(value.rate)));
-        list.append(item);
-      }
-      outcome.append(node('h4', '各链接点击'), list);
-    } else {
-      outcome.append(node('p', '未取得 Mamba 各链接的去重点击人数。', 'hint'));
-    }
-    outcome.append(node('p', 'FS 已交接名单 ' + count(report.listed_recipients) + ' 人。' +
-      (clicked?.count == null ? ' Mamba 实发 ' + count(mamba.sent) + ' 人。' : '') +
-      (report.pending_members ? '另有 ' + count(report.pending_members) + ' 人的交接仍待核。' : ''), 'hint'));
+    const sent = mamba.sent;
+    const ev = mamba.events || {};
+    const delivered = ev.delivered ?? {};
+    const opened = ev.opened ?? {};
+    const clicked = ev.clicked ?? {};
+    const unsubscribed = ev.unsubscribed ?? {};
+    const bounced = ev.bounced ?? {};
     const ga4Reasons = {
       GA4_READER_NOT_INSTALLED: '现有 GA4 读取组件未安装。',
       GA4_READER_TIMEOUT: '现有 GA4 读取通道超时。',
@@ -2482,68 +2455,346 @@
       GA4_INVALID_RESPONSE: 'GA4 返回的字段、币种或时区不符合口径。',
       HTTP_401: 'GA4 读取凭据未通过认证。', HTTP_403: 'GA4 拒绝读取该属性。'
     };
-    for (const window of report.windows) {
-      const section = node('section', undefined, 'phase-campaign-window');
-      section.append(node('h4', '实发后 ' + window.days + ' 天'),
-        node('p', shanghaiTime(report.start) + ' 至 ' + shanghaiTime(window.end) + '（北京时间）', 'hint'));
-      if (window.state === 'ready') {
-        const v = window.outcomes;
-        const metrics = node('div', undefined, 'phase-kpis');
-        metrics.append(metric('有效订单', count(v.orders), count(v.buyers) + ' 人下单'),
-          metric('销售额', amount(v.amount_usd), v.unknown_amount_orders ? count(v.unknown_amount_orders) + ' 单金额缺失' : 'USD 实付'),
-          metric('同单毛利', v.gross_cny == null ? '缺失' : cny.format(Number(v.gross_cny)),
-            v.unknown_gross_orders ? count(v.unknown_gross_orders) + ' 单缺实际毛利' : 'CNY'),
-          metric('金币购买量', v.coins_k == null ? '未取得' : count(v.coins_k) + ' K',
-            v.unknown_coins_orders ? count(v.unknown_coins_orders) + ' 单无数量记录' : '按原订单记录'));
-        section.append(metrics);
-        if (window.days === 7 && report.coupon_scope === 'campaign_coupon')
-          section.append(node('p', '已核 7 天活动券订单 ' + count(report.coupon_orders) + ' 单。', 'hint'));
+
+    const windows = report.windows || [];
+    let currentDays = windows.some(w => w.days === activeWindowDays) ? activeWindowDays : (windows[0]?.days ?? 7);
+
+    const buildFunnel = (win) => {
+      const steps = [];
+      if (sent != null) steps.push({key: 'sent', name: '实发', pct: 100, note: count(sent) + ' 封'});
+      if (delivered.count != null) steps.push({key: 'delivered', name: '送达', pct: (delivered.rate ?? 0) * 100, note: count(delivered.count) + ' (' + pct(delivered.rate) + ')'});
+      if (opened.count != null) steps.push({key: 'opened', name: '打开', pct: (opened.rate ?? 0) * 100, note: count(opened.count) + ' (' + pct(opened.rate) + ')'});
+      if (clicked.count != null) steps.push({key: 'clicked', name: '点击', pct: (clicked.rate ?? 0) * 100, note: count(clicked.count) + ' (' + pct(clicked.rate) + ')'});
+      if (win?.ga4 && (win.ga4.state === 'ready' || win.ga4.state === 'no_rows')) {
+        const ratePct = sent ? (win.ga4.sessions / sent) * 100 : 0;
+        steps.push({key: 'ga4', name: 'GA4进站', pct: ratePct, note: count(win.ga4.sessions) + ' 会话'});
+      }
+      if (!steps.length) return null;
+      const box = node('div', undefined, 'camp-funnel');
+      const head = node('div', undefined, 'camp-funnel-head');
+      head.append(node('strong', '触达与进站漏斗'));
+      if (win) head.append(node('span', '窗口：' + shanghaiTime(report.start) + ' 至 ' + shanghaiTime(win.end) + '（北京时间）'));
+      const ns = 'http://www.w3.org/2000/svg';
+      const rowH = 26;
+      const height = steps.length * rowH + 6;
+      const maxBar = 300;
+      const svg = document.createElementNS(ns, 'svg');
+      svg.setAttribute('viewBox', '0 0 530 ' + height);
+      svg.setAttribute('role', 'img');
+      svg.setAttribute('aria-label', '活动触达与进站漏斗');
+      steps.forEach((step, idx) => {
+        const g = document.createElementNS(ns, 'g');
+        g.setAttribute('transform', 'translate(0,' + (idx * rowH + 3) + ')');
+        const labelEl = document.createElementNS(ns, 'text');
+        labelEl.setAttribute('x', '0');
+        labelEl.setAttribute('y', '15');
+        labelEl.setAttribute('class', 'camp-funnel-label');
+        labelEl.textContent = step.name;
+        const track = document.createElementNS(ns, 'rect');
+        track.setAttribute('x', '62');
+        track.setAttribute('y', '4');
+        track.setAttribute('width', String(maxBar));
+        track.setAttribute('height', '14');
+        track.setAttribute('rx', '7');
+        track.setAttribute('class', 'camp-funnel-track');
+        const width = step.pct >= 100 ? maxBar : Math.max(step.pct > 0 ? 10 : 0, Math.round(Math.log10(step.pct + 1) / Math.log10(101) * maxBar));
+        const bar = document.createElementNS(ns, 'rect');
+        bar.setAttribute('x', '62');
+        bar.setAttribute('y', '4');
+        bar.setAttribute('width', String(width));
+        bar.setAttribute('height', '14');
+        bar.setAttribute('rx', '7');
+        bar.setAttribute('class', 'camp-funnel-bar');
+        bar.dataset.step = step.key;
+        const noteEl = document.createElementNS(ns, 'text');
+        noteEl.setAttribute('x', '374');
+        noteEl.setAttribute('y', '15');
+        noteEl.setAttribute('class', 'camp-funnel-note');
+        noteEl.textContent = step.note;
+        g.append(labelEl, track, bar, noteEl);
+        svg.append(g);
+      });
+      box.append(head, svg);
+      return box;
+    };
+
+    const renderBody = () => {
+      outcome.replaceChildren();
+      const win = windows.find(w => w.days === currentDays) || windows[0];
+      if (windows.length > 1) {
+        const switcherRow = node('div', undefined, 'camp-head');
+        const winTitle = node('div');
+        winTitle.append(node('h4', '实发后 ' + currentDays + ' 天复盘'));
+        if (win) winTitle.append(node('p', shanghaiTime(report.start) + ' 至 ' + shanghaiTime(win.end) + '（北京时间）', 'hint'));
+        const seg = node('div', undefined, 'camp-seg');
+        seg.setAttribute('role', 'group');
+        seg.setAttribute('aria-label', '复盘时间窗口');
+        for (const w of windows) {
+          const btn = button(w.days + ' 天窗口', () => {
+            currentDays = w.days;
+            renderBody();
+          }, '');
+          btn.setAttribute('aria-pressed', String(w.days === currentDays));
+          seg.append(btn);
+        }
+        switcherRow.append(winTitle, seg);
+        outcome.append(switcherRow);
+      }
+
+      const clickSummary = clicked.count == null
+        ? '实发 ' + count(sent) + ' 人，等待补录 Mamba 互动回执。'
+        : '实发 ' + count(sent) + ' 人，点击 ' + count(clicked.count) + ' 人（点击率 ' + pct(clicked.rate) + '）。';
+      const winSummary = !win ? ''
+        : win.state === 'ready'
+          ? ' 实发后 ' + win.days + ' 天名单内有效订单 ' + count(win.outcomes.orders) + ' 单、销售额 ' + amount(win.outcomes.amount_usd) + '。'
+          : (win.state === 'observing' ? ' 实发后 ' + win.days + ' 天窗口尚未结束。' : ' FS 订单归档尚未完整覆盖该窗口。');
+      const verdict = node('div', undefined, 'camp-verdict');
+      verdict.append(node('strong', '结论：'), document.createTextNode(clickSummary + winSummary));
+      outcome.append(verdict);
+
+      const funnel = buildFunnel(win);
+      if (funnel) outcome.append(funnel);
+
+      const dual = node('div', undefined, 'camp-dual');
+      // 左栏：Mamba 回执 & GA4 直接归因
+      const left = node('section', undefined, 'camp-subpanel');
+      const leftHead = node('div', undefined, 'camp-subpanel-head');
+      const leftTitle = node('h4');
+      const leftDot = node('span', undefined, 'camp-dot');
+      leftDot.dataset.tone = 'sky';
+      leftTitle.append(leftDot, document.createTextNode('Mamba 回执与 GA4 直接归因'));
+      leftHead.append(leftTitle, node('span', mamba.as_of ? '最近回填 ' + shanghaiTime(mamba.as_of) + '（北京时间）' : 'Mamba 回执尚未补录'));
+      const leftCells = node('div', undefined, 'camp-cells');
+      leftCells.append(
+        makeCell('送达人数', delivered.count == null ? '未取得' : count(delivered.count),
+          '送达率 ' + pct(delivered.rate) + (bounced.count != null ? '，退信 ' + count(bounced.count) : ''), 'ok'),
+        makeCell('打开人数', opened.count == null ? '未取得' : count(opened.count),
+          '打开率 ' + pct(opened.rate) + (unsubscribed.count != null ? '，退订 ' + count(unsubscribed.count) : ''), 'sky'),
+        makeCell('点击人数', clicked.count == null ? '未取得' : count(clicked.count),
+          '点击率 ' + pct(clicked.rate), 'amber')
+      );
+      if (win?.ga4 && (win.ga4.state === 'ready' || win.ga4.state === 'no_rows')) {
+        leftCells.append(
+          makeCell('GA4 会话', count(win.ga4.sessions),
+            win.ga4.state === 'no_rows' ? 'GA4 无数据' : 'mamba / mambasend', 'sky'),
+          makeCell('GA4 购买', count(win.ga4.purchases), '直接归因购买事件', 'violet'),
+          makeCell('GA4 购买收入', amount(win.ga4.revenue_usd), 'USD 扣退款', 'violet')
+        );
+      } else if (win?.ga4 && win.ga4.state === 'observing') {
+        leftCells.append(makeCell('GA4 归因', '观察中', '窗口结束后统计', 'sky'));
+      } else if (win?.ga4) {
+        leftCells.append(makeCell('GA4 暂缺', '未取得', ga4Reasons[win.ga4.reason] || '现有读取通道暂不可用。', 'amber'));
+      }
+      left.append(leftHead, leftCells);
+      if (win?.ga4?.state === 'no_rows') {
+        left.append(node('p', 'GA4 无数据。该窗口无匹配活动标签的报表行。', 'hint'));
+      }
+      if (win?.ga4?.from_date && win?.ga4?.through_date) {
+        left.append(node('p', 'GA4 按北京时间自然日 ' + win.ga4.from_date + ' 至 ' + win.ga4.through_date + '，数据可能回补。', 'hint'));
+      }
+
+      // 右栏：FS 名单后续成交
+      const right = node('section', undefined, 'camp-subpanel');
+      const rightHead = node('div', undefined, 'camp-subpanel-head');
+      const rightTitle = node('h4');
+      const rightDot = node('span', undefined, 'camp-dot');
+      rightDot.dataset.tone = 'violet';
+      rightTitle.append(rightDot, document.createTextNode('FS 名单后续成交（' + (win ? win.days + ' 天' : '') + '）'));
+      rightHead.append(rightTitle, node('span', '已交接名单 ' + count(report.listed_recipients) + ' 人' +
+        (report.pending_members ? '，另有 ' + count(report.pending_members) + ' 人待核' : '')));
+      const rightCells = node('div', undefined, 'camp-cells');
+      if (win && win.state === 'ready') {
+        const v = win.outcomes;
+        rightCells.append(
+          makeCell('有效订单', count(v.orders), count(v.buyers) + ' 人下单'),
+          makeCell('金币购买量', v.coins_k == null ? '未取得' : count(v.coins_k) + ' K',
+            v.unknown_coins_orders ? count(v.unknown_coins_orders) + ' 单无数量记录' : '按原订单记录', 'sky'),
+          makeCell('销售额', amount(v.amount_usd),
+            v.unknown_amount_orders ? count(v.unknown_amount_orders) + ' 单金额缺失' : 'USD 实付', 'amber'),
+          makeCell('同单毛利', v.gross_cny == null ? '缺失' : cny.format(Number(v.gross_cny)),
+            v.unknown_gross_orders ? count(v.unknown_gross_orders) + ' 单缺实际毛利' : 'CNY', 'violet')
+        );
       } else {
-        section.append(node('p', window.state === 'observing' ? '该窗口尚未结束。' : 'FS 订单归档尚未完整覆盖该窗口。', 'hint'));
+        const waitText = win?.state === 'observing' ? '该窗口尚未结束。' : 'FS 订单归档尚未完整覆盖该窗口。';
+        rightCells.append(
+          makeCell('有效订单', win?.state === 'observing' ? '观察中' : '暂缺', waitText),
+          makeCell('同单毛利', '—', '满窗后按同单实付减采购成本计算', 'violet')
+        );
       }
-      const ga4 = window.ga4;
-      if (ga4.state === 'ready' || ga4.state === 'no_rows') {
-        const metrics = node('div', undefined, 'phase-kpis');
-        metrics.append(metric('GA4 会话', count(ga4.sessions)), metric('GA4 购买', count(ga4.purchases)),
-          metric('GA4 购买收入', amount(ga4.revenue_usd)));
-        section.append(metrics);
-        if (ga4.state === 'no_rows') section.append(node('p', 'GA4 无数据。该窗口无匹配活动标签的报表行。', 'hint'));
-      } else if (ga4.state !== 'observing') {
-        section.append(node('p', 'GA4 暂缺。' + (ga4Reasons[ga4.reason] || '现有读取通道暂不可用。'), 'hint'));
+      right.append(rightHead, rightCells);
+      if (win?.days === 7 && report.coupon_scope === 'campaign_coupon') {
+        right.append(node('p', '已核 7 天活动券订单 ' + count(report.coupon_orders) + ' 单。', 'hint'));
       }
-      if (ga4.from_date && ga4.through_date)
-        section.append(node('p', 'GA4 按北京时间自然日 ' + ga4.from_date + ' 至 ' + ga4.through_date + '，数据可能回补。', 'hint'));
-      outcome.append(section);
-    }
-    outcome.append(node('h4', '怎么读'), node('p', 'Mamba 各项用实发人数作分母。同一人可点击多个链接。' +
-      ' GA4 按活动标签统计来源为 mamba 或 mambasend、媒介为 email 的会话、购买事件和扣退款后的购买收入。' +
-      'FS 按已导入或导出的名单统计付款后续，供同期观察。', 'hint'));
+
+      dual.append(left, right);
+      outcome.append(dual);
+
+      if (mamba.links && Object.keys(mamba.links).length) {
+        const linksBox = node('div', undefined, 'camp-drawer');
+        linksBox.append(node('h4', '各链接去重点击'));
+        const list = node('ul', undefined, 'phase-campaign-links');
+        for (const [url, value] of Object.entries(mamba.links)) {
+          const item = node('li');
+          item.append(node('span', url), node('span', count(value.count) + ' 人，' + pct(value.rate)));
+          list.append(item);
+        }
+        linksBox.append(list);
+        outcome.append(linksBox);
+      }
+
+      const how = node('details', undefined, 'phase-guide');
+      how.append(
+        node('summary', '这块怎么读？'),
+        node('p', 'Mamba 各项均用实发人数作分母，同一人可点击多个链接。GA4 按活动标签统计来源为 mamba 或 mambasend、媒介为 email 的会话、购买事件和扣退款后的购买收入。FS 按已导入或导出的名单统计付款后续，供同期观察。')
+      );
+      outcome.append(how);
+    };
+    renderBody();
   }
 
   function showCampaigns(data) {
     const all = options => [['', '不限'], ...options];
-    const panel = board('活动名单', '预览符合条件的 FC27 买家，排除 FS 拉黑名单及近 7 天已收到自动邮件的人。');
+    const shell = node('div', undefined, 'camp-shell');
+    const makeBadge = (text, tone, mono = false) => {
+      const el = node('span', text, 'camp-badge' + (mono ? ' camp-badge-mono' : ''));
+      if (tone) el.dataset.tone = tone;
+      return el;
+    };
+    const makeUtmStrip = (utm) => {
+      const strip = node('div', undefined, 'camp-utm');
+      const left = node('span', '活动站内链接统一加上 ');
+      left.append(node('code', utm));
+      const copyBtn = button('复制 UTM', async () => {
+        try {
+          if (navigator.clipboard?.writeText) await navigator.clipboard.writeText(utm);
+          status.textContent = '已复制 UTM 参数。';
+        } catch {
+          status.textContent = '请手动复制上方 UTM 参数。';
+        }
+      });
+      strip.append(left, copyBtn);
+      return strip;
+    };
+
+    let currentItems = data.items || [];
+    let selectedTag = currentItems[0]?.tag || null;
+    let wizardOpen = !currentItems.length;
+    let receiptDrawerTag = null;
+    let customReviewTag = null;
+    const reviewCache = new Map();
+
+    // 1. 顶部操作栏：标题 + 按标签查任意活动 + 主按钮「+ 新建活动」
+    const actionBar = node('section', undefined, 'camp-action-bar');
+    const barLeft = node('div');
+    barLeft.append(node('h2', '活动群发'), node('p', '先看已发活动与 7/14 天效果，需要发新活动时点右侧新建。'));
+    const barRight = node('div', undefined, 'camp-bar-right');
+    const quickForm = node('form', undefined, 'camp-tag-search');
+    const quickInput = node('input');
+    quickInput.type = 'text';
+    quickInput.name = 'tag';
+    quickInput.placeholder = '按标签查任意活动…';
+    quickInput.setAttribute('aria-label', '按标签查任意活动');
+    const quickSubmit = node('button', '查询复盘', 'fs-btn');
+    quickSubmit.type = 'submit';
+    quickForm.append(quickInput, quickSubmit);
+    const toggleWizardBtn = button(wizardOpen ? '收起新建' : '+ 新建活动', () => {
+      wizardOpen = !wizardOpen;
+      wizardCard.hidden = !wizardOpen;
+      toggleWizardBtn.textContent = wizardOpen ? '收起新建' : '+ 新建活动';
+    }, 'fs-btn fs-btn--primary');
+    barRight.append(quickForm, toggleWizardBtn);
+    actionBar.append(barLeft, barRight);
+
+    // 2. 顶部 4 张多色语义 KPI 卡
+    const kpiGrid = node('section', undefined, 'camp-kpi-grid');
+    kpiGrid.setAttribute('aria-label', '活动群发核心概览');
+    const renderTopKpis = () => {
+      kpiGrid.replaceChildren();
+      const latestSent = currentItems.find(it => it.actual_at);
+      const latestAny = latestSent || currentItems[0];
+      const addKpi = (labelText, valueText, noteText, tone, dotTone) => {
+        const card = node('article', undefined, 'camp-kpi');
+        if (tone) card.dataset.tone = tone;
+        const lbl = node('span', undefined, 'camp-kpi-label');
+        if (dotTone) {
+          const d = node('span', undefined, 'camp-dot');
+          d.dataset.tone = dotTone;
+          lbl.append(d);
+        }
+        lbl.append(document.createTextNode(labelText));
+        card.append(lbl, node('strong', valueText, 'camp-kpi-val'), node('span', noteText, 'camp-kpi-note'));
+        kpiGrid.append(card);
+      };
+      if (!latestAny) {
+        addKpi('活动记录', '0', '点击右上角「+ 新建活动」圈人导出', 'hero');
+        addKpi('Mamba 送达率', '—', '发送并回填后显示', 'ok', 'ok');
+        addKpi('最近打开人数', '—', '支持随时补录去重回执', 'amber', 'amber');
+        addKpi('效果追踪', '就绪', '支持 GA4 与 7/14 天同单毛利', 'violet', 'violet');
+        return;
+      }
+      if (latestSent) {
+        const rec = latestSent.receipts || {};
+        const delivRate = rec.delivered != null && latestSent.sent_count ? mailRateFormat.format(rec.delivered / latestSent.sent_count) : '未回填';
+        const openVal = rec.opened != null ? count(rec.opened) : '未回填';
+        const openNote = rec.opened != null
+          ? '打开率 ' + mailRateFormat.format(rec.opened / latestSent.sent_count) + (rec.clicked != null ? '，点击 ' + count(rec.clicked) + ' 人' : '')
+          : '发送 24 小时后可补录回执';
+        addKpi('最近实发（' + shanghaiTime(latestSent.actual_at) + '）', count(latestSent.sent_count),
+          '候选 ' + count(latestSent.count) + ' 人，' + latestSent.tag, 'hero');
+        addKpi('Mamba 送达率', delivRate,
+          rec.delivered != null ? '送达 ' + count(rec.delivered) + (rec.bounced != null ? '，退信 ' + count(rec.bounced) : '') : '等待补录 Mamba 送达人数', 'ok', 'ok');
+        addKpi('最近打开人数', openVal, openNote, 'amber', 'amber');
+        addKpi('累计已发活动', count(currentItems.filter(it => it.actual_at).length),
+          '共 ' + count(currentItems.length) + ' 条活动账记录', 'violet', 'violet');
+      } else {
+        addKpi('待发送活动', count(latestAny.count), latestAny.name + '（' + campaignStates[latestAny.state] + '）', 'hero');
+        addKpi('已导入或导出', count(latestAny.final_count), '手工名单 ' + count(latestAny.manual), 'ok', 'ok');
+        addKpi('待回填实发', '未发送', 'Mamba 发出后在下方回填人数', 'amber', 'amber');
+        addKpi('活动账总数', count(currentItems.length), '尚无已发送记录', 'violet', 'violet');
+      }
+    };
+
+    // 3. 可折叠「+ 新建活动」三步工作流面板
+    const wizardCard = node('section', undefined, 'camp-surface camp-wizard');
+    wizardCard.hidden = !wizardOpen;
+    const wizHead = node('div', undefined, 'camp-head');
+    const wizTitle = node('div');
+    wizTitle.append(node('h3', '活动名单'), node('p', '预览符合条件的 FC27 买家，排除 FS 拉黑名单及近 7 天已收到自动邮件的人。'));
+    wizHead.append(wizTitle, button('收起', () => {
+      wizardOpen = false;
+      wizardCard.hidden = true;
+      toggleWizardBtn.textContent = '+ 新建活动';
+    }));
+
     const filters = node('form', undefined, 'phase-form phase-campaign-form');
-    const tier = control(filters, '价值档', 'tier', 'select', '', all([['high','高'],['ultra','超高'],['other','其他']]));
-    const phase = control(filters, '阶段', 'stage', 'select', '', all(stages.slice(0, 4).map(key => [key, label(key)])));
-    const platform = control(filters, '最近一单平台', 'platform', 'select', '', all(['PS','XBOX','PC'].map(key => [key,key])));
-    const country = control(filters, '最近一单国家或地区代码', 'country', 'text');
-    country.maxLength = 2;
-    country.pattern = '[A-Za-z]{2}';
-    country.placeholder = '例如 GB';
     const paidFrom = control(filters, '买过 FC27（起始日）', 'paid_from', 'date');
     const paidThrough = control(filters, '买过 FC27（截止日）', 'paid_through', 'date');
-    const minDays = control(filters, '距末购至少（天）', 'min_days', 'number');
-    const maxDays = control(filters, '距末购至多（天）', 'max_days', 'number');
-    const spend = control(filters, '最低累计实付（USD）', 'min_spend', 'number');
-    for (const input of [minDays, maxDays, spend]) input.min = '0';
-    minDays.max = maxDays.max = '10000';
-    spend.step = '0.01';
     const engaged = control(filters, '仅含近 90 天有互动的人', 'engaged', 'checkbox', true);
     engaged.parentElement.prepend(engaged);
     engaged.parentElement.classList.add('phase-campaign-check');
+
+    const advDetails = node('details', undefined, 'camp-adv phase-campaign-receipts');
+    advDetails.append(node('summary', '展开更多筛选（价值档、阶段、平台、国家、消费额）'));
+    const advGrid = node('div', undefined, 'phase-form phase-campaign-form');
+    const tier = control(advGrid, '价值档', 'tier', 'select', '', all([['high','高'],['ultra','超高'],['other','其他']]));
+    const phase = control(advGrid, '阶段', 'stage', 'select', '', all(stages.slice(0, 4).map(key => [key, label(key)])));
+    const platform = control(advGrid, '最近一单平台', 'platform', 'select', '', all(['PS','XBOX','PC'].map(key => [key,key])));
+    const country = control(advGrid, '最近一单国家或地区代码', 'country', 'text');
+    country.maxLength = 2;
+    country.pattern = '[A-Za-z]{2}';
+    country.placeholder = '例如 GB';
+    const minDays = control(advGrid, '距末购至少（天）', 'min_days', 'number');
+    const maxDays = control(advGrid, '距末购至多（天）', 'max_days', 'number');
+    const spend = control(advGrid, '最低累计实付（USD）', 'min_spend', 'number');
+    for (const input of [minDays, maxDays, spend]) input.min = '0';
+    minDays.max = maxDays.max = '10000';
+    spend.step = '0.01';
+    advDetails.append(advGrid);
+    filters.append(advDetails);
+
     const result = node('div', undefined, 'phase-campaign-result');
     result.setAttribute('aria-live', 'polite');
+
     const details = node('form', undefined, 'phase-form phase-campaign-form');
     details.hidden = true;
     const name = control(details, '活动名称', 'name', 'text');
@@ -2558,128 +2809,162 @@
     planned.required = true;
     const method = control(details, '导入方式', 'method', 'select', 'events',
       [['events','Events API + 手工补充'],['csv','全部手工导入']]);
-    const ledger = board('活动账', '发送时在 Mamba 后台同时选择活动标签和「近 90 天打开/点击」分组。发送后回填实际人数和活动汇总回执。');
-    const history = node('div', undefined, 'phase-campaign-history');
-    const review = board('发送后复盘', '查看 Mamba 点击、GA4 购买，以及实发后 7 天和 14 天的 FC27 订单和同单毛利。');
-    const reviewForm = node('form', undefined, 'phase-form phase-campaign-form');
-    const reviewTag = control(reviewForm, '活动标签', 'tag', 'text');
-    reviewTag.required = true;
-    reviewTag.placeholder = 'CAMP-YYYYMMDD-slug';
-    const outcome = node('div', undefined, 'phase-campaign-result');
-    outcome.setAttribute('aria-live', 'polite');
-    formRun(reviewForm, '查询复盘', submit => campaignAction(submit, async () => {
-      outcome.replaceChildren();
-      const report = await campaignTask('campaign_review', {tag: reviewTag.value.trim()}, '正在计算活动复盘…');
+
+    const guide = node('details', undefined, 'phase-guide');
+    const steps = node('ol');
+    for (const step of [
+      '下载 Mamba 导入表（xlsx），在 Mamba 后台的「绑定标签」选择「活动」下的该活动标签。',
+      '开启「覆盖导入」，选择「叠加标签」。',
+      '关闭「设置为订阅」。',
+      '关闭「导入后同步生成用户分组」。'
+    ]) steps.append(node('li', step));
+    guide.append(node('summary', 'Mamba 导入步骤'), steps, node('p',
+      '导入表只填邮箱。Mamba 中原本没有的联系人会被建成「未订阅」，收不到群发。', 'hint'));
+
+    wizardCard.append(wizHead, filters, result, details, guide);
+
+    // 4. 活动账列表卡片
+    const ledgerCard = node('section', undefined, 'camp-surface');
+    const ledgerHead = node('div', undefined, 'camp-head');
+    const ledgerTitle = node('div');
+    ledgerTitle.append(node('h3', '活动账'), node('p', '点选卡片在下方查看回执与复盘；Mamba 发送时可按需叠加「近 90 天打开/点击」分组。'));
+    const history = node('div', undefined, 'camp-list');
+    ledgerHead.append(ledgerTitle, button('刷新活动账', event => campaignAction(event.currentTarget, refresh)));
+    ledgerCard.append(ledgerHead, history);
+
+    // 5. 一体化活动详情 & 复盘工作台
+    const workspace = node('section', undefined, 'camp-surface');
+    workspace.setAttribute('aria-live', 'polite');
+
+    const renderLegacyOrRichReview = (outcomeEl, report) => {
+      outcomeEl.replaceChildren();
       if (report.windows) {
-        showCampaignReview(outcome, report);
+        showCampaignReview(outcomeEl, report);
         return;
       }
-      const state = {unsent: '待回填实际发送时间。', observing: '发送后 7 天还未结束。',
+      const stateText = {unsent: '待回填实际发送时间。', observing: '发送后 7 天还未结束。',
         coverage_missing: 'FS 订单数据尚未完整覆盖这 7 天。'};
-      if (report.pending_members) outcome.append(node('p',
+      if (report.pending_members) outcomeEl.append(node('p',
         count(report.pending_members) + ' 人待核，未计入复盘。', 'hint'));
       if (report.state !== 'ready') {
-        outcome.append(node('p', state[report.state], 'hint'));
+        outcomeEl.append(node('p', stateText[report.state] || '复盘暂未就绪。', 'hint'));
         return;
       }
-      outcome.append(node('p', shanghaiTime(report.start) + ' 至 ' + shanghaiTime(report.end) + '（北京时间）', 'hint'));
-      const metrics = node('div', undefined, 'phase-kpis');
-      const sales = kpi('实付', null, report.unknown_amount_orders ? '另有 ' + count(report.unknown_amount_orders) + ' 单金额缺失' : '有效订单');
-      sales.querySelector('strong').textContent = amount(report.amount_usd);
+      outcomeEl.append(node('p', shanghaiTime(report.start) + ' 至 ' + shanghaiTime(report.end) + '（北京时间）', 'hint'));
+      const metrics = node('div', undefined, 'camp-cells');
       const isCampaignCoupon = report.coupon_scope === 'campaign_coupon';
       const couponNote = isCampaignCoupon
         ? (report.coupon_orders == null ? '活动券核销数据未取得' : '按活动券核销与有效订单核对')
         : (report.unknown_coupon_orders ? '另有 ' + count(report.unknown_coupon_orders) + ' 单用券数据缺失。' : '') +
           '不可归因到本活动';
-      metrics.append(kpi('有效订单', report.orders, '名单内 FC27 订单'), sales,
-        kpi(isCampaignCoupon ? '使用活动券的订单' : '名单内使用任意券的订单', report.coupon_orders, couponNote));
-      outcome.append(metrics, node('p', report.utm_scope + '，按名单与时间窗口统计。', 'hint'));
-      if (report.post_send_suppressed) outcome.append(node('p',
+      const mk = (k, v, d, tone) => {
+        const c = node('div', undefined, 'camp-cell phase-kpi');
+        c.append(node('div', k, 'camp-cell-k'));
+        const s = node('strong', v, 'camp-cell-v');
+        if (tone) s.dataset.tone = tone;
+        c.append(s, node('div', d, 'camp-cell-d'));
+        return c;
+      };
+      metrics.append(
+        mk('有效订单', count(report.orders), '名单内 FC27 订单'),
+        mk('实付', amount(report.amount_usd), report.unknown_amount_orders ? '另有 ' + count(report.unknown_amount_orders) + ' 单金额缺失' : '有效订单', 'amber'),
+        mk(isCampaignCoupon ? '使用活动券的订单' : '名单内使用任意券的订单', report.coupon_orders == null ? '未取得' : count(report.coupon_orders), couponNote, 'violet')
+      );
+      outcomeEl.append(metrics, node('p', report.utm_scope + '，按名单与时间窗口统计。', 'hint'));
+      if (report.post_send_suppressed) outcomeEl.append(node('p',
         '发送后拉黑 ' + count(report.post_send_suppressed) + ' 人，已从复盘排除。', 'hint'));
-    }));
-    review.append(reviewForm, outcome);
-    const refresh = async () => renderLedger((await read('campaigns')).items);
-    function renderLedger(items) {
-      history.replaceChildren();
-      if (!items.length) history.append(node('p', '暂无活动记录。', 'empty'));
-      for (const item of items) {
-        const entry = node('article', undefined, 'phase-campaign-entry');
-        entry.append(node('h4', item.name), node('p', item.tag, 'hint'),
-          node('p', '计划 ' + shanghaiTime(item.planned_at) + '（北京时间）'),
-          node('p', item.actual_at ? '实际发送 ' + shanghaiTime(item.actual_at) : campaignStates[item.state]),
-          node('p', '候选 ' + count(item.count) + ' 人，已导入或导出 ' + count(item.final_count) +
-            ' 人，实发 ' + (item.sent_count == null ? '未回填' : count(item.sent_count) + ' 人')),
-          node('p', 'API 已受理 ' + count(item.accepted) + '，手工名单 ' + count(item.manual) +
-            '，排除 ' + count(item.excluded) + (item.unresolved ? '，待核原请求 ' + count(item.unresolved) : '')));
-        if (item.mamba_id) entry.append(node('p', 'Mamba 活动 ID ' + item.mamba_id, 'hint'));
-        if (!item.actual_at && item.state !== 'void' && item.utm_query) {
-          const tracking = node('p', '活动站内链接统一加上 ');
-          tracking.append(node('code', item.utm_query));
-          entry.append(tracking);
-        }
-        if (item.actual_at) {
-          if (item.coupon_id) entry.append(node('p', '活动券 ID ' + item.coupon_id, 'hint'));
-          if (item.coupon_batch) entry.append(node('p', '活动券批次 ' + item.coupon_batch, 'hint'));
-          const receipts = node('ul');
-          for (const [key, title] of campaignReceipts) {
-            const value = item.receipts?.[key];
-            receipts.append(node('li', title + ' ' + (value == null ? '未取得' : count(value))));
-          }
-          entry.append(receipts);
-          const update = node('details', undefined, 'phase-guide');
-          const form = node('form', undefined, 'phase-form phase-campaign-form');
-          const fields = campaignReceipts.map(([key, title]) => {
-            const field = control(form, title + '去重人数', key, 'number');
-            field.min = '0';
-            field.max = String(item.sent_count);
-            if (item.receipts?.[key] != null) field.value = item.receipts[key];
-            return field;
-          });
-          const label = node('label', '链接去重点击（选填，每行填链接和人数）');
-          const links = node('textarea');
-          links.rows = 3;
-          links.placeholder = '/Fc-27/Coins.html 12';
-          links.value = Object.entries(item.link_clicks ?? {}).map(([url, people]) => url + '\t' + people).join('\n');
-          label.append(links);
-          form.append(label);
-          formRun(form, '保存 Mamba 回执', submit => campaignAction(submit, async () => {
-            const receipts = Object.fromEntries(fields.filter(field => field.value !== '')
-              .map(field => [field.name, field.valueAsNumber]));
-            const lines = links.value.trim().split(/\r?\n/).filter(line => line.trim());
-            const entries = lines.map(line => /^(.+?)\s+([0-9]+)$/.exec(line.trim()));
-            if (entries.some(entry => !entry) || new Set(entries.map(entry => entry[1])).size !== entries.length)
-              throw Error('campaign_receipt_links');
-            const body = {tag: item.tag, receipts};
-            if (lines.length || item.link_clicks != null)
-              body.link_clicks = Object.fromEntries(entries.map(([, url, total]) => [url, Number(total)]));
-            await post('campaign_receipts', body);
+    };
+
+    const runReviewForTag = async (tag, triggerBtn, outcomeEl) => {
+      const report = await campaignTask('campaign_review', {tag}, '正在计算活动复盘…');
+      reviewCache.set(tag, report);
+      renderLegacyOrRichReview(outcomeEl, report);
+    };
+
+    const renderWorkspace = () => {
+      workspace.replaceChildren();
+      const activeTag = customReviewTag || selectedTag;
+      const item = currentItems.find(it => it.tag === activeTag) || null;
+
+      if (!item && !customReviewTag) {
+        workspace.append(node('h3', '活动工作台'), node('p', '暂无活动记录。点击上方「+ 新建活动」开始圈选人群，或在右上角按标签查询历史活动。', 'hint'));
+        return;
+      }
+
+      if (!item && customReviewTag) {
+        const head = node('div', undefined, 'camp-head');
+        const info = node('div');
+        info.append(node('h3', '按标签查询复盘'), node('div', undefined, 'camp-badges'));
+        info.lastChild.append(makeBadge(customReviewTag, 'violet', true));
+        const outcomeEl = node('div', undefined, 'phase-campaign-result');
+        const refreshBtn = button('重新查询', event => campaignAction(event.currentTarget, () => runReviewForTag(customReviewTag, event.currentTarget, outcomeEl)), 'fs-btn fs-btn--primary');
+        head.append(info, refreshBtn);
+        workspace.append(head, outcomeEl);
+        if (reviewCache.has(customReviewTag)) renderLegacyOrRichReview(outcomeEl, reviewCache.get(customReviewTag));
+        return;
+      }
+
+      const head = node('div', undefined, 'camp-head');
+      const titleBox = node('div');
+      titleBox.append(node('h3', (item.actual_at ? '活动复盘 · ' : '待发活动 · ') + item.name));
+      const badges = node('div', undefined, 'camp-badges');
+      const tone = item.state === 'void' ? 'danger' : item.actual_at ? 'ok' : (item.state === 'attention' ? 'amber' : 'sky');
+      badges.append(
+        makeBadge(item.actual_at ? '已发送 ' + shanghaiTime(item.actual_at) : campaignStates[item.state], tone),
+        makeBadge(item.tag, '', true),
+        makeBadge(item.coupon_id || item.coupon_batch ? '带活动券' : '不带券')
+      );
+      if (item.mamba_id) badges.append(makeBadge('Mamba ' + item.mamba_id, 'violet', true));
+      titleBox.append(badges);
+      const actions = node('div', undefined, 'camp-bar-right');
+      head.append(titleBox, actions);
+      workspace.append(head);
+
+      // 状态补充信息
+      const summaryLine = node('p',
+        '候选 ' + count(item.count) + ' 人，已导入或导出 ' + count(item.final_count) + ' 人，实发 ' +
+        (item.sent_count == null ? '未回填' : count(item.sent_count) + ' 人') +
+        '；API 已受理 ' + count(item.accepted) + '，手工名单 ' + count(item.manual) + '，排除 ' + count(item.excluded) +
+        (item.unresolved ? '，待核原请求 ' + count(item.unresolved) : ''), 'hint');
+      workspace.append(summaryLine);
+
+      if (item.coupon_id || item.coupon_batch) {
+        const couponRow = node('div', undefined, 'camp-badges');
+        if (item.coupon_id) couponRow.append(makeBadge('活动券 ID ' + item.coupon_id, 'violet', true));
+        if (item.coupon_batch) couponRow.append(makeBadge('活动券批次 ' + item.coupon_batch, 'violet', true));
+        workspace.append(couponRow);
+      }
+
+      if (item.pending_requests?.length) {
+        const pending = node('details', undefined, 'phase-guide');
+        const ids = node('ul');
+        for (const req of item.pending_requests) ids.append(node('li', req.source_id));
+        pending.append(node('summary', '查看待核原请求'), ids);
+        workspace.append(pending);
+      }
+
+      if (item.state === 'attention' && (!item.actual_at || item.unresolved)) {
+        const isSent = Boolean(item.actual_at);
+        const attn = node('div', undefined, 'camp-drawer');
+        attn.append(
+          node('p', isSent ? '实发后可只读核对 Mamba 原联系人标签。' : '继续时会先核对 Mamba 的原联系人和原请求。', 'hint'),
+          button(isSent ? '只读核对原请求' : '继续核对与导入', event => campaignAction(event.currentTarget, async () => {
+            await post('campaign_retry', {tag: item.tag});
+            reviewCache.delete(item.tag);
             await refresh();
-            status.textContent = '已更新 Mamba 回执。';
-          }));
-          update.append(node('summary', '补录 Mamba 回执'), form);
-          entry.append(update);
-        }
-        if (item.pending_requests?.length) {
-          const pending = node('details', undefined, 'phase-guide');
-          const ids = node('ul');
-          for (const request of item.pending_requests) ids.append(node('li', request.source_id));
-          pending.append(node('summary', '查看待核原请求'), ids);
-          entry.append(pending);
-        }
-        if (item.state === 'attention' && (!item.actual_at || item.unresolved)) {
-          const sent = Boolean(item.actual_at);
-          entry.append(node('p', sent ? '实发后可只读核对 Mamba 原联系人标签。' : '继续时会先核对 Mamba 的原联系人和原请求。', 'hint'),
-            button(sent ? '只读核对原请求' : '继续核对与导入', event => campaignAction(event.currentTarget, async () => {
-              await post('campaign_retry', {tag: item.tag});
-              await refresh();
-              status.textContent = '已加入队列，请刷新活动账查看结果。';
-            })));
-        }
-        if (['ready','attention'].includes(item.state) && !item.actual_at) {
+            status.textContent = '已加入队列，请刷新活动账查看结果。';
+          }))
+        );
+        workspace.append(attn);
+      }
+
+      // 情况 A：未发送活动 -> 导出、UTM、回填发送结果、作废
+      if (!item.actual_at) {
+        if (item.state !== 'void' && item.utm_query) workspace.append(makeUtmStrip(item.utm_query));
+        if (['ready', 'attention'].includes(item.state)) {
           if (item.manual) {
-            const downloads = node('div', undefined, 'phase-actions');
             for (const [format, title] of [['xlsx', '下载 Mamba 导入表（xlsx）'], ['csv', '下载待导入 CSV']]) {
-              downloads.append(button(title, event => campaignAction(event.currentTarget, async () => {
+              actions.append(button(title, event => campaignAction(event.currentTarget, async () => {
                 const response = await post('campaign_export', {tag: item.tag, format});
                 if (format === 'xlsx') downloadMambaWorkbook(response);
                 else downloadMambaTags(response.items, item.tag + '.csv');
@@ -2687,58 +2972,212 @@
                 await refresh();
               })));
             }
-            entry.append(downloads);
           }
-          const sent = node('form', undefined, 'phase-form phase-campaign-form');
-          const actual = control(sent, '实际发送（北京时间）', 'actual_at', 'datetime-local');
+          const sentDrawer = node('div', undefined, 'camp-drawer');
+          sentDrawer.append(node('h4', '回填发送结果'), node('p', 'Mamba 正式发出后填写，保存后立即开启 7 天和 14 天效果复盘。', 'hint'));
+          const sentForm = node('form', undefined, 'phase-form phase-campaign-form');
+          const actual = control(sentForm, '实际发送（北京时间）', 'actual_at', 'datetime-local');
           actual.required = true;
-          const mamba = control(sent, 'Mamba 活动 ID（选填）', 'mamba_id', 'text');
-          mamba.maxLength = 128;
-          const sentCount = control(sent, '实发人数', 'sent_count', 'number');
+          const mambaInput = control(sentForm, 'Mamba 活动 ID（选填）', 'mamba_id', 'text');
+          mambaInput.maxLength = 128;
+          const sentCount = control(sentForm, '实发人数', 'sent_count', 'number');
           sentCount.required = true;
           sentCount.max = String(item.count);
-          const couponId = control(sent, '活动券 ID（选填）', 'coupon_id', 'text');
+          const couponId = control(sentForm, '活动券 ID（选填）', 'coupon_id', 'text');
           couponId.pattern = '[1-9][0-9]{0,19}';
           couponId.inputMode = 'numeric';
-          const couponBatch = control(sent, '活动券批次（选填）', 'coupon_batch', 'text');
+          const couponBatch = control(sentForm, '活动券批次（选填）', 'coupon_batch', 'text');
           couponBatch.maxLength = 128;
           const receiptPanel = node('details', undefined, 'phase-guide phase-campaign-receipts');
           receiptPanel.append(node('summary', '回填 Mamba 活动回执（选填）'));
           const receiptFields = node('div', undefined, 'phase-form phase-campaign-form');
-          const inputs = campaignReceipts.map(([key, title]) =>
-            control(receiptFields, title + '（选填）', key, 'number'));
+          const inputs = campaignReceipts.map(([key, title]) => control(receiptFields, title + '（选填）', key, 'number'));
           for (const field of [sentCount, ...inputs]) field.min = '0';
           receiptPanel.append(receiptFields);
-          sent.append(receiptPanel);
-          formRun(sent, '回填发送结果', submit => campaignAction(submit, async () => {
+          sentForm.append(receiptPanel);
+          formRun(sentForm, '回填发送结果', submit => campaignAction(submit, async () => {
             const receipts = Object.fromEntries(inputs.filter(input => input.value !== '')
               .map(input => [input.name, input.valueAsNumber]));
-            await post('campaign_sent', {tag: item.tag, actual_at: actual.value + '+08:00',
-              mamba_id: mamba.value.trim() || null, sent_count: sentCount.valueAsNumber,
-              coupon_id: couponId.value.trim() || null, coupon_batch: couponBatch.value.trim() || null, receipts});
+            await post('campaign_sent', {
+              tag: item.tag, actual_at: actual.value + '+08:00',
+              mamba_id: mambaInput.value.trim() || null, sent_count: sentCount.valueAsNumber,
+              coupon_id: couponId.value.trim() || null, coupon_batch: couponBatch.value.trim() || null, receipts
+            });
+            reviewCache.delete(item.tag);
             await refresh();
           }));
-          entry.append(sent);
+          sentDrawer.append(sentForm);
+          workspace.append(sentDrawer);
         }
-        if (['queued','ready','attention'].includes(item.state) && !item.actual_at) {
-          entry.append(button('作废未发活动', event => {
+        if (['queued', 'ready', 'attention'].includes(item.state)) {
+          actions.append(button('作废未发活动', event => {
             if (!window.confirm('请确认已取消 Mamba 中的发送。作废 FS 活动将释放本场活动占用的邮件频率额度。')) return;
             return campaignAction(event.currentTarget, async () => {
               await post('campaign_void', {tag: item.tag});
               await refresh();
               status.textContent = '活动已作废，邮件频率额度已释放。';
             });
-          }));
+          }, 'fs-btn phase-danger'));
         }
-        if (item.actual_at) entry.append(button('复盘此活动', () => {
-          reviewTag.value = item.tag;
-          reviewTag.focus();
-        }));
-        history.append(entry);
+        return;
       }
-    }
-    renderLedger(data.items);
-    ledger.append(button('刷新活动账', event => campaignAction(event.currentTarget, refresh)), history);
+
+      // 情况 B：已发送活动 -> 补录 Mamba 回执抽屉 + 一体化复盘展示
+      const outcomeEl = node('div', undefined, 'phase-campaign-result');
+      const reviewBtn = button('复盘此活动', event => campaignAction(event.currentTarget, () => runReviewForTag(item.tag, event.currentTarget, outcomeEl)), 'fs-btn fs-btn--primary');
+      const toggleReceiptBtn = button(receiptDrawerTag === item.tag ? '收起回执' : '补录 Mamba 回执', () => {
+        receiptDrawerTag = receiptDrawerTag === item.tag ? null : item.tag;
+        renderWorkspace();
+      });
+      actions.append(reviewBtn, toggleReceiptBtn);
+
+      // 补录 Mamba 回执抽屉
+      const receiptDrawer = node('div', undefined, 'camp-drawer');
+      receiptDrawer.hidden = receiptDrawerTag !== item.tag;
+      receiptDrawer.append(node('h4', '补录 Mamba 回执'), node('p', '按去重人数填写，五项比例自动除以实发人数 ' + count(item.sent_count) + '。', 'hint'));
+      const recForm = node('form', undefined, 'phase-form phase-campaign-form');
+      const fields = campaignReceipts.map(([key, title]) => {
+        const field = control(recForm, title + '去重人数', key, 'number');
+        field.min = '0';
+        field.max = String(item.sent_count);
+        if (item.receipts?.[key] != null) field.value = item.receipts[key];
+        return field;
+      });
+      const linksLabel = node('label', '链接去重点击（选填，每行填链接和人数）');
+      const links = node('textarea');
+      links.rows = 3;
+      links.placeholder = '/Fc-27/Coins.html 12';
+      links.value = Object.entries(item.link_clicks ?? {}).map(([url, people]) => url + '\t' + people).join('\n');
+      linksLabel.append(links);
+      recForm.append(linksLabel);
+      formRun(recForm, '保存 Mamba 回执', submit => campaignAction(submit, async () => {
+        const receipts = Object.fromEntries(fields.filter(field => field.value !== '')
+          .map(field => [field.name, field.valueAsNumber]));
+        const lines = links.value.trim().split(/\r?\n/).filter(line => line.trim());
+        const entries = lines.map(line => /^(.+?)\s+([0-9]+)$/.exec(line.trim()));
+        if (entries.some(entry => !entry) || new Set(entries.map(entry => entry[1])).size !== entries.length)
+          throw Error('campaign_receipt_links');
+        const body = {tag: item.tag, receipts};
+        if (lines.length || item.link_clicks != null)
+          body.link_clicks = Object.fromEntries(entries.map(([, url, total]) => [url, Number(total)]));
+        await post('campaign_receipts', body);
+        receiptDrawerTag = null;
+        reviewCache.delete(item.tag);
+        await refresh();
+        status.textContent = '已更新 Mamba 回执。';
+      }));
+      receiptDrawer.append(recForm);
+      workspace.append(receiptDrawer);
+
+      // 当前已录 Mamba 回执快览（未点复盘前也能直接看到最新回执状态）
+      if (!reviewCache.has(item.tag)) {
+        const snap = node('div', undefined, 'camp-cells');
+        for (const [key, title] of campaignReceipts) {
+          const val = item.receipts?.[key];
+          const cell = node('div', undefined, 'camp-cell');
+          cell.append(node('div', title, 'camp-cell-k'),
+            node('strong', val == null ? '未取得' : count(val), 'camp-cell-v'));
+          snap.append(cell);
+        }
+        outcomeEl.append(snap, node('p', '点击右上角「复盘此活动」拉取最新 GA4 进站与 7/14 天成交毛利。', 'hint'));
+      } else {
+        renderLegacyOrRichReview(outcomeEl, reviewCache.get(item.tag));
+      }
+
+      workspace.append(outcomeEl);
+      if (item.utm_query) workspace.append(makeUtmStrip(item.utm_query));
+    };
+
+    const renderLedger = (items) => {
+      currentItems = items || [];
+      if (!currentItems.some(it => it.tag === selectedTag)) selectedTag = currentItems[0]?.tag || null;
+      renderTopKpis();
+      history.replaceChildren();
+      if (!currentItems.length) {
+        history.append(node('p', '暂无活动记录。', 'empty'));
+        renderWorkspace();
+        return;
+      }
+      for (const item of currentItems) {
+        const isSelected = !customReviewTag && item.tag === selectedTag;
+        const card = node('article', undefined, 'camp-card phase-campaign-entry');
+        card.dataset.selected = String(isSelected);
+        card.tabIndex = 0;
+        const top = node('div', undefined, 'camp-card-top');
+        const left = node('div');
+        left.append(node('h4', item.name, 'camp-card-title'));
+        const badges = node('div', undefined, 'camp-badges');
+        const tone = item.state === 'void' ? 'danger' : item.actual_at ? 'ok' : (item.state === 'attention' ? 'amber' : 'sky');
+        badges.append(
+          makeBadge(item.actual_at ? '已发送' : campaignStates[item.state], tone),
+          makeBadge(item.tag, '', true),
+          makeBadge(item.actual_at ? '实发 ' + shanghaiTime(item.actual_at) : '计划 ' + shanghaiTime(item.planned_at))
+        );
+        left.append(badges);
+        top.append(left, node('span', isSelected ? '● 当前查看' : '查看 ›', 'camp-card-ind'));
+
+        const grid = node('div', undefined, 'camp-card-grid');
+        const mkMini = (lbl, val, valTone) => {
+          const m = node('div', undefined, 'camp-mini');
+          m.append(node('span', lbl));
+          const s = node('strong', val);
+          if (valTone) s.dataset.tone = valTone;
+          m.append(s);
+          return m;
+        };
+        const deliv = item.receipts?.delivered;
+        const opened = item.receipts?.opened;
+        grid.append(
+          mkMini('冻结名单', count(item.final_count) + ' / ' + count(item.count)),
+          mkMini('Mamba 实发', item.sent_count == null ? '未回填' : count(item.sent_count) + ' 人'),
+          mkMini(item.actual_at ? '送达率' : '当前状态',
+            item.actual_at
+              ? (deliv != null && item.sent_count ? mailRateFormat.format(deliv / item.sent_count) : '未取得')
+              : campaignStates[item.state],
+            item.actual_at && deliv != null ? 'ok' : ''),
+          mkMini(item.actual_at ? '打开人数' : '导入方式',
+            item.actual_at ? (opened == null ? '未取得' : count(opened)) : (item.manual ? '手工导出' : 'API'),
+            item.actual_at && opened != null ? 'amber' : '')
+        );
+        card.append(top, grid);
+        const activate = () => {
+          customReviewTag = null;
+          selectedTag = item.tag;
+          quickInput.value = item.tag;
+          renderLedger(currentItems);
+        };
+        card.addEventListener('click', activate);
+        card.addEventListener('keydown', event => {
+          if (event.key === 'Enter' || event.key === ' ') {
+            event.preventDefault();
+            activate();
+          }
+        });
+        history.append(card);
+      }
+      renderWorkspace();
+    };
+
+    const refresh = async () => renderLedger((await read('campaigns')).items);
+
+    quickForm.addEventListener('submit', event => {
+      event.preventDefault();
+      const tag = quickInput.value.trim();
+      if (!tag) return;
+      const hit = currentItems.find(it => it.tag === tag);
+      if (hit) {
+        customReviewTag = null;
+        selectedTag = hit.tag;
+      } else {
+        customReviewTag = tag;
+      }
+      campaignAction(quickSubmit, async () => {
+        const report = await campaignTask('campaign_review', {tag}, '正在计算活动复盘…');
+        reviewCache.set(tag, report);
+        renderLedger(currentItems);
+      });
+    });
+
     let preview = null;
     let filterVersion = 0;
     const filtersChanged = () => {
@@ -2767,41 +3206,47 @@
         () => version === filterVersion);
       if (!answer || version !== filterVersion) return;
       preview = {selection, fingerprint: answer.fingerprint};
-      result.append(node('h4', '候选人数 ' + count(answer.count) + ' 人'), node('p',
-        '订单数据截止 ' + shanghaiTime(answer.as_of) + '（北京时间）', 'hint'));
-      if (answer.engagement) result.append(node('p', 'FS 互动近似口径为' + answer.engagement + '。', 'hint'));
+      const box = node('div', undefined, 'camp-preview-box');
+      box.append(
+        node('h4', '候选人数 ' + count(answer.count) + ' 人'),
+        node('div', count(answer.count) + ' 人', 'camp-preview-num'),
+        node('p', '订单数据截止 ' + shanghaiTime(answer.as_of) + '（北京时间）', 'hint')
+      );
+      if (answer.engagement) box.append(node('p', 'FS 互动近似口径为' + answer.engagement + '。', 'hint'));
       const reasons = Object.entries(answer.excluded);
       if (reasons.length) {
-        const list = node('ul');
-        for (const [reason, total] of reasons) list.append(node('li',
-          (campaignReasons[reason] ?? reason) + ' ' + count(total) + ' 人'));
-        result.append(list);
+        const chips = node('div', undefined, 'camp-badges');
+        for (const [reason, total] of reasons) {
+          chips.append(makeBadge((campaignReasons[reason] ?? reason) + ' ' + count(total) + ' 人'));
+        }
+        box.append(chips);
       }
+      result.append(box);
       details.hidden = !answer.count;
     }));
     formRun(details, '准备导入名单', submit => campaignAction(submit, async () => {
       if (!preview) return;
-      await campaignTask('campaign_prepare', {name: name.value, slug: slug.value, planned_at: planned.value + '+08:00',
+      const created = await campaignTask('campaign_prepare', {name: name.value, slug: slug.value, planned_at: planned.value + '+08:00',
         method: method.value, filters: preview.selection, fingerprint: preview.fingerprint}, '正在核对导入名单…');
       details.reset();
       filtersChanged();
+      if (created?.tag) selectedTag = created.tag;
+      wizardOpen = false;
+      wizardCard.hidden = true;
+      toggleWizardBtn.textContent = '+ 新建活动';
       await refresh();
       status.textContent = '已加入队列。可刷新活动账查看处理结果。';
     }));
-    const guide = node('details', undefined, 'phase-guide');
-    const steps = node('ol');
-    for (const step of [
-      '下载 Mamba 导入表（xlsx），在 Mamba 后台的「绑定标签」选择「活动」下的该活动标签。',
-      '开启「覆盖导入」，选择「叠加标签」。',
-      '关闭「设置为订阅」。',
-      '关闭「导入后同步生成用户分组」。'
-    ]) steps.append(node('li', step));
-    guide.append(node('summary', 'Mamba 导入步骤'), steps, node('p',
-      '导入表只填邮箱。Mamba 中原本没有的联系人会被建成「未订阅」，收不到群发。', 'hint'));
-    panel.append(filters, result, details, guide);
-    content.replaceChildren(panel, ledger, review);
+
+    renderLedger(currentItems);
+    shell.append(actionBar, kpiGrid, wizardCard, ledgerCard, workspace);
+    content.replaceChildren(shell);
   }
   function selectZone(key, mode, focus = false) {
+    if (key === 'review') {
+      key = 'grants';
+      if (!mode) mode = 'ready';
+    }
     if (!(key in zoneModes) || bulkPending || busy.size) return;
     zone = key;
     if (mode) zoneModes[key] = mode;
@@ -2811,6 +3256,7 @@
       tab.setAttribute('aria-selected', String(selected));
       tab.tabIndex = selected ? 0 : -1;
       get(tab.getAttribute('aria-controls')).hidden = !selected;
+      if (selected && tab.scrollIntoView) tab.scrollIntoView({inline: 'nearest', block: 'nearest'});
     }
     const selected = view();
     for (const tab of panel.querySelectorAll('.zone-modes button')) {
