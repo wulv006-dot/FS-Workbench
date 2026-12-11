@@ -124,7 +124,8 @@ CAMPAIGN_ACTIONS = {
 SLOW_READ_ACTIONS = {'phase_recommendations', 'phase_outreach_list', 'phase_outreach_export',
                      'phase_customer_search', 'phase_zone', 'phase_email_simulate', 'phase_reminder_preview',
                      'phase_mid_simulate', 'phase_mid_effects'}
-CAMPAIGN_ERRORS = {'campaign_preview_changed', 'campaign_tag_exists', 'campaign_email_ledger_unavailable'}
+CAMPAIGN_ERRORS = {'campaign_preview_changed', 'campaign_tag_exists', 'campaign_email_ledger_unavailable',
+                   'campaign_paid_window', 'campaign_paid_coverage_missing'}
 
 
 class MaintenanceTasks:
@@ -609,6 +610,9 @@ class TrackingController:
         if action == 'phase_campaign_sent':
             keys(data, 'tag actual_at mamba_id sent_count coupon_id coupon_batch receipts')
             return phase.campaigns.record_sent(user, **data)
+        if action == 'phase_campaign_receipts':
+            keys(data, 'tag receipts link_clicks' if 'link_clicks' in data else 'tag receipts')
+            return phase.campaigns.record_receipts(**data)
         if action == 'phase_email_config':
             reason = data.pop('reason', None)
             keys(data, 'expected_revision enabled daily_limit')

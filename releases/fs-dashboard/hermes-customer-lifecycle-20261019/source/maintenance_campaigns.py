@@ -2,7 +2,7 @@
 from base64 import b64encode
 from collections import Counter
 import csv
-from datetime import datetime, timedelta
+from datetime import date, datetime, timedelta
 from decimal import Decimal, InvalidOperation
 from io import BytesIO, StringIO
 import json
@@ -13,10 +13,11 @@ from time import perf_counter, thread_time, time
 
 from customer_segments import SHANGHAI, load_config
 from maintenance_audience import COUNTRY, PLATFORMS, STAGE_TAGS, buyers
+from maintenance_campaign_effects import channel_costs, measure_orders, order_metrics, read_ga4, utm_query
 from maintenance_email import campaign_mail_history, channel, frequency_reason, read_coupon_activity
 from maintenance_mamba_sync import MambaAudience, MambaEventRejected
 from maintenance_review import canonical, coupon_time, digest, email_key, valid_email
-from maintenance_stages import GID, payment
+from maintenance_stages import GID, day_start, payment
 
 
 ENGAGEMENT = '近 90 天有 FS 邮件打开或点击回执，或有 FC27 有效付款'
@@ -48,6 +49,9 @@ CREATE TABLE IF NOT EXISTS maintenance_campaign_delivery (
 );
 CREATE TABLE IF NOT EXISTS maintenance_campaign_contacts (
     tag TEXT NOT NULL, email TEXT NOT NULL, contacted_at REAL NOT NULL, PRIMARY KEY(tag,email)
+);
+CREATE TABLE IF NOT EXISTS maintenance_campaign_receipt_details (
+    tag TEXT PRIMARY KEY, as_of TEXT NOT NULL, counts TEXT, link_clicks TEXT
 );
 CREATE INDEX IF NOT EXISTS maintenance_campaign_contacts_email ON maintenance_campaign_contacts(email,contacted_at);
 """
@@ -109,7 +113,7 @@ def mamba_import_xlsx(addresses):
 
 def campaign_filters(raw):
     options = dict(tier=('high', 'ultra', 'other'), stage=STAGE_TAGS, platform=PLATFORMS)
-    bounds = {'min_days', 'max_days', 'min_spend', 'country', 'engaged'}
+    bounds = {'min_days', 'max_days', 'min_spend', 'country', 'engaged', 'paid_from', 'paid_through'}
     if not isinstance(raw, dict) or set(raw) - (options.keys() | bounds):
         raise ValueError('campaign_filters')
     if any(name in raw and (not isinstance(raw[name], str) or raw[name] not in choices)
@@ -136,7 +140,16 @@ def campaign_filters(raw):
     selected = {key: raw[key] for key in options if key in raw}
     if country:
         selected['country'] = country
-    return selected, minimum, maximum, spend, engaged
+    paid_window = None
+    if 'paid_from' in raw or 'paid_through' in raw:
+        try:
+            first, last = (date.fromisoformat(raw[key]) for key in ('paid_from', 'paid_through'))
+            if first > last or (first.isoformat(), last.isoformat()) != (raw['paid_from'], raw['paid_through']):
+                raise ValueError
+            paid_window = day_start(first), day_start(last + timedelta(days=1))
+        except (KeyError, TypeError, ValueError, OverflowError):
+            raise ValueError('campaign_paid_window') from None
+    return selected, minimum, maximum, spend, engaged, paid_window
 
 
 def timestamp(value):
@@ -186,10 +199,11 @@ def coupon_orders(admin, orders, start, end, coupon_id, coupon_batch):
 
 
 class Campaigns:
-    def __init__(self, maintenance, adapter=None, activity=None):
+    def __init__(self, maintenance, adapter=None, activity=None, *, costs=channel_costs, ga4=read_ga4):
         self.maintenance = maintenance
         self.adapter = adapter if adapter is not None else MambaAudience()
         self.activity = activity if activity is not None else read_coupon_activity
+        self.costs, self.ga4 = costs, ga4
         with maintenance.ledger.db() as db:
             db.executescript(SCHEMA)
 
@@ -225,18 +239,20 @@ class Campaigns:
         return activity['suppressed'], recent, engaged, limits
 
     def _select(self, filters):
-        selected, minimum, maximum, spend, engaged = campaign_filters(filters)
+        selected, minimum, maximum, spend, engaged, paid_window = campaign_filters(filters)
         now = self.now()
         started, cpu_started = perf_counter(), thread_time()
         blacklisted, recent, interacted, limits = self._activity(now, engagement=engaged)
         receipts_done = perf_counter()
         facts_timing = {}
         facts = self.maintenance.facts(latest=True, timing=facts_timing)
+        if paid_window and not facts.covered(*paid_window):
+            raise ValueError('campaign_paid_coverage_missing')
         facts_done = perf_counter()
         config = load_config(self.maintenance.config_path)[0]
         excluded = Counter()
         members = []
-        for buyer in buyers(facts, facts.day, config, excluded):
+        for buyer in buyers(facts, facts.day, config, excluded, paid_window=paid_window):
             if (any(buyer[key] != value for key, value in selected.items())
                     or not minimum <= buyer['days'] <= maximum or buyer['amount'] < spend):
                 continue
@@ -270,7 +286,8 @@ class Campaigns:
     def list(self):
         with self.ledger.db() as db:
             rows = db.execute("""SELECT c.tag,c.name,c.count,c.state,c.planned_at,c.actual_at,c.mamba_id,c.issue,
-                                  d.sent_count,d.coupon_id,d.coupon_batch,d.receipts,
+                                  d.sent_count,d.coupon_id,d.coupon_batch,coalesce(r.counts,d.receipts) AS receipts,
+                                  r.as_of AS receipts_at,r.link_clicks,
                                   coalesce(d.final_count,sum(CASE WHEN m.state IN ('accepted','exported')
                                                                  THEN 1 ELSE 0 END)) AS final_count,
                                   sum(CASE WHEN m.state='accepted' THEN 1 ELSE 0 END) AS accepted,
@@ -280,9 +297,13 @@ class Campaigns:
                                   FROM (SELECT * FROM maintenance_campaigns ORDER BY planned_at DESC LIMIT 100) c
                                   LEFT JOIN maintenance_campaign_members m ON m.tag=c.tag
                                   LEFT JOIN maintenance_campaign_delivery d ON d.tag=c.tag
+                                  LEFT JOIN maintenance_campaign_receipt_details r ON r.tag=c.tag
                                   GROUP BY c.tag ORDER BY c.planned_at DESC,c.tag""")
             items = [dict(row, receipts=json.loads(row['receipts']) if row['receipts'] else {}) for row in rows]
             for item in items:
+                item['utm_query'] = utm_query(item['tag'])
+                if item['link_clicks'] is not None:
+                    item['link_clicks'] = json.loads(item['link_clicks'])
                 if item['unresolved']:
                     item['pending_requests'] = [dict(row) for row in db.execute(
                         """SELECT r.source_id,m.state FROM maintenance_campaign_requests r
@@ -310,7 +331,7 @@ class Campaigns:
             if prior is not None:
                 if tuple(prior[key] for key in ('name','planned_at','fingerprint','method')) != values:
                     raise ValueError('campaign_tag_exists')
-                return dict(tag=tag, state=prior['state'])
+                return dict(tag=tag, state=prior['state'], utm_query=utm_query(tag))
             db.execute("""INSERT INTO maintenance_campaigns
                           (tag,name,count,fingerprint,planned_at,state,method,actor,updated_at)
                           VALUES(?,?,?,?,?,'queued',?,?,?)""",
@@ -318,7 +339,7 @@ class Campaigns:
                         method, actor, now.isoformat()))
             db.executemany("INSERT INTO maintenance_campaign_members VALUES(?,?,?,'pending')",
                            ((tag, ident, email) for ident, email in members))
-        return dict(tag=tag, state='queued')
+        return dict(tag=tag, state='queued', utm_query=utm_query(tag))
 
     def _load(self, db, tag):
         if not isinstance(tag, str) or not TAG.fullmatch(tag):
@@ -546,47 +567,117 @@ class Campaigns:
             members = self._members(db, tag, {'accepted','exported'})
             if sent_count > campaign['count']:
                 raise ValueError('campaign_sent_count')
+            if any(value > sent_count for value in (receipts or {}).values()):
+                raise ValueError('campaign_receipt_counts')
             if sent_count:
                 # Existing handoffs already have a timestamp. Older records only have the campaign clock.
                 self._record_contacts(db, tag, (member['email'] for member in members),
                                       min(actual, coupon_time(campaign['updated_at'])))
             db.execute('INSERT INTO maintenance_campaign_delivery VALUES(?,?,?,?,?,?)', (tag, len(members), *details))
+            if receipts:
+                db.execute('INSERT INTO maintenance_campaign_receipt_details(tag,as_of) VALUES(?,?)',
+                           (tag, now.isoformat()))
             db.execute('UPDATE maintenance_campaigns SET actual_at=?,mamba_id=?,sent_by=?,updated_at=? WHERE tag=?',
                        (actual.isoformat(), mamba_id, actor, now.isoformat(), tag))
         return dict(tag=tag, actual_at=actual.isoformat())
+
+    def record_receipts(self, tag, receipts, *, link_clicks=None):
+        now = self.now().isoformat()
+        with self.ledger.db(write=True) as db:
+            campaign = self._load(db, tag)
+            delivery = db.execute('SELECT * FROM maintenance_campaign_delivery WHERE tag=?', (tag,)).fetchone()
+            if not campaign['actual_at'] or delivery is None:
+                raise ValueError('campaign_not_sent')
+            if not isinstance(receipts, dict) or (not receipts and link_clicks is None):
+                raise ValueError('campaign_receipt_counts')
+            previous = db.execute('SELECT counts,link_clicks FROM maintenance_campaign_receipt_details WHERE tag=?',
+                                  (tag,)).fetchone()
+            original = previous['counts'] if previous and previous['counts'] is not None else delivery['receipts']
+            counts = json.loads(original) | receipts
+            sent, _, _, encoded = delivery_details(delivery['sent_count'], None, None, counts)
+            if any(count > sent for count in counts.values()):
+                raise ValueError('campaign_receipt_counts')
+            if (link_clicks is not None and (not isinstance(link_clicks, dict) or len(link_clicks) > 30
+                    or any(not isinstance(link, str) or not 0 < len(link) <= 300
+                           or link != link.strip() or not link.isprintable()
+                           or type(value) is not int or not 0 <= value <= sent
+                           for link, value in link_clicks.items()))):
+                raise ValueError('campaign_receipt_links')
+            encoded_links = previous['link_clicks'] if previous else None
+            if link_clicks is not None:
+                encoded_links = canonical(link_clicks)
+            db.execute('INSERT OR REPLACE INTO maintenance_campaign_receipt_details VALUES(?,?,?,?)',
+                       (tag, now, encoded, encoded_links))
+        return dict(tag=tag, receipts_at=now)
 
     def review(self, tag):
         with self.ledger.db() as db:
             campaign = self._load(db, tag)
             members = self._members(db, tag, {'accepted','exported'})
             pending_members = self._unresolved_count(db, tag)
-            delivery = db.execute('SELECT coupon_id,coupon_batch FROM maintenance_campaign_delivery WHERE tag=?',
-                                  (tag,)).fetchone()
-        start = timestamp(campaign['actual_at']) if campaign['actual_at'] else None
-        result = dict(tag=tag, utm_orders=None, utm_scope=UTM, pending_members=pending_members)
-        if start is None:
+            delivery = db.execute('SELECT * FROM maintenance_campaign_delivery WHERE tag=?', (tag,)).fetchone()
+            receipt = db.execute('SELECT as_of,counts,link_clicks FROM maintenance_campaign_receipt_details WHERE tag=?',
+                                 (tag,)).fetchone()
+        result = dict(tag=tag, utm_orders=None, utm_scope=UTM, utm_query=utm_query(tag),
+                      pending_members=pending_members)
+        if not campaign['actual_at']:
             return dict(result, state='unsent')
-        end = start + timedelta(days=7)
-        facts = self.maintenance.facts(latest=True)
-        result.update(start=start.isoformat(), end=end.isoformat(), as_of=facts.cutoff.isoformat())
-        if end > self.now():
-            return dict(result, state='observing')
-        if not facts.covered(start, end):
-            return dict(result, state='coverage_missing')
-        activity = self._receipt_activity(suppression_times=True)
-        suppressed = activity['suppressed']
+        start = timestamp(campaign['actual_at'])
+        facts, now = self.maintenance.facts(latest=True), self.now()
+        sent = delivery['sent_count'] if delivery else None
+        encoded = receipt['counts'] if receipt and receipt['counts'] is not None else None
+        if encoded is None and delivery:
+            encoded = delivery['receipts']
+        counts = json.loads(encoded) if encoded else {}
+        links = json.loads(receipt['link_clicks']) if receipt and receipt['link_clicks'] else None
+
+        def rate(value):
+            return dict(count=value, rate=value / sent if sent and value is not None else None)
+
+        mamba = dict(sent=sent, as_of=receipt['as_of'] if receipt else None,
+                     events={key: rate(counts.get(key)) for key in RECEIPTS},
+                     links={link: rate(value) for link, value in links.items()} if links is not None else None)
+        ends = {days: start + timedelta(days=days) for days in (7, 14)}
+        elapsed = {days: end for days, end in ends.items() if end <= now}
+        covered = {days: end for days, end in elapsed.items() if facts.covered(start, end)}
+        ga4 = self.ga4(tag, start, elapsed) if elapsed else {}
+        orders, measured, cost_as_of, cost_issue = {}, [], None, None
+        if covered and sent != 0:
+            until = max(covered.values())
+            orders = {row['order_key']: row for row in facts.campaign_orders(
+                {item['customer_id'] for item in members}, start, until)
+                if row['valid'] and str(row['gid']) == GID and start <= payment(row) < until}
+            measured, cost_as_of, cost_issue = measure_orders(orders.values(), self.costs)
+
+        windows = []
+        for days, end in ends.items():
+            state = 'ready' if days in covered else 'coverage_missing' if days in elapsed else 'observing'
+            window = dict(days=days, end=end.isoformat(), state=state, ga4=ga4.get(days, dict(state='observing')))
+            if days in covered:
+                window['outcomes'] = order_metrics((row, profit) for row, profit in measured if payment(row) < end)
+            windows.append(window)
+        result.update(state=windows[0]['state'], start=start.isoformat(), end=ends[7].isoformat(),
+                      as_of=facts.cutoff.isoformat(), cost_as_of=cost_as_of, cost_issue=cost_issue,
+                      listed_recipients=len(members), mamba=mamba, windows=windows)
+        if 7 in covered:
+            result.update(self._legacy_review(start, ends[7], members, orders.values(), delivery))
+        return result
+
+    def _legacy_review(self, start, end, members, orders, delivery):
+        """Maintain the original seven-day summary and coupon fields for existing callers."""
+        activity = self.activity(suppression_times=True, suppressions=True) or {}
+        suppressed = activity.get('suppressed', {})
         first_seen = activity.get('suppression_first_seen', {})
+        eligible = {item['customer_id'] for item in members if item['email'] not in suppressed}
+        rows = [row for row in orders if row['customer_id'] in eligible and payment(row) < end]
         post_send_suppressed = sum(first_seen[email] >= start.timestamp()
                                    for item in members if (email := item['email']) in first_seen)
-        orders = {row['order_key']: row for row in
-                  facts.campaign_orders({item['customer_id'] for item in members if item['email'] not in suppressed}, start, end)
-                  if row['valid'] and str(row['gid']) == GID and start <= payment(row) < end}
-        amounts = [row['amount_usd'] for row in orders.values()]
-        coupons = [row.get('coupons') for row in orders.values()]
-        specific = delivery and any(delivery)
-        uses = (coupon_orders(self.maintenance.admin, orders.values(), start, end, *delivery)
+        amounts = [row['amount_usd'] for row in rows]
+        coupons = [row.get('coupons') for row in rows]
+        specific = delivery and (delivery['coupon_id'] or delivery['coupon_batch'])
+        uses = (coupon_orders(self.maintenance.admin, rows, start, end, delivery['coupon_id'], delivery['coupon_batch'])
                 if specific else sum(bool(value) for value in coupons))
-        return dict(result, state='ready', orders=len(orders),
+        return dict(orders=len(rows),
                     amount_usd=f"{sum((Decimal(str(value)) for value in amounts if value is not None), Decimal(0)):.2f}",
                     unknown_amount_orders=amounts.count(None), coupon_orders=uses,
                     coupon_scope='campaign_coupon' if specific else 'any_coupon',

@@ -27,6 +27,7 @@ sys.path[:0] = [
     str(ROOT / 'source'),
     str(ROOT.parent / 'customer-segments-20261124' / 'source'),
     str(ROOT.parent / 'user-analytics-20261022' / 'source'),
+    str(ROOT.parent / 'dashboard-refresh-20261025' / 'source'),
 ]
 from customer_segments import ConfigCommitUnknown, load_config, write_config
 from customer_tracking import Store
@@ -2237,6 +2238,123 @@ class Integration(unittest.TestCase):
         self.assertFalse(facts.covered(at(7), at(11)))
         self.assertTrue(facts.covered(at(6), at(6)))
         self.assertFalse(facts.covered(at(11), at(11)))
+
+    def test_campaign_date_filter_keeps_all_eligible_october_november_buyers(self):
+        from maintenance_campaigns import Campaigns
+        from maintenance_email import campaign_mail_history
+
+        self.now = datetime(2026, 12, 11, 9, tzinfo=SH)
+        self.source.current = self.now.replace(hour=0)
+        self.source.orders = [
+            dict(order('oct', 'oct', 1, 'oct@example.invalid'), paid_at='2026-10-01T00:00:00+08:00'),
+            dict(order('nov', 'nov', 2, 'nov@example.invalid'), paid_at='2026-11-30T23:59:59+08:00'),
+            dict(order('repurchase', 'nov', 2, 'nov@example.invalid'), paid_at='2026-12-06T12:00:00+08:00'),
+            dict(order('dec', 'dec', 3, 'dec@example.invalid'), paid_at='2026-12-01T00:00:00+08:00'),
+        ]
+        campaigns = Campaigns(self.service, SimpleNamespace(audience=lambda _: {}),
+                              lambda **_: dict(suppressed={}, sends={}))
+        filters = dict(paid_from='2026-10-01', paid_through='2026-11-30')
+        preview = campaigns.preview(filters)
+        result = campaigns.prepare('admin', dict(name='Price drop', slug='price-drop', planned_at=self.now.isoformat(),
+                                   filters=filters, fingerprint=preview['fingerprint'], method='csv'))
+        self.assertEqual('utm_source=mamba&utm_medium=email&utm_campaign=CAMP-20261211-price-drop', result['utm_query'])
+        campaigns.run()
+        self.assertEqual(['nov@example.invalid', 'oct@example.invalid'],
+                         [row['email'] for row in campaigns.export(result['tag'])['items']])
+        self.assertEqual({'nov@example.invalid', 'oct@example.invalid'},
+                         set(campaign_mail_history(self.service.ledger, self.now)))
+
+    def test_campaign_reviews_from_actual_send_and_withholds_missing_profit(self):
+        from maintenance_campaigns import Campaigns
+
+        sent = datetime(2026, 12, 11, 9, tzinfo=SH)
+        self.now, self.source.current = sent, sent.replace(hour=0)
+        ga4_calls = []
+
+        def ga4(tag, start, ends):
+            ga4_calls.append((tag, start, ends))
+            return {days: dict(state='ready', sessions=12, purchases=2, revenue_usd='38.00') for days in ends}
+
+        def costs(numbers):
+            self.assertNotIn('not-on-list', numbers)
+            return {'first': '30'}, {}, {}, 'costs-fixture'
+
+        suppressed = {}
+        campaigns = Campaigns(self.service, SimpleNamespace(audience=lambda _: {}),
+                              lambda **_: dict(suppressed=suppressed, sends={}), costs=costs, ga4=ga4)
+        preview = campaigns.preview({'engaged': False})
+        tag = campaigns.prepare('admin', dict(name='Price drop', slug='price-drop',
+            planned_at=(sent + timedelta(hours=2)).isoformat(), filters={'engaged': False},
+            fingerprint=preview['fingerprint'], method='csv'))['tag']
+        campaigns.run()
+        self.assertEqual(1, len(campaigns.export(tag)['items']))
+        campaigns.record_sent('admin', tag, sent.isoformat(), 'fixture-campaign', 1, receipts={'delivered': 1})
+        self.now = sent + timedelta(days=8)
+        self.source.current, self.source.revision = self.now.replace(hour=0), '2'
+        suppressed['buyer@example.net'] = {'mamba_unsubscribe'}
+        for ident, when, usd, cny in [('before', sent - timedelta(seconds=1), '500', '500'),
+                                      ('first', sent, '15', '100'),
+                                      ('second', sent + timedelta(days=7), '20', '140'),
+                                      ('last-edge', sent + timedelta(days=14), '200', '1400')]:
+            self.source.orders.append(dict(order(ident), paid_at=when.isoformat(), amount_usd=usd, amount_rmb=cny,
+                                           status_format='已完成', purchase_k='100'))
+        self.source.orders.append(dict(order('not-on-list', 'new', 2, 'new@example.invalid'), paid_at=sent.isoformat()))
+        report = campaigns.review(tag)
+        seven, fourteen = report['windows']
+        self.assertEqual(('ready', 'observing'), (seven['state'], fourteen['state']))
+        self.assertEqual((tag, sent, {7: sent + timedelta(days=7)}), ga4_calls[-1])
+        self.assertEqual((1, 1, '15.00', '70.00', '100'),
+                         tuple(seven['outcomes'][k] for k in ('buyers', 'orders', 'amount_usd', 'gross_cny', 'coins_k')))
+        self.assertEqual(12, seven['ga4']['sessions'])
+        self.assertEqual(dict(count=None, rate=None), report['mamba']['events']['clicked'])
+        campaigns.record_receipts(tag, {'clicked': 1, 'unsubscribed': 0}, link_clicks={'/Fc-27/Coins.html': 1})
+        campaigns.record_sent('admin', tag, sent.isoformat(), 'fixture-campaign', 1, receipts={'delivered': 1})
+        with self.assertRaisesRegex(ValueError, 'campaign_receipt_counts'):
+            campaigns.record_receipts(tag, {'bounced': 2})
+        receipts = campaigns.review(tag)['mamba']
+        self.assertEqual(self.now.isoformat(), receipts['as_of'])
+        self.assertEqual(dict(count=1, rate=1.0), receipts['events']['clicked'])
+        self.assertEqual(dict(count=0, rate=0), receipts['events']['unsubscribed'])
+        self.assertEqual(dict(count=1, rate=1.0), receipts['links']['/Fc-27/Coins.html'])
+        self.assertEqual(dict(count=1, rate=1.0), receipts['events']['delivered'])
+        self.now = sent + timedelta(days=15)
+        self.source.current, self.source.revision = self.now.replace(hour=0), '3'
+        seven, fourteen = campaigns.review(tag)['windows']
+        self.assertEqual(('ready', 'ready'), (seven['state'], fourteen['state']))
+        self.assertEqual((2, '35.00', 1, None), tuple(fourteen['outcomes'][k] for k in
+                         ('orders', 'amount_usd', 'unknown_gross_orders', 'gross_cny')))
+
+    def test_campaign_ga4_uses_exact_utm_session_fields_and_excludes_thresholded_results(self):
+        from maintenance_campaign_effects import ga4_reports
+
+        start = datetime(2026, 12, 11, 9, tzinfo=SH)
+        tag = 'CAMP-20261211-price-drop'
+
+        def request(source, url, payload):
+            self.assertEqual('ga4', source)
+            self.assertTrue(url.endswith('/541418940:batchRunReports'))
+            seven, fourteen = payload['requests']
+            self.assertEqual([dict(startDate='2026-12-11', endDate='2026-12-18')], seven['dateRanges'])
+            self.assertEqual([dict(startDate='2026-12-11', endDate='2026-12-25')], fourteen['dateRanges'])
+            for report in (seven, fourteen):
+                filters = [item['filter'] for item in report['dimensionFilter']['andGroup']['expressions']]
+                self.assertEqual({'sessionManualSource': 'mamba', 'sessionManualMedium': 'email',
+                                  'sessionManualCampaignName': tag},
+                                 {item['fieldName']: item['stringFilter']['value'] for item in filters})
+                self.assertTrue(all(item['stringFilter']['caseSensitive'] and
+                                    item['stringFilter']['matchType'] == 'EXACT' for item in filters))
+            metrics = [dict(name=k) for k in ('sessions', 'ecommercePurchases', 'purchaseRevenue')]
+            return dict(reports=[dict(rowCount=1, metricHeaders=metrics, rows=[
+                dict(metricValues=[dict(value='12'), dict(value='2'), dict(value='38.75')])],
+                metadata=dict(timeZone='Asia/Shanghai', currencyCode='USD')),
+                dict(metadata=dict(subjectToThresholding=True))])
+
+        result = ga4_reports(SimpleNamespace(request=request), tag, start,
+                             {7: start + timedelta(days=7), 14: start + timedelta(days=14)})
+        self.assertEqual(dict(state='ready', sessions=12, purchases=2, revenue_usd='38.75',
+                              from_date='2026-12-11', through_date='2026-12-18', timezone='Asia/Shanghai'), result[7])
+        self.assertEqual('GA4_INCOMPLETE_REPORT', result[14]['reason'])
+        self.assertNotIn('sessions', result[14])
 
     def test_campaign_filters_imports_records_and_reviews_exact_recipients(self):
         from maintenance_campaigns import Campaigns

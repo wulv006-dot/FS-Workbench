@@ -154,6 +154,11 @@ main{max-width:1280px;margin:auto;padding:24px 20px 64px}.intro{margin-bottom:18
 .phase-campaign-history { display: grid; gap: .85rem; margin-top: .8rem; }
 .phase-campaign-entry { border-top: 1px solid var(--fs-line); padding-top: .8rem; overflow-wrap: anywhere; }
 .phase-campaign-entry p { margin-block: .25rem; }
+.phase-campaign-form textarea { box-sizing: border-box; width: 100%; resize: vertical; font: inherit; color: var(--fs-text); background: var(--fs-surface); border: 1px solid var(--fs-line); }
+.phase-campaign-window { margin-block: 1rem; padding-top: .9rem; border-top: 1px solid var(--fs-line); }
+.phase-campaign-links { margin-block: .5rem 1rem; padding-inline-start: 1.15rem; overflow-wrap: anywhere; }
+.phase-campaign-links li span + span { margin-inline-start: .6rem; }
+.phase-campaign-result .phase-kpi svg { display: block; width: 100%; height: 4px; background: var(--fs-line); fill: var(--fs-brand); }
 .phase-alert { color: var(--fs-danger); font-weight: 600; }
 .phase-detail { margin-top: .85rem; }
 #phase-manual { max-width: 72rem; margin: 2rem auto; }
