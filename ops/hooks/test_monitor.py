@@ -5,6 +5,7 @@ from pathlib import Path
 from unittest.mock import patch
 from collector import atomic, collect_bounded, persist
 from delivery import deliver, load_config, send
+from hooks_notifier import deliver_bot, format_message
 from report import report, reader_health, unverified
 
 def value(status='healthy'):
@@ -15,6 +16,140 @@ def config():
     return {'approved':True,'activated_at':'2020-01-01T00:00:00+00:00',
             'heartbeat_url':'https://hc-ping.com/00000000-0000-0000-0000-000000000001',
             'business_url':'https://hc-ping.com/00000000-0000-0000-0000-000000000002'}
+
+class CriticalAlertTests(unittest.TestCase):
+    def setUp(self):
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.root = Path(directory.name)
+        self.marker = self.root / 'bot'
+        self.marker.touch()
+        self.calls = []
+        self.at = datetime.now(timezone.utc) - timedelta(minutes=30)
+        self.activated_at = config()['activated_at']
+
+    def scan(self, *critical, warnings=()):
+        issues = [{'level':'critical','code':code} for code in critical]
+        issues += [{'level':'warning','code':code} for code in warnings]
+        status = 'critical' if critical else 'warning' if warnings else 'healthy'
+        return self.save_report({'status':status, 'issues':issues})
+
+    def save_report(self, report):
+        self.at += timedelta(minutes=1)
+        persist(self.root, report | {'finished_at':self.at.isoformat()}, bot_alerts=True)
+        return self.deliver()
+
+    def deliver(self):
+        return deliver_bot(self.root, self.marker, lambda _, event:self.calls.append(event),
+                           lambda _:{'activated_at':self.activated_at})
+
+    def test_warning_changes_do_not_send_or_repeat_critical_alert(self):
+        self.scan(warnings=('gallery_automation_disabled',))
+        self.assertEqual(self.calls, [])
+        self.scan('gallery_task_unconfirmed', warnings=('gallery_automation_disabled',))
+        self.scan('gallery_task_unconfirmed', warnings=('coin_v3_public_observation_pending',))
+        self.scan('gallery_task_unconfirmed')
+        self.assertEqual([[item['code'] for item in event['issues']] for event in self.calls],
+                         [['gallery_task_unconfirmed']])
+
+    def test_grouped_new_codes_and_recovery_after_two_absences(self):
+        gallery = 'gallery_task_unconfirmed'
+        worker = 'worker_unhealthy_or_unknown'
+        self.scan(gallery, worker, gallery)
+        self.assertEqual(len(self.calls), 1)
+        self.assertEqual([item['code'] for item in self.calls[0]['issues']], [gallery, worker])
+        self.scan(gallery)
+        self.scan(gallery, worker)
+        self.scan(gallery)
+        self.assertEqual(len(self.calls), 1)
+        self.scan(gallery, warnings=('gallery_automation_disabled',))
+        self.assertEqual(len(self.calls), 2)
+        self.assertEqual(self.calls[1]['kind'], 'recovery')
+        self.assertIn('已恢复：' + worker, format_message(self.calls[1]))
+        self.assertNotIn(gallery, format_message(self.calls[1]))
+        self.scan(gallery, worker)
+        self.assertEqual(len(self.calls), 3)
+        self.assertEqual([item['code'] for item in self.calls[2]['issues']], [worker])
+
+    def test_failed_or_inconclusive_round_does_not_confirm_recovery(self):
+        from probe_worker import main as probe
+
+        code = 'gallery_task_unconfirmed'
+        self.scan(code)
+        self.scan()
+        with patch('probe_worker.fc_report', side_effect=TimeoutError), \
+                patch('probe_worker.rpg_probe', return_value={'issues':[]}):
+            failed = probe()
+        self.save_report(failed)
+        self.save_report(failed)
+        self.scan(warnings=(code,))
+        self.scan()
+        self.assertFalse(any(code in event['recovered_codes'] for event in self.calls))
+        self.scan()
+        self.assertEqual(self.calls[-1]['recovered_codes'], [code])
+
+    def test_same_round_combines_new_and_recovered_codes(self):
+        gallery = 'gallery_task_unconfirmed'
+        worker = 'worker_unhealthy_or_unknown'
+        self.scan(gallery)
+        self.scan()
+        self.scan(worker)
+        self.assertEqual(len(self.calls), 2)
+        self.assertEqual([item['code'] for item in self.calls[1]['issues']], [worker])
+        self.assertEqual(self.calls[1]['recovered_codes'], [gallery])
+        self.assertIn('已恢复：' + gallery, format_message(self.calls[1]))
+
+    def test_rpg_state_outage_does_not_confirm_task_recovery(self):
+        from probe_worker import main as probe
+
+        rpg_task = 'rpg_task_failed:poe2:collect:123456abcdef'
+        gallery = 'gallery_task_unconfirmed'
+        self.scan(rpg_task, gallery)
+        with patch('probe_worker.fc_report', side_effect=lambda:{'status':'healthy','issues':[]}), \
+                patch('probe_worker.state', return_value='active'), \
+                patch('probe_worker.urllib.request.build_opener', side_effect=TimeoutError):
+            for _ in range(2):
+                self.save_report(probe())
+        self.assertEqual(self.calls[-1]['recovered_codes'], [gallery])
+        self.scan()
+        self.scan()
+        self.assertIn(rpg_task, self.calls[-1]['recovered_codes'])
+
+    def test_first_live_scan_seeds_existing_installation_and_ignores_old_outbox(self):
+        legacy = 'worker_unhealthy_or_unknown'
+        gallery = 'gallery_task_unconfirmed'
+        persist(self.root, {'status':'critical','issues':[{'level':'critical','code':legacy}],
+                            'finished_at':self.at.isoformat()})
+        old = next((self.root/'outbox').glob('*.json'))
+        original = old.read_bytes()
+        self.scan(gallery)
+        self.scan(gallery)
+        self.assertEqual(self.calls, [])
+        self.assertEqual(old.read_bytes(), original)
+        self.scan(gallery, legacy)
+        self.assertEqual([item['code'] for item in self.calls[0]['issues']], [legacy])
+
+    def test_pre_activation_event_retained(self):
+        self.activated_at = datetime.now(timezone.utc).isoformat()
+        self.scan('gallery_task_unconfirmed')
+        self.assertEqual(self.calls, [])
+        event = next((self.root/'outbox'/'critical').glob('*.json'))
+        self.assertEqual(json.loads(event.read_text())['delivery_state'], 'retained_pre_activation')
+
+    def test_interrupted_outbox_write_resumes_original_event_once(self):
+        def interrupted(path, data):
+            if path.parent.name == 'critical':
+                raise OSError('synthetic_disk_failure')
+            atomic(path, data)
+
+        code = 'gallery_task_unconfirmed'
+        with patch('collector.atomic', interrupted):
+            with self.assertRaises(OSError):
+                self.scan(code)
+        self.scan(code, warnings=('gallery_automation_disabled',))
+        self.scan(code)
+        self.assertEqual(len(self.calls), 1)
+        self.assertEqual([item['code'] for item in self.calls[0]['issues']], [code])
 
 class MonitorTests(unittest.TestCase):
     def setUp(self):
