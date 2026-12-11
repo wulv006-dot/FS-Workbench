@@ -703,6 +703,39 @@ class FutggCardsTests(unittest.TestCase):
                 self.fetch()
         self.opening.assert_called_once()
 
+    @staticmethod
+    def blocked():
+        return urllib.error.HTTPError(FutggCardsTests.page, 403, 'blocked', {}, io.BytesIO())
+
+    def test_proxy_channel_retries_blocked_exits_until_one_serves_the_card(self):
+        html = self.response(('lead ' + self.asset + ' trail').encode(), 'text/html')
+        image = self.response(png(), 'image/png')
+        with patch.dict('os.environ', FUTGG_PROXY='http://user:pass@proxy.example:7065'):
+            self.opening.side_effect = [self.blocked(), self.blocked(), html, image]
+            self.assertEqual(self.fetch(), (png(), ('FUTGG_DIRECT_BLOCKED', 'FUTGG_PROXY_OK')))
+        self.assertEqual([call.args[0].full_url for call in self.opening.call_args_list], [
+            self.page, self.page, self.page,
+            'https://game-assets.fut.gg/cdn-cgi/image/quality=92,width=440,format=png/' + self.asset,
+        ])
+
+    def test_proxy_exhaustion_reports_every_channel_when_relay_disabled(self):
+        from player_web.futgg_cards import CardFetchError, PROXY_TRIES
+
+        with patch.dict('os.environ', FUTGG_PROXY='http://user:pass@proxy.example:7065',
+                        FUTGG_RELAY_ENABLED='0'):
+            self.opening.side_effect = [self.blocked() for _ in range(1 + PROXY_TRIES)]
+            with self.assertRaisesRegex(CardFetchError, '^FUTGG_PROXY_BLOCKED$') as caught:
+                self.fetch()
+        self.assertEqual(caught.exception.events, ('FUTGG_DIRECT_BLOCKED', 'FUTGG_PROXY_BLOCKED'))
+        self.assertEqual(self.opening.call_count, 1 + PROXY_TRIES)
+
+    def test_proxy_missing_card_is_final_and_never_reaches_relay(self):
+        with patch.dict('os.environ', FUTGG_PROXY='http://user:pass@proxy.example:7065'):
+            self.opening.side_effect = [self.blocked(), self.response(b'nothing here', 'text/html')]
+            with self.assertRaisesRegex(StateError, '^FUTGG_CARD_NOT_FOUND$'):
+                self.fetch()
+        self.assertEqual(self.opening.call_count, 2)
+
 
 if __name__ == '__main__':
     unittest.main()

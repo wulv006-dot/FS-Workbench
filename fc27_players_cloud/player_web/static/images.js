@@ -53,7 +53,11 @@
     FUTGG_RELAY_PAUSED: "中继暂在冷却中。",
     FUTGG_RELAY_READER_UNAVAILABLE: "页面中继网络请求失败。",
     FUTGG_RELAY_IMAGE_UNAVAILABLE: "图片中继网络请求失败。",
-    FUTGG_RELAY_INVALID_IMAGE: "中继图片必须是带透明度且宽度不超过 440 像素的有效 PNG。"
+    FUTGG_RELAY_INVALID_IMAGE: "中继图片必须是带透明度且宽度不超过 440 像素的有效 PNG。",
+    FUTGG_PROXY_OK: "已通过代理取图。",
+    FUTGG_PROXY_BLOCKED: "代理出口被拦截，已自动换线重试。",
+    FUTGG_PROXY_RATE_LIMITED: "代理出口限流，已自动换线重试。",
+    FUTGG_PROXY_UNAVAILABLE: "代理网络请求失败。"
   };
   function text(id, value, kind = "muted") { $(id).textContent = value; $(id).className = kind; }
   function element(tag, value) {
