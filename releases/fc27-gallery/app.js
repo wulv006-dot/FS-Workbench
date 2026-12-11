@@ -93,7 +93,7 @@ function renderPrices() {
   const before = (totals ? plan?.before_total : plan?.before)?.split(',');
   const after = (totals ? plan?.after_total : plan?.after)?.split(',');
   const actual = (totals ? storefront?.total : storefront?.prices)?.split(',');
-  const comparison = storefront ? (storefront.matches_admin ? '主站读回与 ALL 一致' : '主站读回与 ALL 有差异') : '主站尚未读回';
+  const comparison = storefront ? (storefront.matches_admin ? '主站读回与 ALL 一致' : '主站读回与 ALL 有差异') : (latest?.storefront_status === 'unavailable' ? '主站暂时不可达' : '主站尚未读回');
   const stale = latest && latest.revision !== state.config.revision ? '这是旧版本报价，请重新预览。' : '';
   $('plan-context').textContent = plan
     ? `${platforms[platform]} ${packages[packageName]}，ALL 商品 ${plan.product_id}，${plan.changed ? '有价格变化' : '价格相同'}。${comparison}。${stale}`
