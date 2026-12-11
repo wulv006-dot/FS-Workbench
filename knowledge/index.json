@@ -994,7 +994,7 @@
     },
     {
       "id": "fc.marketing.retention-email",
-      "revision": "retention-email-20261209",
+      "revision": "retention-email-20261211",
       "layer": "current",
       "status": "effective",
       "modules": [
@@ -1002,16 +1002,18 @@
         "FC27",
         "marketing"
       ],
-      "effective_at": "2026-12-09",
+      "effective_at": "2026-12-11",
       "owner": "吴律",
       "authority": "git",
       "source_commit": null,
       "source": {
         "path": "knowledge/customer-tracking/RETENTION-EMAIL.md",
         "hash_basis": "utf8_lf",
-        "sha256": "438120de7e3c19d4bc8588f63e983910a427c8b119827e8636aa281e20e66654"
+        "sha256": "2ea59e6b5cea978f6ba9bbfc41ac1d1d96b88c78f3fffba8ddd66d7fcadfd983"
       },
-      "supersedes": [],
+      "supersedes": [
+        "fc.marketing.retention-email@retention-email-20261209"
+      ],
       "provenance": [
         {
           "kind": "direct_user",
@@ -1030,6 +1032,12 @@
           "url": "https://github.com/wulv006-dot/FS-Workbench/pull/1527",
           "source_commit": "2cffb1848febc2ad793a14479de97087c12728f4",
           "decision": "热读停发域，熔断分母和回执分子均排除停发域。"
+        },
+        {
+          "kind": "direct_user",
+          "date": "2026-12-11",
+          "path": "docs/planning/customer-retention-upgrade-20261206/PLAN.md",
+          "decision": "确定老客与冷库群发的发件人、发送时段、草稿校对和回执补录时点。"
         }
       ]
     },
@@ -2637,7 +2645,7 @@
     },
     {
       "id": "mmoexp.knowledge.navigation",
-      "revision": "mmoexp-navigation-retention-20261209",
+      "revision": "mmoexp-navigation-retention-20261211",
       "layer": "current",
       "status": "effective",
       "modules": [
@@ -2658,7 +2666,8 @@
         "mmoexp.knowledge.navigation@mmoexp-navigation-fc-pricing-v3",
         "mmoexp.knowledge.navigation@mmoexp-navigation-fc-reporting-v1",
         "mmoexp.knowledge.navigation@mmoexp-navigation-business-v1",
-        "mmoexp.knowledge.navigation@mmoexp-navigation-business-v2"
+        "mmoexp.knowledge.navigation@mmoexp-navigation-business-v2",
+        "mmoexp.knowledge.navigation@mmoexp-navigation-retention-20261209"
       ],
       "provenance": [
         {
@@ -2712,9 +2721,9 @@
         "fc.marketing.attribution": "fc27-mail-effects-20261209",
         "fs.product.identity": "d4-matched-gear-20261209",
         "fc.reporting.business": "fc27-coin-profit-metrics-20261211",
-        "fc.marketing.retention-email": "retention-email-20261209"
+        "fc.marketing.retention-email": "retention-email-20261211"
       },
-      "knowledge_updated_at": "2026-12-09"
+      "knowledge_updated_at": "2026-12-11"
     },
     {
       "id": "fs.history.old-prs-20261210",

@@ -31,7 +31,7 @@
 | 怎样确认游戏、商品、平台和查询范围？ | `current/effective` | `fs.product.identity@d4-matched-gear-20261209` | FS、FC27 | [8. 产品身份和查询边界](../docs/planning/fs-business-baseline-20261021/BUSINESS-BASELINE.md#8-产品身份和查询边界) |
 | 怎样筛选跨月、多游戏订单并导出邮箱？ | `current/effective` | `fs.orders.email_export@order-email-all-games-20261118` | FS、marketing | [order-email-export.md](order-email-export.md) |
 | 游客、注册用户和去重买家怎样区分？ | `current/effective` | `fs.customer.identity@fs-fc-admin-es-shared-20261113-r1` | FS、FC27 | [UID=0 是正常游客](../docs/planning/fs-business-baseline-20261021/BUSINESS-BASELINE.md#3-admin-全站订单下载优惠和客户) |
-| 老客邮件发什么、何时停发？ | `current/effective` | `fc.marketing.retention-email@retention-email-20261209` | FS、FC27、marketing | [RETENTION-EMAIL.md](customer-tracking/RETENTION-EMAIL.md) |
+| 老客邮件发什么、何时停发？ | `current/effective` | `fc.marketing.retention-email@retention-email-20261211` | FS、FC27、marketing | [RETENTION-EMAIL.md](customer-tracking/RETENTION-EMAIL.md) |
 | 订单收入、成本和数量用什么单位？ | `current/effective` | `fs.data.currency@fc-v3-20261026` | FS、FC27 | [订单金额 USD；](../docs/planning/fs-business-baseline-20261021/BUSINESS-BASELINE.md#3-admin-全站订单下载优惠和客户) |
 
 ## 经营看板、渠道与报告
@@ -52,7 +52,7 @@
 | --- | --- | --- | --- | --- |
 | Hermes 如何学习并复核业务判断？ | `current/effective` | `fs.learning.methods@fs-learning-protocols-20261202` | FS、FC27 | [10. Hermes 的学习和决策方法](../docs/planning/fs-business-baseline-20261021/BUSINESS-BASELINE.md#10-hermes-的学习和决策方法) |
 | 任务、授权、发布和真实验收按什么约定执行？ | `current/effective` | `fs.project.execution@fs-public-project-20261202` | FS、FC27 | [HOTFIX.md](../docs/ops/HOTFIX.md) |
-| 按业务问题怎样选合同和证据？ | `current/effective` | `mmoexp.knowledge.navigation@mmoexp-navigation-retention-20261209` | FS（按需读取） | [navigation.md](navigation.md) |
+| 按业务问题怎样选合同和证据？ | `current/effective` | `mmoexp.knowledge.navigation@mmoexp-navigation-retention-20261211` | FS（按需读取） | [navigation.md](navigation.md) |
 
 ## 已确认决定 · 按决定时点解释
 

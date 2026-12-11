@@ -27,4 +27,10 @@ N < 1000 时，C = 1 已先触发红灯，只有 C = 0 才可能为绿。N = 100
 
 FS 先圈定名单，加一次性标签 `CAMP-YYYYMMDD-xxx` 后导入 Mamba。没有 originId 的联系人用 Mamba 后台“覆盖导入 + 叠加标签”，关闭“设置为订阅”。吴律回复“发”后才正式发送。
 
+- 已购老客群发默认用 `MMOEXP Team <service@mmoexp.com>`。外部导入名单或全站冷库大群发可用 `MMOEXP Team <affiliate@mmoexp.com>` 隔离发件信誉。新建草稿时逐项核对显示名和邮箱，勿复制旧活动设置，也勿把 `business@mmoexp.com` 填作显示名。
+- 选择依据来自 2026 年 Mamba 活动报告。12 月 9–10 日三场使用 `service@mmoexp.com` 的活动，打开率约 25%–34%，点击率约 0.5%–0.8%。11 月 30 日和 12 月 2 日两场使用 `business@mmoexp.com <affiliate@mmoexp.com>` 的活动，打开率约 20%–23%，点击率约 0.3%。各场受众和发送时间不同，数据仅作选择默认发件人的参考。
+- 优先在北京时间 21:00 至次日 05:00 发送，按主要收件地区选择当地下午或晚间，避开当地凌晨。
+- Mamba 标签值最多 20 个字符。长活动标签用完整名称创建独立手动标签，以便与 FS 活动账对齐。自定义 HTML 编辑器的正文退订链接使用 `{Unsubscribe}`。Preview 测试信保留该占位符。
+- Mamba Open API 不提供活动汇总报告。发后约 24 小时、满 7 天和满 14 天复盘前各手工补录一次同一活动的累计回执。分链接效果取点击人数，同一人可能点击多个链接。字段与操作见[活动群发工作流](../../docs/planning/customer-retention-upgrade-20261206/PLAN.md#活动群发工作流)。
+
 客户邮件和人工一对一触达模板均不写券的封顶金额。mid 入组和对照见 [`fs.customer.lifecycle`](BUYER-ID-CANDIDATES.md#当前取数与维护)，按客户末购周期核邮件首触及效果见 [`fc.marketing.attribution`](../../docs/planning/fs-business-baseline-20261021/BUSINESS-BASELINE.md#7-折扣码订单来源与流量归因)。
