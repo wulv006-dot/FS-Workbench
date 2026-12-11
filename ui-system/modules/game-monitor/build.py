@@ -15,7 +15,7 @@ def build(radar_url):
     url = urlsplit(radar_url)
     query = parse_qs(url.query, keep_blank_values=True)
     codes = query.get('sharecode', [])
-    if (url.scheme != 'https' or url.netloc != 'game-radar-gta6.app.workbuddy.host'
+    if (url.scheme != 'https' or url.netloc != 'game-radar-54300.app.workbuddy.host'
             or unquote(url.path) != '/新游数据.html' or url.fragment
             or set(query) != {'sharecode'} or len(codes) != 1
             or not codes[0].isascii() or not codes[0].isalnum()):

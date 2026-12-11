@@ -8,7 +8,7 @@ spec = importlib.util.spec_from_file_location('game_monitor_build', MODULE / 'bu
 build = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(build)
 
-RADAR = 'https://game-radar-gta6.app.workbuddy.host/新游数据.html'
+RADAR = 'https://game-radar-54300.app.workbuddy.host/新游数据.html'
 
 
 class BuildTests(unittest.TestCase):

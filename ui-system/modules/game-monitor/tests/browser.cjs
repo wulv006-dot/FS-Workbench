@@ -8,7 +8,7 @@ const {chromium} = require('playwright');
 
 const dashboard = '/dashboard/game-monitor/';
 const entries = [dashboard, dashboard + 'index.html', dashboard + 'operations.html'];
-const fixture = new URL('https://game-radar-gta6.app.workbuddy.host/新游数据.html?sharecode=TEST').href;
+const fixture = new URL('https://game-radar-54300.app.workbuddy.host/新游数据.html?sharecode=TEST').href;
 const artifacts = process.argv[2];
 
 async function verify() {
