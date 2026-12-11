@@ -23,6 +23,7 @@
   };
 
   const errorText = {
+    AWAITING_FULL_CARD: "等待完整卡图，属性和图标均未提交。",
     AUTH_REQUIRED: "请先连接或登录后台账号。",
     WRITE_DISABLED: "当前环境未开启动态更新写入开关或存在停写标记（STOP_WRITES）。",
     PLAN_STALE: "此预览已失效，请重新点击「立即检查变更」。",

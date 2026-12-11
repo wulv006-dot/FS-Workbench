@@ -991,7 +991,7 @@ def select(paths):
                     "fc27_players_cloud/player_web/card_images.py", "fc27_players_cloud/player_web/futgg_cards.py",
                     "fc27_players_cloud/player_web/static/models.html", "fc27_players_cloud/player_web/static/index.html",
                     "fc27_players_cloud/player_web/static/app.css", "fc27_players_cloud/player_web/static/updates.html",
-                    "fc27_players_cloud/player_web/static/updates.js", "fc27_players_cloud/player_web/dynamic_update_service.py",
+                    "fc27_players_cloud/player_web/static/updates.js", "fc27_players_cloud/player_web/dynamic_update_service.py", "fc27_players_cloud/player_web/retention.py",
                     "fc27_players_cloud/player_web/repository.py", "fc27_players_cloud/player_web/cli.py") or name.startswith(("fc27_players_cloud/tests_cloud/","releases/fc-players/manual-recommend-cloud10-20261017/")):
             groups.add("fc-players-cloud10");continue
         if name in ("releases/fs-dashboard/hermes-fc-pilot-20261013/shared_candidate/release_navigation.py",

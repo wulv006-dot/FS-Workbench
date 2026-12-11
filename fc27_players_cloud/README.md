@@ -25,7 +25,8 @@ Coins自然跟随入口是[当前player_sync_job.py](../releases/fc-coins/fc-pri
 在工作台顶栏平级新增第三个一级标签「球员更新」（`/tools/fc27-players/updates.html`），按用户维护的跟踪版本名单（默认首批 `Thunderstruck`，可在页面内增删）比对 8001 球员数据站与后台已上架模型：
 
 - **身份校验**：必须 FUTBIN ID 唯一命中且模型 `Version` 与数据站一致；缺 FUTBIN ID、重复 ID 或版本不匹配时只记录冲突不写入。
-- **严格写入边界**：通过 `dynamic_update_service.edit_model_dynamic_attributes`（复用 `AdminClient._edit_fields` 白名单）仅允许写入 `title`、`more`（数据库属性 + `extend.is_score`）与 `icon`（沿用现有 FUT.GG 代理优先取图、PNG ≤ 60 KB 压缩与单次 POST 上传流程），写后强制读回并校验价格、系数、折扣、标签、推荐与上下架状态未被改动。
+- **模型保存**：在共享写价锁内重读 Admin 当前模型，按后台“仅保存模型”的完整表单提交已审核的属性、标题与图标，核对价格、系数、折扣、推荐、标签、上下架和属性读回。球员库 PS、PC 行情变化不影响审核。
+- **本地历史资料**：每日定时任务清理超过 14 天的旧快照、候选明细、已结束的历史任务、过期计划和临时图片。保留当前快照、未决任务和引用的素材。动态卡图绑定成功并读回后删除本次本地暂存文件。可用 `python -m player_web.cli clean-player-history --dry-run` 预查。
 - **自动与手动**：支持每日北京时间 `03:00` 自动直接写回并更新卡图（CLI `python -m player_web.cli run-dynamic-updates` 或 `DYNAMIC_UPDATE_SCHEDULER_ENABLED=true` 进程内调度，均受 `DYNAMIC_UPDATES_WRITE_ENABLED` 与 `STOP_WRITES` 守卫），以及手动「立即检查变更（只读）→ 勾选确认 → 执行更新」，每轮留存回执并支持 CSV 导出。
 - **手动审核**：有待更新项的差异清单从检查完成起保留 24 小时。同一账号刷新或重新打开页面时可继续审核，页面显示北京时间截止。后台写入前核对球员库和实际模型，变化超出已审核范围的项目跳过并记录原因。
 - **售价同步联动**：页首只读展示 Coins 侧「同步球员售价」策略状态（可选 `COINS_PLAYER_SYNC_POLICY_PATH`），并附直达 `/dashboard/fc27-coins.html` 入口，不跨模块写入金币改价链路。
