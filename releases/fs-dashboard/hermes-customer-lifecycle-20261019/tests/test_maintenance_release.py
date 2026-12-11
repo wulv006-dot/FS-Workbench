@@ -114,6 +114,7 @@ class MaintenanceRelease(unittest.TestCase):
             root + 'fc-project-review-20261119-5dd53aaff318/fs-tokens.css',
             '/opt/fs-campaign-dashboard/analytics/dashboard.css',
             '/var/www/hub/hermes-nav.css',
+            '/var/www/hub/chrome.css',
             '/var/www/hub/navigation-experience.css',
             '/var/www/dashboard/fs-home/hubnav.css',
             root + 'workspace-native-20261006-561eda9b98e2/ui/hubnav.css',

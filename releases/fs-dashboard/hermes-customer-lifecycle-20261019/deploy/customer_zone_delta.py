@@ -141,7 +141,7 @@ TOKEN_SOURCE = 'ui-system/tokens/fs-tokens.css'
 PREVIOUS_TOKEN_SOURCE = 'releases/fs-dashboard/ui-system-20261015/native/assets/ui/fs-tokens.css'
 CAMPAIGN_ASSETS = 'releases/fs-dashboard/campaign-analytics-20261023/app/analytics/'
 MANAGEMENT_ASSETS = 'releases/fs-dashboard/management-november-20261103/source/'
-# candidate -> (repository source, installed CSS). The two local bundles also serve
+# candidate -> (repository source, installed asset). The local bundles also serve
 # users without dashboard asset access, so expand their token import at build time.
 THEME_FILES = {
     'ui/fs-tokens.css': (TOKEN_SOURCE, UI_STATIC + 'fs-tokens.css'),
@@ -149,6 +149,8 @@ THEME_FILES = {
     'seo/fs-tokens.css': (TOKEN_SOURCE, '/var/lib/fs-navigation-formal-static/seo-ui-1e574026955c20b0/fs-tokens.css'),
     'fc-review/fs-tokens.css': (TOKEN_SOURCE, '/var/lib/fs-navigation-formal-static/fc-project-review-20261119-5dd53aaff318/fs-tokens.css'),
     'analytics/dashboard.css': (CAMPAIGN_ASSETS + 'dashboard.css', '/opt/fs-campaign-dashboard/analytics/dashboard.css'),
+    'ui/chrome.css': ('releases/fs-dashboard/hermes-navigation-range-20261019/candidate/hermes-chrome.css',
+                      '/var/www/hub/chrome.css'),
     'ui/hermes-nav.css': ('releases/fs-dashboard/hermes-navigation-range-20261019/candidate/hermes-nav.css',
                           '/var/www/hub/hermes-nav.css'),
     'ui/navigation-experience.css': ('ui-system/modules/navigation-experience/navigation-experience.css',
@@ -257,12 +259,16 @@ def prepare(repo, source_commit, previous_commit, capture, stage, scope=SCOPE):
             if sha(active) != before:
                 raise ValueError('customer_zone_active_index_capture')
             data = preserve_nav_versions(active, blob(previous_commit, path), data)
-        elif name in ('seo/fs-tokens.css', 'fc-review/fs-tokens.css') and scope == SHARED_THEME_SCOPE:
-            # These two module packages installed the old Git blob with CRLF.
-            if before != sha(blob(previous_commit, baseline_path).replace(b'\n', b'\r\n')):
+        else:
+            installed = blob(previous_commit, baseline_path)
+            if scope == SHARED_THEME_SCOPE:
+                if name in ('seo/fs-tokens.css', 'fc-review/fs-tokens.css'):
+                    installed = installed.replace(b'\n', b'\r\n')
+                elif name == 'ui/chrome.css':
+                    # The installed shell stripped its wrapper's leading and trailing blank line.
+                    installed = installed.removeprefix(b'\n').removesuffix(b'\n')
+            if before != sha(installed):
                 raise ValueError('customer_zone_active_source_drift: ' + target)
-        elif before != sha(blob(previous_commit, baseline_path)):
-            raise ValueError('customer_zone_active_source_drift: ' + target)
         files.append(dict(candidate=name, target=target, beforeSha256=before, sha256=sha(data),
                           owner='0:0', mode='0o644'))
         payloads['candidate/' + name] = data
