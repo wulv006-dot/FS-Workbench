@@ -183,6 +183,9 @@ SCOPES = {SCHEDULE_SCOPE: (SCHEDULE_TARGETS, set()),
               CAMPAIGN_EFFECTS_SOURCE, 'frontend/index.html', 'frontend/phase.js')}, set()),
           'customer-zone-ui-upgrade-20261211': ({name: TARGETS[name] for name in (
               'frontend/index.html', 'frontend/page.css', 'frontend/phase.js')}, set()),
+          'customer-zone-mid-email-funnel-20261211': ({name: TARGETS[name] for name in (
+              'source/maintenance_contact_effects.py', 'source/tracking_controller.py',
+              'frontend/index.html', 'frontend/phase.js')}, set()),
           'customer-zone-mail-recovery-20261209': ({name: REMINDER_TARGETS[name] for name in (
               REMINDER_SOURCE, 'frontend/index.html', 'frontend/phase.js')}, set()),
           REMINDER_SCOPE: (REMINDER_TARGETS, {REMINDER_SOURCE}),

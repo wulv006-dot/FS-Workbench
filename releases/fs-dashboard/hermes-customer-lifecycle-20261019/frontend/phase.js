@@ -1695,13 +1695,18 @@
   const mailStages = [['accepted', '受理', '封'], ['delivered', '送达', '封'], ['opened', '打开', '人'],
     ['clicked', '点击', '人'], ['coupon_paid', '用券付款', '张券']];
 
+  function onlyMidMail(data) {
+    return data.coupon_paid_excluded_mid > 0 && data.coupon_paid_excluded_mid === data.counts.accepted;
+  }
+
   function emailFunnelChart(data, compact) {
     const steps = node('ol', undefined, 'zone-mail-funnel' + (compact ? ' zone-mail-funnel-compact' : ''));
     const maximum = Math.max(1, ...mailStages.map(([key]) => data.counts[key]));
     for (const [key, label, unit] of mailStages) {
       const value = data.counts[key];
       const partial = key === 'coupon_paid' && data.coupon_paid_missing;
-      const text = partial ? (value ? '≥ ' + count(value) + ' ' + unit : '待核') : count(value) + ' ' + unit;
+      const text = key === 'coupon_paid' && onlyMidMail(data) ? '未纳入' :
+        partial ? (value ? '≥ ' + count(value) + ' ' + unit : '待核') : count(value) + ' ' + unit;
       const step = node('li');
       step.dataset.step = key;
       const bar = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
@@ -1733,8 +1738,8 @@
       return panel;
     }
     if (data.email_receipts_missing) {
-      panel.append(node('p', '邮件回执证据缺口，显示上次完整统计（' +
-        shanghaiTime(data.email_receipts_as_of) + '，北京时间）。', 'hint'));
+      panel.append(node('p', '邮件回执证据缺口，显示上次缓存统计（' +
+        shanghaiTime(data.email_receipts_as_of) + '，北京时间）。中档邮件回执待核。', 'hint'));
     }
     const layout = node('div', undefined, compact ? 'zone-email-funnel-compact' : 'zone-email-funnel-layout');
     layout.append(emailFunnelChart(data, compact));
@@ -1746,10 +1751,13 @@
       const registration = node('section', undefined, 'zone-funnel-stat');
       registration.append(node('h4', '待注册 → 已注册'), node('strong', count(registered) + ' / ' + count(pending)),
         node('p', pending ? '待注册邮件中已到账 ' + percent(registered / pending) : '该范围内没有待注册邮件', 'hint'));
-      const followup = node('section', undefined, 'zone-funnel-stat');
-      followup.append(node('h4', '邮件后补打'), node('strong', count(data.email_auto_whatsapp_followup)),
-        node('p', '同一末购周期内，邮件后有人工 WhatsApp 登记的客户。', 'hint'));
-      side.append(registration, followup);
+      side.append(registration);
+      if (!onlyMidMail(data)) {
+        const followup = node('section', undefined, 'zone-funnel-stat');
+        followup.append(node('h4', '邮件后补打'), node('strong', count(data.email_auto_whatsapp_followup)),
+          node('p', '同一末购周期内，邮件后有人工 WhatsApp 登记的客户。', 'hint'));
+        side.append(followup);
+      }
       layout.append(side);
       panel.append(layout);
       if (data.by_mode) {
@@ -1759,10 +1767,14 @@
           Object.entries(data.by_mode).map(([mode, item]) => {
             const stats = item.counts;
             return [labels[mode] || mode, count(stats.accepted), count(stats.delivered), count(stats.opened),
-              count(stats.clicked), count(stats.registered), item.coupon_paid_missing ?
+              count(stats.clicked), count(stats.registered), onlyMidMail(item) ? '未纳入' : item.coupon_paid_missing ?
                 count(stats.coupon_paid) + '（部分待核）' : count(stats.coupon_paid)];
           }), '分邮件类型的转化', true, 'zone-mail-kind-table'));
       }
+    }
+    if (data.mid_counts?.accepted) {
+      const paymentNote = data.coupon_paid_excluded_mid ? '中档用券付款另见实验追踪。' : '';
+      panel.append(node('p', '含中档 ' + count(data.mid_counts.accepted) + ' 封。' + paymentNote, 'hint'));
     }
     if (data.observing && !compact) panel.append(node('p', count(data.observing) + ' 封尚未满窗。', 'hint'));
     if (data.coupon_paid_through && compact) {
@@ -1923,7 +1935,10 @@
   function setupEffects() {
     const form = node('form', undefined, 'phase-form phase-board');
     control(form, '联系后窗口', 'days', 'text', '14', [7, 14, 30].map(days => [String(days), days + ' 天']));
-    control(form, '价值档', 'tier', 'text', '', [['', '全部'], ...[...tiers, 'unverified'].map(key => [key, label(key)])]);
+    const tier = control(form, '价值档', 'tier', 'text', '',
+      [['', '全部'], ...tiers.map(key => [key, label(key)]), ['mid', '中档（$100–499.99）'], ['unverified', label('unverified')]]);
+    const midTier = tier.querySelector('option[value="mid"]');
+    midTier.disabled = effectChannel !== 'email_auto';
     control(form, '起始联系周（周一）', 'start_week', 'date', '');
     control(form, '结束联系周（周一）', 'end_week', 'date', '');
     const choices = node('div', undefined, 'phase-actions zone-choices');
@@ -1938,6 +1953,8 @@
     }
     selectEffectChannel = channel => {
       effectChannel = channel;
+      midTier.disabled = channel !== 'email_auto';
+      if (midTier.disabled && tier.value === 'mid') tier.value = '';
       for (const [key, control] of choicesByChannel) control.setAttribute('aria-pressed', String(key === channel));
       return choicesByChannel.get(channel);
     };
@@ -3374,6 +3391,14 @@
       if (current === 'contact_effect' && fields.channel === 'email_auto') {
         const {channel, ...window} = fields;
         funnel = read('email_funnel', window).catch(() => null);
+        if (window.tier === 'mid') {
+          const email = await funnel;
+          if (request === sequence) {
+            content.replaceChildren(emailFunnel(email));
+            status.textContent = '';
+          }
+          return;
+        }
       }
       const [data, email] = await Promise.all([
         current === 'ready' ? readReady() : read(current === 'templates' ? 'rules' : current, fields), funnel

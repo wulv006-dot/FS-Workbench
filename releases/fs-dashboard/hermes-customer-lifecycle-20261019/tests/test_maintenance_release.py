@@ -153,6 +153,16 @@ class MaintenanceRelease(unittest.TestCase):
         self.assertTrue(all(name.startswith('source/coupon-email-templates/') for name in targets))
         self.assertEqual(set(), new_files)
 
+    def test_mid_email_funnel_scope_updates_only_existing_funnel_files(self):
+        targets, new_files = delta.SCOPES['customer-zone-mid-email-funnel-20261211']
+        self.assertEqual({
+            'source/maintenance_contact_effects.py': '/opt/fs-hermes-fc/maintenance_contact_effects.py',
+            'source/tracking_controller.py': '/opt/fs-hermes-fc/tracking_controller.py',
+            'frontend/index.html': release.STATIC + '/index.html',
+            'frontend/phase.js': release.STATIC + '/phase.js',
+        }, targets)
+        self.assertEqual(set(), new_files)
+
     def test_campaign_preview_hotfix_stages_only_two_existing_sources(self):
         source_commit, previous_commit = '1' * 40, '2' * 40
         scope = 'customer-zone-campaign-preview-hotfix-20261207'

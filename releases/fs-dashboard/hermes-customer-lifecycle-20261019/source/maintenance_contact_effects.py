@@ -42,21 +42,25 @@ def _batch_rows(db, query, sends):
         yield from db.execute(query.format(batches=marks(chunk)), chunk)
 
 
-def automatic_contacts(db, sends):
+def automatic_contacts(db, sends, *, include_mid=False):
     by_batch = defaultdict(list)
     for ident, send in sends.items():
         by_batch[send.get('batch', ident)].append((ident, send))
-    rows = _batch_rows(db, """SELECT e.batch,e.customer_id,e.email,v.body
-                             FROM maintenance_entries e JOIN maintenance_events v ON v.id=e.event_id
-                             WHERE e.batch IN ({batches}) AND NOT EXISTS
-                             (SELECT 1 FROM maintenance_mid_enrollments m WHERE m.entry_id=e.id)""", by_batch)
+    query = """SELECT e.batch,e.customer_id,e.email,v.body,
+                      EXISTS (SELECT 1 FROM maintenance_mid_enrollments m WHERE m.entry_id=e.id) AS enrolled_mid
+               FROM maintenance_entries e JOIN maintenance_events v ON v.id=e.event_id
+               WHERE e.batch IN ({batches})"""
+    if not include_mid:
+        query += ' AND NOT enrolled_mid'
+    rows = _batch_rows(db, query, by_batch)
     result = []
-    for batch, customer, email, body in rows:
+    for batch, customer, email, body, enrolled_mid in rows:
         snapshot = json.loads(body)
         for ident, send in by_batch[batch]:
             if email_key(email) == email_key(send['recipient']):
                 result.append(dict(id=ident, batch=batch, mode=send.get('mode', MODE),
                                    customer=customer, channel='email_auto', at=send['at'],
+                                   is_mid=bool(enrolled_mid or snapshot.get('tier') == 'mid'),
                                    snapshot={key: snapshot[key] for key in SNAPSHOT_FIELDS}
                                    if all(key in snapshot for key in SNAPSHOT_FIELDS) else None))
     return result
@@ -327,11 +331,12 @@ def read_contact_effects(db, days, filters):
 def read_email_funnel(db, days, filters, now, *, current_week=False):
     activity = read_coupon_activity(engagement=True, include_reminders=True)
     result = dict(status='ready', channel='email_auto', days=days, observing=0, coupon_paid_missing=0,
+                  coupon_paid_excluded_mid=0, mid_counts=None,
                   coupon_paid_updated_at=None, email_auto_whatsapp_followup=None, accepted_people=None,
                   email_receipts_missing=activity is None)
     if current_week:
         week = week_of(now)
-        filters = dict(start_week=week, end_week=week)
+        filters = dict(filters, start_week=week, end_week=week)
         result['week'] = week
     cached = db.execute('SELECT body FROM maintenance_contact_outcomes WHERE days=?', (days,)).fetchone()
     outcomes = json.loads(cached['body']) if cached else {}
@@ -340,7 +345,7 @@ def read_email_funnel(db, days, filters, now, *, current_week=False):
     evidence = outcomes.get('email')
     if activity is None:
         previous = outcomes.get('email_receipts_as_of')
-        if previous is None or (current_week and week_of(coupon_time(previous)) != week):
+        if previous is None or filters.get('tier') == 'mid' or (current_week and week_of(coupon_time(previous)) != week):
             return dict(result, status='unavailable', counts=None)
         now = coupon_time(previous)
         result.update(status='partial', email_receipts_as_of=previous)
@@ -349,7 +354,7 @@ def read_email_funnel(db, days, filters, now, *, current_week=False):
                            for batch, row in evidence.items()}
     else:
         sends = activity['sends']
-        mail = automatic_contacts(db, sends)
+        mail = automatic_contacts(db, sends, include_mid=True)
         events_by_batch = {batch: send['events'] for batch, send in sends.items()}
     transitions = _batch_rows(db, """SELECT e.batch,
                                         min(CASE WHEN t.next='pending_register' THEN t.at END),
@@ -365,6 +370,9 @@ def read_email_funnel(db, days, filters, now, *, current_week=False):
     result['by_mode'] = {mode: _measure_mail(
         [row for row in mail if row.get('mode', MODE) == mode],
         events_by_batch, evidence, registrations, now, days, filters, current_week) for mode in AUTO_MODES}
+    if activity is None:
+        # The cached contact-effect evidence excludes the mid experiment.
+        result['mid_counts'] = None
     if result['coupon_paid_missing']:
         result['status'] = 'partial'
     return result
@@ -372,12 +380,14 @@ def read_email_funnel(db, days, filters, now, *, current_week=False):
 
 def _measure_mail(mail, events_by_batch, evidence, registrations, now, days, filters, current_week):
     counts = dict(accepted=0, delivered=0, opened=0, clicked=0, pending_register=0, registered=0, coupon_paid=0)
-    result = dict(counts=counts, observing=0, coupon_paid_missing=0, email_auto_whatsapp_followup=None)
+    mid_counts = dict(accepted=0, delivered=0)
+    result = dict(counts=counts, mid_counts=mid_counts, observing=0, coupon_paid_missing=0,
+                  coupon_paid_excluded_mid=0, email_auto_whatsapp_followup=None)
     accepted, opened, clicked, followed, paid_batches = set(), set(), set(), set(), set()
     for row in mail:
         at, batch = row['at'], row['id']
         outcome = (evidence or {}).get(batch, {})
-        tier = outcome.get('tier', (row.get('snapshot') or {}).get('tier', 'unverified'))
+        tier = 'mid' if row.get('is_mid') else outcome.get('tier', (row.get('snapshot') or {}).get('tier', 'unverified'))
         if not selected_cohort(tier, week_of(at), filters) or at > now:
             continue
         end = at + timedelta(days=days)
@@ -391,7 +401,8 @@ def _measure_mail(mail, events_by_batch, evidence, registrations, now, days, fil
         counts['accepted'] += 1
         accepted.add(row['customer'])
         events = events_by_batch[batch]
-        counts['delivered'] += events.get('delivery', end) < end
+        delivered = events.get('delivery', end) < end
+        counts['delivered'] += delivered
         if events.get('open', end) < end:
             opened.add(row['customer'])
         if events.get('click', end) < end:
@@ -400,6 +411,11 @@ def _measure_mail(mail, events_by_batch, evidence, registrations, now, days, fil
         if pending and pending <= at and (issued is None or issued >= at):
             counts['pending_register'] += 1
             counts['registered'] += issued is not None and issued < end
+        if tier == 'mid':
+            mid_counts['accepted'] += 1
+            mid_counts['delivered'] += delivered
+            result['coupon_paid_excluded_mid'] += 1
+            continue
         payment_confirmed = outcome.get('paid_to_date' if current_week else 'paid')
         if payment_confirmed is True:
             paid_batches.add(row.get('batch', batch))
