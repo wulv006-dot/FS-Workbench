@@ -2,15 +2,15 @@
   "mid-issued": {
     "instructions": "Sign in and select the coupon at checkout before {expiry_utc}. No promo code is needed, and Comfort Trade delivery runs 24/7 on PS, Xbox, and PC.",
     "a": {
-      "subject": "Weekend League prep: {coupon_percent}% off FC 27 Coins is ready",
+      "subject": "FUT Champions prep: {coupon_percent}% off FC 27 Coins is ready",
       "preheader": "Already in your account until {expiry_utc}. Pick it at checkout, no code needed, delivered by Comfort Trade.",
-      "intro": "Weekend League and this week's SBCs eat through coins fast. We added a {coupon_percent}% off coupon to your MMOEXP account so your next top-up costs less.",
+      "intro": "FUT Champions and this week's SBCs eat through coins fast. We added a {coupon_percent}% off coupon to your MMOEXP account so your next top-up costs less.",
       "cta": "Shop FC 27 Coins"
     },
     "b": {
       "subject": "FC 27 Coins cost less now, plus {coupon_percent}% off for you",
       "preheader": "Coin prices have dropped since launch. Your {coupon_percent}% coupon applies on top until {expiry_utc}, already in your account.",
-      "intro": "Coin prices on MMOEXP are well below where they were at launch, and your {coupon_percent}% coupon applies on top. A good time to fill the gaps in your squad before the next Weekend League.",
+      "intro": "Coin prices on MMOEXP are well below where they were at launch, and your {coupon_percent}% coupon applies on top. A good time to fill the gaps in your squad before the next FUT Champions.",
       "cta": "See Today's Coin Prices"
     }
   },
@@ -19,7 +19,7 @@
     "a": {
       "subject": "Your {coupon_percent}% FC 27 Coins coupon is saved for this email",
       "preheader": "Check out with this email before {expiry_utc} and it loads automatically. No code needed.",
-      "intro": "Gearing up for Weekend League or a new SBC? We saved a {coupon_percent}% off FC 27 Coins coupon for this email. Sign up with it when you check out and the coupon is ready to use.",
+      "intro": "Gearing up for FUT Champions or a new SBC? We saved a {coupon_percent}% off FC 27 Coins coupon for this email. Sign up with it when you check out and the coupon is ready to use.",
       "cta": "Claim My {coupon_percent}% Off"
     },
     "b": {
@@ -49,7 +49,7 @@
     "a": {
       "subject": "2 days left on your {coupon_percent}% FC 27 Coins coupon",
       "preheader": "Ends {expiry_utc}. Use it on any FC 27 Coins order and pick it at checkout, no code needed.",
-      "intro": "Your {coupon_percent}% off FC 27 Coins coupon ends on {expiry_utc}. If you're topping up for Weekend League this week, it's still in your account.",
+      "intro": "Your {coupon_percent}% off FC 27 Coins coupon ends on {expiry_utc}. If you're topping up for FUT Champions this week, it's still in your account.",
       "cta": "Use My {coupon_percent}% Off"
     },
     "b": {
