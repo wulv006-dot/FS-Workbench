@@ -7,6 +7,7 @@ import io
 import json
 import re
 import tempfile
+import time
 import uuid
 from collections import Counter, defaultdict
 from copy import deepcopy
@@ -32,6 +33,7 @@ from .futgg_cards import CardFetchError, fetch_card_image
 from .media_client import ImageUploadError, ImageUploadNotStarted, upload_image
 from .repository import Repository, StateError, digest, now
 from .settings import Settings
+from .price_lock import shared_price_lock
 
 BEIJING_TZ = timezone(timedelta(hours=8))
 DEFAULT_TRACKED_VERSIONS = ["Thunderstruck"]
@@ -46,27 +48,23 @@ PROTECTED_EXTEND_KEYS = ("player_id", "ps_price", "pc_price", "coefficient", "di
 PROTECTED_TOP_FIELDS = ("price", "discount", "tid", "is_rec", "status", "auto_off", "is_put")
 
 
-def edit_model_dynamic_attributes(client: Any, payload: Mapping[str, Any]) -> Mapping[str, Any]:
-    """动态球员跟库同步专用窄写入口：仅允许 title、more、icon。
-
-    机械阻断 price、discount、tid、is_rec、status、auto_off、is_put 等字段。
-    """
-    if not isinstance(payload, Mapping) or not payload:
-        raise ValueError("动态球员属性 edit payload 不能为空")
-    clean = dict(payload)
-    if "title" in clean:
-        title = clean["title"]
-        if not isinstance(title, str) or not title.strip() or len(title.strip()) > 200:
-            raise ValueError("动态球员标题无效")
-        clean["title"] = title.strip()
-    if "icon" in clean:
-        clean["icon"] = _positive_id(clean["icon"], "模型图片附件 ID")
-    return client._edit_fields(
-        "/admin/goods.GoodsMould/edit",
-        clean,
-        allowed_fields={"title", "more", "icon"},
-        label="动态球员属性",
-    )
+def edit_model_dynamic_attributes(client: Any, changes: Mapping[str, Any], live: Mapping[str, Any]) -> Mapping[str, Any]:
+    """Submit the Admin model-only form with just the reviewed changes over the live row."""
+    if set(changes) - {"title", "more", "icon"}:
+        raise ValueError("动态球员 edit payload 含未授权字段")
+    if str(live.get("gid")) != "1327" or str(live.get("cid")) != "9627":
+        raise StateError("MODEL_IDENTITY_CHANGED")
+    if not changes.get("title") or not isinstance(changes.get("more"), Mapping):
+        raise ValueError("动态球员属性或标题缺失")
+    ignored = {"shelf_time", "_format", "_extend", "stat_buy", "stat_cart", "stat_view", "time"}
+    form = {key: value for key, value in live.items() if key not in ignored}
+    form.update(changes)
+    if "icon" in changes:
+        form["icon"] = _positive_id(changes["icon"], "模型图片附件 ID")
+    form["id"] = _positive_id(live["id"], "模型 ID")
+    form["_extend"] = {"gold_save_mode": "mould_only", "confirm_mould_trigger": 1}
+    _assert_protected_unchanged(live, form)
+    return client._request_json("POST", "/admin/goods.GoodsMould/edit", json_body=form)
 
 
 def beijing_now(utc_now: datetime | None = None) -> datetime:
@@ -853,6 +851,8 @@ def execute_dynamic_update_plan(
     trigger: str = "manual",
     schedule_date: str | None = None,
     recheck_source: bool = False,
+    recovered_images: Mapping[int, dict] | None = None,
+    uploaded_only: bool = False,
 ) -> dict[str, Any]:
     """逐模型写回动态球员属性、标题与卡图，每条写后强制读回核验并记录回执。"""
     if not settings.can_write_dynamic_updates or (settings.data_root / "STOP_WRITES").exists():
@@ -919,7 +919,10 @@ def execute_dynamic_update_plan(
             source_row = item["source_row"]
             if current_source is not None:
                 matches = current_source.get(fid, [])
-                if len(matches) != 1 or matches[0] != source_row:
+                reviewed_fields = set(SYNCED_ATTRIBUTE_COLUMNS.values()) | {"Version", "FUTBIN ID", "IS"}
+                if item["image_refresh_planned"]:
+                    reviewed_fields.update(("playerid", "resource_id"))
+                if len(matches) != 1 or any(matches[0].get(k) != source_row.get(k) for k in reviewed_fields):
                     raise StateError("DYNAMIC_SOURCE_CHANGED")
             live_before = client.get_model(model_id)
             if (extract_model_id(live_before) != model_id
@@ -960,7 +963,11 @@ def execute_dynamic_update_plan(
         # 2. 若启用自动换图：拉取 FUT.GG 卡图 + 压缩 + 单次 POST 上传
         image_result: dict[str, Any] = {"attempted": False, "status": "disabled"}
         try:
-            image_result = _fetch_and_upload_image(settings, client, execution_id, item)
+            image_result = (recovered_images or {}).get(model_id)
+            if image_result is None and uploaded_only:
+                image_result = {"attempted": False, "status": "awaiting_card", "reason": "AWAITING_FULL_CARD"}
+            if image_result is None:
+                image_result = _fetch_and_upload_image(settings, client, execution_id, item)
         except ImageUploadError as exc:
             unknown_count += 1
             repository.set_execution_item(execution_id, model_id, "unknown",
@@ -974,9 +981,18 @@ def execute_dynamic_update_plan(
             })
             break
 
+        if item.get("image_refresh_planned") and image_result.get("status") != "uploaded":
+            reason = str(image_result.get("reason") or image_result.get("status"))
+            failed_count += 1
+            repository.set_execution_item(execution_id, model_id, "not_started", after={"error": reason})
+            receipt_items.append({
+                "model_id": model_id, "futbin_id": fid, "version": item["version"],
+                "title_before": fresh_diff["live_title"], "title_after": fresh_diff["live_title"],
+                "status": "failed", "reason": reason, "changes": [], "image_result": image_result,
+            })
+            continue
         new_icon = image_result.get("attachment_id") if image_result.get("status") == "uploaded" else None
         edit_payload: dict[str, Any] = {
-            "id": model_id,
             "title": fresh_diff["next_title"],
             "more": fresh_diff["updated_more"],
         }
@@ -992,15 +1008,28 @@ def execute_dynamic_update_plan(
 
         # 3. 执行单次窄写并立即读回核验
         try:
-            edit_model_dynamic_attributes(client, edit_payload)
-            live_after = client.get_model(model_id)
-            _validate_dynamic_readback(
-                fresh_diff["next_title"],
-                fresh_diff["updated_more"],
-                new_icon,
-                live_before,
-                live_after,
-            )
+            for attempt in range(31):
+                with shared_price_lock() as acquired:
+                    if acquired:
+                        latest = client.get_model(model_id)
+                        if (extract_model_id(latest) != model_id or extract_futbin_id(latest) != fid
+                                or not _is_listed_model(ExistingModelRow.from_mapping(latest))
+                                or latest.get("title") != live_before.get("title")
+                                or latest.get("icon") != live_before.get("icon")):
+                            raise StateError("DYNAMIC_MODEL_CHANGED")
+                        locked_diff = build_dynamic_model_update(latest, source_row)
+                        if locked_diff["changes"] != fresh_diff["changes"]:
+                            raise StateError("DYNAMIC_MODEL_CHANGED")
+                        edit_payload["more"] = locked_diff["updated_more"]
+                        edit_model_dynamic_attributes(client, edit_payload, latest)
+                        live_after = client.get_model(model_id)
+                        _validate_dynamic_readback(
+                            locked_diff["next_title"], locked_diff["updated_more"], new_icon, latest, live_after,
+                        )
+                        break
+                if attempt == 30 or (should_stop and should_stop()):
+                    raise StateError("PRICE_LOCK_BUSY")
+                time.sleep(1)
         except (StateError, ValueError, AdminHttpError, AdminContractError, OSError) as exc:
             unknown_count += 1
             repository.set_execution_item(execution_id, model_id, "unknown",
@@ -1014,8 +1043,14 @@ def execute_dynamic_update_plan(
                 "status": "unknown", "reason": str(exc), "changes": fresh_diff["changes"],
                 "image_result": image_result,
             })
-            continue
+            break
 
+        if new_icon is not None:
+            staged = settings.data_root / "dynamic_updates" / execution_id / f"{fid}.{settings.image_output_format}"
+            try:
+                staged.unlink(missing_ok=True)
+            except OSError:
+                pass  # The daily retention pass also handles staged files.
         verified_count += 1
         if new_icon is not None:
             image_updated_count += 1
@@ -1081,6 +1116,55 @@ def execute_dynamic_update_plan(
         completed_at=now(),
     )
     return receipt
+
+
+def recover_rejected_update(settings: Settings, repository: Repository, client: Any,
+                            receipt_id: str, *, dry_run: bool, uploaded_only: bool = False) -> dict[str, Any]:
+    """Recover an explicit rejected edit on its original scope and uploaded attachments."""
+    with collection_lock(settings.data_root / "locks" / "dynamic-update.lock") as acquired:
+        if not acquired:
+            raise StateError("DYNAMIC_UPDATE_ALREADY_RUNNING")
+        receipt = repository.get_dynamic_update_receipt(receipt_id)
+        execution_id = receipt["execution_id"]
+        owner = receipt["actor"]
+        job = repository.get_execution(execution_id, owner)
+        plan = repository.get_plan(job["plan_id"], owner)
+        if (job["status"] != "needs_reconcile" or plan.get("kind") != "dynamic_updates"
+                or receipt["status"] != "needs_reconcile" or plan["execution_id"] != execution_id
+                or plan.get("config_revision") != get_dynamic_config(settings, repository)["revision"]):
+            raise StateError("DYNAMIC_RECOVERY_SCOPE_CHANGED")
+        with repository.connection() as db:
+            locked = {row[0] for row in db.execute("SELECT futbin_id FROM active_scope WHERE execution_id=?", (execution_id,))}
+        if locked != set(plan["scope_ids"]):
+            raise StateError("DYNAMIC_RECOVERY_SCOPE_CHANGED")
+        entries = {row["model_id"]: row for row in receipt["items"]}
+        reused = {}
+        for row in job["items"]:
+            mid = row["model_id"]
+            result = row.get("after") or {}
+            item = row["planned"]
+            if row["status"] == "not_started" and result.get("error") == "DYNAMIC_SOURCE_CHANGED":
+                continue
+            image = (entries.get(mid) or {}).get("image_result") or {}
+            if (row["status"] != "unknown" or result.get("phase") != "model_edit_or_readback"
+                    or "code: 0" not in str(result.get("error"))
+                    or "msg=请选择游戏！" not in str(result.get("error"))
+                    or image.get("status") != "uploaded" or not image.get("attachment_id")
+                    or image["attachment_id"] != result.get("uploaded_icon")):
+                raise StateError(f"DYNAMIC_RECOVERY_REQUIRES_READBACK:{mid}")
+            live = client.get_model(mid)
+            if (extract_model_id(live) != mid or extract_futbin_id(live) != item["futbin_id"]
+                    or str(live.get("gid")) != "1327" or str(live.get("cid")) != "9627"
+                    or live.get("icon") != item["icon_before"] or live.get("title") != item["title_before"]
+                    or build_dynamic_model_update(live, item["source_row"])["changes"] != item["changes"]):
+                raise StateError(f"DYNAMIC_RECOVERY_REQUIRES_READBACK:{mid}")
+            reused[mid] = image
+        if dry_run:
+            return {"execution_id": execution_id, "models": len(job["items"]), "uploaded_images_to_reuse": len(reused)}
+        plan["items"] = sorted(plan["items"], key=lambda item: item["model_id"] not in reused)
+        repository.audit(owner, "dynamic_update_recovery", execution_id, {"original_receipt": receipt_id, "reused": sorted(reused)})
+        return execute_dynamic_update_plan(settings, repository, client, execution_id, plan,
+                                           recheck_source=True, recovered_images=reused, uploaded_only=uploaded_only)
 
 
 def should_run_scheduled_update(

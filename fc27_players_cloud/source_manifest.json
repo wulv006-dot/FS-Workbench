@@ -1,9 +1,9 @@
 {
-  "version": "2026.12.11-cloud.35",
+  "version": "2026.12.12-cloud.36",
   "files": {
-    "VERSION": "e1e1b5f3298834d76d2caf7137c7685b2600c25ca2fbd8c322446595959489da",
+    "VERSION": "cb42bbbff78f80a8185dfd5f0bfc95f9158505536b01ee27d884eb08d3c47905",
     "player_web/__init__.py": "81ea19257665430e41cb6eb69fa47f6c63dbf97702f2a90eb4ae7e000d998e7c",
-    "player_web/cli.py": "3e9fc7893ca511551a4cbc36bd211002c1397c2565ec034664d438aa2bd5186b",
+    "player_web/cli.py": "a98feefafd8fb169f7c3e5015eb157d923e6a2312cc0b943c4e33c08bdd83792",
     "player_web/client_factory.py": "466696752fa56e329f54d0ea23b198e048c915a6f7045788d03811cd53585581",
     "player_web/collection.py": "c759ee202546f3a3b4ae5e8e92af29bfa1de12d89ab48a84f9574f5bfd473ead",
     "player_web/existing_action_service.py": "7fb9c393fcbba877de5ce86d832dd68af64a6c29828e77d3d5e452d3a478330b",
@@ -51,8 +51,9 @@
     "player_web/direct_model_payload.py": "5a187611e572a4c6edc13ad893b5f5a82083f2edd4af03be703d6572678fdde3",
     "player_web/card_images.py": "2ebf6e3beb332f2fe2af48691d8773054bd8ab2c40b1c9eac053143501d7b82c",
     "player_web/futgg_cards.py": "84e20b62c80cd4c2506c003d1d26229399d0c1804dccb8c6ef9ff4d8408a78c0",
-    "player_web/dynamic_update_service.py": "5547b15dddec0ac85fbc8fea98615718e679390a6825f9081b8aebdae19ff52f",
+    "player_web/dynamic_update_service.py": "b9f2f562f7af0f97e62caf1e63635595a618bd14d95b5868850f962be25564fb",
     "player_web/static/updates.html": "de0cec308f83096158385424526fa28d00a95a18fd98122f103dcba6247e9db6",
-    "player_web/static/updates.js": "b717385ced7625e6249fbc1f63d6cef7c10b2ef01a26dff94ba520dfd02722ca"
+    "player_web/static/updates.js": "06ef700df8b580c5d06139e37e10a5546768367aa758420161aedbb615c2e980",
+    "player_web/retention.py": "e3cd2467ca56b34e1aa799ecc8999c31de0867456ff06daa8346bf318db7d9f5"
   }
 }

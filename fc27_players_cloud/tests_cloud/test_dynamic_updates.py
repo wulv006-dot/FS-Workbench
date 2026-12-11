@@ -9,6 +9,7 @@ import time
 import unittest
 from copy import deepcopy
 from dataclasses import replace
+from contextlib import nullcontext
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from types import SimpleNamespace
@@ -32,6 +33,7 @@ from player_web.main import App
 from player_web.media_client import ImageUploadError
 from player_web.repository import Repository, StateError
 from player_web.settings import Settings
+from player_web.retention import clean_player_history
 from tests_cloud.test_feature_parity import configuration
 from 球员维护工具.admin_client import AdminClient
 from 球员维护工具.player_database import PlayerQueryResult
@@ -144,11 +146,15 @@ class FakeAdminBackend:
     def get_model(self, model_id: int):
         return deepcopy(self.models[model_id])
 
-    def _edit_fields(self, path: str, payload: dict, *, allowed_fields: set[str], label: str):
-        assert path == "/admin/goods.GoodsMould/edit"
-        assert allowed_fields == {"title", "more", "icon"}
-        fields = {k: v for k, v in payload.items() if k != "id"}
-        assert set(fields) <= allowed_fields, f"Unexpected keys: {set(fields) - allowed_fields}"
+    def _request_json(self, method, path, *, json_body):
+        payload = json_body
+        assert method == "POST" and path == "/admin/goods.GoodsMould/edit"
+        assert payload.get("gid") == 1327, "请选择游戏！"
+        assert payload.get("cid") == 9627
+        assert payload["_extend"] == {"gold_save_mode": "mould_only", "confirm_mould_trigger": 1}
+        original = self.models[int(payload["id"])]
+        for key in original.keys() - {"title", "more", "icon", "_extend", "_format", "shelf_time", "stat_buy", "stat_view", "stat_cart", "time"}:
+            assert payload[key] == original[key]
         self.edits.append(deepcopy(payload))
         row = self.models[int(payload["id"])]
         for key in ("title", "more", "icon"):
@@ -171,6 +177,11 @@ class FakePlayerSource:
 
 
 class DynamicUpdateTests(unittest.TestCase):
+    def setUp(self):
+        lock = patch("player_web.dynamic_update_service.shared_price_lock", side_effect=lambda: nullcontext(True))
+        lock.start()
+        self.addCleanup(lock.stop)
+
     def _config(self, root: Path, **overrides) -> Settings:
         base = configuration(root)
         return replace(
@@ -252,14 +263,14 @@ class DynamicUpdateTests(unittest.TestCase):
         client._token = "fake-token"
         captured = []
         with patch.object(client, "_request_json", side_effect=lambda *a, **kw: captured.append((a, kw)) or {"code": 1}):
-            edit_model_dynamic_attributes(client, {"id": 1001, "title": "Salah/91/RW/Thunderstruck", "more": {"baseprop": []}, "icon": 9999})
+            edit_model_dynamic_attributes(client, {"title": "Salah/91/RW/Thunderstruck", "more": {"baseprop": []}, "icon": 9999}, {"id": 1001, "gid": 1327, "cid": 9627})
             self.assertEqual(len(captured), 1)
             self.assertEqual(captured[0][0], ("POST", "/admin/goods.GoodsMould/edit"))
             for forbidden in ({"id": 1001, "price": "1"}, {"id": 1001, "discount": 50},
                               {"id": 1001, "tid": [1]}, {"id": 1001, "is_rec": 1},
                               {"id": 1001, "status": 0}, {"id": 1001, "auto_off": 1}):
                 with self.assertRaisesRegex(ValueError, "未授权字段"):
-                    edit_model_dynamic_attributes(client, forbidden)
+                    edit_model_dynamic_attributes(client, forbidden, {"id": 1001, "gid": 1327, "cid": 9627})
 
     def test_diff_write_image_refresh_and_protected_field_readback(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -316,9 +327,14 @@ class DynamicUpdateTests(unittest.TestCase):
             self.assertTrue(created)
             stored_plan = repo.get_plan(plan_resp["plan_id"], "operator")
 
-            with patch("player_web.dynamic_update_service.fetch_card_image", return_value=(_png_bytes(), [{"channel": "proxy", "outcome": "ok"}])), \
+            # The market can move between preview and commit without changing the approved player.
+            frozen = deepcopy(stored_plan["items"][0]["source_row"])
+            fresh = {**frozen, "PS": 18000, "PC": 25000}
+            with patch("player_web.dynamic_update_service._load_source_players",
+                       return_value={"by_futbin": {"24633": [fresh]}}), \
+                 patch("player_web.dynamic_update_service.fetch_card_image", return_value=(_png_bytes(), [{"channel": "proxy", "outcome": "ok"}])), \
                  patch("player_web.dynamic_update_service.upload_image", return_value={"attachment_id": 17099999, "url": "https://cdn.example/new.png"}):
-                receipt = execute_dynamic_update_plan(cfg, repo, backend, exec_id, stored_plan)
+                receipt = execute_dynamic_update_plan(cfg, repo, backend, exec_id, stored_plan, recheck_source=True)
 
             self.assertEqual(receipt["status"], "completed_readback")
             self.assertEqual(receipt["summary"]["verified"], 1)
@@ -405,6 +421,34 @@ class DynamicUpdateTests(unittest.TestCase):
             # 当天已完成，再次检查不再重复触发
             due_again, _ = should_run_scheduled_update(cfg, repo, utc_now=at_due)
             self.assertFalse(due_again)
+
+    def test_retention_keeps_active_scope_and_recent_staging(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            repo = Repository(root / "db/control.sqlite3")
+            repo.initialize()
+            old = time.time() - 15 * 86400
+            for name in ("1" * 32, "2" * 32, "3" * 32):
+                folder = root / "image_batches" / name
+                folder.mkdir(parents=True)
+                image = folder / "24394.png"
+                image.write_bytes(b"png")
+                if name != "3" * 32:
+                    os.utime(image, (old, old))
+                    os.utime(folder, (old, old))
+            plan = repo.save_plan("operator", {"scope_ids": ["24394"], "batch_id": "1" * 32})
+            job, _ = repo.confirm(plan["plan_id"], "operator", plan["plan_digest"], write_enabled=True)
+            repo.set_execution(job, "needs_reconcile", "unknown")
+            with repo.connection() as db:
+                db.execute("UPDATE executions SET updated_at='2020-01-01'")
+                db.execute("UPDATE plans SET expires_at='2020-01-01'")
+            self.assertEqual(clean_player_history(root, repo, dry_run=True)["files"], 1)
+            self.assertTrue((root / "image_batches" / ("2" * 32)).exists())
+            self.assertEqual(clean_player_history(root, repo)["bytes"], 3)
+            self.assertEqual(clean_player_history(root, repo)["files"], 0)
+            self.assertTrue((root / "image_batches" / ("1" * 32)).is_dir())
+            self.assertTrue((root / "image_batches" / ("3" * 32)).is_dir())
+            self.assertEqual(repo.get_execution(job, "operator")["status"], "needs_reconcile")
 
     def test_http_routes_config_revision_guard_and_coins_linkage(self):
         with tempfile.TemporaryDirectory() as tmp:
