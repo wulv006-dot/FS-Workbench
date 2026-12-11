@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {EventEmitter} from 'node:events';
-import {dayOf, queryDays, growthLedger, growthCard, installMemberGrowth, mainGuild} from './member-growth.mjs';
+import {dayOf, queryDays, growthLedger, growthCard, installMemberGrowth, mainGuild, observeInviteGrowth} from './member-growth.mjs';
 
 function memoryFiles(){
   const records=new Map();
@@ -10,10 +10,124 @@ function memoryFiles(){
 const base=Date.parse('2026-11-30T08:00:00Z');
 const today=dayOf(base);
 const member=(id, at=base)=>({guild_id:mainGuild,user:{id},joined_at:new Date(at).toISOString()});
+test('GTA6 counts only its own invite and same-day exits once, and closes after Beijing midnight',async()=>{
+  const files=memoryFiles(), ledger=growthLedger(files);
+  const uses={GtaCode:0, OtherCode:0};
+  const client={isReady:()=>true,rest:{get:async()=>Object.entries(uses).map(([code,uses])=>({code,uses}))}};
+  const tracker=observeInviteGrowth({client,ledger,code:'GtaCode',warn:()=>assert.fail('unexpected warning')});
+  const start=Date.parse('2026-11-30T16:00:00Z');
+  await tracker.tick(start-30000);
+  await tracker.tick(start);
+  const join=async(id,code,at)=>{uses[code]++;await tracker.onEvent('GUILD_MEMBER_ADD',member(id,at),at);};
+  const leave=(id,at)=>tracker.onEvent('GUILD_MEMBER_REMOVE',member(id),at);
+  await join('gta','GtaCode',start+500);
+  await leave('gta',start+1000);
+  await join('gta','GtaCode',start+1500);
+  await leave('gta',start+2000);
+  await join('other','OtherCode',start+2500);
+  await leave('other',start+3000);
+  const gta=ledger.inviteTotals(dayOf(start));
+  assert.equal(gta.people,1);
+  assert.equal(gta.exits,1);
+  const nextDay=start+86400000;
+  for (let now=start+60000;now<nextDay;now+=60000) await tracker.tick(now);
+  assert.match(growthCard(ledger,[dayOf(start)],nextDay,{gta6:true}).embeds[0].fields[0].value,/2026-12-01 ｜ — ｜ —/);
+  await tracker.tick(nextDay);
+  await leave('gta',nextDay+1000);
+  assert.equal(ledger.inviteTotals(dayOf(nextDay)).exits,0);
+  const section=growthCard(ledger,[dayOf(start),dayOf(nextDay)],nextDay,{gta6:true}).embeds[0].fields[0].value;
+  assert.match(section,/2026-12-01 ｜ 1 ｜ 1/);
+  assert.match(section,/2026-12-02 ｜ 0 ｜ 0/);
+});
+test('GTA6 drops ambiguous joins and flags unavailable invite permissions',async()=>{
+  const ledger=growthLedger(memoryFiles());
+  let reads=0, warnings=0;
+  const client={isReady:()=>true,rest:{get:async()=>{
+    reads++;
+    if(reads>2) throw Object.assign(Error('Forbidden'),{status:403});
+    return [{code:'GtaCode',uses:reads-1},{code:'OtherCode',uses:reads-1}];
+  }}};
+  const tracker=observeInviteGrowth({client,ledger,code:'GtaCode',warn:()=>warnings++});
+  const start=Date.parse('2026-11-30T16:00:00Z');
+  await tracker.tick(start-30000);
+  await tracker.tick(start);
+  await tracker.onEvent('GUILD_MEMBER_ADD',member('uncertain',start+1000),start+1000);
+  assert.equal(ledger.inviteTotals(dayOf(start)).people,0);
+  assert.equal(ledger.inviteTotals(dayOf(start)).partial,true);
+  await tracker.onEvent('GUILD_MEMBER_ADD',member('forbidden',start+2000),start+2000);
+  assert.equal(warnings,1);
+});
+test('GTA6 uses confirmed joins and FC27 receives all remaining accounts, both deduplicated',async()=>{
+  const ledger=growthLedger(memoryFiles());
+  const uses={FcCode:0,GtaCode:0,OtherCode:0};
+  const client={isReady:()=>true,rest:{get:async()=>Object.entries(uses).map(([code,uses])=>({code,uses}))}};
+  const codes={fc27:'FcCode',gta6:'GtaCode'};
+  const tracker=observeInviteGrowth({client,ledger,codes,warn:()=>assert.fail('unexpected warning')});
+  const start=Date.parse('2026-11-30T16:00:00Z');
+  await tracker.tick(start-30000);
+  await tracker.tick(start);
+  const join=async(id,code,at)=>{
+    if (code) uses[code]++;
+    ledger.event('GUILD_MEMBER_ADD',member(id,at),at);
+    await tracker.onEvent('GUILD_MEMBER_ADD',member(id,at),at);
+  };
+  const leave=async(id,at)=>{
+    ledger.event('GUILD_MEMBER_REMOVE',member(id,at),at);
+    await tracker.onEvent('GUILD_MEMBER_REMOVE',member(id,at),at);
+  };
+  await join('fc','FcCode',start+1000);
+  await join('gta','GtaCode',start+2000);
+  await leave('gta',start+3000);
+  await join('gta','FcCode',start+4000);
+  await join('other','OtherCode',start+5000);
+  await join('unknown',null,start+6000);
+  await leave('unknown',start+7000);
+  const fields=growthCard(ledger,[dayOf(start)],start+8000,{inviteGames:Object.keys(codes)}).embeds[0].fields;
+  assert.equal(fields[0].name,'FC27 默认归属 · 入群统计');
+  assert.match(fields[0].value,/2026-12-01 ｜ 3 ｜ 1/);
+  assert.equal(fields[1].name,'GTA6 专用邀请 · 入群统计');
+  assert.match(fields[1].value,/2026-12-01 ｜ 1 ｜ 1/);
+});
 test('Beijing midnight and date validation',()=>{
   assert.equal(dayOf(Date.parse('2026-11-29T16:00:00Z')),today);
   assert.deepEqual(queryDays('2026-11-29','2026-11-30',today),['2026-11-29','2026-11-30']);
   for(const args of [['2026-02-30',''],['2026-10-31',today],['2026-12-01',''],[today,'2026-11-29']])assert.equal(queryDays(...args,today),null);
+});
+
+test('a confirmed rejoin carries a previously recorded same-day exit into the same campaign', () => {
+  const ledger=growthLedger(memoryFiles());
+  ledger.tick(base,true);
+  const who=member('returning');
+  ledger.event('GUILD_MEMBER_ADD',who,base);
+  ledger.event('GUILD_MEMBER_REMOVE',who,base+1000);
+  const again=member('returning',base+2000);
+  ledger.event('GUILD_MEMBER_ADD',again,base+2000);
+  ledger.inviteEvent('GUILD_MEMBER_ADD',again,base+2000,'gta6');
+  ledger.inviteEvent('GUILD_MEMBER_REMOVE',again,base+3000,'gta6');
+  assert.equal(ledger.inviteTotals(today).people,1);
+  assert.equal(ledger.inviteTotals(today).exits,1);
+});
+
+test('overlapping joins invalidate the counter baseline before attributing later events',async()=>{
+  const ledger=growthLedger(memoryFiles());
+  let uses=0, finishRead;
+  const counters=()=>[{code:'GtaCode',uses}];
+  const client={isReady:()=>true,rest:{get:async()=>counters()}};
+  const tracker=observeInviteGrowth({client,ledger,code:'GtaCode',warn:()=>assert.fail('unexpected warning')});
+  await tracker.tick(base);
+  client.rest.get=()=>new Promise(resolve=>{finishRead=resolve;});
+  const first=tracker.onEvent('GUILD_MEMBER_ADD',member('first'),base);
+  await tracker.onEvent('GUILD_MEMBER_ADD',member('second'),base+100);
+  finishRead(counters());
+  await first;
+  uses++;
+  client.rest.get=async()=>counters();
+  await tracker.onEvent('GUILD_MEMBER_ADD',member('unrelated'),base+200);
+  assert.equal(ledger.inviteTotals(today).people,0);
+  await tracker.tick(base+300);
+  uses++;
+  await tracker.onEvent('GUILD_MEMBER_ADD',member('confirmed'),base+400);
+  assert.equal(ledger.inviteTotals(today).people,1);
 });
 test('same day rejoin, duplicate join, bot, other guild, and persistence',()=>{
   const files=memoryFiles(),ledger=growthLedger(files);

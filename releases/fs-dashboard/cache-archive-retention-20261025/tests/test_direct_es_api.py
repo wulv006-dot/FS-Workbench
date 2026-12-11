@@ -157,13 +157,28 @@ class DirectES(unittest.TestCase):
             value=scope['export_bundle'](manager,Q,{},None,deadline=time.monotonic()+150)
             self.assertEqual((value['reason'],value['stage'],value['retryable']),('es_export_manifest_invalid','export_sent',False))
     def test_direct_client_downloads_token_file_by_post(self):
-        client=Mock();client.admin.post.return_value=SimpleNamespace(status_code=200,headers={'content-type':'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'},content=b'PK\x03\x04x')
+        xlsx='application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'
+        response=Mock(status_code=200,headers={'content-type':xlsx});response.iter_content.return_value=[b'PK\x03\x04',b'x']
+        client=Mock();client.admin.post.return_value=response
         auth=SimpleNamespace(Session=lambda:client,ADMIN_API='http://127.0.0.1:8912',UA='existing-client')
         def export(manager,args,headers,deadline):return {'raw':manager.download_token('b'*64,timeout=5)}
         with patch.dict(sys.modules,p2pah_auth=auth),patch.dict(scope,export_dataset=export,MAX_FILE=1024):
             self.assertEqual(scope['api_dataset'](Q,time.monotonic()+150)['raw'],b'PK\x03\x04x')
-        client.admin.post.assert_called_once_with('http://127.0.0.1:8912/admin/order.OrderExcelByEs/file',json={'token':'b'*64},timeout=5)
-        client.close.assert_called_once()
+        client.admin.post.assert_called_once_with('http://127.0.0.1:8912/admin/order.OrderExcelByEs/file',json={'token':'b'*64},timeout=5,stream=True)
+        response.close.assert_called_once();client.close.assert_called_once()
+    def test_token_download_stops_reading_past_size_limit_and_closes(self):
+        response=Mock(status_code=200,headers={'content-type':'application/zip'})
+        consumed=[]
+        def chunks(size):
+            for part in (b'PK'+b'a'*600,b'b'*600,b'never-read'):
+                consumed.append(part);yield part
+        response.iter_content.side_effect=chunks
+        client=Mock();client.admin.post.return_value=response
+        auth=SimpleNamespace(Session=lambda:client,ADMIN_API='http://127.0.0.1:8912',UA='existing-client')
+        def export(manager,args,headers,deadline):return {'raw':manager.download_token('b'*64,timeout=5)}
+        with patch.dict(sys.modules,p2pah_auth=auth),patch.dict(scope,export_dataset=export,MAX_FILE=1024):
+            with self.assertRaisesRegex(ValueError,'es_file_size'):scope['api_dataset'](Q,time.monotonic()+150)
+        self.assertEqual(len(consumed),2);response.close.assert_called_once();client.close.assert_called_once()
     def denied(self):return dict(kind='es_order_structure_bundle',status='unavailable',reason='es_export_permission_denied',stage='not_generated',retryable=False)
     def saved(self,root,q=None):
         path=scope['_receipt_paths'](q or Q,root)[0]

@@ -537,13 +537,18 @@ def api_dataset(args,deadline,*,capture_context=None,archive_root=Path('/var/lib
         status,raw=request('/admin/index/index',timeout=8)
         return status==200 and json.loads(raw).get('code')==1
     def download_token(file_token,timeout=45):
-        response=client.admin.post(auth.ADMIN_API+'/admin/order.OrderExcelByEs/file',json={'token':file_token},timeout=timeout)
-        if response.status_code!=200:raise ValueError('es_download_http')
-        content_type=(response.headers.get('content-type') or '').split(';')[0].strip().lower()
-        if content_type not in ('application/vnd.openxmlformats-officedocument.spreadsheetml.sheet','application/octet-stream','application/zip'):raise ValueError('es_download_type')
-        raw=response.content
-        if len(raw)>MAX_FILE:raise ValueError('es_file_size')
-        return raw
+        response=client.admin.post(auth.ADMIN_API+'/admin/order.OrderExcelByEs/file',json={'token':file_token},timeout=timeout,stream=True)
+        try:
+            if response.status_code!=200:raise ValueError('es_download_http')
+            content_type=(response.headers.get('content-type') or '').split(';')[0].strip().lower()
+            if content_type not in ('application/vnd.openxmlformats-officedocument.spreadsheetml.sheet','application/octet-stream','application/zip'):raise ValueError('es_download_type')
+            chunks=[];size=0
+            for chunk in response.iter_content(65536):
+                size+=len(chunk)
+                if size>MAX_FILE:raise ValueError('es_file_size')
+                chunks.append(chunk)
+            return b''.join(chunks)
+        finally:response.close()
     manager=SimpleNamespace(lock=threading.RLock(),token=None,identity_ok=identity_ok,request=request,download_token=download_token)
     try:
         if capture_context is None:
