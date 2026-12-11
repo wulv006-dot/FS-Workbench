@@ -251,11 +251,26 @@ def export_bundle(manager,args,headers,download,archive=None,deadline=None,priva
     if status!=200 or len(raw)>1024*1024:return {'status':'unavailable','reason':'es_export_request_failed_or_unknown','retryable':False,'stage':'export_sent'}
     payload=json.loads(raw)
     if payload.get('code') in (401,403):return {'status':'unavailable','reason':'es_export_permission_denied','retryable':False,'stage':'not_generated'}
-    urls=(payload.get('data') or {}).get('urls')
+    data=payload.get('data') if isinstance(payload.get('data'),dict) else {}
+    urls=data.get('urls')
+    items=data.get('files')
+    # 2026-12-11: Admin now returns data.files=[{id,token,name,expire}]; each file is fetched by POST /file {token}.
+    if payload.get('code')==1 and urls is None and isinstance(items,list) and callable(getattr(manager,'download_token',None)):
+        tokens=[item.get('token') if isinstance(item,dict) else None for item in items]
+        if (all(isinstance(t,str) and re.fullmatch('[A-Za-z0-9]{16,128}',t) for t in tokens)
+                and all(str(item.get('name','')).lower().endswith('.xlsx') for item in items)):
+            urls=[('token',t) for t in tokens]
     if payload.get('code')!=1 or not isinstance(urls,list) or not 1<=len(urls)<=20 or len(set(urls))!=len(urls):return {'status':'unavailable','reason':'es_export_manifest_invalid','retryable':False,'stage':'export_sent'}
     files=[];failed=0
     for url in urls:
         if time.monotonic()>=deadline:failed+=len(urls)-len(files)-failed;break
+        if isinstance(url,tuple):
+            try:
+                raw=manager.download_token(url[1],max(1,min(45,deadline-time.monotonic())))
+                if len(raw)>MAX_FILE or not raw.startswith(b'PK') or sum(len(v) for v in files)+len(raw)>128*1024*1024:raise ValueError('es_download_format')
+                files.append(raw)
+            except Exception:failed+=1
+            continue
         parts=urlsplit(url)
         if parts.scheme!='https' or parts.hostname!='admin-api.p2pah.cn' or parts.port not in (None,443) or parts.username or parts.password or parts.fragment or not parts.path.lower().endswith('.xlsx'):
             failed+=1;continue
@@ -513,7 +528,20 @@ def api_dataset(args,deadline,*,capture_context=None,archive_root=Path('/var/lib
     def identity_ok(_):
         status,raw=request('/admin/index/index',timeout=8)
         return status==200 and json.loads(raw).get('code')==1
-    manager=SimpleNamespace(lock=threading.RLock(),token=None,identity_ok=identity_ok,request=request)
+    def download_token(file_token,timeout=45):
+        response=client.admin.post(auth.ADMIN_API+'/admin/order.OrderExcelByEs/file',json={'token':file_token},timeout=timeout,stream=True)
+        try:
+            if response.status_code!=200:raise ValueError('es_download_http')
+            content_type=(response.headers.get('content-type') or '').split(';')[0].strip().lower()
+            if content_type not in ('application/vnd.openxmlformats-officedocument.spreadsheetml.sheet','application/octet-stream','application/zip'):raise ValueError('es_download_type')
+            chunks=[];size=0
+            for chunk in response.iter_content(65536):
+                size+=len(chunk)
+                if size>MAX_FILE:raise ValueError('es_file_size')
+                chunks.append(chunk)
+            return b''.join(chunks)
+        finally:response.close()
+    manager=SimpleNamespace(lock=threading.RLock(),token=None,identity_ok=identity_ok,request=request,download_token=download_token)
     try:
         if capture_context is None:
             return dict(export_dataset(manager,args,{'User-Agent':auth.UA},deadline),kind='es_order_structure_bundle')
