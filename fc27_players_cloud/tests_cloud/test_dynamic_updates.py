@@ -160,6 +160,15 @@ class FakeAdminBackend:
         for key in ("title", "more", "icon"):
             if key in payload:
                 row[key] = deepcopy(payload[key])
+        # The real edit endpoint consumes native inputs, even for unchanged properties.
+        for prop in row["more"]["baseprop"]:
+            default = prop["default"]
+            if prop["input_type"] == 4:
+                default["monodromy"] = prop.pop("monodromy", "")
+            else:
+                default["checked_item"] = prop.pop("base", [] if prop["input_type"] == 3 else "")
+                default["monodromy"] = prop.pop("custom", "")
+            default["price"] = prop.pop("price", "")
         if self.tamper_price_on_edit:
             row["price"] = "1.00"
         return {"code": 1}
@@ -191,6 +200,17 @@ class DynamicUpdateTests(unittest.TestCase):
             dynamic_updates_write_enabled=True,
             **overrides,
         )
+
+    def test_dynamic_images_use_configured_proxy_once(self):
+        from player_web import futgg_cards
+        with patch.dict(os.environ, {"FUTGG_PROXY": "http://proxy.test"}), \
+             patch.object(futgg_cards, "_proxy_opener") as opener, \
+             patch.object(futgg_cards, "_direct_image", side_effect=StateError("FUTGG_PROXY_BLOCKED")) as read:
+            with self.assertRaisesRegex(StateError, "FUTGG_PROXY_BLOCKED"):
+                futgg_cards.fetch_dynamic_card_image("123", "456")
+            opener.assert_called_once_with("http://proxy.test")
+            read.assert_called_once_with(opener.return_value, "https://www.fut.gg/players/123/27-456/",
+                                         "123", "27-456", channel="proxy")
 
     def test_unverified_http_source_is_blocked(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -332,7 +352,7 @@ class DynamicUpdateTests(unittest.TestCase):
             fresh = {**frozen, "PS": 18000, "PC": 25000}
             with patch("player_web.dynamic_update_service._load_source_players",
                        return_value={"by_futbin": {"24633": [fresh]}}), \
-                 patch("player_web.dynamic_update_service.fetch_card_image", return_value=(_png_bytes(), [{"channel": "proxy", "outcome": "ok"}])), \
+                 patch("player_web.dynamic_update_service.fetch_dynamic_card_image", return_value=(_png_bytes(), [{"channel": "proxy", "outcome": "ok"}])), \
                  patch("player_web.dynamic_update_service.upload_image", return_value={"attachment_id": 17099999, "url": "https://cdn.example/new.png"}):
                 receipt = execute_dynamic_update_plan(cfg, repo, backend, exec_id, stored_plan, recheck_source=True)
 
@@ -371,7 +391,7 @@ class DynamicUpdateTests(unittest.TestCase):
             exec_id, _ = repo.confirm(plan_resp["plan_id"], "operator", plan_resp["plan_digest"], write_enabled=True)
             stored_plan = repo.get_plan(plan_resp["plan_id"], "operator")
 
-            with patch("player_web.dynamic_update_service.fetch_card_image", return_value=(_png_bytes(), [])), \
+            with patch("player_web.dynamic_update_service.fetch_dynamic_card_image", return_value=(_png_bytes(), [])), \
                  patch("player_web.dynamic_update_service.upload_image", side_effect=ImageUploadError("IMAGE_UPLOAD_UNKNOWN")):
                 receipt = execute_dynamic_update_plan(cfg, repo, backend, exec_id, stored_plan)
 
@@ -410,7 +430,7 @@ class DynamicUpdateTests(unittest.TestCase):
                 "pac": 91, "sho": 87, "pas": 86, "dri": 90, "def": 48, "phy": 78,
                 "playstyles": ["Finesse Shot", "Rapid"], "playstyles_plus": ["Quick Step"], "IS": 21000,
             }])
-            with patch("player_web.dynamic_update_service.fetch_card_image", return_value=(_png_bytes(), [])), \
+            with patch("player_web.dynamic_update_service.fetch_dynamic_card_image", return_value=(_png_bytes(), [])), \
                  patch("player_web.dynamic_update_service.upload_image", return_value={"attachment_id": 17088888, "url": "https://cdn.example/a.png"}):
                 receipt = run_scheduled_dynamic_update(cfg, repo, backend, source_client=source, utc_now=at_due)
 
