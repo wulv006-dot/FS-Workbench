@@ -182,6 +182,92 @@ def _proxy_image(opener, entry: str, player_id: str, card: str,
     return content, (*prefix, "FUTGG_PROXY_OK")
 
 
+def _header(response, name: str) -> str:
+    headers = getattr(response, "headers", None)
+    if not headers:
+        return ""
+    try:
+        value = headers.get(name)
+        if value:
+            return str(value)
+    except AttributeError:
+        pass
+    wanted = name.lower()
+    items = getattr(headers, "items", None)
+    if callable(items):
+        for key, value in items():
+            if str(key).lower() == wanted and value:
+                return str(value)
+    return ""
+
+
+def _scrapling_enabled() -> bool:
+    """Use Scrapling's HTTP Fetcher when its package is available."""
+    if os.environ.get("FUTGG_SCRAPLING_ENABLED", "1").strip().lower() in {"0", "false", "no", "off"}:
+        return False
+    try:
+        from scrapling.fetchers import Fetcher  # noqa: F401
+    except Exception:  # noqa: BLE001 - optional dependency
+        return False
+    return True
+
+
+def _scrapling_get(url: str, proxy: str, accept: str, *, follow_redirects: bool = False):
+    from scrapling.fetchers import Fetcher
+    return Fetcher.get(url, proxy=proxy, timeout=20, follow_redirects=follow_redirects,
+                       impersonate="chrome",
+                       headers={"User-Agent": BROWSER_UA, "Accept": accept})
+
+
+def _scrapling_page(entry: str, player_id: str, card: str, proxy: str) -> bytes:
+    canonical = re.compile(rf"{re.escape(PAGE_ORIGIN)}/players/{player_id}-[a-z0-9%_-]+/{card}/")
+    try:
+        response = _scrapling_get(entry, proxy, "text/html")
+    except Exception:  # noqa: BLE001 - network/fingerprint failure is a lost exit
+        raise StateError("FUTGG_PROXY_UNAVAILABLE") from None
+    status = int(getattr(response, "status", 0) or 0)
+    if status in (301, 302, 307, 308):
+        target = urljoin(entry, _header(response, "location"))
+        if not canonical.fullmatch(target):
+            raise StateError("FUTGG_IDENTITY_MISMATCH")
+        try:
+            response = _scrapling_get(target, proxy, "text/html")
+        except Exception:  # noqa: BLE001
+            raise StateError("FUTGG_PROXY_UNAVAILABLE") from None
+        status = int(getattr(response, "status", 0) or 0)
+    if status != 200:
+        raise _blocked("proxy", entry, status, challenge=status in (403, 429))
+    body = getattr(response, "body", b"") or b""
+    if not 1 <= len(body) <= MAX_PAGE_BYTES:
+        raise StateError("FUTGG_RESPONSE_SIZE")
+    return body
+
+
+def _scrapling_asset(path: str, proxy: str) -> bytes:
+    url = ASSET_ROOT + path
+    try:
+        response = _scrapling_get(url, proxy, "image/png", follow_redirects=True)
+    except Exception:  # noqa: BLE001
+        raise StateError("FUTGG_PROXY_UNAVAILABLE") from None
+    status = int(getattr(response, "status", 0) or 0)
+    if status != 200:
+        raise _blocked("proxy", url, status, challenge=status in (403, 429))
+    body = getattr(response, "body", b"") or b""
+    if _header(response, "content-type").split(";")[0].strip() != "image/png":
+        raise StateError("FUTGG_RESPONSE_FORMAT")
+    if not 1 <= len(body) <= MAX_INPUT_BYTES:
+        raise StateError("FUTGG_RESPONSE_SIZE")
+    return body
+
+
+def _scrapling_image(entry: str, player_id: str, card: str, proxy: str,
+                     prefix: tuple[str, ...]) -> tuple[bytes, tuple[str, ...]]:
+    html = _proxy_retry(lambda: _scrapling_page(entry, player_id, card, proxy), prefix)
+    path = _asset_path(html, card)
+    content = _proxy_retry(lambda: _scrapling_asset(path, proxy), prefix)
+    return content, (*prefix, "FUTGG_SCRAPLING_OK")
+
+
 def _relay_image(opener, entry: str, card: str,
                  prefix: tuple[str, ...]) -> tuple[bytes, tuple[str, ...]]:
     step = "FUTGG_RELAY_READER"
@@ -220,7 +306,15 @@ def fetch_dynamic_card_image(player_id: str, resource_id: str) -> tuple[bytes, t
     entry = f"{PAGE_ORIGIN}/players/{player_id}/{card}/"
     proxy = _proxy_url()
     if proxy:
-        return _proxy_image(_proxy_opener(proxy), entry, player_id, card, ())
+        prefix: tuple[str, ...] = ()
+        if _scrapling_enabled():
+            try:
+                return _scrapling_image(entry, player_id, card, proxy, prefix)
+            except CardFetchError as exc:
+                prefix = exc.events
+            except StateError as exc:
+                prefix = (str(exc),)
+        return _proxy_image(_proxy_opener(proxy), entry, player_id, card, prefix)
     opener = urllib.request.build_opener(_NoRedirect()).open
     try:
         data = _direct_image(opener, entry, player_id, card, channel="direct")
