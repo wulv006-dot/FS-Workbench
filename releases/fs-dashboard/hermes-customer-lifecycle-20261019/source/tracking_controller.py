@@ -513,11 +513,14 @@ class TrackingController:
             days = fields.pop('days', '14')
             period = fields.pop('period', 'mature') if view == 'phase_email_funnel' else 'mature'
             filters = {'tier', 'start_week', 'end_week'}
+            tiers = ('high', 'ultra', 'unverified')
             if view == 'phase_contact_effect':
                 filters.add('channel')
+            else:
+                tiers += ('mid',)
             if (set(fields) - filters or days not in ('7', '14', '30') or period not in ('mature', 'week')
                     or (period == 'week' and fields)
-                    or fields.get('tier', 'high') not in ('high', 'ultra', 'unverified')
+                    or fields.get('tier', 'high') not in tiers
                     or fields.get('channel', 'other') not in CHANNELS):
                 raise ValueError('maintenance_contact_effect_query')
             for bound in ('start_week', 'end_week'):
