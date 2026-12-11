@@ -214,7 +214,7 @@ class DynamicUpdateTests(unittest.TestCase):
                 headers["cf-mitigated"] = "challenge"
             with patch("time.sleep"), self.assertRaises(cards.CardFetchError) as raised:
                 def deny(request, timeout):
-                    raise HTTPError(url, code, "denied", headers, None)
+                    raise HTTPError(url, code, "denied", headers, io.BytesIO(b""))
                 cards._read(deny, url, 100, "image/png", channel="proxy")
             self.assertEqual(str(raised.exception), reason)
             self.assertEqual(raised.exception.events, (
