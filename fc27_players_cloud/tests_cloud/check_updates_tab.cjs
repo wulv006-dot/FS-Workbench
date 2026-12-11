@@ -70,6 +70,7 @@ async function check() {
       plan_id: 'p'.repeat(32),
       plan_digest: 'd'.repeat(64),
       config_revision: 1,
+      expires_at: new Date(Date.now() + 24 * 60 * 60 * 1000).toISOString(),
       tracked_versions: ['Thunderstruck'],
       summary: { listed_matched: 42, ready_count: 1, conflict_count: 1, unchanged_count: 40, image_refresh_count: 1, checked_at: '2026-12-11T12:00:00Z' },
       items: [{
@@ -119,6 +120,15 @@ async function check() {
   assert.equal(elements.kpiConflicts.textContent, '1');
   assert.equal(elements.scopeChecked.disabled, false);
   assert.equal(elements.confirmBottom.disabled, true);
+  assert.match(elements.planMeta.textContent, /可审核至北京时间/);
+
+  // Reopen the tab and resume the same saved preview without sending another scan.
+  replies['GET /api/updates/overview'].latest_plan = replies['POST /api/updates/plan'];
+  vm.runInContext(script, context);
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(elements.kpiReady.textContent, '1');
+  assert.equal(elements.scopeChecked.disabled, false);
+  assert.equal(calls.filter(key => key === 'POST /api/updates/plan').length, 1);
 
   elements.scopeChecked.checked = true;
   elements.scopeChecked.onchange();
