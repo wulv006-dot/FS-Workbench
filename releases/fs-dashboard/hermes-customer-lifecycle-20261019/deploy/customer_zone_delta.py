@@ -150,6 +150,10 @@ SCOPES = {SCOPE: (TARGETS, NEW_FILES), EMAIL_SCOPE: (EMAIL_TARGETS, EMAIL_FILES)
           MID_SCOPE: (MID_TARGETS, MID_NEW),
           EMAIL_COPY_SCOPE: (EMAIL_COPY_TARGETS, set()),
           WEEKLY_SCOPE: (WEEKLY_TARGETS, {WEEKLY_SOURCE}),
+          'customer-zone-email-wording-20261211': ({
+              **{name: target for name, target in EMAIL_TARGETS.items()
+                 if name.startswith('source/coupon-email-templates/')},
+              COUPON_COPY: RETENTION_EFFECTS_TARGETS[COUPON_COPY]}, set()),
           'customer-zone-mail-domains-20261209': ({
               'source/maintenance_email.py': EMAIL_TARGETS['source/maintenance_email.py'],
               'source/maintenance_outreach.py': TARGETS['source/maintenance_outreach.py']}, set()),
