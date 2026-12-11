@@ -12,6 +12,12 @@ import re
 import sqlite3
 import uuid
 
+def worker_error(error):
+    if isinstance(error, sqlite3.OperationalError):
+        return f'{type(error).__name__}: {error}'
+    return type(error).__name__
+
+
 CONTRACT = 'fs-customer-tracking-20261019-pool-v2'
 SHANGHAI = timezone(timedelta(hours=8))
 DEFAULT_CONFIG = {'profile':'FC27','site_id':266,'product_types':['Coins','Items'],

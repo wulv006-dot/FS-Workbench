@@ -12,7 +12,7 @@ import sqlite3
 import tempfile
 import uuid
 
-from customer_tracking import ID, SHANGHAI, payment_moment
+from customer_tracking import ID, SHANGHAI, payment_moment, worker_error
 
 
 TRACKING_DB = Path('/var/lib/fs-hermes-fc/fs/customer-tracking/tracking.db')
@@ -668,7 +668,7 @@ class VipMaintenance:
                 self.source = vip_followup
             status = self._refresh(week, now, scope)
         except Exception as error:
-            logging.getLogger(__name__).error('VIP %s refresh failed: %s', scope, type(error).__name__)
+            logging.getLogger(__name__).error('VIP %s refresh failed: %s', scope, worker_error(error))
             status = 'failed'
         with self.store.db() as db:
             db.execute(f'UPDATE {refresh} SET status=?,updated_at=? WHERE attempted_at=?', (status, stamp, stamp))

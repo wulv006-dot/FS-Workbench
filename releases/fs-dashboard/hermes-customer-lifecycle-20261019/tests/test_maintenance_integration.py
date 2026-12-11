@@ -113,6 +113,80 @@ class Bridge:
 
 
 class Integration(unittest.TestCase):
+    def test_idle_update_skips_projection_work_until_revision_changes(self):
+        with patch.object(self.service, 'advance', wraps=self.service.advance) as advance:
+            self.service.update()
+            self.service.update()
+            self.assertEqual(1, advance.call_count)
+            self.source.revision = '2'
+            self.service.update()
+            self.assertEqual(2, advance.call_count)
+
+    def test_effects_run_at_0510_and_once_more_for_a_late_revision_across_restart(self):
+        self.now = INIT.replace(hour=5, minute=9)
+        with patch.object(Maintenance, 'update_effects', autospec=True) as compute:
+            self.service.run_due_effects()
+            compute.assert_not_called()
+            self.now += timedelta(minutes=1)
+            self.service.run_due_effects()
+            self.service.run_due_effects()
+            self.assertEqual(1, compute.call_count)
+            self.service = Maintenance(self.store, source=self.source, clock=lambda: self.now)
+            self.service.run_due_effects()
+            self.assertEqual(1, compute.call_count)
+            self.source.revision = 'late'
+            self.service.run_due_effects()
+            self.source.revision = 'another'
+            self.service.run_due_effects()
+            self.assertEqual(2, compute.call_count)
+            self.now += timedelta(days=1)
+            self.service.run_due_effects()
+            self.assertEqual(3, compute.call_count)
+
+    def test_idle_weekly_sync_never_takes_write_reservation(self):
+        sync = self.service.mamba_sync
+        statements = []
+
+        @contextmanager
+        def traced_connection():
+            with self.db() as db:
+                db.set_trace_callback(statements.append)
+                yield db
+
+        with patch.object(self.service.ledger, 'connection', traced_connection):
+            sync.run()
+        self.assertNotIn('BEGIN IMMEDIATE', statements)
+
+    def test_confirmation_wakes_dispatch_and_timeout_still_checks_queue(self):
+        controller = TrackingController(self.path.parent/'worker', lambda user: user == 'admin', auto_start=False)
+        controller.maintenance = self.service
+        ledger = self.service.ledger
+        ledger.save_rule('rule', 0, dict(enabled=True, priority=1, template=TEMPLATE, daily_quota=1), 'admin', INIT)
+        ident = ledger.enqueue('event', 'customer', 'fixture@example.invalid', 'rule', INIT)
+        ledger.commit_review(ident, dict(digest='pass', decision='pass'), 'pass', INIT)
+        event = controller.phase_events['dispatch']
+        payload = dict(kind='hermes_customer_tracking', action='phase_decide', ids=[ident],
+                       viewer='admin', request_id='confirm', decision='confirmed')
+        status, receipt = controller.post('admin', payload)
+        self.assertEqual((200, [ident], 'confirmed'), (status, receipt['changed'], ledger.entry(ident)['state']))
+        waits = []
+        def wait(timeout):
+            waits.append((timeout, event.is_set()))
+            if len(waits) == 3:
+                raise StopIteration
+            return event.is_set()
+        with patch.object(event, 'wait', wait), patch.object(self.service, 'dispatch') as dispatch:
+            with self.assertRaises(StopIteration):
+                controller._phase_loop('dispatch', 300, 15)
+        self.assertEqual([(15, True), (300, False), (300, False)], waits)
+        self.assertEqual(2, dispatch.call_count)
+
+    def test_vip_refresh_logs_sqlite_lock_reason(self):
+        with patch.object(self.vip, '_refresh', side_effect=sqlite3.OperationalError('database is locked')):
+            with self.assertLogs('vip_maintenance', level='ERROR') as errors:
+                self.vip.refresh()
+        self.assertIn('OperationalError: database is locked', errors.output[0])
+
     def mid_fixture(self, customers, *, age=38, limit=31):
         from maintenance_email import MambaOutbox
 

@@ -50,7 +50,7 @@ class BridgeLedgerTest(unittest.TestCase):
             self.assertEqual(state, self.ledger.entry(entry)['state'])
             entries.append(entry)
         self.assertEqual([(entries[0], 'admin-77'), (entries[2], '88')],
-                         [(row['id'], row['job_id']) for row in self.ledger.reconcile_queue()])
+                         [(row['id'], row['job_id']) for row in self.ledger.reconcile_queue(NOW)])
         self.assertCountEqual([entries[1], entries[3]], [row['id'] for row in self.ledger.manual_queue()])
 
 
@@ -90,7 +90,7 @@ class BridgeLedgerTest(unittest.TestCase):
                 self.assertEqual('unknown' if conflict else 'rejected', actual['state'])
                 manual_ids = [row['id'] for row in self.ledger.manual_queue()]
                 self.assertEqual(bool(conflict), entry in manual_ids)
-                self.assertNotIn(entry, [row['id'] for row in self.ledger.reconcile_queue()])
+                self.assertNotIn(entry, [row['id'] for row in self.ledger.reconcile_queue(NOW)])
                 if conflict:
                     self.assertEqual([conflict], actual['result']['identity_conflicts'])
                 self.rule(case + '-other')

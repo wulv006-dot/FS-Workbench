@@ -159,7 +159,7 @@ class LedgerTest(unittest.TestCase):
                 self.assertEqual(job, row['job_id'])
                 self.assertIsNone(self.ledger.claim(entry, NOW))
         self.assertEqual(3, len(self.ledger.manual_queue()))
-        self.assertEqual(2, len(self.ledger.reconcile_queue()))
+        self.assertEqual(2, len(self.ledger.reconcile_queue(NOW)))
 
     def test_claim_timestamp_order_cannot_hide_a_committed_customer_reservation(self):
         first = self.approved('later-clock', 'same', 'r1')

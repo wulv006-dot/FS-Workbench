@@ -165,7 +165,13 @@ THEME_FILES = {
     'management/management-live.css': (MANAGEMENT_ASSETS + 'management-live.css',
         '/var/lib/fs-navigation-formal-static/management-home-profit-9f3ebcdd6009/management-live.css'),
 }
-SCOPES = {SHARED_THEME_SCOPE: ({name: target for name, (_, target) in THEME_FILES.items()}, set()),
+SCHEDULE_SCOPE = 'customer-background-schedule-20261211'
+SCHEDULE_TARGETS = {f'source/{name}.py': f'/opt/fs-hermes-fc/{name}.py' for name in (
+    'controller', 'tracking_controller', 'maintenance_service', 'maintenance_ledger',
+    'maintenance_reconcile', 'maintenance_mamba_sync', 'customer_tracking', 'vip_maintenance')}
+
+SCOPES = {SCHEDULE_SCOPE: (SCHEDULE_TARGETS, set()),
+          SHARED_THEME_SCOPE: ({name: target for name, (_, target) in THEME_FILES.items()}, set()),
           CUSTOMER_THEME_SCOPE: ({name: TARGETS[name] for name in ('frontend/index.html', 'frontend/page.css', 'frontend/phase.js')}, set()),
           SCOPE: (TARGETS, NEW_FILES), EMAIL_SCOPE: (EMAIL_TARGETS, EMAIL_FILES),
           RETENTION_SCOPE: (RETENTION_TARGETS, {RETENTION_NEW}),
@@ -242,6 +248,8 @@ def prepare(repo, source_commit, previous_commit, capture, stage, scope=SCOPE):
         path = RANGE_SOURCE if name == RANGE_CANDIDATE else f'{RELEASE}/{name}'
         if scope == SHARED_THEME_SCOPE:
             path = THEME_FILES[name][0]
+        elif scope == SCHEDULE_SCOPE and name == 'source/controller.py':
+            path = 'releases/fs-dashboard/knowledge-layering-20261023/source/controller.py'
         data = blob(source_commit, path)
         baseline_path = path
         if scope == SHARED_THEME_SCOPE:

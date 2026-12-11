@@ -14,6 +14,7 @@ from threading import Lock
 from time import perf_counter
 
 from customer_segments import ConfigCommitUnknown, load_config, thresholds, write_config
+from customer_tracking import worker_error
 from maintenance_contact_effects import outreach_mail, read_contact_effects, read_email_funnel, refresh_contact_effects
 from maintenance_dispatch import Bridge, Dispatcher, checked_template
 from maintenance_effects import effects
@@ -66,6 +67,9 @@ CREATE TABLE IF NOT EXISTS maintenance_changes (
 );
 CREATE TABLE IF NOT EXISTS maintenance_outcomes (
     days INTEGER PRIMARY KEY, observed_at TEXT NOT NULL, body TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS maintenance_effect_schedule (
+    day TEXT PRIMARY KEY, runs INTEGER NOT NULL, facts_token TEXT NOT NULL
 );
 CREATE TABLE IF NOT EXISTS maintenance_contact_outcomes (days INTEGER PRIMARY KEY, body TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS maintenance_decisions (
@@ -517,6 +521,8 @@ class Maintenance:
         self.clock = clock or (lambda: datetime.now(SHANGHAI))
         self.cache_lock = Lock()
         self._facts_cache = {}
+        self._advanced_revision = None
+        self._rule_generation = 0
         self._usage = None
         self.recommendation_pool = RecommendationPool(self.ledger, self.admin, self.usage)
         self.outreach = Outreach(lambda *args: self.admin.contact_orders(*args), template_path)
@@ -595,7 +601,9 @@ class Maintenance:
             self.recommendation_pool.enqueue_stock(facts, self.clock)
         except REVIEW_READ_ERRORS as error:
             # A failed stock preflight must not interrupt the existing review queue.
-            LOGGER.warning('Maintenance stock preflight unavailable: %s', type(error).__name__)
+            LOGGER.warning('Maintenance stock preflight unavailable: %s', worker_error(error))
+            return False
+        return True
 
     def _void_corrected(self, facts, at):
         with self.ledger.db(write=True) as db:
@@ -932,14 +940,21 @@ class Maintenance:
 
     def update(self):
         at = self.clock()
-        for entry in self.ledger.queue(('ready',), sql_filter='AND ready_at<=?', params=(stamp(at - timedelta(days=3)),)):
+        expiring = self.ledger.queue(('ready',), sql_filter='AND ready_at<=?', params=(stamp(at - timedelta(days=3)),))
+        for entry in expiring:
             self.ledger.expire(entry['id'], at)
         try:
             facts = self.facts()
         except LookupError:
             return
-        config, _, _ = load_config(self.config_path)
-        self.advance(facts, config)
+        config, version, _ = load_config(self.config_path)
+        revision = (facts.token, at.astimezone(SHANGHAI).date(), version, self._rule_generation)
+        if self._advanced_revision == revision and not expiring and not self.ledger.review_queue(at, limit=1):
+            return
+        if self.advance(facts, config):
+            self._advanced_revision = revision
+        else:
+            self._advanced_revision = None
         reviewing = self.ledger.review_queue(at)
         if not reviewing:
             return
@@ -966,7 +981,7 @@ class Maintenance:
                 detail = str(error)
                 code = detail if re.fullmatch(r'maintenance_[a-z_]+', detail) else type(error).__name__
                 self.ledger.fail_review(entry['id'], self.clock(), code)
-                failures[code] += 1
+                failures[worker_error(error) if isinstance(error, sqlite3.OperationalError) else code] += 1
         if failures:
             LOGGER.warning('Maintenance review failures by cause: %s', dict(failures))
 
@@ -977,7 +992,7 @@ class Maintenance:
             except REVIEW_READ_ERRORS + (subprocess.SubprocessError,) as error:
                 identity_reason = str(error) if isinstance(error, PendingIdentity) else None
                 self.ledger.defer_dispatch(row['id'], self.clock(), identity_reason)
-                LOGGER.warning('Maintenance dispatch %s deferred: %s', row['id'], type(error).__name__)
+                LOGGER.warning('Maintenance dispatch %s deferred: %s', row['id'], worker_error(error))
 
     def config_view(self):
         config, version, source = load_config(self.config_path)
@@ -1025,7 +1040,9 @@ class Maintenance:
             check_rule(body, template)
         stored = {field: body[field] for field in (
             'tier', 'stage', 'customer_type', 'enabled', 'priority', 'daily_quota', 'alert', 'owner', 'coupon_id')}
-        return self.ledger.save_rule(ident, body['expected_version'], dict(stored, template=template), actor, self.clock())
+        saved = self.ledger.save_rule(ident, body['expected_version'], dict(stored, template=template), actor, self.clock())
+        self._rule_generation += 1
+        return saved
 
     @staticmethod
     def _approved_manual_rules(db):
@@ -1107,7 +1124,7 @@ class Maintenance:
             self.dispatcher.once(ident)
         except REVIEW_READ_ERRORS + (subprocess.SubprocessError,) as error:
             # The original request can resume a failed read. A durable claim never calls grant again.
-            LOGGER.warning('Manual maintenance dispatch check failed: %s', type(error).__name__)
+            LOGGER.warning('Manual maintenance dispatch check failed: %s', worker_error(error))
         return self.manual_grant_receipt(actor, request_id)
 
     def group_view(self, offset=0, *, tier=None, stage=None, customer_type=None):
@@ -1486,9 +1503,25 @@ class Maintenance:
             value['rate'] = value['returned']/value['events']
         return dict(result)
 
-    def update_effects(self):
-        at = self.clock()
+    def run_due_effects(self):
+        now = self.clock().astimezone(SHANGHAI)
+        if (now.hour, now.minute) < (5, 10):
+            return
+        day = now.date().isoformat()
+        with self.ledger.db() as db:
+            last = db.execute('SELECT runs,facts_token FROM maintenance_effect_schedule WHERE day=?', (day,)).fetchone()
+        if last and (last['runs'] >= 2 or last['facts_token'] == canonical(self.source.token())):
+            return
         facts = self.facts()
+        self.update_effects(facts)
+        with self.ledger.db(write=True) as db:
+            db.execute('INSERT OR REPLACE INTO maintenance_effect_schedule VALUES(?,?,?)',
+                       (day, last['runs'] + 1 if last else 1, canonical(facts.token)))
+
+    def update_effects(self, facts=None):
+        at = self.clock()
+        if facts is None:
+            facts = self.facts()
         with self.ledger.db() as db:
             entries = []
             rows = db.execute(f"""SELECT c.*,e.event_at,e.body FROM maintenance_entries c
