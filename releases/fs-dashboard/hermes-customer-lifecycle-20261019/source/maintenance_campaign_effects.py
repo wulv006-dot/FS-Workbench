@@ -87,7 +87,7 @@ def ga4_reports(reader, tag, start, ends):
     # The GA4 property uses whole Beijing dates. The FS order windows keep the exact send time.
     fields = dict(sessionManualMedium=UTM_PARAMS['utm_medium'], sessionManualCampaignName=tag)
     filters = [dict(filter=dict(fieldName='sessionManualSource',
-                                inListFilter=dict(values=[UTM_PARAMS['utm_source'], 'mambasend'], caseSensitive=True)))]
+                                inListFilter=dict(values=[UTM_PARAMS['utm_source'], 'mambasend'], caseSensitive=False)))]
     filters.extend(dict(filter=dict(fieldName=field,
                                     stringFilter=dict(matchType='EXACT', value=value, caseSensitive=True)))
                    for field, value in fields.items())
