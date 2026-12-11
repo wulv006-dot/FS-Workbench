@@ -179,7 +179,8 @@ def persist_critical_alerts(directory, value, previous):
     updated = dict.fromkeys(issues, 0)
     recovered = []
     for code in sorted(active.keys() - issues.keys()):
-        misses = active[code] + 1 if verified and code not in present else 0
+        rpg_task_unverified = code.startswith('rpg_task_failed:') and 'rpg_state_unavailable' in present
+        misses = active[code] + 1 if verified and code not in present and not rpg_task_unverified else 0
         if misses == 2:
             recovered.append(code)
         else:

@@ -99,6 +99,22 @@ class CriticalAlertTests(unittest.TestCase):
         self.assertEqual(self.calls[1]['recovered_codes'], [gallery])
         self.assertIn('已恢复：' + gallery, format_message(self.calls[1]))
 
+    def test_rpg_state_outage_does_not_confirm_task_recovery(self):
+        from probe_worker import main as probe
+
+        rpg_task = 'rpg_task_failed:poe2:collect:123456abcdef'
+        gallery = 'gallery_task_unconfirmed'
+        self.scan(rpg_task, gallery)
+        with patch('probe_worker.fc_report', side_effect=lambda:{'status':'healthy','issues':[]}), \
+                patch('probe_worker.state', return_value='active'), \
+                patch('probe_worker.urllib.request.build_opener', side_effect=TimeoutError):
+            for _ in range(2):
+                self.save_report(probe())
+        self.assertEqual(self.calls[-1]['recovered_codes'], [gallery])
+        self.scan()
+        self.scan()
+        self.assertIn(rpg_task, self.calls[-1]['recovered_codes'])
+
     def test_first_live_scan_seeds_existing_installation_and_ignores_old_outbox(self):
         legacy = 'worker_unhealthy_or_unknown'
         gallery = 'gallery_task_unconfirmed'
