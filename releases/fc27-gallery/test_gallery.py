@@ -139,6 +139,10 @@ class FakeAdmin:
         return 200, json.dumps({'code': 1, 'data': result})
 
 
+def offline_storefront(*, rows):
+    raise ValueError('storefront_read_failed:your')
+
+
 def matching_storefront(*, rows):
     return [
         {'package': package, 'platform': platform, 'product_id': row['id'] + 2,
@@ -221,7 +225,7 @@ class GalleryRunTests(unittest.TestCase):
         admin = FakeAdmin()
         with TemporaryDirectory() as root, patch('runner.ROOT', Path(root)):
             job = {'id': 'test', 'kind': 'apply', 'revision': 1, 'settings': SETTINGS}
-            run_task(job, admin, storefront_reader=matching_storefront)
+            run_task(job, admin, storefront_reader=offline_storefront)
             writes = [(path, params) for path, params, data in admin.calls if data is not None]
             self.assertEqual([int(params['id'][0]) for path, params in writes
                               if path == '/admin/goods.Goods/edit'],
@@ -236,6 +240,58 @@ class GalleryRunTests(unittest.TestCase):
             run_task(second, admin, storefront_reader=matching_storefront)
             self.assertTrue(all(data is None for _, _, data in admin.calls))
             self.assertEqual(second['status'], 'confirmed')
+
+    def test_reconcile_checks_every_admin_target_and_never_replays_a_write(self):
+        from runner import run_task
+        from storage import atomic, read
+
+        admin = FakeAdmin()
+        with TemporaryDirectory() as root, patch('runner.ROOT', Path(root)):
+            prior = {'id': 'original', 'kind': 'apply', 'revision': 1, 'settings': SETTINGS}
+            run_task(prior, admin, storefront_reader=matching_storefront)
+            path = Path(root, 'jobs', 'original.json')
+            prior.update(status='uncertain', error='storefront_read_failed:your')
+            atomic(path, prior)
+            admin.calls.clear()
+            check = {'id': 'check', 'kind': 'reconcile'}
+            row = admin.rows[188201267]
+            target = row['more']['lv_price']
+            row['more']['lv_price'] = prior['view']['plan'][3]['before']
+            with self.assertRaisesRegex(ValueError, 'reconcile_price'):
+                run_task(check, admin, storefront_reader=offline_storefront)
+            self.assertEqual(read(path)['status'], 'uncertain')
+            row['more']['lv_price'] = target
+            run_task(check, admin, storefront_reader=offline_storefront)
+            self.assertEqual(read(path)['status'], 'confirmed')
+            self.assertEqual(len(read(path)['reconciliation']), 6)
+            self.assertEqual(check['status'], 'confirmed_reconciled')
+            self.assertTrue(all(data is None for _, _, data in admin.calls))
+
+    def test_preview_can_quote_using_admin_when_storefront_is_offline(self):
+        from runner import run_task
+
+        with TemporaryDirectory() as root, patch('runner.ROOT', Path(root)):
+            job = {'id': 'preview', 'kind': 'preview', 'revision': 1, 'settings': SETTINGS}
+            run_task(job, FakeAdmin(), storefront_reader=offline_storefront)
+            self.assertEqual(job['status'], 'previewed')
+            self.assertEqual(len(job['view']['plan']), 6)
+            self.assertEqual(job['view']['storefront'], [])
+
+    def test_failed_admin_readback_leaves_dispatched_write_uncertain(self):
+        from runner import run_task
+
+        class UnreadableAfterWrite(FakeAdmin):
+            def request(self, path, *, data, token):
+                if data is None and any(payload is not None for _, _, payload in self.calls):
+                    return 503, b'{"code":0}'
+                return super().request(path, data=data, token=token)
+
+        with TemporaryDirectory() as root, patch('runner.ROOT', Path(root)):
+            job = {'id': 'apply', 'kind': 'apply', 'revision': 1, 'settings': SETTINGS}
+            with self.assertRaisesRegex(ValueError, 'write_uncertain_do_not_replay'):
+                run_task(job, UnreadableAfterWrite(), storefront_reader=offline_storefront)
+            self.assertEqual(job['steps'][-1]['status'], 'uncertain')
+            self.assertEqual(job['steps'][-1]['reason'], 'backend_request_rejected')
 
     def test_preview_reports_incremental_and_storefront_totals_without_admin_writes(self):
         from runner import run_task
