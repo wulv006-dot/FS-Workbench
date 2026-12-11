@@ -1,7 +1,7 @@
 (() => {
   "use strict";
   const page = document.body.dataset.page;
-  const prefix = location.pathname.replace(/\/(?:index|models)\.html$|\/$/, "");
+  const prefix = location.pathname.replace(/\/(?:index|models|updates)\.html$|\/$/, "");
   const $ = id => document.getElementById(id);
   const state = {csrf:"", role:"", write:false, auth:false, plan:null, challenge:"", collection:"", snapshot:"", rows:[], selected:{upload:new Set(),tags:new Set(),recommend:new Set()}, modelSelected:new Set(), modelResult:null, modelPage:1, candidatePage:1, pageSize:20, filter:{}, querySerial:0, candidateSerial:0};
   function msg(id,value,kind="muted") { const el=$(id); el.className=kind; el.textContent=String(value); }

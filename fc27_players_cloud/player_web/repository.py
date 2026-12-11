@@ -122,6 +122,25 @@ class Repository:
                     after_json TEXT, updated_at TEXT NOT NULL,
                     PRIMARY KEY(execution_id,model_id)
                 );
+                CREATE TABLE dynamic_update_config (
+                    key TEXT PRIMARY KEY,
+                    value_json TEXT NOT NULL,
+                    updated_at TEXT NOT NULL,
+                    updated_by TEXT NOT NULL
+                );
+                CREATE TABLE dynamic_update_receipts (
+                    id TEXT PRIMARY KEY,
+                    trigger TEXT NOT NULL,
+                    schedule_date TEXT,
+                    actor TEXT NOT NULL,
+                    created_at TEXT NOT NULL,
+                    completed_at TEXT,
+                    status TEXT NOT NULL,
+                    tracked_versions_json TEXT NOT NULL,
+                    summary_json TEXT NOT NULL,
+                    items_json TEXT NOT NULL,
+                    execution_id TEXT
+                );
             """)
             db.execute("INSERT INTO meta VALUES (?,?)", ("instance_id", uuid.uuid4().hex))
             db.execute("INSERT INTO meta VALUES (?,?)", ("schema_version", "1"))
@@ -488,3 +507,151 @@ class Repository:
             return {row["status"]: row["count"] for row in db.execute(
                 "SELECT status, COUNT(*) AS count FROM executions GROUP BY status"
             )}
+
+    def ensure_dynamic_update_tables(self) -> None:
+        """幂等建表，保持 schema_version=1 / feature_parity_schema=2 不变以兼容回滚。"""
+        with self.connection() as db:
+            db.execute("BEGIN IMMEDIATE")
+            db.execute("""
+                CREATE TABLE IF NOT EXISTS dynamic_update_config (
+                    key TEXT PRIMARY KEY,
+                    value_json TEXT NOT NULL,
+                    updated_at TEXT NOT NULL,
+                    updated_by TEXT NOT NULL
+                )
+            """)
+            db.execute("""
+                CREATE TABLE IF NOT EXISTS dynamic_update_receipts (
+                    id TEXT PRIMARY KEY,
+                    trigger TEXT NOT NULL,
+                    schedule_date TEXT,
+                    actor TEXT NOT NULL,
+                    created_at TEXT NOT NULL,
+                    completed_at TEXT,
+                    status TEXT NOT NULL,
+                    tracked_versions_json TEXT NOT NULL,
+                    summary_json TEXT NOT NULL,
+                    items_json TEXT NOT NULL,
+                    execution_id TEXT
+                )
+            """)
+            db.commit()
+
+    def get_dynamic_update_config(self) -> dict[str, Any] | None:
+        self.ensure_dynamic_update_tables()
+        with self.connection() as db:
+            row = db.execute(
+                "SELECT value_json, updated_at, updated_by FROM dynamic_update_config WHERE key='default'"
+            ).fetchone()
+            if not row:
+                return None
+            data = json.loads(row["value_json"])
+            data["updated_at"] = row["updated_at"]
+            data["updated_by"] = row["updated_by"]
+            return data
+
+    def save_dynamic_update_config(self, config: Mapping[str, Any], actor: str) -> dict[str, Any]:
+        self.ensure_dynamic_update_tables()
+        stamp = now()
+        clean = dict(config)
+        clean.pop("updated_at", None)
+        clean.pop("updated_by", None)
+        with self.connection() as db:
+            db.execute("BEGIN IMMEDIATE")
+            db.execute(
+                "INSERT INTO dynamic_update_config(key,value_json,updated_at,updated_by) VALUES ('default',?,?,?) "
+                "ON CONFLICT(key) DO UPDATE SET value_json=excluded.value_json, updated_at=excluded.updated_at, updated_by=excluded.updated_by",
+                (canonical(clean), stamp, actor),
+            )
+            db.execute(
+                "INSERT INTO audit(created_at,actor,event,object_id,detail_json) VALUES (?,?,?,?,?)",
+                (stamp, actor, "dynamic_update_config_saved", "default", canonical(clean)),
+            )
+            db.commit()
+        return {**clean, "updated_at": stamp, "updated_by": actor}
+
+    def save_dynamic_update_receipt(
+        self,
+        *,
+        trigger: str,
+        actor: str,
+        status: str,
+        tracked_versions: Sequence[str],
+        summary: Mapping[str, Any],
+        items: Sequence[Mapping[str, Any]],
+        execution_id: str | None = None,
+        schedule_date: str | None = None,
+        receipt_id: str | None = None,
+        created_at: str | None = None,
+        completed_at: str | None = None,
+    ) -> dict[str, Any]:
+        self.ensure_dynamic_update_tables()
+        rid = receipt_id or uuid.uuid4().hex
+        created = created_at or now()
+        completed = completed_at or now()
+        with self.connection() as db:
+            db.execute("BEGIN IMMEDIATE")
+            db.execute(
+                "INSERT INTO dynamic_update_receipts "
+                "(id,trigger,schedule_date,actor,created_at,completed_at,status,tracked_versions_json,summary_json,items_json,execution_id) "
+                "VALUES (?,?,?,?,?,?,?,?,?,?,?) "
+                "ON CONFLICT(id) DO UPDATE SET completed_at=excluded.completed_at, status=excluded.status, "
+                "summary_json=excluded.summary_json, items_json=excluded.items_json, execution_id=COALESCE(excluded.execution_id, dynamic_update_receipts.execution_id)",
+                (
+                    rid, trigger, schedule_date, actor, created, completed, status,
+                    canonical(list(tracked_versions)), canonical(dict(summary)),
+                    canonical(list(items)), execution_id,
+                ),
+            )
+            db.commit()
+        return self.get_dynamic_update_receipt(rid)
+
+    def get_dynamic_update_receipt(self, receipt_id: str) -> dict[str, Any]:
+        self.ensure_dynamic_update_tables()
+        with self.connection() as db:
+            row = db.execute("SELECT * FROM dynamic_update_receipts WHERE id=?", (receipt_id,)).fetchone()
+            if not row:
+                raise StateError("DYNAMIC_RECEIPT_NOT_FOUND")
+            return {
+                "id": row["id"],
+                "trigger": row["trigger"],
+                "schedule_date": row["schedule_date"],
+                "actor": row["actor"],
+                "created_at": row["created_at"],
+                "completed_at": row["completed_at"],
+                "status": row["status"],
+                "tracked_versions": json.loads(row["tracked_versions_json"]),
+                "summary": json.loads(row["summary_json"]),
+                "items": json.loads(row["items_json"]),
+                "execution_id": row["execution_id"],
+            }
+
+    def list_dynamic_update_receipts(self, limit: int = 30) -> list[dict[str, Any]]:
+        self.ensure_dynamic_update_tables()
+        with self.connection() as db:
+            rows = db.execute(
+                "SELECT id,trigger,schedule_date,actor,created_at,completed_at,status,tracked_versions_json,summary_json,execution_id "
+                "FROM dynamic_update_receipts ORDER BY created_at DESC LIMIT ?",
+                (limit,),
+            ).fetchall()
+            return [{
+                "id": row["id"],
+                "trigger": row["trigger"],
+                "schedule_date": row["schedule_date"],
+                "actor": row["actor"],
+                "created_at": row["created_at"],
+                "completed_at": row["completed_at"],
+                "status": row["status"],
+                "tracked_versions": json.loads(row["tracked_versions_json"]),
+                "summary": json.loads(row["summary_json"]),
+                "execution_id": row["execution_id"],
+            } for row in rows]
+
+    def has_scheduled_receipt_for_date(self, schedule_date: str) -> bool:
+        self.ensure_dynamic_update_tables()
+        with self.connection() as db:
+            row = db.execute(
+                "SELECT 1 FROM dynamic_update_receipts WHERE trigger='scheduled' AND schedule_date=? LIMIT 1",
+                (schedule_date,),
+            ).fetchone()
+            return row is not None

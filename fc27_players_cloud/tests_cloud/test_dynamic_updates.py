@@ -1,0 +1,453 @@
+"""Dynamic player updates: version tracking, field diff, narrow write + auto card image refresh, 03:00 scheduler."""
+from __future__ import annotations
+
+import io
+import json
+import os
+import tempfile
+import time
+import unittest
+from copy import deepcopy
+from dataclasses import replace
+from datetime import datetime, timezone
+from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import patch
+
+from PIL import Image
+
+from player_web.direct_model_payload import ATTRIBUTE_COLUMNS
+from player_web.dynamic_update_service import (
+    edit_model_dynamic_attributes,
+    export_receipt_csv,
+    execute_dynamic_update_plan,
+    get_dynamic_config,
+    prepare_dynamic_update_plan,
+    read_coins_linkage,
+    run_scheduled_dynamic_update,
+    save_dynamic_config,
+    should_run_scheduled_update,
+)
+from player_web.main import App
+from player_web.media_client import ImageUploadError
+from player_web.repository import Repository, StateError
+from player_web.settings import Settings
+from tests_cloud.test_feature_parity import configuration
+from 球员维护工具.admin_client import AdminClient
+from 球员维护工具.player_database import PlayerQueryResult
+
+
+def _png_bytes(color=(120, 40, 200, 255), size=(440, 615)) -> bytes:
+    buf = io.BytesIO()
+    img = Image.new("RGBA", size, color)
+    img.putpixel((0, 0), (0, 0, 0, 0))
+    img.save(buf, format="PNG")
+    return buf.getvalue()
+
+
+def _make_baseprop(values: dict[str, object]) -> list[dict]:
+    props = []
+    for index, (prop_name, col_name) in enumerate(ATTRIBUTE_COLUMNS.items()):
+        kind = 3 if prop_name in ("AlternativePositions", "Playstyles", "Playstyles+") else (
+            4 if prop_name in ("IS", "Skills", "WeakFoot", "Player_Height", "PAC", "SHO", "PAS", "DRI", "DEF", "PHY") else 2
+        )
+        raw = "normal" if col_name is None else values.get(col_name, "")
+        options = [s.strip() for s in str(raw).split(",") if s.strip()] if kind == 3 else ([str(raw)] if raw != "" else [])
+        extra_opts = {
+            "Position": ["RM", "RM++", "RW", "RW++", "CM", "CDM", "CDM++"],
+            "Rating": ["88", "89", "90", "91", "92"],
+            "Playstyles+": ["Quick Step", "Technical", "Finesse Shot"],
+            "Playstyles": ["Finesse Shot", "Rapid", "Technical", "Incisive Pass"],
+            "AlternativePositions": ["RM", "RW", "CAM", "ST", "CM", "CDM"],
+            "Version": ["Thunderstruck", "RTTK", "Gold Rare"],
+        }.get(prop_name, [])
+        all_names = list(dict.fromkeys([*options, *extra_opts]))
+        pvs = [{"id": 70000 + index * 100 + i, "name": item, "checked": item in options} for i, item in enumerate(all_names)]
+        by_name = {pv["name"]: pv["id"] for pv in pvs}
+        if kind == 3:
+            checked = [by_name[item] for item in options]
+            default = {"checked_item": checked, "price": [0] * len(checked), "monodromy": ""}
+        elif kind == 4:
+            default = {"checked_item": "0", "price": "0", "monodromy": str(raw)}
+        else:
+            checked = by_name[options[0]] if options else ""
+            default = {"checked_item": checked, "price": "0", "monodromy": ""}
+        props.append({
+            "id": 40000 + index,
+            "name": prop_name,
+            "input_type": kind,
+            "value_type": 1 if prop_name == "Player_Height" or kind != 4 else 2,
+            "pvs": pvs,
+            "default": default,
+        })
+    return props
+
+
+def _make_model(model_id: int, futbin_id: str, title: str, values: dict[str, object], *,
+                icon: int = 16550001, status: int = 1, price: str = "199.00") -> dict:
+    return {
+        "id": model_id,
+        "gid": 1327,
+        "cid": 9627,
+        "title": title,
+        "icon": icon,
+        "price": price,
+        "discount": 100,
+        "tid": [12307],
+        "is_rec": 1,
+        "status": status,
+        "auto_off": 0,
+        "is_put": 1,
+        "more": {
+            "baseprop": _make_baseprop(values),
+            "saleprop": [],
+            "skuTableSet": [],
+            "extend": [
+                {"key": "player_id", "value": futbin_id},
+                {"key": "is_score", "value": str(values.get("IS", "21000"))},
+                {"key": "ps_price", "value": "387000"},
+                {"key": "pc_price", "value": "409000"},
+                {"key": "coefficient", "value": "1.1"},
+                {"key": "discount", "value": "90"},
+                {"key": "untradeable", "value": "0"},
+            ],
+        },
+    }
+
+
+def _salah_values(**overrides) -> dict[str, object]:
+    base = {
+        "name": "Mohamed Salah", "Version": "Thunderstruck", "Club": "Liverpool",
+        "League": "Premier League", "Nation": "Egypt", "AlternativePositions": "RM, RW",
+        "Position": "RM++", "Rating": 90, "IS": 21000, "Player_Height": '175cm | 5\'9"',
+        "Foot": "Left", "Skills": 4, "WeakFoot": 4,
+        "PAC": 90, "SHO": 87, "PAS": 86, "DRI": 90, "DEF": 48, "PHY": 78,
+        "PlayStyle": "Finesse Shot, Rapid", "PlayStyle+": "Quick Step",
+    }
+    base.update(overrides)
+    return base
+
+
+class FakeAdminBackend:
+    def __init__(self, models: dict[int, dict]):
+        self.authenticated = True
+        self.timeout = 10
+        self.models = deepcopy(models)
+        self.edits: list[dict] = []
+        self.tamper_price_on_edit = False
+
+    def list_models(self, *, page=1, limit=200, search=None):
+        rows = list(self.models.values())
+        start = (page - 1) * limit
+        return SimpleNamespace(total=len(rows), rows=tuple(deepcopy(r) for r in rows[start:start + limit]))
+
+    def get_model(self, model_id: int):
+        return deepcopy(self.models[model_id])
+
+    def _edit_fields(self, path: str, payload: dict, *, allowed_fields: set[str], label: str):
+        assert path == "/admin/goods.GoodsMould/edit"
+        assert allowed_fields == {"title", "more", "icon"}
+        fields = {k: v for k, v in payload.items() if k != "id"}
+        assert set(fields) <= allowed_fields, f"Unexpected keys: {set(fields) - allowed_fields}"
+        self.edits.append(deepcopy(payload))
+        row = self.models[int(payload["id"])]
+        for key in ("title", "more", "icon"):
+            if key in payload:
+                row[key] = deepcopy(payload[key])
+        if self.tamper_price_on_edit:
+            row["price"] = "1.00"
+        return {"code": 1}
+
+    def clear_auth(self):
+        self.authenticated = False
+
+
+class FakePlayerSource:
+    def __init__(self, items: list[dict]):
+        self.items = items
+
+    def list_players(self, filters=None, *, all=False, per_page=200, page=1):
+        return PlayerQueryResult(total=len(self.items), items=tuple(self.items), page=1, per_page=per_page)
+
+
+class DynamicUpdateTests(unittest.TestCase):
+    def _config(self, root: Path, **overrides) -> Settings:
+        base = configuration(root)
+        return replace(
+            base,
+            player_db_base_url="http://139.28.18.234:8001",
+            approved_public_http_source="http://139.28.18.234:8001",
+            dynamic_updates_write_enabled=True,
+            **overrides,
+        )
+
+    def test_unverified_http_source_is_blocked(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            cfg = replace(configuration(root), dynamic_updates_write_enabled=True)
+            repo = Repository(root / "db/control.sqlite3")
+            repo.initialize()
+            backend = FakeAdminBackend({})
+            with self.assertRaisesRegex(StateError, "SOURCE_TRANSPORT_UNVERIFIED"):
+                prepare_dynamic_update_plan(cfg, repo, backend, "operator", source_client=FakePlayerSource([]))
+
+    def test_readback_blocks_if_protected_price_changes(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            cfg = self._config(root)
+            repo = Repository(root / "db/control.sqlite3")
+            repo.initialize()
+            m1 = _make_model(5001, "24633", "Mohamed Salah/90/RM/Thunderstruck", _salah_values(), icon=16550001)
+            backend = FakeAdminBackend({5001: m1})
+            backend.tamper_price_on_edit = True
+            source = FakePlayerSource([{
+                "futbin_id": 24633, "playerid": 209331, "resource_id": 100872627, "name": "Mohamed Salah",
+                "rare_type_name": "Thunderstruck", "rating": 91, "pos_role": "RM++", "pos_all": "RM, RW",
+                "club_name": "Liverpool", "league_name": "Premier League", "nation_name": "Egypt",
+                "pac": 91, "sho": 87, "pas": 86, "dri": 90, "def": 48, "phy": 78,
+                "playstyles": ["Finesse Shot", "Rapid"], "playstyles_plus": ["Quick Step"], "IS": 21000,
+            }])
+            plan_resp = prepare_dynamic_update_plan(cfg, repo, backend, "operator", image_refresh=False, source_client=source)
+            exec_id, _ = repo.confirm(plan_resp["plan_id"], "operator", plan_resp["plan_digest"], write_enabled=True)
+            stored_plan = repo.get_plan(plan_resp["plan_id"], "operator")
+            receipt = execute_dynamic_update_plan(cfg, repo, backend, exec_id, stored_plan)
+            self.assertEqual(receipt["status"], "needs_reconcile")
+            self.assertIn("PROTECTED_FIELD_CHANGED:price", receipt["items"][0]["reason"])
+
+    def test_admin_client_narrow_dynamic_edit_blocks_price_tags_and_status(self):
+        client = AdminClient("https://admin-api.p2pah.cn")
+        client._token = "fake-token"
+        captured = []
+        with patch.object(client, "_request_json", side_effect=lambda *a, **kw: captured.append((a, kw)) or {"code": 1}):
+            edit_model_dynamic_attributes(client, {"id": 1001, "title": "Salah/91/RW/Thunderstruck", "more": {"baseprop": []}, "icon": 9999})
+            self.assertEqual(len(captured), 1)
+            self.assertEqual(captured[0][0], ("POST", "/admin/goods.GoodsMould/edit"))
+            for forbidden in ({"id": 1001, "price": "1"}, {"id": 1001, "discount": 50},
+                              {"id": 1001, "tid": [1]}, {"id": 1001, "is_rec": 1},
+                              {"id": 1001, "status": 0}, {"id": 1001, "auto_off": 1}):
+                with self.assertRaisesRegex(ValueError, "未授权字段"):
+                    edit_model_dynamic_attributes(client, forbidden)
+
+    def test_diff_write_image_refresh_and_protected_field_readback(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            cfg = self._config(root)
+            repo = Repository(root / "db/control.sqlite3")
+            repo.initialize()
+
+            # Model 1: Thunderstruck Salah upgraded 90 RM -> 91 RW, PAC 90->92, PlayStyle+ +Technical
+            m1 = _make_model(5001, "24633", "Mohamed Salah/90/RM/Thunderstruck", _salah_values(), icon=16550001)
+            # Model 2: Unchanged Thunderstruck card
+            m2 = _make_model(5002, "24634", "Frenkie de Jong/91/CM/Thunderstruck", _salah_values(name="Frenkie de Jong", Rating=91, Position="CM"), icon=16550002)
+            # Model 3: Version mismatch conflict (Admin says RTTK, source says Thunderstruck)
+            m3 = _make_model(5003, "24635", "Conflict Card/89/RW/Thunderstruck", _salah_values(Version="RTTK"), icon=16550003)
+            # Model 4: Off-shelf Thunderstruck model -> must be ignored
+            m4 = _make_model(5004, "24636", "Off Shelf/90/RM/Thunderstruck", _salah_values(), icon=16550004, status=0)
+            # Model 5: Missing FUTBIN ID on Thunderstruck title -> conflict
+            m5 = _make_model(5005, "", "Missing Id/88/ST/Thunderstruck", _salah_values(Rating=88), icon=16550005)
+            backend = FakeAdminBackend({5001: m1, 5002: m2, 5003: m3, 5004: m4, 5005: m5})
+
+            src_items = [
+                {"futbin_id": 24633, "playerid": 209331, "resource_id": 100872627, "name": "Mohamed Salah",
+                 "rare_type_name": "Thunderstruck", "rating": 91, "pos_role": "RW++", "pos_all": "RM, RW",
+                 "club_name": "Liverpool", "league_name": "Premier League", "nation_name": "Egypt",
+                 "pac": 92, "sho": 87, "pas": 86, "dri": 90, "def": 48, "phy": 78,
+                 "playstyles": ["Finesse Shot", "Rapid"], "playstyles_plus": ["Quick Step", "Technical"], "IS": 22500},
+                {"futbin_id": 24634, "playerid": 228702, "resource_id": 50560350, "name": "Frenkie de Jong",
+                 "rare_type_name": "Thunderstruck", "rating": 91, "pos_role": "CM", "pos_all": "RM, RW",
+                 "club_name": "Liverpool", "league_name": "Premier League", "nation_name": "Egypt",
+                 "pac": 90, "sho": 87, "pas": 86, "dri": 90, "def": 48, "phy": 78,
+                 "playstyles": ["Finesse Shot", "Rapid"], "playstyles_plus": ["Quick Step"], "IS": 21000},
+                {"futbin_id": 24635, "playerid": 76687, "resource_id": 67185551, "name": "Conflict Card",
+                 "rare_type_name": "Thunderstruck", "rating": 90, "pos_role": "RW", "pos_all": "RM, RW",
+                 "club_name": "Liverpool", "league_name": "Premier League", "nation_name": "Egypt",
+                 "pac": 90, "sho": 87, "pas": 86, "dri": 90, "def": 48, "phy": 78,
+                 "playstyles": ["Finesse Shot", "Rapid"], "playstyles_plus": ["Quick Step"], "IS": 21000},
+                {"futbin_id": 24636, "playerid": 13743, "resource_id": 83899823, "name": "Off Shelf",
+                 "rare_type_name": "Thunderstruck", "rating": 92, "pos_role": "RM", "pos_all": "RM, RW",
+                 "club_name": "Liverpool", "league_name": "Premier League", "nation_name": "Egypt",
+                 "pac": 95, "sho": 87, "pas": 86, "dri": 90, "def": 48, "phy": 78,
+                 "playstyles": ["Finesse Shot", "Rapid"], "playstyles_plus": ["Quick Step"], "IS": 23000},
+            ]
+            source = FakePlayerSource(src_items)
+
+            plan_resp = prepare_dynamic_update_plan(cfg, repo, backend, "operator", source_client=source)
+            self.assertEqual(plan_resp["summary"]["ready_count"], 1)
+            self.assertEqual(plan_resp["summary"]["unchanged_count"], 1)
+            self.assertEqual(plan_resp["summary"]["conflict_count"], 2)
+            self.assertEqual(plan_resp["items"][0]["model_id"], 5001)
+            self.assertEqual(plan_resp["items"][0]["title_after"], "Mohamed Salah/91/RW/Thunderstruck")
+            self.assertEqual({c["reason"] for c in plan_resp["conflicts"]}, {"VERSION_MISMATCH", "FUTBIN_ID_MISSING"})
+
+            exec_id, created = repo.confirm(plan_resp["plan_id"], "operator", plan_resp["plan_digest"], write_enabled=True)
+            self.assertTrue(created)
+            stored_plan = repo.get_plan(plan_resp["plan_id"], "operator")
+
+            with patch("player_web.dynamic_update_service.fetch_card_image", return_value=(_png_bytes(), [{"channel": "proxy", "outcome": "ok"}])), \
+                 patch("player_web.dynamic_update_service.upload_image", return_value={"attachment_id": 17099999, "url": "https://cdn.example/new.png"}):
+                receipt = execute_dynamic_update_plan(cfg, repo, backend, exec_id, stored_plan)
+
+            self.assertEqual(receipt["status"], "completed_readback")
+            self.assertEqual(receipt["summary"]["verified"], 1)
+            self.assertEqual(receipt["summary"]["image_updated"], 1)
+            self.assertEqual(receipt["summary"]["skipped_conflict"], 2)
+            self.assertEqual(len(backend.edits), 1)
+            self.assertEqual(backend.models[5001]["title"], "Mohamed Salah/91/RW/Thunderstruck")
+            self.assertEqual(backend.models[5001]["icon"], 17099999)
+            # 受保护字段完全不变
+            self.assertEqual(backend.models[5001]["price"], "199.00")
+            self.assertEqual(backend.models[5001]["tid"], [12307])
+            self.assertEqual(backend.models[5001]["is_rec"], 1)
+            # 导出 CSV 校验
+            csv_text = export_receipt_csv(receipt).decode("utf-8-sig")
+            self.assertIn("Mohamed Salah/91/RW/Thunderstruck", csv_text)
+            self.assertIn("17099999", csv_text)
+
+    def test_lost_image_upload_stops_and_keeps_scope_lock(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            cfg = self._config(root)
+            repo = Repository(root / "db/control.sqlite3")
+            repo.initialize()
+            m1 = _make_model(5001, "24633", "Mohamed Salah/90/RM/Thunderstruck", _salah_values(), icon=16550001)
+            backend = FakeAdminBackend({5001: m1})
+            source = FakePlayerSource([{
+                "futbin_id": 24633, "playerid": 209331, "resource_id": 100872627, "name": "Mohamed Salah",
+                "rare_type_name": "Thunderstruck", "rating": 91, "pos_role": "RM++", "pos_all": "RM, RW",
+                "club_name": "Liverpool", "league_name": "Premier League", "nation_name": "Egypt",
+                "pac": 91, "sho": 87, "pas": 86, "dri": 90, "def": 48, "phy": 78,
+                "playstyles": ["Finesse Shot", "Rapid"], "playstyles_plus": ["Quick Step"], "IS": 21000,
+            }])
+            plan_resp = prepare_dynamic_update_plan(cfg, repo, backend, "operator", source_client=source)
+            exec_id, _ = repo.confirm(plan_resp["plan_id"], "operator", plan_resp["plan_digest"], write_enabled=True)
+            stored_plan = repo.get_plan(plan_resp["plan_id"], "operator")
+
+            with patch("player_web.dynamic_update_service.fetch_card_image", return_value=(_png_bytes(), [])), \
+                 patch("player_web.dynamic_update_service.upload_image", side_effect=ImageUploadError("IMAGE_UPLOAD_UNKNOWN")):
+                receipt = execute_dynamic_update_plan(cfg, repo, backend, exec_id, stored_plan)
+
+            self.assertEqual(receipt["status"], "needs_reconcile")
+            self.assertEqual(receipt["summary"]["unknown"], 1)
+            self.assertEqual(len(backend.edits), 0)
+            # active_scope 锁仍然保留，防止重复盲写
+            with repo.connection() as db:
+                locked = db.execute("SELECT futbin_id FROM active_scope WHERE execution_id=?", (exec_id,)).fetchall()
+            self.assertEqual([r["futbin_id"] for r in locked], ["24633"])
+
+    def test_scheduled_0300_beijing_direct_write_and_idempotency(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            cfg = self._config(root)
+            repo = Repository(root / "db/control.sqlite3")
+            repo.initialize()
+
+            # 02:59 Beijing (18:59 UTC previous day) -> not due
+            before_due = datetime(2026, 12, 10, 18, 59, tzinfo=timezone.utc)
+            due, date_str = should_run_scheduled_update(cfg, repo, utc_now=before_due)
+            self.assertFalse(due)
+            self.assertEqual(date_str, "2026-12-11")
+
+            # 03:00 Beijing (19:00 UTC previous day) -> due
+            at_due = datetime(2026, 12, 10, 19, 0, tzinfo=timezone.utc)
+            due, date_str = should_run_scheduled_update(cfg, repo, utc_now=at_due)
+            self.assertTrue(due)
+
+            m1 = _make_model(5001, "24633", "Mohamed Salah/90/RM/Thunderstruck", _salah_values(), icon=16550001)
+            backend = FakeAdminBackend({5001: m1})
+            source = FakePlayerSource([{
+                "futbin_id": 24633, "playerid": 209331, "resource_id": 100872627, "name": "Mohamed Salah",
+                "rare_type_name": "Thunderstruck", "rating": 91, "pos_role": "RM++", "pos_all": "RM, RW",
+                "club_name": "Liverpool", "league_name": "Premier League", "nation_name": "Egypt",
+                "pac": 91, "sho": 87, "pas": 86, "dri": 90, "def": 48, "phy": 78,
+                "playstyles": ["Finesse Shot", "Rapid"], "playstyles_plus": ["Quick Step"], "IS": 21000,
+            }])
+            with patch("player_web.dynamic_update_service.fetch_card_image", return_value=(_png_bytes(), [])), \
+                 patch("player_web.dynamic_update_service.upload_image", return_value={"attachment_id": 17088888, "url": "https://cdn.example/a.png"}):
+                receipt = run_scheduled_dynamic_update(cfg, repo, backend, source_client=source, utc_now=at_due)
+
+            self.assertEqual(receipt["trigger"], "scheduled")
+            self.assertEqual(receipt["schedule_date"], "2026-12-11")
+            self.assertEqual(receipt["status"], "completed_readback")
+            self.assertEqual(backend.models[5001]["icon"], 17088888)
+            # 当天已完成，再次检查不再重复触发
+            due_again, _ = should_run_scheduled_update(cfg, repo, utc_now=at_due)
+            self.assertFalse(due_again)
+
+    def test_http_routes_config_revision_guard_and_coins_linkage(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            policy_path = root / "player-sync.json"
+            policy_path.write_text(json.dumps({
+                "enabled": True, "revision": 4, "updated_at": "2026-12-11T10:00:00+00:00", "updated_by": "wulv"
+            }), encoding="utf-8")
+            cfg = self._config(root, coins_player_sync_policy_path=str(policy_path))
+            repo = Repository(root / "db/control.sqlite3")
+            repo.initialize()
+            app = App(cfg)
+            self.addCleanup(app._pool.shutdown, wait=True)
+
+            def call(path, headers, body=None):
+                raw = json.dumps(body or {}).encode()
+                env = {
+                    "PATH_INFO": path, "REQUEST_METHOD": "GET" if body is None else "POST",
+                    "REMOTE_ADDR": "127.0.0.1", "wsgi.input": io.BytesIO(raw),
+                    "CONTENT_LENGTH": str(len(raw)), **headers,
+                }
+                result = {}
+                def start(status, hdrs): result.update(status=status, headers=dict(hdrs))
+                raw_out = b"".join(app(env, start))
+                result["raw"] = raw_out
+                if result["headers"].get("Content-Type", "").startswith("application/json"):
+                    result["body"] = json.loads(raw_out)
+                return result
+
+            gate = {"HTTP_X_FC27_USER": "operator", "HTTP_X_FC27_ROLE": "admin"}
+            page = call("/updates.html", gate)
+            self.assertTrue(page["status"].startswith("200"))
+            self.assertIn("动态球员更新", page["raw"].decode("utf-8"))
+
+            boot = call("/api/bootstrap", gate)
+            self.assertTrue(boot["body"]["dynamic_updates_write_enabled"])
+            headers = {
+                **gate,
+                "HTTP_COOKIE": boot["headers"]["Set-Cookie"].split(";")[0],
+                "HTTP_ORIGIN": cfg.public_origin,
+                "HTTP_X_CSRF_TOKEN": boot["body"]["csrf"],
+            }
+
+            overview = call("/api/updates/overview", headers)
+            self.assertEqual(overview["body"]["config"]["tracked_versions"], ["Thunderstruck"])
+            self.assertTrue(overview["body"]["config"]["auto_write_enabled"])
+            self.assertTrue(overview["body"]["config"]["auto_image_refresh"])
+            self.assertEqual(overview["body"]["linkage"]["status"], "available")
+            self.assertTrue(overview["body"]["linkage"]["enabled"])
+
+            # 模拟已登录后台并准备计划 -> 修改配置 -> 旧计划被 PLAN_STALE 拦截
+            m1 = _make_model(5001, "24633", "Mohamed Salah/90/RM/Thunderstruck", _salah_values(), icon=16550001)
+            backend = FakeAdminBackend({5001: m1})
+            app._sessions["operator:" + app._browser_sid(headers)] = (backend, time.time(), time.time())
+            source = FakePlayerSource([{
+                "futbin_id": 24633, "playerid": 209331, "resource_id": 100872627, "name": "Mohamed Salah",
+                "rare_type_name": "Thunderstruck", "rating": 91, "pos_role": "RM++", "pos_all": "RM, RW",
+                "club_name": "Liverpool", "league_name": "Premier League", "nation_name": "Egypt",
+                "pac": 91, "sho": 87, "pas": 86, "dri": 90, "def": 48, "phy": 78,
+                "playstyles": ["Finesse Shot", "Rapid"], "playstyles_plus": ["Quick Step"], "IS": 21000,
+            }])
+            with patch("player_web.dynamic_update_service.player_client", return_value=source):
+                planned = call("/api/updates/plan", headers, {})
+            self.assertTrue(planned["status"].startswith("200"))
+            plan_id = planned["body"]["plan_id"]
+            plan_digest = planned["body"]["plan_digest"]
+
+            saved = call("/api/updates/config", headers, {"tracked_versions": ["Thunderstruck", "RTTF"]})
+            self.assertEqual(saved["body"]["config"]["tracked_versions"], ["Thunderstruck", "RTTF"])
+
+            stale = call(f"/api/plans/{plan_id}/confirm", headers, {"confirmed": True, "plan_digest": plan_digest})
+            self.assertEqual(stale["body"]["error"], "PLAN_STALE")
+
+            # 未配置 Coins 策略路径时如实返回 unconfigured
+            self.assertEqual(read_coins_linkage(replace(cfg, coins_player_sync_policy_path=""))["status"], "unconfigured")
+
+
+if __name__ == "__main__":
+    unittest.main()

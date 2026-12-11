@@ -1,0 +1,161 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>FC27 Players · 球员更新</title>
+<link rel="stylesheet" href="app.css">
+</head>
+<body data-page="updates">
+<header>
+  <div class="brand"><strong>FC27 Players</strong><span>球员维护工作台</span></div>
+  <nav>
+    <a href="index.html">新增球员</a>
+    <a href="models.html">后台模型维护</a>
+    <a class="active" href="updates.html">球员更新</a>
+  </nav>
+  <div id="identity" class="pill">正在核对门禁</div>
+</header>
+<main>
+  <div class="upd-hero">
+    <div>
+      <h1>动态球员更新</h1>
+      <p>按跟踪卡种比对 8001 数据站属性变化，同步后台属性、标题并自动重采卡图。</p>
+    </div>
+    <div class="upd-actions">
+      <button id="checkUpdates" type="button">立即检查变更（只读）</button>
+      <button id="confirmTop" type="button" disabled>确认执行更新</button>
+    </div>
+  </div>
+
+  <section class="upd-kpi-grid" aria-label="更新概览">
+    <div class="upd-kpi" style="--kpi-color:var(--fs-violet)">
+      <div class="upd-kpi-label">跟踪版本</div>
+      <div class="upd-kpi-num" id="kpiVersions">—</div>
+      <div class="upd-kpi-sub" id="kpiVersionsSub">待读取配置</div>
+    </div>
+    <div class="upd-kpi" style="--kpi-color:var(--fs-warn)">
+      <div class="upd-kpi-label">待更新球员</div>
+      <div class="upd-kpi-num" id="kpiReady">—</div>
+      <div class="upd-kpi-sub" id="kpiReadySub">点击「立即检查变更」比对</div>
+    </div>
+    <div class="upd-kpi" style="--kpi-color:var(--fs-danger)">
+      <div class="upd-kpi-label">需人工核对</div>
+      <div class="upd-kpi-num" id="kpiConflicts">—</div>
+      <div class="upd-kpi-sub" id="kpiConflictsSub">身份冲突自动跳过，不写入</div>
+    </div>
+    <div class="upd-kpi" style="--kpi-color:var(--fs-ok)">
+      <div class="upd-kpi-label">最近回执</div>
+      <div class="upd-kpi-num" id="kpiLastReceipt">—</div>
+      <div class="upd-kpi-sub" id="kpiLastReceiptSub">暂无历史回执</div>
+    </div>
+  </section>
+
+  <section class="upd-linkage" aria-label="在售球员售价同步状态">
+    <div class="upd-linkage-left">
+      <strong>在售球员售价同步（跟随 Coins 自动改价）</strong>
+      <span id="linkageBadge" class="upd-pill info">正在读取</span>
+      <span id="linkageMeta" class="muted">独立于本页属性与卡图同步，互不干扰。</span>
+    </div>
+    <a id="linkageUrl" href="/dashboard/fc27-coins.html">前往金币控制台调整 ↗</a>
+  </section>
+
+  <section class="card">
+    <div class="section-head">
+      <h2>跟踪版本名单与自动调度</h2>
+      <div class="upd-actions">
+        <span id="scheduleBadge" class="upd-pill info">每日 03:00 北京时间</span>
+        <button id="toggleAddVersion" type="button" class="secondary">+ 添加跟踪版本</button>
+      </div>
+    </div>
+    <div id="versionChips" class="upd-versions"></div>
+    <div id="addVersionBox" class="upd-add-box" hidden>
+      <label>候选版本
+        <select id="versionSelect"><option value="">先检查变更可拉取全部数据站版本</option></select>
+      </label>
+      <label>或手动输入
+        <input id="versionInput" placeholder="例如 RTTF、RTTK" maxlength="80">
+      </label>
+      <button id="addVersionBtn" type="button">加入名单</button>
+    </div>
+    <div class="upd-boundary">
+      <span><strong>写入红线：</strong>仅同步数据库属性、标题中的评分/位置并自动重采卡图，<strong>绝不修改</strong>价格、系数、折扣、标签、推荐或上下架。</span>
+      <span id="writeGateBadge" class="upd-pill info">正在检查写开关</span>
+    </div>
+    <details>
+      <summary>展开定时调度与写入策略设置</summary>
+      <div class="upd-settings-row">
+        <label><input id="cfgAutoEnabled" type="checkbox"> 启用每日定时检查</label>
+        <label><input id="cfgAutoWrite" type="checkbox"> 定时命中时直接写回后台</label>
+        <label><input id="cfgImageRefresh" type="checkbox"> 属性更新时自动重采卡图</label>
+        <label>北京时间 <input id="cfgHour" type="number" min="0" max="23" style="width:68px"> : <input id="cfgMinute" type="number" min="0" max="59" style="width:68px"></label>
+        <button id="saveConfig" type="button">保存设置</button>
+        <span id="configMessage" class="muted" role="status" aria-live="polite"></span>
+      </div>
+    </details>
+  </section>
+
+  <section class="card">
+    <div class="section-head">
+      <h2>差异清单与只读预览</h2>
+      <span id="planMeta" class="muted">尚未检查变更</span>
+    </div>
+    <div class="upd-filter-bar">
+      <div class="upd-filter-pills" role="tablist">
+        <button type="button" class="upd-fpill active" data-filter="all">全部待更与冲突</button>
+        <button type="button" class="upd-fpill" data-filter="ready">待更新</button>
+        <button type="button" class="upd-fpill" data-filter="conflict">需人工核对</button>
+      </div>
+      <span id="unchangedMeta" class="muted"></span>
+    </div>
+    <p id="planMessage" class="muted" role="status" aria-live="polite">连接后台后点击「立即检查变更（只读）」比对 8001 数据站与后台在售模型。</p>
+    <div id="diffList" class="upd-diff-list">
+      <div class="upd-empty">暂无检查结果，点击上方「立即检查变更（只读）」开始比对。</div>
+    </div>
+    <div class="upd-confirm-bar">
+      <label><input id="scopeChecked" type="checkbox" disabled> 已核对所选模型的属性变更、标题变化与卡图重采范围</label>
+      <div class="upd-actions">
+        <button id="confirmBottom" type="button" disabled>确认执行更新</button>
+      </div>
+    </div>
+    <div id="jobStatusBox" class="preview" hidden></div>
+  </section>
+
+  <section class="card">
+    <div class="section-head">
+      <h2>最近同步回执</h2>
+      <button id="refreshReceipts" type="button" class="secondary">刷新回执</button>
+    </div>
+    <div id="receiptsList" class="upd-receipt-list">
+      <div class="upd-empty">暂无历史回执。</div>
+    </div>
+  </section>
+
+  <section class="card auth">
+    <h2>后台登录</h2>
+    <p class="muted">复用 FS Admin API 通道核对模型与写回；未登录时仅可查看配置与历史回执。</p>
+    <p id="authState" class="auth-state" role="status" aria-live="polite">正在核对后台登录状态…</p>
+    <div id="sharedAuth" hidden>
+      <div class="toolbar">
+        <button id="sharedLogin" type="button">连接 FS 默认后台账号</button>
+        <span class="muted">复用 FS Admin API 通道，手动写入仍须预览确认。</span>
+      </div>
+    </div>
+    <div id="authForm" class="toolbar" hidden>
+      <button id="challenge" class="secondary" type="button">获取验证码</button>
+      <img id="captchaImage" alt="验证码" hidden>
+      <input id="username" autocomplete="username" placeholder="后台账号">
+      <input id="password" type="password" autocomplete="current-password" placeholder="后台密码">
+      <input id="captcha" placeholder="验证码">
+      <button id="login" type="button">登录后台</button>
+    </div>
+    <div id="authSession" class="toolbar" hidden>
+      <span class="ok">FS Admin API 已连接，可检查差异并执行更新。</span>
+      <button id="logout" class="secondary" type="button">退出后台</button>
+    </div>
+    <p id="authMessage" aria-live="polite"></p>
+  </section>
+</main>
+<script src="updates.js"></script>
+</body>
+</html>
