@@ -66,7 +66,7 @@ assert(registry.tools.some(tool => tool.id === 'fc-project-review'));
     });
     await page.waitForTimeout(50);
     assert.equal(await page.locator('#hubNav').count(),1);
-    assert.equal(await page.locator('link[href$="fs-tokens.css"]').count(),1);
+    assert.equal(await page.locator('link[href*="/fs-tokens.css"]').count(),1);
     console.log('dynamic + existing CSS/theme + duplicate hubnav: PASS');
     html='<!doctype html><html><head></head><body><nav id="hubNav"><a class="hn-brand" href="/dashboard/">FS</a><section class="hn-group"><a class="hn-heading" href="/dashboard/analytics/campaigns/analytics/">活动</a></section></nav><button id="hubNavToggle"></button><button id="hubNavScrim" hidden></button><main>test</main></body></html>';
     await page.goto('http://fs.test/dashboard/modules/arpg/');

@@ -134,7 +134,40 @@ WEEKLY_TARGETS = {
 RANGE_CANDIDATE = 'runtime/range_api.py'
 RANGE_SOURCE = 'releases/fs-dashboard/daily-archive-20261021/source/range_api.py'
 RANGE_TARGET = '/opt/fs-exact-range-20261001/range_api.py'
-SCOPES = {SCOPE: (TARGETS, NEW_FILES), EMAIL_SCOPE: (EMAIL_TARGETS, EMAIL_FILES),
+SHARED_THEME_SCOPE = 'fs-shared-theme-20261211'
+CUSTOMER_THEME_SCOPE = 'customer-zone-multihue-20261211'
+UI_STATIC = '/var/lib/fs-navigation-formal-static/workspace-native-20261006-561eda9b98e2/ui/'
+TOKEN_SOURCE = 'ui-system/tokens/fs-tokens.css'
+PREVIOUS_TOKEN_SOURCE = 'releases/fs-dashboard/ui-system-20261015/native/assets/ui/fs-tokens.css'
+CAMPAIGN_ASSETS = 'releases/fs-dashboard/campaign-analytics-20261023/app/analytics/'
+MANAGEMENT_ASSETS = 'releases/fs-dashboard/management-november-20261103/source/'
+# candidate -> (repository source, installed asset). The local bundles also serve
+# users without dashboard asset access, so expand their token import at build time.
+THEME_FILES = {
+    'ui/fs-tokens.css': (TOKEN_SOURCE, UI_STATIC + 'fs-tokens.css'),
+    'analytics/fs-tokens.css': (TOKEN_SOURCE, '/opt/fs-campaign-dashboard/analytics/fs-tokens.css'),
+    'seo/fs-tokens.css': (TOKEN_SOURCE, '/var/lib/fs-navigation-formal-static/seo-ui-1e574026955c20b0/fs-tokens.css'),
+    'fc-review/fs-tokens.css': (TOKEN_SOURCE, '/var/lib/fs-navigation-formal-static/fc-project-review-20261119-5dd53aaff318/fs-tokens.css'),
+    'analytics/dashboard.css': (CAMPAIGN_ASSETS + 'dashboard.css', '/opt/fs-campaign-dashboard/analytics/dashboard.css'),
+    'ui/chrome.css': ('ui-system/adapters/chrome.css',
+                      '/var/www/hub/chrome.css'),
+    'ui/hermes-nav.css': ('ui-system/adapters/hermes-nav.css',
+                          '/var/www/hub/hermes-nav.css'),
+    'ui/navigation-experience.css': ('ui-system/modules/navigation-experience/navigation-experience.css',
+                                     '/var/www/hub/navigation-experience.css'),
+    'ui/hubnav.css': ('ui-system/adapters/hubnav.css', UI_STATIC + 'hubnav.css'),
+    'home/hubnav.css': ('ui-system/adapters/hubnav.css', '/var/www/dashboard/fs-home/hubnav.css'),
+    'ui/tasks.css': ('ui-system/modules/tasks/styles.css', '/var/www/dashboard/tasks/styles.css'),
+    'ui/login.html': ('ui-system/modules/login/index.html', '/opt/auth-portal/login.html'),
+    'ui/account.css': ('ui-system/modules/account/base.css', '/opt/auth-portal/registration-runtime/20261007-ca6258ad/web/base.css'),
+    'management/management.css': (MANAGEMENT_ASSETS + 'management.css',
+        '/var/lib/fs-navigation-formal-static/management-20261103-35b15739c381/management.css'),
+    'management/management-live.css': (MANAGEMENT_ASSETS + 'management-live.css',
+        '/var/lib/fs-navigation-formal-static/management-home-profit-9f3ebcdd6009/management-live.css'),
+}
+SCOPES = {SHARED_THEME_SCOPE: ({name: target for name, (_, target) in THEME_FILES.items()}, set()),
+          CUSTOMER_THEME_SCOPE: ({name: TARGETS[name] for name in ('frontend/index.html', 'frontend/page.css', 'frontend/phase.js')}, set()),
+          SCOPE: (TARGETS, NEW_FILES), EMAIL_SCOPE: (EMAIL_TARGETS, EMAIL_FILES),
           RETENTION_SCOPE: (RETENTION_TARGETS, {RETENTION_NEW}),
           RETENTION_EFFECTS_SCOPE: (RETENTION_EFFECTS_TARGETS, {COUPON_COPY}),
           CAMPAIGN_SCOPE: (CAMPAIGN_TARGETS, CAMPAIGN_NEW),
@@ -207,7 +240,26 @@ def prepare(repo, source_commit, previous_commit, capture, stage, scope=SCOPE):
     payloads = {}
     for name, target in targets.items():
         path = RANGE_SOURCE if name == RANGE_CANDIDATE else f'{RELEASE}/{name}'
+        if scope == SHARED_THEME_SCOPE:
+            path = THEME_FILES[name][0]
         data = blob(source_commit, path)
+        baseline_path = path
+        if scope == SHARED_THEME_SCOPE:
+            if path == TOKEN_SOURCE:
+                baseline_path = PREVIOUS_TOKEN_SOURCE
+            elif name in ('ui/chrome.css', 'ui/hermes-nav.css'):
+                archive = 'releases/fs-dashboard/hermes-navigation-range-20261019/candidate/'
+                baseline_path = archive + ('hermes-chrome.css' if name == 'ui/chrome.css' else 'hermes-nav.css')
+        if scope == SHARED_THEME_SCOPE and name == 'ui/login.html':
+            token_import = b'@import url("../../tokens/fs-tokens.css");'
+            if data.count(token_import) != 1:
+                raise ValueError('shared_theme_import_drift: ' + name)
+            data = data.replace(token_import, blob(source_commit, TOKEN_SOURCE))
+        if scope == SHARED_THEME_SCOPE and name in ('ui/tasks.css', 'ui/account.css'):
+            token_import, separator, rules = data.partition(b'\n')
+            if token_import != b'@import url("/dashboard/workspace-assets/workspace-native-20261006-561eda9b98e2/ui/fs-tokens.css?v=2-20261211");' or not separator:
+                raise ValueError('shared_theme_import_drift: ' + name)
+            data = blob(source_commit, TOKEN_SOURCE) + rules
         before = previous[target]
         if name in new_files:
             if before is not None:
@@ -217,8 +269,16 @@ def prepare(repo, source_commit, previous_commit, capture, stage, scope=SCOPE):
             if sha(active) != before:
                 raise ValueError('customer_zone_active_index_capture')
             data = preserve_nav_versions(active, blob(previous_commit, path), data)
-        elif before != sha(blob(previous_commit, path)):
-            raise ValueError('customer_zone_active_source_drift: ' + target)
+        else:
+            installed = blob(previous_commit, baseline_path)
+            if scope == SHARED_THEME_SCOPE:
+                if name in ('seo/fs-tokens.css', 'fc-review/fs-tokens.css'):
+                    installed = installed.replace(b'\n', b'\r\n')
+                elif name == 'ui/chrome.css':
+                    # The installed shell stripped its wrapper's leading and trailing blank line.
+                    installed = installed.removeprefix(b'\n').removesuffix(b'\n')
+            if before != sha(installed):
+                raise ValueError('customer_zone_active_source_drift: ' + target)
         files.append(dict(candidate=name, target=target, beforeSha256=before, sha256=sha(data),
                           owner='0:0', mode='0o644'))
         payloads['candidate/' + name] = data
@@ -280,7 +340,7 @@ def publisher(stage=HERE):
     def restart(manifest, admission_fence=None):
         if manifest.get('scope') != scope:
             raise ValueError('customer_zone_exact_release_scope')
-        if scope not in (PREVIEW_SCOPE, EMAIL_WIDTH_SCOPE, LAYOUT_SCOPE):
+        if scope not in (PREVIEW_SCOPE, EMAIL_WIDTH_SCOPE, LAYOUT_SCOPE, SHARED_THEME_SCOPE, CUSTOMER_THEME_SCOPE):
             subprocess.run(['systemctl', 'restart', UNIT], check=True, timeout=30)
         subprocess.run(['systemctl', 'is-active', '--quiet', UNIT], check=True, timeout=20)
 

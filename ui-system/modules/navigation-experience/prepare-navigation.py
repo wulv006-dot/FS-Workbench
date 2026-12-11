@@ -133,7 +133,38 @@ def sources(root, configs):
             yield target, raw
 
 
-def prepare(root, output, scripts=None):
+TOKEN_URL = b'/dashboard/workspace-assets/workspace-native-20261006-561eda9b98e2/ui/fs-tokens.css'
+THEME_URL = TOKEN_URL + b'?v=2-20261211'
+OLD_HASH_URL = b'/dashboard/workspace-assets/fs-shared-sha256-c88351ce12f9ab3e3ada169bb5e9ee6fe8d82bb53f93b2073050be93f3569df6/fs-tokens.css'
+
+
+def update_shell_theme(raw, palette):
+    for old in (OLD_HASH_URL, TOKEN_URL):
+        for quote in (b'"', b"'"):
+            raw = raw.replace(quote + old + quote, quote + THEME_URL + quote)
+    changed = False
+
+    def remove_copy(match):
+        nonlocal changed
+        block = match[0]
+        for old in (palette, palette.replace(b'\n', b'\r\n')):
+            if old in block:
+                block = block.replace(old, b'')
+                changed = True
+        return block
+
+    raw = re.sub(rb'<style\b[^>]*>.*?</style>', remove_copy, raw, flags=re.I | re.S)
+    if changed and THEME_URL not in raw:
+        if raw.count(b'</head>') != 1:
+            raise ValueError('shared theme shell needs one head')
+        raw = raw.replace(b'</head>', b'<link rel="stylesheet" href="' + THEME_URL + b'"></head>')
+    return raw
+
+
+def prepare(root, output, scripts=None, shared_theme=False):
+    if shared_theme:
+        archive = Path(__file__).resolve().parents[3] / 'releases/fs-dashboard/ui-system-20261015/native/assets/ui/fs-tokens.css'
+        palette = archive.read_bytes().replace(b'\r\n', b'\n').split(b'\n', 1)[1].strip()
     configs = {target: (root / target.lstrip('/')).read_bytes() for target in CONFIGS}
     live_scripts = {target: (root / target.lstrip('/')).read_bytes() for target in ASSETS}
     new_scripts = (
@@ -153,6 +184,8 @@ def prepare(root, output, scripts=None):
         else:
             after = replace_references(before, version, nginx=target in CONFIGS,
                                        html=Path(target).suffix in HTML_SUFFIXES)
+            if shared_theme and Path(target).suffix in HTML_SUFFIXES:
+                after = update_shell_theme(after, palette)
             if target == MAIN:
                 after = apply_cache_policy(after)
         if before == after:
@@ -223,6 +256,7 @@ def main():
     build = sub.add_parser('prepare')
     build.add_argument('stage', type=Path)
     build.add_argument('--scripts', type=Path, help='directory with the reviewed nav.js and hubnav.js')
+    build.add_argument('--shared-theme', action='store_true', help='migrate the installed FS 1.0 palette in static navigation shells')
     for action in ('inspect', 'apply', 'rollback'):
         command = sub.add_parser(action)
         command.add_argument('stage', type=Path)
@@ -231,7 +265,7 @@ def main():
             command.add_argument('release_id')
     args = parser.parse_args()
     if args.action == 'prepare':
-        result = prepare(Path('/'), args.stage, args.scripts)
+        result = prepare(Path('/'), args.stage, args.scripts, args.shared_theme)
         print(json.dumps({key: value for key, value in result.items() if key != 'manifest'}))
     else:
         print(json.dumps(run_publisher(args.action, args.stage,

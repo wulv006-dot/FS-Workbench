@@ -10,7 +10,7 @@
  --fs-radius:14px;--fs-input-radius:9px;--fs-modal-radius:18px;--fs-nav-width:236px;--fs-focus:#3b5bdb;
  --fs-font:system-ui,-apple-system,"Segoe UI","PingFang SC","Microsoft YaHei",sans-serif;
 }
-:root[data-fs-theme="dark"],[data-fs-theme="dark"]{
+:root[data-theme="dark"]:not([data-fs-theme]),:root[data-fs-theme="dark"],[data-fs-theme="dark"]{
  color-scheme:dark;--fs-bg:#0b1120;--fs-surface:#111827;--fs-surface-2:#182234;--fs-surface-3:#223047;
  --fs-text:#f8fafc;--fs-muted:#9eb0c8;--fs-faint:#9eb0c8;--fs-line:#2b3a52;--fs-line-soft:#202d42;
  --fs-brand:#818cf8;--fs-brand-hover:#a5b4fc;--fs-brand-soft:#1e2752;--fs-brand-on:#0f172a;
