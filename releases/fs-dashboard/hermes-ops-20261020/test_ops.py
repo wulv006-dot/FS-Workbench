@@ -104,6 +104,24 @@ class Checks(unittest.TestCase):
             self.assertEqual(common.repair_content(proof['recipe'], before), after)
 
 class PipelineChecks(unittest.TestCase):
+    def test_closed_es_error_alerts_immediately_and_recovers_once(self):
+        code = 'fc_pricing_closed_es_error:2026-12-10:es_export_manifest_invalid'
+        watch.write(self.profile/'private-target.json', {'target':'feishu-fixture','owners':{}})
+        calls = []
+        def send(body, target):
+            calls.append((body, target))
+            return {'message_id': str(len(calls))}
+        def observe(issues):
+            watch.write(self.profile/'pricing-snapshot.json', {'exported_at': NOW.isoformat(), 'issues': issues})
+            return watch.run(self.profile, send, NOW, pricing_only=True)['state']
+        self.assertEqual(observe([code]), 'sent')
+        self.assertIn(code, calls[0][0])
+        self.assertEqual(observe([code]), 'unchanged_quiet')
+        self.assertEqual(observe([]), 'sent')
+        self.assertIn('已恢复', calls[1][0])
+        self.assertEqual(observe([]), 'unchanged_quiet')
+        self.assertEqual(len(calls), 2)
+
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory(); self.addCleanup(self.temp.cleanup)
         self.root = Path(self.temp.name)

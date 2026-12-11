@@ -49,15 +49,17 @@ def publish_yesterday_es(store, cutoff, now):
     preview = seed(store, day, day, now=now.isoformat(), full_archive=True)
     if preview['already_indexed']:
         return dict(status='reused', reason='shared_es_yesterday_published', day=day)
+    export = {}
     if preview['missing_es_days']:
-        closed_period_bundle(dict(profile='ALL', start=day, end=day,
-                                  group_by='new_customer', status='all'), cutoff)
+        export = closed_period_bundle(dict(profile='ALL', start=day, end=day,
+                                           group_by='new_customer', status='all'), cutoff,
+                                      retry_definite_failure=True)
         # The exporter can finish asynchronously. Seed publishes only if the
         # completed closed-day workbook is available on this attempt.
     result = seed(store, day, day, apply=True, now=datetime.now(TZ).isoformat(), full_archive=True)
     if result['already_indexed'] or result.get('indexed_days'):
         return dict(status='complete', day=day, shared_es=result)
-    return dict(status='deferred', reason='shared_es_yesterday_archive_pending', day=day)
+    return dict(status='deferred', reason=export.get('reason') or 'shared_es_yesterday_archive_pending', day=day)
 
 
 def small_state(root):

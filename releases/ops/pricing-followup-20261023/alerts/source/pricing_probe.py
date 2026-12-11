@@ -1,5 +1,5 @@
 """Read original pricing receipts; never collect prices, log in or replay writes."""
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from contextlib import closing
 import json
 from pathlib import Path
@@ -14,6 +14,7 @@ PROFILE = Path('/var/lib/fs-hermes-fc/profile/ops-watchdog')
 DB = Path('/opt/d4follow/data/iggm_follow.db')
 CACHE_RECOVERY = Path('/var/lib/fs-order-session/rpg-cache-recovery-20261023.json')
 RPG_PHASES = Path('/opt/d4follow/_p2pah_srv/_jobs')
+CLOSED_ES_ERROR = 'fc_pricing_closed_es_error:'
 
 
 def read(path, default=None):
@@ -272,12 +273,59 @@ def owner_price_review(root=Path('/var/lib/fc27-cloud')):
     return codes,dict(run_id=value['run_id'],quote_created_at=value['created_at'],basis='current_100k_estimate_not_actual_cohort_profit',platforms=details)
 
 
+def closed_es_incidents(now, previous, missing_days, receipt_reason, *, waiting=False):
+    day = now.astimezone(timezone(timedelta(hours=8)))
+    yesterday = (day.date() - timedelta(days=1)).isoformat()
+    by_day = {item['day']: item['code'] for item in previous.get('closed_es_incidents', [])}
+    missing = {old for old in by_day if missing_days(old, old)}
+    if waiting:
+        missing.update(missing_days((day.date() - timedelta(days=3)).isoformat(), yesterday))
+    elif day.hour >= 1:
+        missing.update(missing_days(yesterday, yesterday))
+    pending = []
+    for missing_day in sorted(missing):
+        reason = receipt_reason(missing_day)
+        if not isinstance(reason, str) or not re.fullmatch(r'(?:es_|existing_auth_)[a-z_]{1,90}', reason):
+            reason = 'shared_es_yesterday_archive_pending'
+        # Keep the incident identity once observed, including while a retry changes its receipt.
+        code = by_day.get(missing_day) or f'{CLOSED_ES_ERROR}{missing_day}:{reason}'
+        pending.append(dict(day=missing_day, level='error', reason=reason, code=code))
+    return pending
+
+
+def waiting_for_shared_es(now, root=Path('/var/lib/fc27-cloud')):
+    if not read(root/'config/v3-control.json', {}).get('enabled'):
+        return False
+    policy = read(root/'config/automation.json', {})
+    if not policy.get('system_enabled') or policy.get('mode') != 'auto':
+        return False
+    from fc_pricing_v3.ledger import fully_owned_plans
+
+    with closing(sqlite3.connect('file:'+str(root/'v3/control.sqlite3')+'?mode=ro', uri=True, timeout=2)) as db:
+        db.execute('PRAGMA query_only=ON')
+        plans = [p for p in fully_owned_plans(db) if p['state']=='ACTIVE' and p.get('write_protocol')=='fc27_curve_v6']
+        active = {(p['plan_id'], p['revision']) for p in plans}
+        row = db.execute("SELECT body FROM metadata WHERE id='weekly-ladder-es'").fetchone()
+        if row:
+            weekly = json.loads(row[0])
+            if (weekly.get('status') == 'waiting_for_yesterday_es'
+                    and weekly.get('local_date') == now.astimezone(timezone(timedelta(hours=8))).date().isoformat()
+                    and (weekly.get('plan_id'), weekly.get('revision')) in active):
+                return True
+        for (raw,) in db.execute("SELECT body FROM durable_jobs WHERE kind='cycle' AND state IN ('queued','running')"):
+            body = json.loads(raw)
+            if (body.get('plan_id'), body.get('revision')) in active and body.get('deferred_reason')=='waiting_for_yesterday_es':
+                return True
+    return False
+
+
 def main():
     import fcntl
     sys.path.insert(0, '/opt/fc-ops-readonly-monitor')
     from collector import atomic, probe
     sys.path.insert(0, '/opt/fs-hermes-ops')
     from common import assess
+    sys.path.append('/opt/fs-hermes-fc')
     STATE.mkdir(mode=0o700, exist_ok=True)
     with (STATE/'lock').open('a') as lock:
         try:
@@ -302,6 +350,23 @@ def main():
         except Exception as error:
             value = dict(previous, exported_at=now.isoformat(),
                          issues=sorted(set(previous.get('issues', []) + ['pricing_monitor_read_failed:'+type(error).__name__])))
+        try:
+            waiting = waiting_for_shared_es(now)
+            value['closed_es_wait_verified'] = True
+        except (OSError, ValueError, TypeError, KeyError, ImportError, sqlite3.Error):
+            waiting = False
+            value['closed_es_wait_verified'] = False
+        try:
+            from shared_es_facts import fc_pricing_missing_days
+            from user_customer_types import closed_period_receipt_reason
+            es_incidents = closed_es_incidents(now, previous, fc_pricing_missing_days,
+                                               closed_period_receipt_reason, waiting=waiting)
+        except (OSError, ValueError, TypeError, KeyError, ImportError, sqlite3.Error):
+            es_incidents = previous.get('closed_es_incidents', [])
+            value['issues'].append('pricing_monitor_read_failed:closed_es')
+        value['closed_es_incidents'] = es_incidents
+        value['issues'] = sorted({code for code in value['issues'] if not code.startswith(CLOSED_ES_ERROR)}
+                                 | {item['code'] for item in es_incidents})
         atomic(STATE/'latest.json', value)
         # Original IDs and per-minute samples retain both healthy and failed natural cycles.
         sample = now.strftime('%Y%m%dT%H%M')

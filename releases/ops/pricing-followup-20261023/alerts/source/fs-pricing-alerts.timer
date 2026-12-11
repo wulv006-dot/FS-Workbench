@@ -4,6 +4,7 @@ Description=Hourly FC and RPG pricing receipt observation
 [Timer]
 OnBootSec=2min
 OnUnitActiveSec=1h
+OnCalendar=*-*-* 01:00:00
 AccuracySec=15s
 Persistent=false
 Unit=fs-pricing-alerts.service
