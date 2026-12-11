@@ -46,12 +46,15 @@ function fixture(q){
   page.on('pageerror',e=>{errors.push(e.stack);console.error(e.stack);});
   await page.addInitScript(()=>{const OriginalDate=Date;window.Date=class extends OriginalDate{constructor(...args){super(...(args.length?args:['2026-10-24T08:00:00Z']));}static now(){return new OriginalDate('2026-10-24T08:00:00Z').getTime();}};});
   await page.route('**/business.css',route=>route.fulfill({contentType:'text/css',body:fs.readFileSync(path.join(repo,'ui-system/modules/native/business.css'),'utf8')}));
+  let coinReads=0;
   await page.route('**/dashboard/channel-effects/data.json?**', route=>{
    const q=new URL(route.request().url()).searchParams;
    if(q.get('mode')!=='profit')return route.continue();
    assert.equal(q.get('gid'),'1327');
-   return route.fulfill({json:{actualContract:'same-order-actual-profit-v1',period:{start:q.get('start'),end:q.get('end')},
-    trend:[{key:q.get('start'),coinsK:5200,coinsKSource:'estimated',coinsMissingOrders:0,coinsProfitCoveredK:5200,profitCnyPer100k:12.35}]}});
+   const refreshing=++coinReads===1;
+   return route.fulfill({json:{actualContract:'same-order-actual-profit-v1',period:{start:q.get('start'),end:q.get('end')},refreshing,
+    trend:[{key:q.get('start'),coinsK:refreshing?null:5200,coinsKSource:'estimated',coinsMissingOrders:refreshing?1:0,
+      coinsProfitCoveredK:refreshing?null:5200,profitCnyPer100k:refreshing?null:12.35}]}});
   });
   await page.route('**/dashboard/fs-home/range.json?**',async route=>{
    const q=Object.fromEntries(new URL(route.request().url()).searchParams);
@@ -67,7 +70,8 @@ function fixture(q){
   const host=page.locator('#fc-detail'),product=host.locator('[data-fc-filter=product]');
   await host.locator('.fc-donut').first().waitFor();
   const coinProfit=host.locator('#fc-panel-trend [data-coin-profit]');
-  await coinProfit.getByText('¥12.35',{exact:true}).waitFor();
+  await coinProfit.getByText('¥12.35',{exact:true}).waitFor({timeout:10000});
+  assert.ok(coinReads>=2);
   assert.equal(await coinProfit.locator('[data-coin-volume]').innerText(),'5,200 K');
   assert.equal(await coinProfit.locator('[data-coin-volume-basis]').innerText(),'含成本单价推算');
   assert.match(await coinProfit.innerText(),/币价下跌时.*每 100K 毛利/);

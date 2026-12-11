@@ -2399,7 +2399,7 @@ function fcDetailInit(){
   if(b.dataset.fcSlice)fcDrill({[fcDimension]:b.dataset.fcSlice,pool:'paid'});
   if(b.hasAttribute('data-fc-csv'))fcExportCsv();
   if(b.hasAttribute('data-fc-report'))fcReport();
-  if(b.hasAttribute('data-fc-retry')){fcDetailState.key='';fcDetailSync(true);}
+  if(b.hasAttribute('data-fc-retry')){fcDetailState.key='';fcDetailSync(true);requestCoinProfit(true);}
   if(b.dataset.fcClear){fcFilters[b.dataset.fcClear]='all';fcHost.querySelector(`[data-fc-filter="${b.dataset.fcClear}"]`).value='all';fcDetailState.key='';fcDetailSync();}
  });
  fcHost.querySelector('dialog').addEventListener('close',()=>{fcDrawerAbort?.abort();fcHost.querySelector('[data-fc-retry]')?.focus();});
@@ -2586,7 +2586,7 @@ function renderCoinProfit(host, state, platform) {
  volumeBasis.textContent=row?.coinsKSource==='estimated'?'含成本单价推算':row?.coinsKSource==='actual'?'Order 已完成单实发':'发货数量待核';
  const partial=row?.coinsMissingOrders>0||row?.coinsProfitCoveredK<row?.coinsK;
  const missing=state.missing?.length?'缺订单归档 '+state.missing.join('、'):'';
- status.textContent=state.denied?'同单毛利没有读取权限':state.error?missing||'读取失败，可重试':state.pending?'正在读取同单毛利…':partial?'部分已完成单的数量或毛利待核':'';
+ status.textContent=state.denied?'同单毛利没有读取权限':state.error?missing||(rows.length?'本次补核未完成，保留已读数据':'读取失败，可重试'):state.pending?'正在读取同单毛利…':partial?'部分已完成单的数量或毛利待核':'';
  host.querySelector('button').hidden=!state.error;
 }
 function requestCoinProfit(retry=false) {
@@ -2598,32 +2598,45 @@ function requestCoinProfit(retry=false) {
  let card=host.querySelector('[data-coin-profit]');
  if(!supported){coinProfitRead?.abort.abort();coinProfitRead=null;card?.remove();return;}
  if(!card){
-  host.innerHTML='<article class="card" data-coin-profit aria-label="FC27 金币同单毛利"><h3>FC27 金币同单毛利</h3><p class="hint">MMOEXP 主站，按北京时间付款日</p><label class="scope-select">日期 <select disabled></select></label><div class="row2 eq"><div class="fsi-metric"><span>金币量</span><strong data-coin-volume>暂缺</strong><small data-coin-volume-basis>发货数量待核</small></div><div class="fsi-metric"><span>每 100K 毛利</span><strong data-coin-unit-profit>暂缺</strong><small>按数量和毛利均已核的订单计算</small></div></div><p class="hint">这块怎么读：币价下跌时，同时看发货金币量和每 100K 毛利，再解读美元销售额。</p><p class="hint" role="status"></p><button type="button" hidden>重试同单毛利</button></article>';
+  host.innerHTML='<article class="card" data-coin-profit aria-label="FC27 金币同单毛利"><h3>FC27 金币同单毛利</h3><p class="hint">MMOEXP 主站，按北京时间付款日</p><label class="scope-select"><span style="flex:none">日期</span> <select style="width:auto;min-width:0" disabled></select></label><div class="row2 eq"><div class="fsi-metric"><span>金币量</span><strong data-coin-volume>暂缺</strong><small data-coin-volume-basis>发货数量待核</small></div><div class="fsi-metric"><span>每 100K 毛利</span><strong data-coin-unit-profit>暂缺</strong><small>按数量和毛利均已核的订单计算</small></div></div><p class="hint">这块怎么读：币价下跌时，同时看发货金币量和每 100K 毛利，再解读美元销售额。</p><p class="hint" role="status"></p><button type="button" hidden>重试同单毛利</button></article>';
   card=host.firstElementChild;
   card.querySelector('select').addEventListener('change',()=>renderCoinProfit(card,coinProfitRead,fcQuery().platform));
   card.querySelector('button').addEventListener('click',()=>requestCoinProfit(true));
  }
  const id=q.start+'/'+q.end;
- if(coinProfitRead?.id===id&&!retry){
+ const same=coinProfitRead?.id===id;
+ if(same&&!retry&&(coinProfitRead.pending||Date.now()<coinProfitRead.expiresAt)){
   if(coinProfitRead.platform!==q.platform){coinProfitRead.platform=q.platform;renderCoinProfit(card,coinProfitRead,q.platform);}
   return;
  }
  coinProfitRead?.abort.abort();
- const state=coinProfitRead={id,abort:new AbortController(),pending:true,platform:q.platform};
+ const state=coinProfitRead={id,rows:same?coinProfitRead.rows:null,abort:new AbortController(),pending:true,platform:q.platform};
  renderCoinProfit(card,state,state.platform);
  const query=new URLSearchParams({start:q.start,end:q.end,gid:'1327',mode:'profit'});
+ const signal=AbortSignal.any([state.abort.signal,AbortSignal.timeout(120000)]);
  (async()=>{
   try{
-   const response=await fetch('/dashboard/channel-effects/data.json?'+query,{credentials:'same-origin',cache:'no-store',redirect:'error',signal:AbortSignal.any([state.abort.signal,AbortSignal.timeout(25000)])});
-   if(response.status===401||response.status===403){state.denied=true;return;}
-   const data=await response.json();
-   if(!response.ok||data.actualContract!=='same-order-actual-profit-v1'||data.period?.start!==q.start||data.period?.end!==q.end||!Array.isArray(data.trend)){
-    state.missing=data.missingDays;
-    throw Error('coin_profit_unavailable');
+   while(!signal.aborted){
+    const response=await fetch('/dashboard/channel-effects/data.json?'+query,{credentials:'same-origin',cache:'no-store',redirect:'error',signal});
+    if(response.status===401||response.status===403){state.rows=null;state.denied=true;return;}
+    const data=await response.json();
+    if(!response.ok||data.actualContract!=='same-order-actual-profit-v1'||data.period?.start!==q.start||data.period?.end!==q.end||!Array.isArray(data.trend)){
+     state.missing=data.missingDays;
+     throw Error('coin_profit_unavailable');
+    }
+    state.rows=data.trend;
+    if(!data.refreshing){state.error=!!data.costError;return;}
+    if(coinProfitRead===state)renderCoinProfit(card,state,state.platform);
+    await fcWait(3000,signal);
    }
-   state.rows=data.trend;
   }catch(error){state.error=true;}
-  finally{if(coinProfitRead===state&&!scope.signal.aborted){state.pending=false;renderCoinProfit(card,state,state.platform);}}
+  finally{
+   if(coinProfitRead===state&&!scope.signal.aborted){
+    state.pending=false;
+    state.expiresAt=q.end===todayStr()&&!state.error&&!state.denied?Date.now()+600000:Infinity;
+    renderCoinProfit(card,state,state.platform);
+   }
+  }
  })();
 }
 scope.signal.addEventListener('abort',()=>coinProfitRead?.abort.abort(),{once:true});
@@ -2667,5 +2680,5 @@ scope.root.addEventListener('keydown',e=>{const t=e.target;if(t.matches('.navit'
 function rootTabs(){return scope.root.querySelectorAll('#sideNav .navit');}
 workspaceSync();kpiCards();
 
-return {state:workspaceState,apply:workspaceApply,resume:()=>{rsBacklogSync();if(procurementRead&&Date.now()>=procurementRead.expiresAt)fsRefreshProcurement();if(KEY==='FC27')fcDetailSync();if(refreshTodayAnchor()){window.FSExactRange.force();workspaceClearRanges();renderAll();}else if(!scope.summary||Date.now()>=scope.summary.clientExpiresAt){window.FSExactRange.force();kpiCards();}},update:async()=>{selectionAnchor=todayStr();window.FSExactRange.force(true);workspaceClearRanges();await transactionWatcher.check();renderAll();rsBacklogSync(true);if(KEY==='FC27')fcDetailSync(true);}};
+return {state:workspaceState,apply:workspaceApply,resume:()=>{rsBacklogSync();if(procurementRead&&Date.now()>=procurementRead.expiresAt)fsRefreshProcurement();if(KEY==='FC27')fcDetailSync();if(refreshTodayAnchor()){window.FSExactRange.force();workspaceClearRanges();renderAll();}else if(!scope.summary||Date.now()>=scope.summary.clientExpiresAt){window.FSExactRange.force();kpiCards();}},update:async()=>{selectionAnchor=todayStr();window.FSExactRange.force(true);workspaceClearRanges();await transactionWatcher.check();renderAll();rsBacklogSync(true);if(KEY==='FC27'){fcDetailSync(true);requestCoinProfit(true);}}};
 }
