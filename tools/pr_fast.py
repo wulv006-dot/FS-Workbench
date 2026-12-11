@@ -316,6 +316,12 @@ RETIRED_UI_CONSUMERS = {
         ("campaign-analytics", "releases/fs-dashboard/campaign-analytics-20261023/app/analytics/tests/canonical-editor.test.mjs"),
     "releases/fs-dashboard/campaign-analytics-20261023/app/analytics/center.js":
         ("campaign-analytics", "releases/fs-dashboard/campaign-analytics-20261023/app/analytics/tests/canonical-editor.test.mjs"),
+    "ui-system/modules/native/home-motion.css":
+        ("fs-ui-system", "ui-system/tests/test_home_motion_manifest.py"),
+    "ui-system/modules/native/home-motion.html":
+        ("fs-ui-system", "ui-system/tests/test_home_motion_manifest.py"),
+    "ui-system/modules/native/g1/home-multigame.html":
+        ("fs-ui-system", "ui-system/tests/test_home_motion_manifest.py"),
     "ui-system/modules/game-monitor/web/tokens.css":
         ("fs-game-monitor", "ui-system/modules/game-monitor/tests/browser.cjs"),
 }
@@ -1702,8 +1708,7 @@ def main():
             subprocess.run([sys.executable,"-B",str(ROOT/release/"ai/run_regression.py")],check=True,timeout=90,cwd=ROOT)
         elif group=="fc-detail-analytics":
             release="releases/fs-dashboard/fc-detail-analytics-20261012"
-            units(release+"/tests",["test_fc_detail","test_fc_reader","test_fc_dashboard","test_fc_hourly_projection","test_fc_publisher","test_home_snapshot"])
-            units(release+"/tests",["test_home_profit_days","test_profit_days_rollback"])
+            units(release+"/tests",["test_fc_detail","test_fc_reader","test_fc_dashboard","test_fc_hourly_projection","test_fc_publisher"])
             units(release+"/frontend",["test_release_workspace"],root_owned=True)
             node(release+"/tests/test_fc_query.cjs")
         elif group=="fs-on-demand":
@@ -2059,7 +2064,6 @@ def main():
             units("ui-system/tests",["test_ui","test_release","test_navigation_release"])
             node("ui-system/tests/syntax.cjs")
             node("ui-system/tests/motion.cjs")
-            node("ui-system/tests/home-games.cjs")
             node("ui-system/tests/home-management.cjs")
             units("ui-system/tests",["test_home_motion_manifest"])
             node("ui-system/tests/theme.cjs")

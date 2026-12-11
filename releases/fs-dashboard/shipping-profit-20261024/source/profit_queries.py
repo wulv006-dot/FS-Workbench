@@ -10,7 +10,6 @@ from fs_cleanup import cache_guard
 TTL = 7200
 FAILURE_COOLDOWN = 30
 CHUNK = 4
-CONFLICT = 'conflicting_shipping_observation'
 
 class ProfitQueries:
     def __init__(self, profiles, call, pool, web, cache, clock=time.monotonic):
@@ -23,94 +22,34 @@ class ProfitQueries:
         raw = json.dumps([key, day, self.expected[key]], sort_keys=True).encode()
         return hashlib.sha256(raw).hexdigest()
 
-    def closed_shipping(self, key):
-        scope = self.expected[key]
-        if scope.get('delivery') != 'shipping' or scope['sites'] != 'all-websites' or scope['tid'] != '-1':
-            return False
-        from home_closed import PROFILES
-        return key in PROFILES
-
     def load(self, key, day):
         if not self.cache.exists():return None
         with cache_guard(self.cache):
             target = self.cache/(self.key(key,day)+'.json')
             if not target.is_file() or target.is_symlink():return None
             try:
-                row=json.loads(target.read_text())
+                row=json.loads(target.read_text());validate_row(row,self.expected)
                 if row['profileKey']!=key or row['date']!=day:return None
                 age=(datetime.now(timezone.utc)-datetime.fromisoformat(row['capturedAt'])).total_seconds()
                 from daily_archive import closed, cutoff
                 if not closed({'start':day,'end':day}) or date.fromisoformat(day)<cutoff() or age<0:return None
-                if row.get('status') == CONFLICT:
-                    if set(row) != {'profileKey','date','capturedAt','status'} or not self.closed_shipping(key):
-                        return None
-                else:
-                    validate_row(row,self.expected)
                 return row
             except (OSError,ValueError,KeyError,TypeError):return None
 
-    def _evictions(self, target):
-        files = list(self.cache.glob('*.json'))
-        excess = len(files) + int(not target.exists()) - 8192
-        if excess <= 0:
-            return []
-        victims = []
-        for path in sorted(files, key=lambda item:item.stat().st_mtime):
-            if path == target or not re.fullmatch(r'[a-f0-9]{64}\.json', path.name) or path.is_symlink():
-                continue
-            try:
-                data = json.loads(path.read_bytes())
-            except (OSError, ValueError):
-                continue
-            if isinstance(data, dict) and data.get('status') == CONFLICT:
-                continue
-            victims.append(path)
-            if len(victims) == excess:
-                return victims
-        raise ValueError('profit_cache_full_no_evictable_day')
-
-    def _replace(self,row, *, trim):
+    def save(self,row):
         if any(p.is_symlink() for p in (self.cache,*self.cache.parents)):raise ValueError('linked_profit_cache')
         self.cache.mkdir(parents=True,exist_ok=True,mode=0o700)
         os.chmod(self.cache,0o700)
         with cache_guard(self.cache):
             target=self.cache/(self.key(row['profileKey'],row['date'])+'.json')
             if target.is_symlink():raise ValueError('linked_profit_cache')
-            victims = self._evictions(target) if trim else ()
             tmp=target.with_suffix('.tmp')
             with tmp.open('wb') as out:
                 out.write(json.dumps(row,sort_keys=True,allow_nan=False).encode());out.flush();os.fsync(out.fileno())
             os.chmod(tmp,0o600);os.replace(tmp,target)
-            for old in victims:
-                old.unlink()
-
-    def save(self, row, *, background=False):
-        key, day = row['profileKey'], row['date']
-        if not self.closed_shipping(key):
-            return self._replace(row, trim=True)
-        from fs_cleanup import checked_path
-        validate_row(row, self.expected)
-        checked_path(self.cache).mkdir(parents=True, exist_ok=True, mode=0o700)
-        with cache_guard(self.cache, blocking=not background):
-            current = self.load(key, day)
-            if current:
-                observed = datetime.fromisoformat(current['capturedAt'])
-                incoming = datetime.fromisoformat(row['capturedAt'])
-                if observed >= incoming:
-                    if current['status'] == CONFLICT:
-                        return CONFLICT
-                    fields = ('salesCny','costCny','profitCny','profitMarginPct','orders','transactions')
-                    if observed == incoming and any(current[f] != row[f] for f in fields):
-                        self._replace(dict(profileKey=key, date=day, capturedAt=row['capturedAt'], status=CONFLICT),
-                                      trim=False)
-                        return CONFLICT
-                    return 'retained'
-            if background:
-                target = self.cache / (self.key(key, day) + '.json')
-                if sum(1 for _ in self.cache.glob('*.json')) + int(not target.exists()) > 8192:
-                    return 'cache_full'
-            self._replace(row, trim=not background)
-            return 'published'
+            files=sorted(self.cache.glob('*.json'),key=lambda p:p.stat().st_mtime)
+            for old in files[:-8192]:
+                if re.fullmatch(r'[a-f0-9]{64}\.json',old.name) and not old.is_symlink():old.unlink()
 
     def chunk(self, key, job):
         with self.lock:
@@ -144,30 +83,20 @@ class ProfitQueries:
         days=[(lo+timedelta(days=i)).isoformat() for i in range(max(0,(hi-lo).days+1))]
         identity=(key,q['start'],q['end'],catalog_id)
         with self.lock:
-            if self.closed_shipping(key):
-                from home_profit_days import current_withdrawal
-                reason = current_withdrawal(self.cache.parent, key)
-                if reason:
-                    return 403, {'status':'denied', 'error':'source_permission_denied', 'reason':reason}
-            rows={day:self.load(key,day) for day in days}
-            review=[day for day, row in rows.items() if row and row['status']==CONFLICT]
-            for day in days:
-                if day in review or q.get('refresh'):
-                    rows[day]=None
+            rows={day:None if q.get('refresh') else self.load(key,day) for day in days}
             missing=[day for day in days if rows[day] is None]
-            fetch=[day for day in missing if day not in review or q.get('refresh')]
             now=self.clock();job=self.jobs.get(identity)
             if job and job.get('denied') and now-job['finished']<FAILURE_COOLDOWN:
                 return 403,{'status':'denied','error':'source_permission_denied'}
             self.starts[:]=[t for t in self.starts if now-t<60]
-            if fetch and (not job or job.get('finished') is not None and now-job['finished']>=FAILURE_COOLDOWN):
+            if missing and (not job or job.get('finished') is not None and now-job['finished']>=FAILURE_COOLDOWN):
                 active=sum(not j.get('failed') and j.get('finished') is None for j in self.jobs.values())
                 if active>=4 or len(self.starts)>=6:return 429,{'status':'busy','retryAfter':10}
                 if len(self.jobs)>=256:
                     victim=next((k for k,j in self.jobs.items() if j.get('finished') is not None),None)
                     if victim is None:return 429,{'status':'busy','retryAfter':10}
                     self.jobs.pop(victim)
-                self.starts.append(now);job={'remaining':fetch,'reading':[],'finished':None};self.jobs[identity]=job
+                self.starts.append(now);job={'remaining':missing,'reading':[],'finished':None};self.jobs[identity]=job
                 self.pool.submit(self.chunk,key,job)
             pending=bool(job and job.get('finished') is None)
             return 200,{'schemaVersion':1,'status':'pending' if pending else 'partial' if missing else 'available',
@@ -175,5 +104,4 @@ class ProfitQueries:
                         'history':{'schemaVersion':2,'contractId':'order-native-daily-margin-v2','snapshotId':catalog_id,
                                    'daily':[rows[day] for day in days if rows[day] is not None]},
                         'requestedDays':len(days),'cachedDays':len(days)-len(missing),'missingDays':missing,
-                        'completeDayOnly':True,'cacheSeconds':TTL,**({'reviewDays':review} if review else {}),
-                        'lastError':CONFLICT if review else 'source_read_failed' if job and job.get('failed') else None}
+                        'completeDayOnly':True,'cacheSeconds':TTL,'lastError':'source_read_failed' if job and job.get('failed') else None}
