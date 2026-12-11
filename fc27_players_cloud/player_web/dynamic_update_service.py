@@ -981,7 +981,10 @@ def execute_dynamic_update_plan(
                 image_result = {"attempted": False, "status": "fetch_failed", "reason": "AWAITING_FULL_CARD", "fetch_events": [image_access_error]}
             if image_result is None:
                 image_result = _fetch_and_upload_image(settings, client, execution_id, item)
-                if image_result.get("reason") in {"FUTGG_PROXY_BLOCKED", "FUTGG_PROXY_RATE_LIMITED", "FUTGG_DIRECT_BLOCKED", "FUTGG_PAUSED"}:
+                # A rotating proxy loses one exit, not the whole batch: keep trying
+                # the remaining cards on fresh exits. Only cooldown/unreachable
+                # channels stop the round.
+                if image_result.get("reason") in {"FUTGG_DIRECT_BLOCKED", "FUTGG_PAUSED", "FUTGG_PROXY_UNAVAILABLE"}:
                     image_access_error = image_result["reason"]
         except ImageUploadError as exc:
             unknown_count += 1
