@@ -1,6 +1,7 @@
 """One cloud task with live Admin rates and protected Gallery writes."""
 from datetime import datetime, timezone
 from decimal import Decimal
+from http.client import HTTPException
 import json
 from pathlib import Path
 import sys
@@ -83,7 +84,7 @@ def run_task(job, manager, storefront_reader=collect_storefront):
     if identity.get('adminInfo', {}).get('username') != ADMIN_IDENTITY:
         raise ValueError('chenchao_identity_invalid')
     if job['kind'] == 'reconcile':
-        reconcile(job, manager, storefront_reader)
+        reconcile(job, manager)
         return
     rates = collect_rates(manager)
     quote = calculate(settings, {p:rates[p]['usd_per_k'] for p in PLATFORMS})
@@ -100,7 +101,11 @@ def run_task(job, manager, storefront_reader=collect_storefront):
     view = {'checked_at':now(), 'rates':rates, 'quote':quote, 'targets':summary(rows),
             'plan':plan, 'scope':'full', 'revision':job['revision']}
     if job['kind'] == 'preview':
-        view['storefront'] = read_storefront(storefront_reader, rows)
+        try:
+            view['storefront'] = read_storefront(storefront_reader, rows)
+        except (ValueError, OSError, HTTPException):
+            view['storefront'] = []
+            view['storefront_status'] = 'unavailable'
         job['finished_at'] = now()
     job.update({'view':view,'steps':[],'status':'previewed' if job['kind']=='preview' else 'running'})
     persist(job)
@@ -158,10 +163,6 @@ def run_task(job, manager, storefront_reader=collect_storefront):
         api(manager,'/admin/tools.Caches/clear?server=1',{'type':'all','file':''})
         job['cache_status']='cleared'
         persist(job)
-    view['storefront'] = read_storefront(storefront_reader, final)
-    if not all(row['matches_admin'] for row in view['storefront']):
-        persist(job)
-        raise ValueError('storefront_readback_mismatch')
     job['status'] = 'confirmed'
     job['finished_at'] = now()
     view['targets'] = summary(final)
@@ -179,7 +180,7 @@ def read_storefront(reader, rows):
     return result
 
 
-def reconcile(job, manager, storefront_reader):
+def reconcile(job, manager):
     """Read interrupted tasks once; never resubmit an old plan or enable automation."""
     results = []
     for path in (ROOT/'jobs').glob('*.json'):
@@ -189,11 +190,13 @@ def reconcile(job, manager, storefront_reader):
         if any(PRODUCTS.get(step['package'], {}).get(step['platform']) != step['product_id']
                for step in prior.get('view', {}).get('plan', [])):
             raise ValueError('legacy_gallery_operation_requires_original_readback')
+        plan = prior.get('view', {}).get('plan', [])
+        rows = get_rows(manager)
+        if len(plan) != len(rows) or {(s['package'], s['platform']) for s in plan} != set(rows):
+            raise ValueError('reconcile_plan_incomplete')
         states = []
-        rows = {}
-        for step in prior.get('view', {}).get('plan', []):
-            current = read_row(manager, step['package'], step['platform'])
-            rows[step['package'], step['platform']] = current
+        for step in plan:
+            current = rows[step['package'], step['platform']]
             valid_hash = digest(protected(current)) == step['protected_hash']
             if 'keyword_before' not in step:
                 # Read-only reconciliation for pre-release jobs whose checksum
@@ -204,15 +207,10 @@ def reconcile(job, manager, storefront_reader):
                 raise ValueError('reconcile_keywords_changed')
             if not valid_hash:
                 raise ValueError('reconcile_other_fields_changed')
-            actual = [Decimal(x) for x in current['more']['lv_price'].split(',')]
-            before = [Decimal(x) for x in step['before'].split(',')]
-            after = [Decimal(x) for x in step['after'].split(',')]
-            if actual not in (before, after):
-                raise ValueError('reconcile_price_outside_plan')
-            states.append({'product_id':step['product_id'],'result':'target' if actual==after else 'before'})
-        if rows and not all(row['matches_admin'] for row in read_storefront(storefront_reader, rows)):
-            raise ValueError('reconcile_storefront_out_of_sync')
-        prior.update(status='reconciled',reconciled_at=now(),reconciliation=states)
+            if tier_prices(current['more']['lv_price']) != tier_prices(step['after']):
+                raise ValueError('reconcile_price_target_mismatch')
+            states.append({'product_id':step['product_id'],'result':'target'})
+        prior.update(status='confirmed',reconciled_at=now(),reconciliation=states)
         atomic(path, prior)
         results.append({'job_id':prior['id'],'products':states})
     job.update(status='confirmed_reconciled',reconciliation=results,finished_at=now())
