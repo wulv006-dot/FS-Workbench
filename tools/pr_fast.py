@@ -1672,6 +1672,7 @@ def main():
             units("fc27_players_cloud",["tests_cloud.test_manual_existing_recommend","tests_cloud.test_model_images",
                 "tests_cloud.test_upstream_performance"])
             node("fc27_players_cloud/tests_cloud/check_manual_recommend_button.cjs")
+            node("fc27_players_cloud/tests_cloud/check_model_image_shortcut.cjs")
         elif group=="fc-evo-admin-session":
             units("releases/fc-evolutions/admin-session-20261110/tests",["test_evolutions"])
         elif group=="fc-prewrite":

@@ -4,6 +4,7 @@
   if (!$('modelImages')) return;
   const prefix = location.pathname.replace(/\/(?:index|models)\.html$|\/$/, "");
   let context = {}, selection = [], plan = null, mode = "", busy = false, serial = 0;
+  let quickFeedback = null;
   const labels = {
     matched: "待绑定", pending_download: "待下载", unmatched: "未找到对应模型",
     ambiguous_model: "多个模型，需核对", unmatched_card: "未找到对应卡",
@@ -38,11 +39,21 @@
     FUTGG_IDENTITY_MISMATCH: "FUT.GG 详情页与 EA 卡身份不一致。",
     FUTGG_CARD_AMBIGUOUS: "FUT.GG 有多张完整卡图，需核对。",
     FUTGG_CARD_NOT_FOUND: "FUT.GG 找不到此卡的完整卡图。",
-    FUTGG_PAUSED: "FUT.GG 拒绝或限制请求，已暂停取图。",
+    FUTGG_PAUSED: "FUT.GG 直连已限流，暂停一分钟。",
     FUTGG_HTTP_ERROR: "FUT.GG 请求失败。",
     FUTGG_RESPONSE_FORMAT: "FUT.GG 返回的内容格式异常。",
     FUTGG_RESPONSE_SIZE: "FUT.GG 返回的内容为空或过大。",
-    FUTGG_UNAVAILABLE: "FUT.GG 网络请求失败。"
+    FUTGG_UNAVAILABLE: "FUT.GG 直连网络请求失败。",
+    FUTGG_DIRECT_OK: "FUT.GG 直连成功。",
+    FUTGG_DIRECT_BLOCKED: "FUT.GG 直连被拦截。",
+    FUTGG_DIRECT_COOLDOWN: "FUT.GG 直连暂在冷却中。",
+    FUTGG_RELAY_OK: "已通过中继取图。",
+    FUTGG_RELAY_BLOCKED: "中继拒绝请求。",
+    FUTGG_RELAY_RATE_LIMITED: "中继已限流。",
+    FUTGG_RELAY_PAUSED: "中继暂在冷却中。",
+    FUTGG_RELAY_READER_UNAVAILABLE: "页面中继网络请求失败。",
+    FUTGG_RELAY_IMAGE_UNAVAILABLE: "图片中继网络请求失败。",
+    FUTGG_RELAY_INVALID_IMAGE: "中继图片必须是带透明度且宽度不超过 440 像素的有效 PNG。"
   };
   function text(id, value, kind = "muted") { $(id).textContent = value; $(id).className = kind; }
   function element(tag, value) {
@@ -53,6 +64,8 @@
   function invalidate() {
     plan = null;
     serial++;
+    if (quickFeedback) quickFeedback.textContent = "";
+    quickFeedback = null;
     $('imageScopeChecked').checked = false;
     $('imageScopeChecked').disabled = true;
     $('imageConfirm').disabled = true;
@@ -63,6 +76,7 @@
     const canPrepare = !busy && context.auth && context.role === "admin" && context.snapshot;
     $('imagePrepare').disabled = !canPrepare || !folderFiles().length;
     $('imageAutoPrepare').disabled = !canPrepare || !selection.length;
+    for (const button of $('modelRows').querySelectorAll('[data-image-quick]')) button.disabled = !canPrepare;
     $('imageConfirm').disabled = !canPrepare || !context.imageWrite || !plan || !!plan.blockers?.length || !$('imageScopeChecked').checked;
     $('imageFolder').disabled = busy;
     $('imageOverwrite').disabled = busy;
@@ -137,7 +151,8 @@
         thumbnail.append(img);
       }
       const size = row.artifact ? `${(row.artifact.size / 1000).toFixed(1)} KB` : "—";
-      const status = labels[row.status] + (row.reason ? ` · ${messages[row.reason] || row.reason}` : "");
+      const codes = [...new Set([...(row.fetch_events || []), row.reason].filter(Boolean))];
+      const status = [labels[row.status], ...codes.map(code => messages[code] || code)].join(" · ");
       line.append(thumbnail, ...[row.futbin_id, row.resource_id, row.model_id, row.title || row.name, size, status]
         .map(value => element('td', value || "—")));
       body.append(line);
@@ -165,8 +180,10 @@
     sameScope(attempt);
     return api('/api/image-batches', {snapshot_id: context.snapshot, files: metadata, overwrite: $('imageOverwrite').checked});
   }
-  async function prepare(source) {
+  async function prepare(source, feedback = null) {
     invalidate();
+    quickFeedback = feedback;
+    if (quickFeedback) quickFeedback.textContent = "已仅选此模型，正在取图…";
     mode = source;
     busy = true;
     controls();
@@ -206,6 +223,7 @@
       const ready = batch.items.filter(row => row.status === 'matched').length;
       if (!ready) {
         text('imageMessage', messages.IMAGE_NO_MATCHES, 'warn');
+        if (quickFeedback) quickFeedback.textContent = labels[batch.items[0]?.status] || messages.IMAGE_NO_MATCHES;
         return;
       }
       const prepared = await api('/api/plans/model-images', {batch_id: batch.batch_id});
@@ -214,8 +232,10 @@
       render(batch, plan);
       $('imageScopeChecked').disabled = !!plan.blockers?.length;
       text('imageMessage', `待绑定 ${ready} 张，跳过 ${batch.items.length - ready} 张。请核对预览后确认。`, plan.blockers?.length ? "warn" : "ok");
+      if (quickFeedback) quickFeedback.textContent = plan.blockers?.length ? "计划有阻断项" : "已生成计划，待核对";
     } catch (error) {
       text('imageMessage', error.message, 'error');
+      if (quickFeedback) quickFeedback.textContent = "生成计划失败";
     } finally {
       busy = false;
       controls();
@@ -223,6 +243,12 @@
   }
   $('imagePrepare').onclick = () => prepare("folder");
   $('imageAutoPrepare').onclick = () => prepare("auto");
+  window.fc27PlayersPrepareModelImage = feedback => {
+    if ($('imageAutoPrepare').disabled) return;
+    $('modelImagesHeading').focus({preventScroll: true});
+    $('modelImages').scrollIntoView({block: 'start'});
+    return prepare("auto", feedback);
+  };
   $('imageConfirm').onclick = async () => {
     if (!plan || $('imageConfirm').disabled) return;
     busy = true;

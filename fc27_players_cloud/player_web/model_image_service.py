@@ -18,7 +18,7 @@ from 球员维护工具.player_database import PlayerDatabaseError
 from 球员维护工具.selection import extract_player_futbin_id
 from .card_images import IMAGE_TYPES, MAX_CARD_BYTES, MAX_INPUT_BYTES, decode_image, encode_card_image
 from .client_factory import player_client
-from .futgg_cards import fetch_card_image
+from .futgg_cards import CardFetchError, fetch_card_image
 from .media_client import ImageUploadError, ImageUploadNotStarted, edit_model_icon, upload_image
 from .repository import Repository, StateError, now
 from .settings import Settings
@@ -233,9 +233,12 @@ def stage_auto_image(settings: Settings, client: Any, owner: str, batch_id: str,
     if item["status"] != "pending_download":
         return item
     try:
-        content = fetch_card_image(item["player_id"], item["resource_id"])
+        content, events = fetch_card_image(item["player_id"], item["resource_id"])
+        item["fetch_events"] = events
         artifact = _store_image(root, item, content, "png", settings.image_output_format)
         item.update(status="matched", artifact=artifact)
+    except CardFetchError as exc:
+        item.update(status="source_failed", reason=str(exc), fetch_events=exc.events)
     except StateError as exc:
         item.update(status="source_failed", reason=str(exc))
     _save_batch(root, batch)
