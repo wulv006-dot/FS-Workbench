@@ -59,6 +59,42 @@ class DirectES(unittest.TestCase):
             manager=SimpleNamespace(lock=threading.RLock(),token=None,identity_ok=lambda token:True,request=lambda *args,**kwargs:(status,json.dumps({'code':code}).encode()))
             value=scope['export_bundle'](manager,Q,{},None,deadline=time.monotonic()+150)
             self.assertEqual((value['reason'],value['stage'],value['retryable']),('es_export_permission_denied','not_generated',False))
+    def token_manager(self,files,download_token=None):
+        payload=json.dumps({'code':1,'data':{'files':files}}).encode()
+        manager=SimpleNamespace(lock=threading.RLock(),token=None,identity_ok=lambda token:True,request=Mock(return_value=(200,payload)))
+        if download_token is not None:manager.download_token=download_token
+        return manager
+    def capture(self,manager):
+        saved={}
+        def archive(files,query):saved.update(files=list(files),file_set=query['_file_set']);raise ValueError('stop_after_capture')
+        with patch.dict(scope,MAX_FILE=1024*1024):value=scope['export_bundle'](manager,Q,{},None,archive,time.monotonic()+150)
+        return value,saved
+    def test_token_file_list_downloads_each_file_once_by_token(self):
+        files=[{'id':'a'*32,'token':'b'*64,'name':'x-order-data-es.xlsx','expire':600},{'id':'c'*32,'token':'d'*64,'name':'y.xlsx','expire':600}]
+        download=Mock(side_effect=[b'PK\x03\x04one',b'PK\x03\x04two'])
+        value,saved=self.capture(self.token_manager(files,download))
+        self.assertEqual([c.args[0] for c in download.call_args_list],['b'*64,'d'*64])
+        self.assertEqual(saved,{'files':[b'PK\x03\x04one',b'PK\x03\x04two'],'file_set':{'declared_files':2,'failed_files':0}})
+        self.assertEqual(value['reason'],'es_archive_not_saved_capacity_or_io')
+    def test_token_file_list_counts_bad_download_as_failed_file(self):
+        files=[{'id':'a'*32,'token':'b'*64,'name':'x.xlsx','expire':600}]
+        _,saved=self.capture(self.token_manager(files,Mock(return_value=b'<html>expired</html>')))
+        self.assertEqual(saved,{'files':[],'file_set':{'declared_files':1,'failed_files':1}})
+    def test_token_file_list_without_downloader_or_with_bad_entries_stays_manifest_invalid(self):
+        good=[{'id':'a'*32,'token':'b'*64,'name':'x.xlsx','expire':600}]
+        for manager in (self.token_manager(good),self.token_manager([{'token':'b'*64,'name':'x.csv'}],Mock()),
+                        self.token_manager([{'token':'../x','name':'x.xlsx'}],Mock()),self.token_manager([],Mock()),
+                        self.token_manager(good*2,Mock())):
+            value=scope['export_bundle'](manager,Q,{},None,deadline=time.monotonic()+150)
+            self.assertEqual((value['reason'],value['stage'],value['retryable']),('es_export_manifest_invalid','export_sent',False))
+    def test_direct_client_downloads_token_file_by_post(self):
+        client=Mock();client.admin.post.return_value=SimpleNamespace(status_code=200,headers={'content-type':'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'},content=b'PK\x03\x04x')
+        auth=SimpleNamespace(Session=lambda:client,ADMIN_API='http://127.0.0.1:8912',UA='existing-client')
+        def export(manager,args,headers,deadline):return {'raw':manager.download_token('b'*64,timeout=5)}
+        with patch.dict(sys.modules,p2pah_auth=auth),patch.dict(scope,export_dataset=export,MAX_FILE=1024):
+            self.assertEqual(scope['api_dataset'](Q,time.monotonic()+150)['raw'],b'PK\x03\x04x')
+        client.admin.post.assert_called_once_with('http://127.0.0.1:8912/admin/order.OrderExcelByEs/file',json={'token':'b'*64},timeout=5)
+        client.close.assert_called_once()
     def denied(self):return dict(kind='es_order_structure_bundle',status='unavailable',reason='es_export_permission_denied',stage='not_generated',retryable=False)
     def saved(self,root,q=None):
         path=scope['_receipt_paths'](q or Q,root)[0]
