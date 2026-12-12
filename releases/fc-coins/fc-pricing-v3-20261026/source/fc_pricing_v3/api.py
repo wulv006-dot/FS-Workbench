@@ -250,21 +250,29 @@ def catalogue_readbacks(operations):
     return observed
 
 
-def manual_execution_progress(db, operations):
+def manual_execution_progress(db, operations, *, actor=None):
     """Project the original manual task, never a previous plan cycle."""
     from .runtime import ROOT
 
     with closing(db.connect()) as conn:
-        saved = conn.execute("""SELECT id,state,attempt,body FROM durable_jobs
-            WHERE kind='cycle' AND id LIKE 'manual:%' ORDER BY rowid DESC LIMIT 1""").fetchone()
+        jobs = conn.execute("""SELECT id,state,attempt,body FROM durable_jobs
+            WHERE kind='cycle' AND id LIKE 'manual:%' ORDER BY rowid DESC""")
+        saved = next((row for row in jobs if actor is None or json.loads(row[3]).get('actor') == actor), None)
     if not saved:
         return None
     key, status, attempt, raw = saved
     body = json.loads(raw)
     result = body.get('result') or {}
     progress = dict(job_key=key, plan_id=body.get('plan_id'), status=status, phase=status)
-    if result.get('status') == 'original_operation_reconciliation_pending':
-        return dict(progress, phase=result['status'])
+    if result.get('status') in ('original_operation_reconciliation_pending', 'pricing_natural_cycle_busy',
+                                'pricing_natural_cycle_window', 'expired_cycle', 'superseded'):
+        return dict(progress, phase=result['status'].lower())
+    if body.get('observe_only') and result:
+        return dict(progress, phase='observe_only', quote_status=result['status'])
+    if body.get('trigger') == 'manual' and result.get('status') == 'NO_PRICE_CHANGE':
+        return dict(progress, phase='no_change')
+    if body.get('trigger') == 'manual' and result.get('status') == 'PROOF_INCOMPLETE':
+        return dict(progress, phase='failed')
     preview_id = body.get('manual_preview_id')
     preview = db.get('manual_previews', preview_id) if preview_id else None
     operation_id = ((preview or {}).get('operation_id')
@@ -301,9 +309,9 @@ def manual_execution_progress(db, operations):
                         'KNOWN_PARTIAL_PUBLIC_PENDING'):
             progress['phase'] = 'readback'
         elif stage in ('FAILED_BEFORE_WRITE','REJECTED_PREWRITE','CANCELLED_NOT_SENT'):
-            progress['phase'] = 'failed'
+            progress['phase'] = 'not_sent'
     elif result.get('status') in ('INFEASIBLE','REJECTED_PREWRITE','FAILED_BEFORE_WRITE'):
-        progress['phase'] = 'failed'
+        progress['phase'] = 'not_sent'
     elif preview and preview.get('write_protocol') == CURVE_WRITE_PROTOCOL and result:
         progress.update(phase=result['status'].lower(), rows=result.get('rows', []))
     return progress
@@ -343,7 +351,7 @@ def _curve_market_quotes(snapshot, observation=None):
                   competitor_offers=[public_quote(row) for row in offers])
 
 
-def read(path):
+def read(path, *, actor=None):
     if path=='versions':
         folder=Path(__file__).parent
         from .legacy_simulation import SOURCES
@@ -413,7 +421,7 @@ def read(path):
             result.update(write_protocol=CURVE_WRITE_PROTOCOL, curve_decision=_curve_decision(current, plan),
                           source_checked_at=(snapshot or {}).get('source_checked_at'))
         if path=='state':
-            result['manual_execution']=manual_execution_progress(db,operations)
+            result['manual_execution']=manual_execution_progress(db,operations,actor=actor)
             result['catalogue_readbacks']=catalogue_readbacks(operations)
         if path=='review-state':
             if daily_request:
@@ -836,15 +844,24 @@ def post(path,data,actor):
         db.put('manual_previews',ident,record)
         return record
     if path=='execute':
+        if not isinstance(actor, str) or not actor.strip():
+            raise ValueError('pricing_manual_actor_required')
         key='manual:'+request_id(actor,data,'execute')
-        accepted=db.get('metadata',key)
-        if accepted:
-            if accepted['request_sha256']!=fingerprint(data):
+        def receipt(conn, accepted):
+            if accepted['request_sha256'] != fingerprint(data):
                 raise ValueError('pricing_execute_payload_conflict')
-            with db.connect() as conn:
-                job=conn.execute('SELECT state FROM durable_jobs WHERE id=?',(key,)).fetchone()
-            return dict(status=job[0] if job else 'confirmation_pending',job_key=key,
-                        manual_preview_id=accepted['body'].get('manual_preview_id'))
+            original = accepted['body']['request_id']
+            job = conn.execute('SELECT state FROM durable_jobs WHERE id=?', (original,)).fetchone()
+            result = dict(status=job[0] if job else 'confirmation_pending', job_key=original,
+                          manual_preview_id=accepted['body'].get('manual_preview_id'))
+            if key != original:
+                result['deduplicated'] = True
+            return result
+
+        with db.connect() as conn:
+            accepted = db.get('metadata', key, conn)
+            if accepted:
+                return receipt(conn, accepted)
         plan=db.get('pricing_plans',data['plan_id']) if data.get('plan_id') else db.active_plan()
         if not plan or plan['state']!='ACTIVE' or plan not in db.active_plans():
             raise ValueError('pricing_plan_required')
@@ -861,14 +878,39 @@ def post(path,data,actor):
                 raise ValueError('pricing_manual_preview_expired')
         body=dict(plan_id=plan['plan_id'],revision=plan['revision'],actor=actor,manual_requested=True,
                   manual_preview_id=preview_id,request_id=key)
+        observe = data.get('observe_only', False)
+        if type(observe) is not bool or (observe and (preview_id or plan.get('write_protocol') != CURVE_WRITE_PROTOCOL)):
+            raise ValueError('pricing_observe_only_invalid')
+        if plan.get('write_protocol') == CURVE_WRITE_PROTOCOL and not preview_id:
+            if (set(data) - {'request_key', 'plan_id', 'manual_preview_id', 'manual_requested', 'observe_only'}
+                    or data.get('manual_requested', True) is not True):
+                raise ValueError('pricing_execute_fields_invalid')
+            body.update(trigger='manual', observe_only=observe)
         with db.transaction() as conn:
             old=db.get('metadata',key,conn)
-            if old and old['request_sha256']!=fingerprint(data):
-                raise ValueError('pricing_execute_payload_conflict')
-            if not old:
-                db.put('metadata',key,dict(request_sha256=fingerprint(data),body=body),conn)
-            db.enqueue('cycle',key,clock(),body,conn)
-        return dict(status='queued',job_key=key,manual_preview_id=preview_id)
+            if old:
+                return receipt(conn, old)
+            now = clock()
+            if body.get('trigger') == 'manual':
+                from .scheduler import manual_cycle_conflict, manual_cycle_slot
+                conflict = manual_cycle_conflict(conn, now)
+                if conflict:
+                    raise ValueError(conflict)
+                body['manual_slot'] = manual_cycle_slot(now).isoformat()
+                slot_key = ':'.join(('observe-slot' if observe else 'manual-slot', plan['plan_id'],
+                                     str(plan['revision']), body['manual_slot']))
+                original = db.get('metadata', slot_key, conn)
+                if original:
+                    if original['actor'] != actor:
+                        raise ValueError('pricing_manual_slot_taken')
+                    body['request_id'] = original['request_id']
+                else:
+                    db.put('metadata', slot_key, dict(request_id=key, actor=actor), conn)
+            accepted = dict(request_sha256=fingerprint(data), body=body)
+            db.put('metadata', key, accepted, conn)
+            if body['request_id'] == key:
+                db.enqueue('cycle', key, now, body, conn)
+            return receipt(conn, accepted)
     if path.startswith('reconcile/'):
         ident=path.split('/')[-1]
         if not db.get('operations',ident):

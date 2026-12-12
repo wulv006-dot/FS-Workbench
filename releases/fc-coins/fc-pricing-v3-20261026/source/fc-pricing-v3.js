@@ -59,6 +59,9 @@
   function errorText(error){
     const code=error.message||String(error);
     const known={weekly_plan_owner_required:'请由计划创建者确认这次周调整',weekly_four_manual_weeks_required:'前四周须逐周确认，到期后可明确开启自动调整',weekly_proposal_expired_or_parameters_changed:'提议已过期或定位参数已变化，请刷新核对',weekly_proposal_not_pending:'这条提议已处理，请刷新核对',pricing_snapshot_required:'缺少本轮真实快照，请先采集并核对来源',pricing_plan_scope_invalid:'计划范围不符合当前可修改资源',
+      pricing_manual_slot_taken:'本时段已有其他操作者提交补跑，请等下一轮',
+      pricing_natural_cycle_window:'自然轮采集和执行时段为每小时第 10 至 17 分钟，请在第 18 分钟后核对',
+      pricing_natural_cycle_busy:'自然轮正在执行或等待采集，请等本轮结束',
       pricing_plan_required:'当前没有可执行的活动计划',pricing_resource_unresolved:'原操作尚未对账，此范围暂不可写',pricing_smart_scope_requires_all_owned_resources:'智能决策须同时接管PS、Xbox、PC和现有Saudi范围，请刷新后重试',
       pricing_manual_preview_expired:'人工预览已过期，请重新核算',pricing_manual_infeasible:'当前明确价未通过新鲜财务或市场证明',
       pricing_operation_missing:'未找到该原操作编号',state_unavailable:'状态暂时无法读取',
@@ -111,10 +114,14 @@
     else if(!curvePending)marketActivity(null);
     const labels={rejected_no_change:'后台已拒绝，实际价格未变',queued:'已排队，等待采价',running:'执行中，等待当前任务进度',collecting:'正在采价',
       pricing:'采价完成，正在核算',checked:'核算完成，等待写入',writing:'正在写价',
-      readback:'写价结果待核对',completed:'已完成读回',no_change:'本轮无需改价',
+      readback:'写价结果待对账',completed:'已写价并核验主站',no_change:'本轮保持原价',
+      not_sent:'本次未发送改价请求',superseded:'计划已变更，本次未发送',
       failed:'本轮未完成',done:'本轮已结束，实际改价见操作回执',
       no_price_change:'原价已在使用',proof_incomplete:'恢复条件待核，未写价',
       hard_constraint_failed:'恢复价未通过财务复核，未写价',
+      pricing_natural_cycle_window:'排队期间进入自然轮时段，本次未改价',
+      pricing_natural_cycle_busy:'自然轮正在执行或等待采集，本次未改价',
+      expired_cycle:'补跑时段已过，本次未改价',observe_only:'仅观察，未写价',
       original_operation_reconciliation_pending:'等待原操作对账，尚未开始新采价'};
     $('v3-execution-progress').textContent=`${labels[receipt.phase||receipt.status]||'已登记，等待当前任务进度'} · 任务 ${receipt.job_key.replace(/^manual:/,'').slice(0,8)}${receipt.source_checked_at?` · 本轮采价 ${when(receipt.source_checked_at)}`:''}`;
     if(receipt.rows?.some(row=>row.gaps?.includes('pricing_restore_quantity_or_offer_changed'))){
@@ -149,7 +156,10 @@
     const receipt=executionReceipt(current);
     const inFlight=receipt?.plan_id===chosenPlan()?.plan_id&&['queued','running'].includes(receipt?.status);
     const disabled=acting||inFlight||!canWrite||chosenPlan()?.state!=='ACTIVE'||lastAutomation?.system_enabled!==true;
-    for(const id of ['v3-execute-now','v3-execute'])$(id).disabled=disabled;
+    for(const id of ['v3-execute-now','v3-execute']){
+      $(id).textContent='按当前计划立即执行（可能写价）';
+      $(id).disabled=disabled;
+    }
   }
   function formParameters(){
     const mode=$('v3-mode').value;
@@ -579,7 +589,7 @@
   function curveControls(){
     const button=$('v3-curve-collect');
     button.disabled=!canWrite||curveChecking||Boolean(curvePending&&!curveRetry);
-    button.textContent=curveRetry==='submit'?'续办原采集':curveRetry==='preview'?'重读原预览':'采集并预览新定价';
+    button.textContent=curveRetry==='submit'?'续办原采集':curveRetry==='preview'?'重读原预览':'仅预览新定价（不写价）';
     curveActivationControls();
   }
 
@@ -1218,7 +1228,7 @@
         executeReceipt={...result,plan_id:plan.plan_id};
         renderExecutionProgress();
         scheduleExecutionProgress();
-        $('v3-result').textContent='改价任务已登记。';
+        $('v3-result').textContent=result.deduplicated?'已合并到本时段原任务，不会重复改价。':'改价任务已登记。';
       }catch(error){
         if(sessionStorage.getItem(unknownKey)!==key&&error.httpStatus>=400&&error.httpStatus<500&&error.httpStatus!==408&&error.message!=='pricing_execute_payload_conflict'){
           clearKey(kind);

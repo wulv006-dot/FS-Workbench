@@ -997,7 +997,7 @@ class Handler(BaseHTTPRequestHandler):
         try:
             if parts[:2]==['pricing','v3']:
                 from fc_pricing_v3.api import read
-                self.respond(200,read('/'.join(parts[2:])))
+                self.respond(200,read('/'.join(parts[2:]), actor=actor))
                 return
             if parts == ["reference-observer"]:
                 from reference_observer_view import read_view

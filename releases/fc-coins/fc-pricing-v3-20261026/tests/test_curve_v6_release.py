@@ -79,6 +79,7 @@ class CurveV6Release(unittest.TestCase):
             'live-order-cost': (),
             'shared-order': ('business_source.py', 'runtime.py', 'average_discount_v6.py'),
             'round-latency': ('business_source.py', 'runtime.py', 'planning_baskets_v6.py'),
+            'manual-decision': ('api.py', 'ledger.py', 'runtime.py', 'scheduler.py'),
             'recent-orders': ('business_source.py', 'planning_baskets_v6.py', 'runtime.py'),
             'catalogue-inputs': ('runtime.py',),
             'cycle-recovery': ('scheduler.py',),
@@ -118,6 +119,10 @@ class CurveV6Release(unittest.TestCase):
                 if fix in ('bf-cost-guard', 'bf-fixes'):
                     for name in ('fc-pricing-v3.js', 'fc27-coins.html'):
                         expected['source/' + name] = '/var/www/dashboard/' + name
+                if fix == 'manual-decision':
+                    expected = {key: value for key, value in expected.items() if 'hermes-copy' not in key}
+                    expected['source/fc-pricing-v3.js'] = '/var/www/dashboard/fc-pricing-v3.js'
+                    expected['source/fc27_cloud_api.py'] = '/opt/fc27-cloud-browser/fc27_cloud_api.py'
                 if fix == 'cycle-recovery':
                     expected['source/snapshot_layer.py'] = '/opt/fc27-cloud-browser/snapshot_layer.py'
                 if fix == 'shared-evidence':
@@ -140,7 +145,7 @@ class CurveV6Release(unittest.TestCase):
                     for field in ('businessWrites', 'timersChanged'):
                         with self.assertRaisesRegex(ValueError, 'code_release_does_not_change_business_or_timer_state'):
                             adapter.checked_manifest(dict(manifest, **{field: True}))
-                if modules:
+                if any('hermes-copy' in name for name in expected):
                     files[1]['sha256'] = 'c' * 64
                     with self.assertRaisesRegex(ValueError, 'module_copy_sha_mismatch'):
                         adapter.checked_manifest(manifest)

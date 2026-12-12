@@ -376,6 +376,12 @@ PRICE_PERCEPTION_MODULE = 'price_perception_v6.py'
 PRICE_PERCEPTION_NEW = frozenset('source/' + name for name in module_targets((PRICE_PERCEPTION_MODULE,)))
 
 CURVE_RECOVERY_TARGETS = {
+    'manual-decision': {
+        'fc27_cloud_api.py': '/opt/fc27-cloud-browser/fc27_cloud_api.py',
+        'fc-pricing-v3.js': '/var/www/dashboard/fc-pricing-v3.js',
+        **{'fc_pricing_v3/' + name: '/opt/fc27-cloud-browser/fc_pricing_v3/' + name
+           for name in ('api.py', 'ledger.py', 'runtime.py', 'scheduler.py')},
+    },
     'price-perception': module_targets((PRICE_PERCEPTION_MODULE, 'runtime.py')),
     'original-console': {
         **module_targets(('ledger.py', 'runtime.py')),
@@ -508,6 +514,7 @@ CURVE_RECOVERY_SCOPES['bf-cost-guard'] = 'fc-pricing-v6-bf-cost-guard-20261127'
 CURVE_RECOVERY_SCOPES['bf-fixes'] = 'fc-pricing-v6-bf-fixes-20261128'
 CURVE_RECOVERY_SCOPES['unit-price-sync'] = 'fc-pricing-v6-unit-price-sync-20261125'
 CURVE_RECOVERY_SCOPES['shared-evidence'] = 'fc-pricing-v6-recovery-shared-evidence-20261120'
+CURVE_RECOVERY_SCOPES['manual-decision'] = 'fc-pricing-v6-manual-decision-20261212'
 CURVE_RECOVERY_SCOPES['price-perception'] = 'fc-pricing-v6-price-perception-20261208'
 ORDER_COST_BASELINES_BY_SCOPE = {
     CURVE_RECOVERY_SCOPES['order-http-cost']: ORDER_HTTP_COST_BASELINES,

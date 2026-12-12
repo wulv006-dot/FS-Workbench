@@ -35,7 +35,7 @@
 | 渠道与增长 | 优惠码、推荐人无码和自然对照怎样区分？ | 有日期的口径记录。原件也含实施记录。查业务归因从已确认口径段落进入。 | [2026-10-21 · 5a000a4ff1ed](../docs/planning/fs-channel-dashboard-20261021/README.md#用户已确认口径) |
 | 数据来源 | 遇到跨站点、游戏或权限差异，从哪里发现实际可用的读操作？ | 取数方法。结合发起人授权、操作目录和分页覆盖使用。 | [2026-11-09 · c80ae3ab6bbb](../docs/planning/fs-data-connector-20261109/DATA-METHODS.md) |
 | 报告 | 怎样把经营数据转化为判断、行动和复查条件？ | 分析方法。按报告对象和证据强度取舍。 | [2026-10-25 · ad908982f5a4](../docs/planning/operator-report-review-20261025/REVIEW-STANDARD.md) |
-| FC | 不同阶段的金币写入协议、价格与读回从哪里核？ | 项目合同导航。回到对应计划、修订、写入协议和原操作。 | [原文 · e0135e050447](../docs/agents/fc-pricing.md#pricing-contracts) |
+| FC | 不同阶段的金币写入协议、价格与读回从哪里核？ | 项目合同导航。回到对应计划、修订、写入协议和原操作。 | [原文 · 4382808464d0](../docs/agents/fc-pricing.md#pricing-contracts) |
 | FC | 经营复盘需要谁跟进销售、SEO 和广告？ | 项目合同导航。按 FC 项目分工和同一期间的经营证据查。 | [原文 · ce67e1f0a321](../docs/agents/reporting.md#project-review) |
 | FC | 如何核日、周、月及自定义经营复盘的取数范围？ | 项目取数说明。依所选游戏、期间和证据源核读回。 | [2026-11-19 · acb43e7b8bb3](../docs/planning/fc-project-review-20261119/README.md) |
 | 活动 | 活动页如何衔接商品、领取、结账和追踪？ | 业务技能。按本次活动的商品、页面与真实授权使用。 | [原文 · 7e2f610ddce6](../.agents/skills/fc-activity-wiring/SKILL.md) |
