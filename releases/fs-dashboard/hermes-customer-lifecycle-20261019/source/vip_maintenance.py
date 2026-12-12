@@ -16,6 +16,10 @@ from customer_tracking import ID, SHANGHAI, payment_moment
 
 
 def worker_error(error):
+    from maintenance_sources import ProjectionChanged
+
+    if isinstance(error, ProjectionChanged):
+        return f'{error}: expected={error.expected!r} observed={error.observed!r}'
     if isinstance(error, sqlite3.OperationalError):
         return f'{type(error).__name__}: {error}'
     return type(error).__name__

@@ -254,6 +254,73 @@ def locally_flagged_order(row):
     return bool(order_exception(view))
 
 
+class ProjectionChanged(LookupError):
+    def __init__(self, expected, observed):
+        super().__init__('maintenance_projection_changed')
+        self.expected = expected
+        self.observed = observed
+
+
+class EmailIdentities:
+    """Main-site association over immutable user-analysis IDs."""
+
+    def __init__(self, records):
+        self.addresses = {}
+        self.owners = {}
+        self.duplicates = {}
+        self.raw_emails = {}
+        for customer, address in records:
+            if key := email_key(address):
+                if self.addresses.setdefault(customer, key) != key:
+                    self.addresses[customer] = None
+                owner = self.owners.setdefault(key, customer)
+                if owner != customer:
+                    self.duplicates.setdefault(key, {owner}).add(customer)
+                self.raw_emails.setdefault(customer, address.strip())
+        self.primary = {}
+        self.groups = {}
+
+    def merge(self, first_fc):
+        for key, owners in self.duplicates.items():
+            if any(self.addresses[owner] != key for owner in owners):
+                continue
+            primary = min(owners, key=lambda owner: (owner not in first_fc, first_fc.get(owner, ''), owner))
+            self.groups[primary] = tuple(sorted(owners))
+            self.primary.update(dict.fromkeys(owners, primary))
+
+    def canonical(self, customer):
+        return self.primary.get(customer, customer)
+
+    def members(self, customer):
+        return self.groups.get(self.canonical(customer), (customer,))
+
+    def conflict(self, customer, address):
+        key = email_key(address)
+        if not key:
+            return False
+        if self.addresses.get(customer, key) != key:
+            return True
+        if owners := self.duplicates.get(key):
+            return customer not in owners or customer not in self.primary
+        return self.owners.get(key, customer) != customer
+
+    def exact(self, addresses):
+        result = {}
+        for address in addresses:
+            key = email_key(address)
+            owner = self.owners.get(key)
+            if owner and not self.conflict(owner, key):
+                result[key] = self.canonical(owner)
+        return result
+
+    def order(self, row, customer=None):
+        source = row.get('customer_id')
+        owner = customer if customer is not None else self.canonical(source)
+        if owner == source:
+            return row
+        return {**dict(row), 'customer_id': owner}
+
+
 class Coverage:
     def __init__(self, publication, jobs, token):
         self.publication = publication
@@ -284,47 +351,88 @@ class Coverage:
         return index >= 0 and self.intervals[index][1] >= end
 
 
+    def canonical_customer(self, customer):
+        return self.identities.canonical(customer)
+
+    def identity_ids(self, customer):
+        return self.identities.members(customer)
+
+    def identity_evidence(self, customer):
+        owners = self.identity_ids(customer)
+        return (dict(basis='same_site_email_casefold', site=SITE, source_customer_ids=list(owners))
+                if len(owners) > 1 else {})
+
+    def email_conflict(self, customer, address):
+        return self.identities.conflict(customer, address)
+
+    def exact_customers(self, addresses):
+        return self.identities.exact(addresses)
+
+    def with_identity_evidence(self, customers):
+        for customer, row in customers.items():
+            if evidence := self.identity_evidence(customer):
+                row['identity_link'] = evidence
+        return customers
+
+    def historical_orders(self, customers, orders):
+        requested = defaultdict(list)
+        for customer in sorted(customers):
+            requested[self.canonical_customer(customer)].append(customer)
+        for row in orders:
+            aliases = requested.get(row['customer_id'])
+            if aliases:
+                yield from (self.identities.order(row, customer) for customer in aliases)
+            else:
+                yield row
+
+
 class Facts(Coverage):
     def __init__(self, publication, orders, jobs, token, uid_pairs=(), identities=None):
         super().__init__(publication, jobs, token)
-        self.orders = orders
-        self.customers = defaultdict(list)
-        self.by_order = {}
-        self.uid_customers = defaultdict(set)
-        self.email_customers = defaultdict(set)
-        for customer, address in (identities or {}).items():
-            key = email_key(address)
-            if key:
-                self.email_customers[key].add(customer)
+        orders = [row for row in orders if str(row.get('site', SITE)) == SITE]
+        first_fc = {}
+        records = list((identities or {}).items())
         for row in orders:
-            self.by_order[row['order_key']] = row
+            if customer := row.get('customer_id'):
+                records.append((customer, row.get('email')))
+                if str(row['gid']) == GID:
+                    paid = row['paid_at']
+                    first_fc[customer] = min(first_fc.get(customer, paid), paid)
+        self.identities = EmailIdentities(records)
+        self.identities.merge(first_fc)
+        self.orders = [self.identities.order(row) for row in orders]
+        self.customers = defaultdict(list)
+        self.by_order = {row['order_key']: row for row in orders}
+        self.uid_customers = defaultdict(set)
+        for row in self.orders:
             customer = row.get('customer_id')
             if customer:
                 self.customers[customer].append(row)
-                key = email_key(row.get('email'))
-                if key:
-                    self.email_customers[key].add(customer)
                 uid = member_id(row.get('uid'))
                 if uid:
                     self.uid_customers[uid].add(customer)
         for pair in uid_pairs:
             uid = member_id(pair[1])
             if uid:
-                self.uid_customers[uid].add(pair[0])
+                self.uid_customers[uid].add(self.canonical_customer(pair[0]))
 
     def find_order(self, key):
         return self.by_order.get(key)
 
+    def find_orders(self, keys):
+        return {key: self.by_order[key] for key in keys if key in self.by_order}
+
     def customer_orders(self, customer):
-        return self.customers.get(customer, ())
+        rows = self.customers.get(self.canonical_customer(customer), ())
+        return [self.identities.order(row, customer) for row in rows]
 
     def latest_fc_order_keys(self, customers, at):
         return latest_fc_order_keys(row for customer in customers for row in self.customer_orders(customer)
                                     if row['valid'] and str(row['gid']) == GID and payment(row) <= at)
 
     def stage_cohort(self, day, config, *, include_mid=False):
-        return cohort(self.orders, day, config, self.covered_snapshot if include_mid else self.covered,
-                      include_mid=include_mid)
+        return self.with_identity_evidence(cohort(
+            self.orders, day, config, self.covered_snapshot if include_mid else self.covered, include_mid=include_mid))
 
     def customer_groups(self, *, paid_window=None, audience_before=None, include_new_flags=True):
         if paid_window is None:
@@ -335,17 +443,13 @@ class Facts(Coverage):
                        for row in orders))
 
     def effect_orders(self, customers, numbers):
-        return (row for row in self.orders if row.get('customer_id') in customers or row.get('order_no') in numbers)
+        owners = {self.canonical_customer(customer) for customer in customers}
+        rows = (row for row in self.orders if row.get('customer_id') in owners or row.get('order_no') in numbers)
+        return self.historical_orders(customers, rows)
 
     def campaign_orders(self, customers, start, end):
         return (row for row in self.effect_orders(customers, ()) if start <= payment(row) < end)
 
-    def email_conflict(self, customer, address):
-        return bool(self.email_customers.get(email_key(address), set()) - {customer})
-
-    def exact_customers(self, addresses):
-        return {key: next(iter(owners)) for address in addresses if (key := email_key(address))
-                and len(owners := self.email_customers.get(key, ())) == 1}
 
 
 def batches(values):
@@ -371,14 +475,14 @@ class ProjectionFacts(Coverage):
         self.target = target
         self.current = int(token[1])
         self.indexed = indexed
-        self._identities = None
         self._uid_owners = None
 
     @contextmanager
     def snapshot(self):
         with self.source.db() as db:
-            if self.source._token(db) != self.token:
-                raise LookupError('maintenance_projection_changed')
+            observed = self.source._token(db)
+            if observed != self.token:
+                raise ProjectionChanged(self.token, observed)
             yield db
 
     def _rows(self, db, *, start=None, end=None, customers=None, keys=None, fc=False, valid=False,
@@ -439,42 +543,26 @@ class ProjectionFacts(Coverage):
                         and (customers is None or row['customer_id'] in customers)):
                     yield row
 
+    @cached_property
+    def identities(self):
+        with self.snapshot() as db:
+            return self._load_emails(db)
+
     def _load_emails(self, db):
-        if self._identities is not None:
-            return self._identities
-        emails, customers, conflicts = {}, {}, set()
+        if 'identities' in self.__dict__:
+            return self.identities
         query = '''SELECT i.customer_id,i.email FROM identities i
                    WHERE EXISTS (SELECT 1 FROM orders o WHERE o.customer_id=i.customer_id AND o.site=?)'''
-        for ident, address in db.execute(query, (SITE,)):
-            if ident in emails and emails[ident] != address:
-                raise ValueError('maintenance_projection_email_conflict')
-            emails[ident] = address
-            key = email_key(address)
-            if key:
-                if customers.setdefault(key, ident) != ident:
-                    conflicts.add(key)
-        self._identities = (emails, customers, conflicts)
-        return self._identities
-
-    def email_conflict(self, customer, address):
-        key = email_key(address)
-        if not key:
-            return False
-        identities = self._identities
-        if identities is None:
-            with self.snapshot() as db:
-                identities = self._load_emails(db)
-        _, customers, conflicts = identities
-        return key in conflicts or customers.get(key, customer) != customer
-
-    def exact_customers(self, addresses):
-        identities = self._identities
-        if identities is None:
-            with self.snapshot() as db:
-                identities = self._load_emails(db)
-        _, customers, conflicts = identities
-        return {key: customers[key] for address in addresses if (key := email_key(address)) in customers
-                and key not in conflicts}
+        identities = EmailIdentities(db.execute(query, (SITE,)))
+        collided = {owner for owners in identities.duplicates.values() for owner in owners}
+        first_fc = {}
+        for batch in batches(collided):
+            first_fc.update(db.execute(
+                'SELECT customer_id, min(paid_at) FROM orders WHERE site=? AND gid=? '
+                f'AND customer_id IN ({marks(batch)}) GROUP BY customer_id', (SITE, GID, *batch)))
+        identities.merge(first_fc)
+        self.__dict__['identities'] = identities
+        return identities
 
     @cached_property
     def order_flags(self):
@@ -484,19 +572,19 @@ class ProjectionFacts(Coverage):
             return {}
 
     def _details(self, db, *, flags, **filters):
-        emails, _, _ = self._load_emails(db)
+        identities = self._load_emails(db)
         for row in self._rows(db, **filters):
             body = json.loads(row['body'])
             number = checked_order_number(row, body)
             order = dict(row)
             del order['body']
-            order.update(order_no=number, uid=body.get('uid'), email=emails.get(row['customer_id']),
+            order.update(order_no=number, uid=body.get('uid'), email=identities.raw_emails.get(row['customer_id']),
                          amount_usd=body.get('amount_usd'), amount_rmb=body.get('amount_rmb'), pay_status=body.get('pay_status'),
                          test_order=bool(body.get('test_order')),
                          status_format=body.get('status_format'),
                          source_refund_amount=body.get('source_refund_amount'),
                          new_customer_flag=flags.get(hashlib.sha256(number.encode()).hexdigest()))
-            yield order
+            yield identities.order(order)
 
     def _audience_details(self, db, rows):
         """Join the pinned shared ES native order by Shanghai day and exact order identity."""
@@ -533,17 +621,26 @@ class ProjectionFacts(Coverage):
         return rows
 
     def find_order(self, key):
+        return self.find_orders((key,)).get(key)
+
+    def find_orders(self, keys):
+        result = {}
         with self.snapshot() as db:
-            row = next(self._rows(db, keys=(key,), columns='order_key,customer_id,gid,valid,body'), None)
-            if row is None:
-                return None
-            checked_order_number(row, json.loads(row['body']))
-            return {column: row[column] for column in ('order_key', 'customer_id', 'gid', 'valid')}
+            for batch in batches(keys):
+                for row in self._rows(db, keys=batch, columns='order_key,customer_id,gid,valid,body'):
+                    checked_order_number(row, json.loads(row['body']))
+                    result[row['order_key']] = {key: row[key] for key in ('order_key', 'customer_id', 'gid', 'valid')}
+        return result
+
+    def _order_customer_batches(self, customers):
+        return batches({ident for customer in customers for ident in self.identity_ids(customer)})
 
     def customer_orders(self, customer):
         flags = self.order_flags
         with self.snapshot() as db:
-            return list(self._details(db, customers=(customer,), flags=flags))
+            return [self.identities.order(row, customer)
+                    for batch in self._order_customer_batches((customer,))
+                    for row in self._details(db, customers=batch, flags=flags)]
 
     def latest_fc_order_keys(self, customers, at):
         if self.target != self.current:
@@ -551,19 +648,22 @@ class ProjectionFacts(Coverage):
         # The observation cutoff still governs scoring. A settled order already
         # visible in the current revision can veto outreach before the next day.
         with self.snapshot() as db:
-            return latest_fc_order_keys(
-                row for batch in batches(customers) for row in db.execute(
+            orders = latest_fc_order_keys(
+                self.identities.order(dict(row)) for batch in self._order_customer_batches(customers) for row in db.execute(
                     'SELECT customer_id,order_key,paid_at FROM orders '
                     f'WHERE site=? AND gid=? AND valid=1 AND customer_id IN ({marks(batch)})', (SITE, GID, *batch))
                 if payment(row) <= at)
+        return {customer: orders[owner] for customer in customers
+                if (owner := self.canonical_customer(customer)) in orders}
 
     def stage_cohort(self, day, config, *, include_mid=False):
         end = day_end(day)
         totals = defaultdict(Decimal)
+        identities = self.identities
         with self.snapshot() as db:
             for row in self._rows(db, end=end, fc=True, valid=True,
                                   columns='order_key,customer_id,paid_at,body'):
-                customer = row['customer_id']
+                customer = identities.canonical(row['customer_id'])
                 if not customer or payment(row) >= end:
                     continue
                 body = json.loads(row['body'])
@@ -581,46 +681,51 @@ class ProjectionFacts(Coverage):
                     # Customer type uses the earliest valid main-site payment
                     # across games. Other non-FC orders need no body or flags.
                     first = {}
-                    for row in self._rows(db, end=end, customers=batch, valid=True,
-                                          columns='customer_id,order_key,paid_at,gid'):
-                        paid = payment(row)
-                        customer = row['customer_id']
-                        rank = (paid, row['order_key'])
-                        if paid < end and (customer not in first or rank < first[customer][0]):
-                            first[customer] = (rank, row['gid'])
+                    raw_batches = list(self._order_customer_batches(batch))
+                    for raw in raw_batches:
+                        for row in self._rows(db, end=end, customers=raw, valid=True,
+                                              columns='customer_id,order_key,paid_at,gid'):
+                            paid = payment(row)
+                            customer = identities.canonical(row['customer_id'])
+                            rank = (paid, row['order_key'])
+                            if paid < end and (customer not in first or rank < first[customer][0]):
+                                first[customer] = (rank, row['gid'])
                     non_fc = [key for (_, key), gid in first.values() if str(gid) != GID]
-                    fc_orders = self._details(db, end=end, customers=batch, fc=True, valid=True, flags=flags)
+                    fc_orders = (row for raw in raw_batches
+                                 for row in self._details(db, end=end, customers=raw, fc=True, valid=True, flags=flags))
                     first_orders = self._details(db, end=end, keys=non_fc, valid=True,
                                                  flags=flags) if non_fc else ()
                     covered = self.covered_snapshot if include_mid else self.covered
                     result.update(cohort(chain(fc_orders, first_orders), day, config, covered,
                                          include_mid=include_mid))
-        return result
+        return self.with_identity_evidence(result)
 
     def customer_groups(self, *, paid_window=None, audience_before=None, include_new_flags=True):
         if paid_window is not None:
             start, end = paid_window
             flags = self.order_flags
             with self.snapshot() as db:
-                customers = {row['customer_id'] for row in self._rows(
+                customers = {self.canonical_customer(row['customer_id']) for row in self._rows(
                     db, start=start, end=end, fc=True, valid=True, columns='customer_id')
                     if row['customer_id']}
                 for batch in batches(customers):
                     grouped = defaultdict(list)
-                    for row in self._details(db, end=end, customers=batch, valid=True, flags=flags):
-                        grouped[row['customer_id']].append(row)
+                    for raw in self._order_customer_batches(batch):
+                        for row in self._details(db, end=end, customers=raw, valid=True, flags=flags):
+                            grouped[row['customer_id']].append(row)
                     yield from grouped.items()
             return
         with self.snapshot() as db:
-            customers = {row['customer_id'] for row in self._rows(db, end=audience_before, fc=True,
+            customers = {self.canonical_customer(row['customer_id']) for row in self._rows(db, end=audience_before, fc=True,
                          valid=True, columns='customer_id')
                          if row['customer_id']}
         flags = self.order_flags if customers and include_new_flags else {}
         for batch in batches(customers):
             grouped = defaultdict(list)
             with self.snapshot() as db:
-                for row in self._details(db, end=audience_before, customers=batch, valid=True, flags=flags):
-                    grouped[row['customer_id']].append(row)
+                for raw in self._order_customer_batches(batch):
+                    for row in self._details(db, end=audience_before, customers=raw, valid=True, flags=flags):
+                        grouped[row['customer_id']].append(row)
                 if audience_before:
                     latest = (max((row for row in rows if str(row['gid']) == GID),
                                   key=lambda row: (payment(row), row['order_key'])) for rows in grouped.values())
@@ -628,34 +733,37 @@ class ProjectionFacts(Coverage):
             yield from grouped.items()
 
     def effect_orders(self, customers, numbers):
+        owners = {self.canonical_customer(customer) for customer in customers}
         with self.snapshot() as db:
-            for batch in batches(customers):
-                yield from self._details(db, customers=batch, flags={})
+            for batch in self._order_customer_batches(owners):
+                yield from self.historical_orders(customers, self._details(db, customers=batch, flags={}))
             for batch in batches({'admin:' + SITE + ':' + number for number in numbers}):
                 for row in self._details(db, keys=batch, flags={}):
-                    if row['customer_id'] not in customers:
+                    if row['customer_id'] not in owners:
                         yield row
 
     def campaign_orders(self, customers, start, end):
         with self.snapshot() as db:
-            for batch in batches(customers):
+            for batch in self._order_customer_batches(customers):
                 rows = self._details(db, start=start, end=end, customers=batch, fc=True, valid=True, flags={})
-                yield from self._audience_details(db, rows)
+                yield from self.historical_orders(customers, self._audience_details(db, rows))
 
     @property
     def uid_customers(self):
         if self._uid_owners is None:
             owners = defaultdict(set)
             with self.snapshot() as db:
-                current = db.execute('SELECT customer_id,body FROM orders WHERE customer_id IS NOT NULL')
+                identities = self._load_emails(db)
+                current = db.execute('SELECT customer_id,site,body FROM orders WHERE customer_id IS NOT NULL')
                 for row in current:
                     uid = member_id(json.loads(row['body']).get('uid'))
                     if uid:
-                        owners[uid].add(row['customer_id'])
+                        customer = row['customer_id']
+                        owners[uid].add(identities.canonical(customer) if row['site'] == SITE else customer)
                 for row in self._rows(db, history_only=True, columns='customer_id,body'):
                     uid = member_id(json.loads(row['body']).get('uid'))
                     if uid and row['customer_id']:
-                        owners[uid].add(row['customer_id'])
+                        owners[uid].add(identities.canonical(row['customer_id']))
             self._uid_owners = owners
         return self._uid_owners
 

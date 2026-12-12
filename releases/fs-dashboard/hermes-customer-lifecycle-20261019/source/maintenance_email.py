@@ -16,7 +16,7 @@ from urllib.parse import parse_qsl, urlencode, urlsplit
 from zoneinfo import ZoneInfo
 
 from maintenance_alerts import DingTalkAlerts
-from maintenance_ledger import SHANGHAI
+from maintenance_ledger import SHANGHAI, with_customer_snapshots
 from maintenance_outreach import COUPONS, COUNTRIES, SHOP, STAGES, coupon_validity
 from maintenance_review import canonical, coupon_time, email_key, valid_email
 from maintenance_stages import FOLLOW_UP
@@ -741,9 +741,8 @@ class CouponMail:
                                  LEFT JOIN maintenance_email_deferrals d ON d.batch=e.batch
                                  WHERE e.state IN ('issued','pending_register') AND e.batch IS NOT NULL
                                  AND e.rule_id<>? AND (m.entry_id IS NOT NULL)=? AND (? IS NULL OR e.batch=?)
-                                 AND (m.entry_id IS NOT NULL OR c.body IS NOT NULL)
                                  AND e.dispatch_day>=? ORDER BY e.dispatch_at,e.batch""", (RECOVERY, mid, batch, batch, dispatch_day)).fetchall()
-            for row in rows:
+            for row in with_customer_snapshots(db, rows):
                 if row['batch'] in waiting:
                     continue
                 when = coupon_time(row['dispatch_at'])
@@ -761,7 +760,7 @@ class CouponMail:
                 terms = json.loads(row['rule_body']).get('template') or {}
                 if not row['deferred'] and not mail_validity(terms, row['dispatch_at'], now, recovering):
                     continue
-                yield dict(row), dict(tier=event['tier'], stage=event['stage']), terms
+                yield row, dict(tier=event['tier'], stage=event['stage']), terms
 
     def simulate(self):
         now = self.maintenance.clock()

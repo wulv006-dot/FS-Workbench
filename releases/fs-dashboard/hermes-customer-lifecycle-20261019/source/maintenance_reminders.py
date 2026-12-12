@@ -11,6 +11,7 @@ from maintenance_alerts import DingTalkAlerts
 from maintenance_email import (REMINDER_MODES, CouponMail, MambaOutbox, campaign_mail_history,
                                frequency_reason, mail_countries, mail_validity, quiet_hours, read_delivery_guard,
                                selected_message)
+from maintenance_ledger import with_customer_snapshots
 from maintenance_review import coupon_time, email_key, valid_email
 from maintenance_stages import FOLLOW_UP
 
@@ -71,15 +72,16 @@ class ReminderMail:
         from maintenance_mail_recovery import pending_batches
         waiting = set() if mid else pending_batches(self.maintenance.ledger)
         with self.maintenance.ledger.db() as db:
-            return [dict(row) for row in db.execute(
+            rows = db.execute(
                 """SELECT e.id,e.customer_id,e.batch,e.email,e.state,e.job_id,e.dispatch_at,e.rule_body,
                           CASE WHEN m.entry_id IS NULL THEN c.body ELSE v.body END AS body,v.body AS event_body
                    FROM maintenance_entries e LEFT JOIN maintenance_customers c USING(customer_id)
                    JOIN maintenance_events v ON v.id=e.event_id
                    LEFT JOIN maintenance_mid_enrollments m ON m.entry_id=e.id
                    WHERE e.state=? AND e.batch IS NOT NULL AND e.dispatch_at IS NOT NULL
-                   AND (m.entry_id IS NOT NULL)=? AND (m.entry_id IS NOT NULL OR c.body IS NOT NULL)
-                   ORDER BY e.dispatch_at,e.batch""", (REMINDERS[kind], mid)) if row['batch'] not in waiting]
+                   AND (m.entry_id IS NOT NULL)=?
+                   ORDER BY e.dispatch_at,e.batch""", (REMINDERS[kind], mid))
+            return [row for row in with_customer_snapshots(db, rows) if row['batch'] not in waiting]
 
     @staticmethod
     def _window(kind, row, now, expiry):
