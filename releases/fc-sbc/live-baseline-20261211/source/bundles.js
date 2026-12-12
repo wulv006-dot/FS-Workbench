@@ -3,7 +3,7 @@
   const el=byId, platforms=['ps','xbox','pc'], names=['PS','Xbox','PC'], aids=[21587,21585,21589];
   const form=el('bundle-form'), editor=el('bundle-editor'), list=el('bundle-list');
   const note=text=>el('bundle-note').textContent=text;
-  let state, inventory, busy=false, dirty=false;
+  let state, inventory, removable=new Set(), busy=false, dirty=false;
   async function request(path,body) {
     const res=await fetch('/dashboard/fc27-bundles-api/api/'+path,body===undefined?{cache:'no-store'}:
       {method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});
@@ -62,9 +62,10 @@
           (q&&q.players_counted===q.players_expected?'预计售价 '+money(q.sale)+'<small>划线价 '+money(q.orig)+'</small>':'<small>缺少完整报价</small>')+'</div>';
       }).join('');
       const disabled=!sw.enabled||!Object.values(b.products||{}).some(Boolean);
+      const remove=removable.has(b.id)?'<button class="danger" data-op="remove">删除</button>':'';
       return '<div class="bundle-row" data-index="'+i+'"><div><b>'+esc(b.title)+'</b><small>'+b.players.length+' 名球员</small></div>'+lines+
         '<div class="actions"><button data-op="edit">编辑</button><button data-op="preview" '+(disabled?'disabled':'')+'>试算</button>'+
-        '<button data-op="write" '+(disabled||sw.dry_run?'disabled':'')+'>改价</button></div></div>';
+        '<button data-op="write" '+(disabled||sw.dry_run?'disabled':'')+'>改价</button>'+remove+'</div></div>';
     }).join('')||'<p>暂无组合包。</p>';
     el('bundle-summary').textContent=s.bundles.length+' 个组合包，已绑定 '+total+' 条平台商品'+(inventory?'，其中 '+live+' 条在售':'，Admin 在售状态未知')+
       '。最近采集 '+(s.last_refresh?.finished_at||'暂无记录')+'。';
@@ -76,13 +77,23 @@
     const s=await request('state');
     const d=await fetch(BASE+'/api/bundle-inventory',{cache:'no-store'}).then(r=>r.json()).catch(()=>null);
     inventory=d?.ok?d.products:null;
+    removable=new Set(inventory&&d.revision===s.revision?d.removable:[]);
     render(s);
     note(inventory?'':d?.error||'未能核对 Admin 在售状态。');
   }
-  async function save(patch){
+  async function save(patch,removedId){
     const saved=await request('config',{expected_revision:state.revision,...patch});
     const current=await request('state');
     if(current.revision!==saved.revision||Object.entries(patch.settings||{}).some(([k,v])=>current.settings[k]!==v))throw Error('保存后配置版本发生变化，请刷新并核对。');
+    if(removedId){
+      const ids=new Set(current.bundles.map(b=>b.id));
+      if(ids.has(removedId)||ids.size!==patch.bundles.length||patch.bundles.some(b=>!ids.has(b.id)))
+        throw Error('删除结果与预期不符，勿重复提交。');
+      removable.delete(removedId);
+    }else if(patch.bundles){
+      // 编辑后旧的停售状态不适用于新绑定，刷新在售状态后再显示删除。
+      removable.clear();
+    }
     render(current);note('已保存并读回 Bundle 配置。');
   }
   form.oninput=()=>{dirty=true};
@@ -151,6 +162,27 @@
     };
     editor.scrollIntoView({block:'start'});
   }
+  function removeBundle(b){
+    if(dirty||editor.children.length)return alert('请先保存或取消未提交的编辑。');
+    if(!removable.has(b.id)||!confirm('删除「'+b.title+'」的维护配置和商品绑定？\n删除后不再采集或自动改价。Admin 商品和历史记录会保留。'))return;
+    run(async()=>{
+      const res=await fetch(BASE+'/api/bundle-inventory?remove='+encodeURIComponent(b.id),{cache:'no-store'});
+      const d=await res.json();
+      if(!res.ok||!d.ok)throw Error(d.error||'无法核对在售状态，本次未删除。');
+      if(d.revision!==state.revision)throw Error('配置已更新，请刷新后重新核对。');
+      const keep=state.bundles.filter(x=>x.id!==b.id);
+      if(!Array.isArray(d.remaining)||d.remaining.length!==keep.length||keep.some((x,i)=>d.remaining[i].id!==x.id)){
+        inventory=d.products;
+        removable=new Set(d.removable);
+        render(state);
+        throw Error('未能确认所有绑定均已停售，本次未删除。');
+      }
+      try{
+        await save({bundles:d.remaining},b.id);
+      }catch(e){throw Error(e.message+' 请刷新状态核对结果。')}
+      note('已删除「'+b.title+'」的维护配置和绑定。Admin 商品和历史记录已保留。');
+    });
+  }
   function submit(b,dry){
     if(dirty||editor.children.length)return alert('请先保存或取消未提交的编辑。');
     const scope=b?[b]:state.bundles;
@@ -172,7 +204,9 @@
   list.onclick=e=>{
     const op=e.target.dataset.op;if(!op)return;
     const b=state.bundles[Number(e.target.closest('[data-index]').dataset.index)];
-    if(op==='edit')edit(b);else submit(b,op==='preview');
+    if(op==='edit')edit(b);
+    else if(op==='remove')removeBundle(b);
+    else if(op==='preview'||op==='write')submit(b,op==='preview');
   };
   el('bundle-reload').onclick=()=>run(load);
   el('bundle-log-load').onclick=()=>run(async()=>logs(await request('state')));

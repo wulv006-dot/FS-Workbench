@@ -790,12 +790,16 @@ def _goods_audit(
 BUNDLE_CONFIG = Path("/opt/fc27-pack-bundles/data/config.json")
 
 
-def bundle_ids():
+def _bundle_config():
     """只读取独立 Bundle 服务原子发布的商品绑定，不以标题猜测归属。"""
     config = json.loads(BUNDLE_CONFIG.read_text(encoding="utf-8"))
     if not isinstance(config.get("bundles"), list):
         raise ValueError("Bundle 绑定清单无效，暂停 Packs 改价")
-    return {int(pid) for item in config["bundles"]
+    return config
+
+
+def bundle_ids():
+    return {int(pid) for item in _bundle_config()["bundles"]
             for pid in (item.get("products") or {}).values() if pid}
 
 
@@ -806,15 +810,39 @@ def goods_view(rows):
              "bundle": r.goods_id in bound} for r in rows]
 
 
-def bundle_inventory():
+def _bundle_retired(bundle, goods):
+    bindings = bundle.get("products") or {}
+    platforms = {"ps": 21587, "xbox": 21585, "pc": 21589}
+    for key, pid in bindings.items():
+        row = goods.get(pid)
+        if (not row or key not in platforms or row.aid != platforms[key]
+                or row.status != 0 or row.cid != 10255
+                or str(row.raw.get("gid")) != str(ac.GID_FC27)
+                or str(row.raw.get("site_id")) != "0"
+                or row.title.strip() != bundle["title"].strip()):
+            return False
+    return bool(bindings)
+
+
+def bundle_inventory(remove_id=None):
     # 单独读取，不能覆盖用户正在核价或定时任务使用的 SESSION.goods_rows。
     if not SESSION.logged_in:
         return {"ok": False, "error": "Admin 尚未连接"}
-    bound = bundle_ids()
+    cfg = _bundle_config()
+    bundles = cfg["bundles"]
+    bound = {pid for b in bundles for pid in (b.get("products") or {}).values()}
     rows = _build_rows(_paged_goods(cid=repricer.CID_PACKS, site_id=repricer.SITE_ALL))
-    return {"ok": True, "products": {
-        r.goods_id: {"live": r.live, "title": r.title, "aid": r.aid, "price": str(r.price) if r.price is not None else None}
-        for r in rows if r.goods_id in bound and r.site_id == repricer.SITE_ALL}}
+    goods = {r.goods_id: r for r in rows if r.goods_id in bound and r.site_id == repricer.SITE_ALL}
+    removable = [b["id"] for b in bundles if _bundle_retired(b, goods)]
+    result = {"ok": True, "revision": cfg.get("revision"), "removable": removable,
+              "products": {pid: {"live": r.live, "title": r.title, "aid": r.aid,
+                                 "price": str(r.price) if r.price is not None else None}
+                           for pid, r in goods.items()}}
+    if remove_id and remove_id in removable:
+        # 原始配置保留空位置等字段。报价页里的球员位置可能是市场数据补齐的。
+        result["remaining"] = [{k: b[k] for k in ("id", "title", "products", "players") if k in b}
+                               for b in bundles if b["id"] != remove_id]
+    return result
 
 
 def do_fetch_rates(body: dict) -> dict:
@@ -2614,7 +2642,8 @@ class Handler(BaseHTTPRequestHandler):
             })
         if path == "/api/bundle-inventory":
             try:
-                return self._json(bundle_inventory())
+                remove_id = parse_qs(urlparse(self.path).query).get("remove", [None])[0]
+                return self._json(bundle_inventory(remove_id))
             except Exception as exc:
                 return self._json({"ok": False, "error": str(exc)})
         if path == "/api/workbench":
