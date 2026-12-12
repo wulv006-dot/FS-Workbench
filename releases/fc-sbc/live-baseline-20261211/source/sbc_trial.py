@@ -106,9 +106,11 @@ def publish(app, sid, image, expected, *, resume_mid=None):
         import json
         state = json.loads(receipt.read_text(encoding="utf-8"))
         matches = [int(m["id"]) for m in models if m["title"] == plan["title"]]
-        if (matches != [resume_mid] or state["mid"] != resume_mid or state["plan"] != plan
+        if (matches != [resume_mid] or state["mid"] != resume_mid or dict(state["plan"], prices=expected) != plan
                 or state["events"][-1][-1] != "shelves:accepted" or "goods" in state):
             raise ValueError("原回执或模型不符合继续核价条件")
+        state["initial_prices"] = state["plan"]["prices"]
+        state["plan"] = plan
         mid = resume_mid
         body = payload(plan, state["icon"], "")
     else:

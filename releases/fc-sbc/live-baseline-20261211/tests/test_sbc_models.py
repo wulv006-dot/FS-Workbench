@@ -113,8 +113,14 @@ class ComboTest(unittest.TestCase):
                         with patch("time.sleep"), self.assertRaises(ValueError):
                             sbc_trial.publish(app, "253", path, expected)
                         app._paged_goods.side_effect = original
+                        data["rows"][0]["prices"]["PS"] = "2.7"
+                        with self.assertRaises(ValueError):
+                            sbc_trial.publish(app, "253", path, expected, resume_mid=95)
+                        expected["PS"] = "6.68"
                         result = sbc_trial.publish(app, "253", path, expected, resume_mid=95)
                         self.assertEqual(result["events"][-1][-1], "verified")
+                        self.assertEqual(result["initial_prices"]["PS"], "6.78")
+                        self.assertEqual(result["plan"]["prices"]["PS"], "6.68")
                         with self.assertRaises(ValueError):
                             sbc_trial.publish(app, "253", path, expected, resume_mid=95)
                     elif fail:

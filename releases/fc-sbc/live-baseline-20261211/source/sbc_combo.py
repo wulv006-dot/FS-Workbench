@@ -171,5 +171,15 @@ def snapshot(client, models, goods, max_age_hours):
             if len(hits) == 1:
                 prices[key] = str(hits[0]["price"])
         trials.append(dict(title=m["title"], mid=int(m["id"]), prices=prices))
+        # 试卖数量是当期的人工选择，Admin 调整普通版价格后也不跨档。
+        detail = m if isinstance(m.get("more"), dict) and "extend" in m["more"] else sbc_models.read_model(client, int(m["id"]))
+        try:
+            sid, _ = sbc_models.expiry_key(detail)
+            k = int(m["title"].split("K Coins] ", 1)[0].split("+ ")[1])
+        except (ValueError, IndexError):
+            continue
+        for row in rows:
+            if row["sid"] == sid and m["title"] == f"[SBC + {k}K Coins] " + row["title"]:
+                row["trial_k"] = k
     return dict(ok=True, site=266, rows=rows, tiers=tiers, report=report(catalog.now), trials=trials,
                 at=catalog.now.astimezone(sbc_db.BEIJING).isoformat(timespec="seconds"))

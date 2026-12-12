@@ -109,7 +109,7 @@
       el.innerHTML='<div class="cc-art"></div><div class="cc-body"><div class="cc-name">'+esc(r.title)+'</div>'+
         (r.issue?'<p>'+esc(r.issue)+'</p>':'<div class="cc-price">'+all(p=>price(r,p))+'</div>')+
         '<div class="cc-line"><span class="cc-rank">'+(tab==='shop'?'#'+r.rank+'　':'')+
-        (r.combo?'<small>'+r.k+'K</small>':r.issue?'待核对':'普通版')+(r.manual?' 人工指定':'')+' · Set '+esc(r.sid||'—')+
+        (r.combo?'<small>'+r.k+'K</small>':r.issue?'待核对':'普通版')+(r.manual?' 人工指定':r.trial_k?' 试卖锁档':'')+' · Set '+esc(r.sid||'—')+
         '</span><button data-index="'+r.index+'" data-original="'+(!r.combo)+'">查看详情</button></div></div>';
       grid.append(el);art(el.firstChild,r);
     }
@@ -140,7 +140,7 @@
         (combo?'<span>'+row.k+'K 金币</span>'+all(p=>'<span>$'+data.tiers[p][row.k]+'</span>')+
         '<span>组合售价</span>'+all(p=>'<b>$'+combo.totals[p]+'</b>'):'')+'</div>'+
         (combo?'<p>（原 SBC × '+policy.service+' ＋ 金币）× '+policy.factor+'，最后四舍五入到美分。</p>':'')+
-        '<div class="cc-line"><label>本期选择 <select id="cc-manual"><option value="">跟随策略</option><option value="0">取消捆绑</option>'+
+        '<div class="cc-line"><label>本期选择 <select id="cc-manual"><option value="">'+(row.trial_k?'沿用试卖 '+row.trial_k+'K':'跟随策略')+'</option><option value="0">取消捆绑</option>'+
         choices(row.k)+'</select></label><button class="cc-primary" id="cc-save">应用到预览</button></div>':'')+
       (r.combo?'<div class="cc-actions"><button id="cc-original">查看原商品</button>'+(offline?'<button id="cc-artfile">下载方形商品图</button>':'')+'</div>':combo?'<button id="cc-pair">查看对应组合</button>':'')+'<p id="cc-info" role="status"></p>');
     art($('picture'),r);
