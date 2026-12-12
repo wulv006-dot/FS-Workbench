@@ -57,6 +57,8 @@ Node语法检查通过。UI交互验证由浏览器实际操作完成；静态�
 
 ## 活动源与发布
 
+球类工作区的 Bundles 操作合并到 FC27 SBC 维护台。2026-12-12 这次发布使用同一提交的 build.cjs 生成脚本，prepare-navigation.py prepare 加 --scripts 和 --sports，校验两份脚本内嵌清单与现役清单只相差四个移除的入口和 SBC 文案，同批刷新球类工作区卡片、导航版本引用及 navigation.json。保留原路由、独立后台、权限和数据。校验失败需先合并现役清单的变化。静态和动态页面都在切回标签页时重新核对清单。
+
 2026-11-05 SEO注册修复：`build.cjs <现役navigation.json>`显式使用当前清单，避免增强导航用历史内嵌清单覆盖新增项。`prepare-current.cjs <16文件捕获目录> <捕获manifest> <现役navigation.json> <新输出目录>`核固定16目标和捕获SHA，确认现役脚本与维护源逻辑一致后，仅替换两脚本的registry常量与14个消费者的导航缓存引用，保留其余字节。输入不符即停止；不覆盖他人修改。它只制作候选，发布仍使用已核SHA的现役原publisher、双锁、CAS、备份、Nginx检查和reload；不新增发布器或操作业务worker/timer。
 
 可编辑增强源：navigation-experience.js、navigation-experience.css。build.cjs将增强代码编译到已读取线上基线hubnav.live.js和nav.live.js后。基线为本批历史输入，后续发布必须重新核对当前线上基线，不直接重放。

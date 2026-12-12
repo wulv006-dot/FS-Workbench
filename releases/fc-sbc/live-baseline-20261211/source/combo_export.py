@@ -15,6 +15,7 @@ def fragment():
     html = (ROOT / 'combo.html').read_text(encoding='utf-8')
     scripts = '\n'.join((ROOT / name).read_text(encoding='utf-8')
                         for name in ('combo_rules.js', 'combo_ui.js'))
+    scripts = scripts.replace('__COMBO_FRAME__', uri(ROOT / 'combo-frame.webp', 'webp'))
     return html + '<script>' + scripts.replace('__COIN_ART__', uri(ROOT / 'combo-coins.webp', 'webp')) + '</script>'
 
 

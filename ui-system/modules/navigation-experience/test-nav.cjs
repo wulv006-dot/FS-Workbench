@@ -8,7 +8,11 @@ const assetURLs=JSON.parse(hub.split('const sharedAssetURLs=')[1].split(';\n')[0
 const registry=JSON.parse(hub.split('const registry=')[1].split(';\n')[0]);
 const firstPaintRegistry = JSON.parse(hub.split('const BUILTIN=')[1].split(';\n')[0]);
 assert.deepEqual(firstPaintRegistry, registry);
-assert(registry.tools.some(tool => tool.id === 'fc-project-review'));
+for (const id of ['fc-project-review','fc27-bundles','ops','odds']){
+  assert(!registry.tools.some(tool => tool.id === id));
+  assert(!registry.sections.some(section=>section.ids.includes(id)));
+}
+assert.equal(registry.tools.find(t=>t.id==='fc27-sbc').label,'FC27 SBC 维护台');
 (async()=>{
   const browser=await chromium.launch({
     headless:true,executablePath:browserPath
@@ -48,9 +52,9 @@ assert(registry.tools.some(tool => tool.id === 'fc-project-review'));
     await page.addScriptTag({
       content:hub
     });
-    assert.equal(await page.locator('#hubNav a[href="/dashboard/modules/sports/fc-project-review/"]').count(),1);
+    assert.equal(await page.locator('#hubNav a[href="/dashboard/fc27-sbc/"]').count(),1);
     await page.waitForTimeout(100);
-    assert.equal(await page.locator('#hubNav a[href="/dashboard/modules/sports/fc-project-review/"]').count(),1);
+    assert.equal(await page.locator('#hubNav a[href="/dashboard/fc27-sbc/"]').count(),1);
     let data=await page.evaluate(({
       assetURLs
     })=>({
@@ -82,7 +86,13 @@ assert(registry.tools.some(tool => tool.id === 'fc-project-review'));
     await page.waitForTimeout(50);
     assert.equal(await page.locator('#hubNav .hn-group').count(),before);
     assert.equal(await page.locator('#hubNav').count(),1);
-    console.log('static nav + weekly + duplicate nav: PASS');
+    const sbc=page.locator('#hubNav a[href="/dashboard/fc27-sbc/"]');
+    assert.equal(await sbc.textContent(),'FC27 SBC 维护台');
+    registry.tools.find(t=>t.id==='fc27-sbc').label='SBC latest';
+    await page.evaluate(()=>document.dispatchEvent(new Event('visibilitychange')));
+    await page.waitForFunction(()=>document.querySelector('#hubNav a[href="/dashboard/fc27-sbc/"]')?.textContent==='SBC latest',null,{timeout:3000});
+    assert.equal(await page.locator('#hubNav a[href="/dashboard/modules/sports/bundles/"]').count(),0);
+    console.log('static nav + weekly + duplicate nav + registry refresh: PASS');
   }finally{
     await browser.close();
   }

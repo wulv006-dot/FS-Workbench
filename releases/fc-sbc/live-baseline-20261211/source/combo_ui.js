@@ -25,34 +25,31 @@
     return images.get(src);
   }
   // 只使用原商品成图和已有的金币素材。换档时图片不含数量，保持可复用。
-  async function draw(box,r,square=false){
+  async function draw(box,r){
     try{
-      const [art,coins]=await Promise.all([loadImg(r.image),loadImg('__COIN_ART__')]);
-      const c=document.createElement('canvas'), w=c.width=990,h=c.height=square?990:600;
+      const [art,coins,frame]=await Promise.all([loadImg(r.image),loadImg('__COIN_ART__'),loadImg('__COMBO_FRAME__')]);
+      const c=document.createElement('canvas');
       c.setAttribute('aria-label',r.title+' · SBC + Coins');
       c.setAttribute('role','img');
+      c.width=art.width;c.height=art.height;
       const ctx=c.getContext('2d');
-      const bg=ctx.createLinearGradient(0,0,w,h);
-      bg.addColorStop(0,'#113c50');bg.addColorStop(.52,'#101932');bg.addColorStop(1,'#372063');
-      ctx.fillStyle=bg;ctx.fillRect(0,0,w,h);
-      for(const [x,y,radius,color] of [[210,h*.45,440,'#17e4d549'],[770,h*.53,380,'#973dff66']]){
-        const light=ctx.createRadialGradient(x,y,0,x,y,radius);
-        light.addColorStop(0,color);light.addColorStop(1,'transparent');
-        ctx.fillStyle=light;ctx.fillRect(0,0,w,h);
-      }
-      ctx.strokeStyle='#c6f5ff19';ctx.lineWidth=2;
-      for(let x=0;x<w+h;x+=55){
-        ctx.beginPath();ctx.moveTo(x,0);ctx.lineTo(x-h*.62,h);ctx.stroke();
-      }
-      const center=square?452:257;
-      const size=Math.min(490/art.width,(square?600:475)/art.height);
-      ctx.drawImage(art,245-art.width*size/2,center-art.height*size/2,art.width*size,art.height*size);
-      ctx.drawImage(coins,536,center-112,449,225);
-      ctx.fillStyle='#fff';ctx.shadowColor='#5ae4ed';ctx.shadowBlur=28;
-      ctx.fillRect(449,center-9,85,18);ctx.fillRect(482,center-42,18,84);ctx.shadowBlur=0;
-      ctx.font='italic 900 58px Arial';ctx.textAlign='center';
-      ctx.fillText('SBC',352,h-(square?115:47));
-      ctx.fillStyle='#ffe086';ctx.fillText('+ COINS',580,h-(square?115:47));
+      ctx.drawImage(art,0,0);
+      let l=0,t=0,w=c.width,h=c.height;
+      try{
+        const {data}=ctx.getImageData(0,0,w,h);
+        let x0=w,y0=h,x1=0,y1=0;
+        for(let y=0;y<h;y++)for(let x=0;x<w;x++){
+          if(!data[(y*w+x)*4+3])continue;
+          x0=Math.min(x,x0);y0=Math.min(y,y0);x1=Math.max(x,x1);y1=Math.max(y,y1);
+        }
+        if(x1>x0&&y1>y0){l=x0;t=y0;w=x1-x0+1;h=y1-y0+1;}
+      }catch{/* CDN 不允许读像素时保留整张原图。 */}
+      c.width=c.height=990;
+      ctx.imageSmoothingQuality='high';
+      ctx.drawImage(frame,0,0);
+      const scale=Math.min(690/w,796/h);
+      ctx.drawImage(art,l,t,w,h,360-w*scale/2,417-h*scale/2,w*scale,h*scale);
+      ctx.drawImage(coins,531,426,452,226);
       box.replaceChildren(c);
     }catch{box.textContent='合成失败，请检查原图';box.dataset.error='1'}
   }
@@ -141,7 +138,7 @@
     const valid=!data.rows[index].issue;
     modal(r.title,'<div class="cc-art" id="cc-picture"></div>'+meta+
       (row.issue?'<p>'+esc(row.issue)+'</p>':'')+
-      (r.combo?'<p lang="en">'+esc(r.description)+'</p><p>每份额外交付 '+r.k+'K 金币，多份按件数累加。'+(row.comboOnly?'仅售组合，普通版后台留存价用于计算服务费。':'普通版与组合可分别销售。')+'</p>':'')+
+      (r.combo?'<p lang="en"><strong style="color:#c92135;font-size:18px">+'+(r.k*1000).toLocaleString('en-US')+' FC 27 Coins per bundle</strong><br>We complete <strong>'+esc(row.combo_name||row.title)+'</strong> for you. You keep all the extra coins.</p><p>每份额外交付 '+r.k+'K 金币，多份按件数累加。'+(row.comboOnly?'仅售组合，普通版后台留存价用于计算服务费。':'普通版与组合可分别销售。')+'</p>':'')+
       (valid?'<p>当前 PS 普通版价格为 $'+esc(row.prices.PS)+'。'+(row.trial_k?'本期沿用已上架的 '+row.trial_k+'K。':'预览分档基准为 $'+esc(row.anchor)+'。')+'</p>'+
         '<div class="cc-table"><span>USD</span>'+all(p=>'<b>'+label(p)+'</b>')+
         '<span>SBC 服务价</span>'+all(p=>'<span>$'+row.prices[p]+(row.ordinary_status?.[p]===0?'（留存）':'')+'</span>')+
@@ -155,7 +152,7 @@
     if($('original'))$('original').onclick=()=>detail(index,true);
     if($('pair'))$('pair').onclick=()=>detail(index,false);
     if($('artfile'))$('artfile').onclick=async()=>{
-      const box=document.createElement('div');await draw(box,r,true);
+      const box=document.createElement('div');await draw(box,r);
       try{
         const link=document.createElement('a');
         link.href=box.firstChild.toDataURL('image/png');link.download='SBC-'+r.sid+'-Coins.png';link.click();

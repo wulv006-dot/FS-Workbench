@@ -38,7 +38,34 @@ def paid_prices(row, pid, aid):
     return result
 
 
-def catalog_rows(models, goods, catalog, *, client=None, live_issues=()):
+def renewed_stops(output):
+    """按最近的自动停售与确认换期回执衔接同一模型，绝不从停售状态猜测来源。"""
+    import json
+    if output is None:
+        return {}
+    def read(name):
+        path = output / name
+        return json.loads(path.read_text(encoding="utf-8")) if path.exists() else []
+    last = {(op["mid"], op["pid"]): op for op in read("sbc-combo-prices.json")
+            if op.get("kind") == "ordinary"}
+    renewed = defaultdict(set)
+    changes = read("sbc_set_id_receipts.json")
+    for (mid, pid), op in last.items():
+        if op["state"] != "confirmed" or op["target"] != 0:
+            continue
+        sid = op["sid"]
+        for change in changes:
+            if change["mid"] == mid and change.get("previous_set_id") == sid:
+                if change["state"] != "confirmed":
+                    break
+                sid = change["set_id"]
+        else:
+            if sid != op["sid"]:
+                renewed[mid, sid].add(pid)
+    return dict(renewed)
+
+
+def catalog_rows(models, goods, catalog, *, client=None, live_issues=(), renewed=None):
     active, retained = defaultdict(list), defaultdict(list)
     for g in goods:
         if (str(g.get("site_id")) == "266" and str(g.get("gid")) == "1327"
@@ -62,7 +89,10 @@ def catalog_rows(models, goods, catalog, *, client=None, live_issues=()):
             if int(detail["id"]) != mid or detail["title"].strip() != title:
                 raise ValueError("模型列表与详情身份不一致")
         sid = sbc_models.model_set_id(detail) if isinstance(detail.get("more"), dict) else None
-        paired = sid in live_issues
+        prior = (renewed or {}).get((mid, sid), set())
+        stopped = {int(g["id"]) for g in retained[mid] if int(g["aid"]) in AREAS.values()}
+        inherited = model_on and bool(stopped) and stopped <= prior
+        paired = sid in live_issues or inherited
         if not model_on and mid not in active and not paired:
             continue
         item = catalog.items.get(sid, {})
@@ -109,7 +139,7 @@ def catalog_rows(models, goods, catalog, *, client=None, live_issues=()):
             pids[platform] = int(g["id"])
         result.append(dict(mid=mid, sid=sid, title=title, combo_name=uploader.strip_repeat_suffix(title),
                            cid=int(model["cid"]), image=url,
-                           prices=prices, pids=pids, ordinary_status=statuses, model_on=model_on, issue=" · ".join(issues),
+                           prices=prices, pids=pids, ordinary_status=statuses, model_on=model_on, renewed=inherited, issue=" · ".join(issues),
                            expires=deadline.astimezone(sbc_db.BEIJING).isoformat() if deadline else ""))
     counts = Counter(x["sid"] for x in result)
     for x in result:
@@ -156,7 +186,7 @@ def report(now, paid=None, shipping=None):
     return output
 
 
-def snapshot(client, models, goods, max_age_hours):
+def snapshot(client, models, goods, max_age_hours, *, output=None):
     """沿用主站金币商品映射与既有 Admin 身份，只读各平台指定数量的真实档位。"""
     import sys
     if "/opt/fc27-cloud-browser" not in sys.path:
@@ -193,7 +223,8 @@ def snapshot(client, models, goods, max_age_hours):
         except (ValueError, IndexError):
             continue
         bindings.append((sid, k, m))
-    rows = catalog_rows(models, goods, catalog, client=client, live_issues={sid for sid, _, _ in bindings})
+    rows = catalog_rows(models, goods, catalog, client=client, live_issues={sid for sid, _, _ in bindings},
+                        renewed=renewed_stops(output))
     for sid, k, m in bindings:
         for row in rows:
             if row["sid"] != sid:

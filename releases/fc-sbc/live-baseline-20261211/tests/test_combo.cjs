@@ -26,7 +26,7 @@ test('PS price, raw prices, exact breakpoints and three display groups',()=>{
   assert.equal(v.shop[0].title,'[SBC + 100K Coins] SBC 1');
   assert.deepEqual(v.shop[0].totals,{PS:'6.08',XBOX:'6.12',PC:'6.32'});
   assert.equal(v.shop[6].title,'SBC 4');
-  assert.match(v.shop[1].description,/200,000 additional/);
+  assert.match(v.shop[1].description,/200,000 FC 27 Coins per bundle/);
 });
 
 test('PS decides visibility, exact $1 keeps the ordinary version even with a different PC price',()=>{

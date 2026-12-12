@@ -60,8 +60,8 @@ const ComboRules = (() => {
       if(!item.comboOnly)paired.push(single);
       const name=item.combo_name||item.title;
       combos.push({...item,combo:true,title:'[SBC + '+item.k+'K Coins] '+name,
-        description:'Full completion of '+name+' plus '+(item.k*1000).toLocaleString('en-US')+
-          ' additional FC 27 Coins per purchase. The additional coins are yours to keep after the SBC is completed.'});
+        description:'+'+(item.k*1000).toLocaleString('en-US')+' FC 27 Coins per bundle. We complete '+
+          name+' for you. You keep all the extra coins.'});
       return item;
     });
     const shop=[...combos,...standard,...paired];

@@ -2655,7 +2655,7 @@ class Handler(BaseHTTPRequestHandler):
                 return self._json(sbc_combo.snapshot(
                     SESSION.client, _all_models(ac.CID_SBC),
                     _paged_goods(cid=ac.CID_SBC, site_id=266),
-                    _auto_settings_load().data["sbc_db_max_age_hours"]))
+                    _auto_settings_load().data["sbc_db_max_age_hours"], output=OUTPUT_DIR))
             except Exception as exc:
                 SESSION.log(f"SBC 金币组合预览取数失败：{type(exc).__name__}")
                 return self._json({"ok": False, "error": "无法核对主站商品、金币档位或 8001 数据，请重新取数。"})

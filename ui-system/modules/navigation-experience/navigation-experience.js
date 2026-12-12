@@ -94,6 +94,26 @@
   };
   syncCards();cardsObserver=new MutationObserver(syncCards);cardsObserver.observe(grid,{childList:true});
  }
+ // Both shells start with the same compiled list. Reconcile the actual renderer too.
+ function reconcile(next){
+  if(next?.schemaVersion!==1||!Array.isArray(next.sections)||!Array.isArray(next.tools)
+     ||!next.sections.every(s=>Array.isArray(s.ids)&&valid(s.path))||!next.tools.every(t=>valid(t.path)))return;
+  if(JSON.stringify(next.sections)===JSON.stringify(registry.sections)&&JSON.stringify(next.tools)===JSON.stringify(registry.tools))return;
+  registry.sections=next.sections;registry.tools=next.tools;
+  build();
+ }
+ document.addEventListener('fs-registry-ready',e=>reconcile(e.detail));
+ async function refreshMenu(){
+  try{
+   const r=await fetch('/dashboard/fs-home/navigation.json',{credentials:'same-origin',cache:'no-store',redirect:'error',signal:AbortSignal.timeout(10000)});
+   if(r.ok)reconcile(await r.json());
+  }catch{/* Keep the compiled menu when the registry is unavailable. */}
+ }
+ if(!window.fsPortalIdentity){
+  refreshMenu();
+  addEventListener('pageshow',e=>{if(e.persisted)refreshMenu();});
+ }
+ document.addEventListener('visibilitychange',()=>{if(!document.hidden)refreshMenu();});
  document.addEventListener('fs-nav-account-ready',e=>{const incoming=e.detail?.account;if(!incoming)return;const footer=nav.querySelector('.hn-footer');if(!footer)return;footer.querySelector('.hn-account')?.remove();footer.prepend(incoming);});
  // A delayed identity/registry update can replace legacy tree contents once.
  // Old cached shell scripts may still rewrite a group after this bundle runs.
