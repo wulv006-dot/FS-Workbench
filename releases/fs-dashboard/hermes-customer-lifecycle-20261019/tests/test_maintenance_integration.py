@@ -727,6 +727,192 @@ class Integration(unittest.TestCase):
                            ((f'{provider_batch}-{i}', provider_batch, address, status, int(when.timestamp()))
                             for i, (status, when) in enumerate(events)))
 
+    def recovery_mail(self):
+        from maintenance_email import MambaOutbox
+        self.now = datetime(2026, 12, 12, 10, tzinfo=SH)
+        self.requests = []
+        channel = self.receipt_ledger()
+        def send(url, raw, headers):
+            self.requests.append(json.loads(raw))
+            return 200, dict(status='all_success', total_accepted_recipients=1,
+                             batch_id='mamba-' + self.requests[-1]['request_id'])
+
+        channel.sender = send
+        channel.read = lambda: dict(mamba=dict(secret='test', from_email='a@example.invalid',
+                                                from_name='Test', reply_to='b@example.invalid'))
+        mail = self.service.coupon_mail
+        mail.outbox = MambaOutbox(load=lambda: channel, ledger=self.service.ledger)
+        mail.save('admin', 0, True, 1, 'test')
+        self.terms = dict(TEMPLATE, mode_type=2, reduce=92, max_reduce=30)
+        self.bridge.detail = lambda coupon: self.terms
+        self.admin.reminder_expiries = lambda batches: dict.fromkeys(batches, self.now + timedelta(days=2))
+        return mail, channel
+
+    def approved_notice(self, name):
+        batch = self.record_coupon_for_email(name, self.now.replace(day=1), self.terms)
+        with self.db() as db:
+            db.execute("INSERT INTO maintenance_transitions VALUES(?,'ready','confirmed','admin',?,'{}')",
+                       (name, self.now.isoformat()))
+        return batch
+
+    def test_recovery_queue_sends_once_without_spending_daily_slots_and_respects_local_time(self):
+        from maintenance_mail_recovery import enqueue, run
+        mail, channel = self.recovery_mail()
+        batch = self.approved_notice('active')
+        self.receipt_send(channel, 'regular', self.now)
+        with patch('maintenance_mail_recovery.APPROVED', self.recovery_digest()), \
+                patch('maintenance_mail_recovery.countries', return_value={'active': 'US'}):
+            self.assertEqual(1, enqueue(mail))
+            self.assertEqual(1, enqueue(mail))
+        self.now = self.now.replace(hour=16)
+        run(mail)
+        self.assertFalse(self.requests)
+        self.now = self.now.replace(hour=23)
+        run(mail)
+        run(mail)
+        self.assertEqual([batch], [r['request_id'] for r in self.requests])
+        self.assertFalse(self.bridge.sent)
+        self.assertEqual(1, mail.outbox.state(self.now)['today'])
+        self.assertIn(batch, mail.outbox.state(self.now)['sent'])
+
+    def test_recovery_queue_reissues_expired_once_after_campaign_and_waits_for_receipt(self):
+        from maintenance_mail_recovery import enqueue, run
+        mail, channel = self.recovery_mail()
+        old = self.approved_notice('expired')
+        with self.db() as db:
+            db.execute('CREATE TABLE maintenance_campaign_contacts(tag,email,contacted_at)')
+            db.execute('CREATE TABLE maintenance_campaigns(tag,state)')
+            db.execute("INSERT INTO maintenance_campaigns VALUES('sale','sent')")
+            db.execute("INSERT INTO maintenance_campaign_contacts VALUES('sale','expired@example.invalid',?)",
+                       (self.now.replace(day=11, minute=11).timestamp(),))
+        self.admin.reminder_expiries = lambda batches: {
+            b: self.now + timedelta(days=-1 if b == old else 7) for b in batches}
+        def grant(*args):
+            self.bridge.sent.append(args)
+            return dict(state='pending', job_id='job')
+        self.bridge.grant = grant
+        with patch('maintenance_mail_recovery.APPROVED', self.recovery_digest()), \
+                patch('maintenance_mail_recovery.countries', return_value={'expired': 'US'}):
+            enqueue(mail)
+        self.now = self.now.replace(day=14, minute=30)
+        run(mail)
+        self.assertFalse(self.bridge.sent)
+        self.now = self.now.replace(minute=51)
+        run(mail)
+        run(mail)
+        self.assertEqual(1, len(self.bridge.sent))
+        self.assertEqual(0, len(self.requests))
+        replacement = self.service.ledger.queue(('dispatching',))[0]
+        self.assertNotEqual(old, replacement['batch'])
+        self.service.ledger.result(replacement['id'], 'dispatching', dict(state='confirmed', member_coupon_id=1), self.now)
+        self.assertEqual([], list(mail.candidates(self.now, self.now.replace(day=8))))
+        run(mail)
+        run(mail)
+        self.assertEqual([replacement['batch']], [r['request_id'] for r in self.requests])
+        self.assertEqual(1, len(self.bridge.sent))
+        self.assertEqual(0, mail.outbox.state(self.now)['today'])
+
+    def test_recovery_queue_worker_protects_pending_registration_and_never_replays_unknown_grant(self):
+        from maintenance_mail_recovery import enqueue
+        mail, channel = self.recovery_mail()
+        self.approved_notice('pending')
+        with self.db() as db:
+            db.execute("UPDATE maintenance_entries SET state='pending_register',job_id='job'")
+        self.admin.reminder_registration = lambda row: 'pending_register'
+        with patch('maintenance_mail_recovery.APPROVED', self.recovery_digest()), \
+                patch('maintenance_mail_recovery.countries', return_value={'pending': 'US'}):
+            enqueue(mail)
+        self.assertEqual([], self.service.reminder_mail._grants('register'))
+        def timeout(*args):
+            self.bridge.sent.append(args)
+            raise TimeoutError()
+        self.bridge.grant = timeout
+        with patch.dict('os.environ', FS_CUSTOMER_MAINTENANCE_DISPATCH='1'), patch.object(mail, 'run'), \
+                patch.object(self.service.reminder_mail, 'run'), patch.object(self.service.mid, 'run'):
+            self.service.notify_coupon_email()
+            self.service.notify_coupon_email()
+        self.assertEqual(1, len(self.bridge.sent))
+        self.assertEqual(1, len(self.service.ledger.queue(('unknown',))))
+        self.assertEqual(0, len(self.requests))
+
+    def test_recovery_queue_rechecks_suppression_usage_and_identity_before_grant(self):
+        from maintenance_mail_recovery import enqueue, run
+        mail, channel = self.recovery_mail()
+        used = self.approved_notice('used')
+        for name in ('changed', 'blocked', 'recent'):
+            self.approved_notice(name)
+        with self.assertRaisesRegex(ValueError, 'approval_changed'):
+            enqueue(mail)
+        with patch('maintenance_mail_recovery.APPROVED', self.recovery_digest()), \
+                patch('maintenance_mail_recovery.countries', return_value=dict.fromkeys(
+                    ('used', 'changed', 'blocked', 'recent'), 'US')):
+            enqueue(mail)
+        with self.db() as db:
+            db.execute("UPDATE maintenance_customers SET body='{}' WHERE customer_id='changed'")
+        self.receipt_send(channel, 'other', self.now, address='recent@example.invalid')
+        self.receipt_send(channel, 'old', self.now-timedelta(days=10), address='blocked@example.invalid',
+                          events=[('bounce', self.now)])
+        self.admin.logs = lambda *args: [dict(memberCoupon=dict(grant_batch_no=used))]
+        self.admin.reminder_expiries = lambda batches: dict.fromkeys(batches, self.now-timedelta(days=1))
+        run(mail)
+        self.assertEqual(0, len(self.requests))
+        self.assertEqual(0, len(self.bridge.sent))
+
+    def recovery_digest(self):
+        from maintenance_review import digest
+        with self.db() as db:
+            return digest(sorted([r['batch'], r['customer_id'], r['email'], r['dispatch_at'], self.terms]
+                                 for r in db.execute('SELECT * FROM maintenance_entries')))
+
+    def test_confirmed_manual_mail_history_uses_dispatch_time_only_in_the_authorized_cohort(self):
+        from maintenance_contact_effects import refresh_contact_effects
+        self.receipt_ledger()
+        self.now = datetime(2026, 12, 12, 9, tzinfo=SH)
+        self.source.current = self.now.replace(hour=0)
+        first = datetime(2026, 11, 30, 10, tzinfo=SH)
+        for name, days in [('before', -1), ('start', 0), ('end', 5), ('unapproved', 3), ('after', 6)]:
+            at = first + timedelta(days=days)
+            self.record_coupon_for_email(name, at, TEMPLATE)
+            with self.db() as db:
+                if name != 'unapproved':
+                    db.execute("INSERT INTO maintenance_transitions VALUES(?,'ready','confirmed','admin',?,'{}')",
+                               (name, at.isoformat()))
+        self.source.orders = [dict(order('before-mail', 'start'), paid_at=(first - timedelta(hours=1)).isoformat()),
+                              dict(order('after-mail', 'start'), paid_at=(first + timedelta(hours=1)).isoformat(),
+                                   amount_usd='25', amount_rmb='175', status_format='已完成')]
+        with patch('maintenance_mid_effects.audit_costs', return_value=({'after-mail': {'costCny': 70}}, {}, 'fixture')):
+            refresh_contact_effects(self.service, self.service.facts(), self.now)
+            refresh_contact_effects(self.service, self.service.facts(), self.now)
+        effect = self.service.contact_effect_view(14, {'channel': 'email_history'})
+        row = effect['summary']
+        self.assertEqual((2, 1, '25.00', '15.00'), (row['samples'], row['returned'], row['paid_usd'], row['gross_usd']))
+        self.assertEqual(0, self.service.email_funnel_view(7, {})['counts']['accepted'])
+        self.assertEqual([], self.bridge.sent)
+
+    def test_december_seventh_retry_joins_original_batch_in_effects_without_new_contact_or_send(self):
+        ledger = self.receipt_ledger()
+        self.create()
+        self.now = datetime(2026, 12, 7, 10, tzinfo=SH)
+        self.source.current = self.now.replace(hour=0)
+        batch = 'FCSM_' + 'A'*32
+        retry = 'FCSM_A251E7ABC93D147A65B52C4273DA1FE2'
+        self.receipt_grant('customer-A', batch, self.now)
+        with self.db() as db:
+            db.execute("UPDATE maintenance_entries SET dispatch_day='2026-12-07' WHERE batch=?", (batch,))
+        self.receipt_send(ledger, batch, self.now, state='rejected')
+        sent = self.now + timedelta(hours=1)
+        self.receipt_send(ledger, retry, sent, events=[('delivery', sent)])
+        self.source.orders.extend([dict(order('before-retry'), paid_at=(sent - timedelta(minutes=5)).isoformat()),
+                                   dict(order('after-retry'), paid_at=(sent + timedelta(hours=1)).isoformat(),
+                                        amount_usd='42')])
+        self.tick(8, run=False)
+        self.service.update_effects()
+        row = self.service.contact_effect_view(7, {'channel': 'email_auto'})['summary']
+        self.assertEqual((1, 1, '42.00'), (row['samples'], row['returned'], row['paid_usd']))
+        funnel = self.service.email_funnel_view(7, {})
+        self.assertEqual((1, 1), (funnel['counts']['accepted'], funnel['counts']['delivered']))
+        self.assertEqual([], self.bridge.sent)
+
     def test_automatic_mail_counts_valid_orders_after_contact_even_without_prior_order_history(self):
         ledger = self.receipt_ledger()
         self.create()
@@ -794,6 +980,20 @@ class Integration(unittest.TestCase):
         self.assertEqual(1, auto['summary']['returned'])
         self.assertEqual(1, auto['email_auto_whatsapp_followup'])
         self.assertEqual(2, len(auto['channels']))
+        self.assertEqual(1, auto['summary']['measured'])
+        self.assertEqual(2, auto['reach']['email_auto']['people'])
+        # A rollback reader strips samples and email, then forwards remaining metadata.
+        with self.db() as db:
+            cached = json.loads(db.execute('SELECT body FROM maintenance_contact_outcomes WHERE days=7').fetchone()[0])
+        for private in ('samples', 'email'):
+            cached.pop(private)
+        self.assertNotIn('customer-A', json.dumps(cached))
+        self.assertNotIn('customer-A', json.dumps(auto))
+        self.assertEqual(2, auto['reach']['email_auto']['coupon_people'])
+        self.assertEqual(1, auto['reach']['whatsapp']['people'])
+        self.assertEqual(1, auto['reach']['email']['people'])
+        empty = controller.get('admin', dict(effect_query, start_week=['2026-10-26']))[1]
+        self.assertEqual({}, empty['reach'])
         self.assertEqual(1, controller.get('admin', funnel_query)[1]['email_auto_whatsapp_followup'])
         self.assertEqual(2, controller.get('admin', dict(effect_query, days=['14']))[1]['summary']['observing'])
 

@@ -140,7 +140,11 @@ def install(page, *, admin=True, bulk=False, weekly=True, late_phase=False, heal
                              unsubscribed=0, missing=8, unknown=1)])]))
             if body['action'] == 'phase_mid_effects':
                 day, period = body['as_of'] or '2026-11-19', body['period']
-                return campaign_task(dict(as_of=day, period=period, orders_through=NOW, items=[
+                return campaign_task(dict(as_of=day, period=period, orders_through=NOW,
+                    contacted=dict(enrolled=60, returned=5, orders=6, paid_usd='125.50', gross_usd='30.00', missing_cost_orders=2),
+                    groups=[dict(enrolled=80, returned=10, window_unavailable=0),
+                            dict(enrolled=20, returned=2, window_unavailable=0)],
+                    difference=dict(repurchase_rate_difference=.025, gross_usd_per_member_difference=None), items=[
                     dict(band='200-499', arm='treatment', enrolled=80, delivered=75, repurchase_rate=.12,
                          gross_usd_per_member=None, paid_coupon_orders=8, missing_cost_orders=2, cost_coverage=.8),
                     dict(band='200-499', arm='control', enrolled=20, delivered=0, repurchase_rate=.1,
@@ -413,17 +417,20 @@ def install(page, *, admin=True, bulk=False, weekly=True, late_phase=False, heal
                                       baseline=dict(method='non_random', eligible=0, rate=None)))
             if retention:
                 def sample(channel, mature, returned, rate, paid):
-                    return dict(channel=channel, tier='high', mature=mature, returned=returned, return_rate=rate,
+                    return dict(channel=channel, tier='high', mature=mature, measured=mature, returned=returned, return_rate=rate,
                                 observing=5, missing=0, coupon_eligible=mature, coupon_used=returned // 2,
                                 coupon_rate=(returned // 2) / mature, coupon_paid=returned // 2, coupon_missing=0,
                                 paid_usd=paid, unknown_amount_orders=0,
                                 baseline=dict(method='non_random', eligible=100, rate=.15, returned=15))
                 channels = [sample('whatsapp', 40, 14, .35, '4680.00'), sample('email_auto', 50, 13, .26, '5120.00'),
-                            sample('email', 20, 4, .20, '1240.00')]
+                            sample('email', 20, 4, .20, '1240.00'), sample('email_history', 33, 1, 1/33, '97.10')]
                 focused = next((row for row in channels if row['channel'] == query.get('channel', [''])[0]), None)
                 value.update(summary=focused or sample('', 110, 31, 31/110, '11040.00'), channels=channels,
                              weeks=[dict(focused or channels[0], week=WEEK)], items=[focused] if focused else channels,
-                             observation_date='2026-11-19', updated_at=NOW, email_auto_whatsapp_followup=8)
+                             observation_date='2026-11-19', orders_through=NOW, updated_at=NOW, email_auto_whatsapp_followup=8,
+                             reach={'email_auto': dict(people=63, coupon_people=50, reminder_people=18),
+                                    'email_history': dict(people=33)})
+                value['mature_view'] = dict(summary=value['summary'], channels=channels, items=value['items'], weeks=value['weeks'])
         elif view == 'phase_email_funnel':
             weekly = query.get('period') == ['week']
             mid_only = query.get('tier') == ['mid']
@@ -1229,9 +1236,14 @@ def check_retention_email(browser):
             effects = page.get_by_role('tabpanel', name='效果追踪')
             expect(effects.get_by_role('button', name='全部渠道', exact=True)).to_have_attribute('aria-pressed', 'true')
             expect(effects.get_by_role('heading', name='分渠道横比')).to_be_visible()
+            expect(effects.get_by_role('heading', name='人工邮件（未接入系统记录）')).to_be_visible()
+            expect(effects.get_by_text('原审批发券时间起算，补发邮件只按实际受理回执计数', exact=False)).to_be_visible()
             detail = effects.get_by_role('region', name='自动邮件转化漏斗')
             expect(detail).to_have_count(0)
             effects.get_by_role('group', name='聚焦渠道').get_by_role('button', name='自动邮件', exact=True).click()
+            expect(effects.get_by_text('自动邮件累计受理 63 人', exact=False)).to_be_visible()
+            expect(effects.get_by_text('首次联系归因 50 人', exact=False)).to_be_visible()
+            effects.get_by_label('统计方式').select_option('mature')
             expect(detail.get_by_text('52 封', exact=True)).to_be_visible()
             expect(detail.get_by_text('含中档 20 封。中档用券付款另见实验追踪。', exact=True)).to_be_visible()
             assert [row.get_attribute('data-step') for row in detail.locator('[data-step]').all()] == [
@@ -1241,7 +1253,7 @@ def check_retention_email(browser):
             expect(detail.get_by_text('8', exact=True)).to_be_visible()
             effects.get_by_text('这块怎么读？', exact=True).click()
             expect(effects.get_by_text('同一末购周期由首次联系渠道归因。', exact=False)).to_be_visible()
-            expect(effects.get_by_text('首次联系后用券付款（人数）', exact=True)).to_have_count(3)
+            expect(effects.get_by_text('首次联系后用券付款（人数）', exact=True)).to_have_count(4)
             expect(detail.get_by_text('按每封邮件关联的原券批次统计', exact=False)).to_be_visible()
             modes = detail.get_by_role('region', name='分邮件类型的转化')
             expect(modes.get_by_role('rowheader', name='券到期提醒')).to_be_visible()
@@ -1258,6 +1270,8 @@ def check_retention_email(browser):
             effects.get_by_role('button', name='全部渠道', exact=True).click()
             expect(tier).to_have_value('')
             expect(effects.get_by_role('heading', name='分渠道横比')).to_be_visible()
+            expect(effects.get_by_role('heading', name='人工邮件（未接入系统记录）')).to_be_visible()
+            expect(effects.get_by_text('原审批发券时间起算，补发邮件只按实际受理回执计数', exact=False)).to_be_visible()
             effects.get_by_role('group', name='聚焦渠道').get_by_role('button', name='自动邮件', exact=True).click()
 
             page.get_by_role('tab', name='人工触达').click()
@@ -1539,7 +1553,10 @@ def check_mid_retention(browser):
         expect(page.get_by_text('2026-11-19 尚未模拟')).to_be_visible()
         page.get_by_role('tab', name='效果追踪').click()
         page.get_by_role('button', name='mid 随机试验').click()
-        expect(page.get_by_text('$200–499.99 发送组回购率差 +2.00 个百分点。')).to_be_visible()
+        expect(page.get_by_text('回购率比对照组多 2.00 个百分点', exact=False)).to_be_visible()
+        expect(page.get_by_text('回购率比对照组多 2.50 个百分点', exact=False)).to_be_visible()
+        expect(page.get_by_text('样本还少，仅供参考', exact=False)).to_have_count(2)
+        expect(page.get_by_text('$125.50', exact=True)).to_be_visible()
         page.get_by_label('观察窗口').select_option('mature')
         page.get_by_role('button', name='更新结果').click()
         expect(page.get_by_label('观察窗口')).to_have_value('mature')

@@ -68,6 +68,8 @@ class ReminderMail:
         return result
 
     def _grants(self, kind, *, mid=False):
+        from maintenance_mail_recovery import pending_batches
+        waiting = set() if mid else pending_batches(self.maintenance.ledger)
         with self.maintenance.ledger.db() as db:
             return [dict(row) for row in db.execute(
                 """SELECT e.id,e.customer_id,e.batch,e.email,e.state,e.job_id,e.dispatch_at,e.rule_body,
@@ -77,7 +79,7 @@ class ReminderMail:
                    LEFT JOIN maintenance_mid_enrollments m ON m.entry_id=e.id
                    WHERE e.state=? AND e.batch IS NOT NULL AND e.dispatch_at IS NOT NULL
                    AND (m.entry_id IS NOT NULL)=? AND (m.entry_id IS NOT NULL OR c.body IS NOT NULL)
-                   ORDER BY e.dispatch_at,e.batch""", (REMINDERS[kind], mid))]
+                   ORDER BY e.dispatch_at,e.batch""", (REMINDERS[kind], mid)) if row['batch'] not in waiting]
 
     @staticmethod
     def _window(kind, row, now, expiry):

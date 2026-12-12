@@ -70,10 +70,14 @@ class Dispatcher:
         claimed = self.ledger.claim(ident, self.clock, recheck, validate=validate)
         if claimed is None:
             return
+        self.submit(claimed)
+
+    def submit(self, claimed):
+        coupon = claimed['rule_body']['template']['id']
         # The local reservation and original batch must be durable before this call.
         try:
             receipt = self.bridge.grant(coupon, claimed['email'].lower(), claimed['batch'])
         except (OSError, ValueError, subprocess.SubprocessError) as error:
             receipt = dict(state='unknown', error_code=type(error).__name__)
         actor = claimed['rule_body'].get('manual_actor', 'system-maintenance-dispatch')
-        self.ledger.result(ident, 'dispatching', receipt, self.clock(), actor)
+        self.ledger.result(claimed['id'], 'dispatching', receipt, self.clock(), actor)
