@@ -39,9 +39,12 @@ async function heartbeat() {
   const window = {dispatchEvent(event) { events.push(event.detail); }};
   const events = [];
   const timers = new Map();
+  let registryReads = 0, ready = 0;
   let serial = 0, calls = 0, renders = 0, denies = 0, authorized = true, user = 'fixture';
   const context = vm.createContext({
-    window, AbortSignal, CustomEvent, addEventListener() {}, document: {hidden: false},
+    window, AbortSignal, CustomEvent, addEventListener() {},
+    document: {hidden: false, dispatchEvent(e) { if (e.type === 'fs-registry-ready') ready++; }},
+    async fetchRegistryData() { registryReads++; return {schemaVersion: 1}; },
     setInterval(fn) { const id = ++serial; timers.set(id, fn); return id; },
     clearInterval(id) { timers.delete(id); },
     async fetch() {
@@ -62,11 +65,14 @@ async function heartbeat() {
   await new Promise(setImmediate);
   assert.equal(calls, 1);
   assert.equal(timers.size, 1);
+  assert.equal(registryReads, 1);
+  assert.equal(ready, 1);
   assert.equal(renders, 1);
   const beat = [...timers.values()][0];
   beat();
   await new Promise(setImmediate);
   assert.equal(calls, 2);
+  assert.equal(registryReads, 1);
   assert.equal(renders, 1);
   user = 'next';
   beat();
