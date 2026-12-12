@@ -18,7 +18,7 @@ from .settings import Settings
 DISPLAY_FIELDS = (
     "futbin_id", "futbinId", "FUTBIN ID", "name", "common_name", "rating",
     "position", "club_name", "league_name", "nation_name", "rare_type_name",
-    "resource_id", "updated_at",
+    "resource_id", "playerid", "updated_at",
 )
 
 

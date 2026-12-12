@@ -156,7 +156,8 @@ def prepare_plan(
         direct_items = prepare_direct_items(selected, [candidate_by_id[item] for item in upload],
                                             admin_client.get_model_add_form(),
                                             business_defaults=defaults, icons=icons,
-                                            context_artifact_path=transformed.output_path)
+                                            context_artifact_path=transformed.output_path,
+                                            auto_image=settings.model_image_write_enabled)
         context_path, context_sha = str(transformed.output_path), _sha(Path(transformed.output_path))
     low = [item for item in scope if is_low_rating_player(candidate_by_id[item], rating_threshold)]
     missing_rating = [item for item in scope if candidate_by_id[item].get("rating") in {None, ""}]

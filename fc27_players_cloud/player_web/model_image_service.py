@@ -17,6 +17,8 @@ from 球员维护工具.admin_client import AdminHttpError, _NoRedirect
 from 球员维护工具.player_database import PlayerDatabaseError
 from 球员维护工具.selection import extract_player_futbin_id
 from .card_images import IMAGE_TYPES, MAX_CARD_BYTES, MAX_INPUT_BYTES, decode_image, encode_card_image
+from .card_composition import obtain_card
+from .dynamic_update_service import _normalize_api_player
 from .client_factory import player_client
 from .futgg_cards import CardFetchError, fetch_card_image
 from .media_client import ImageUploadError, ImageUploadNotStarted, edit_model_icon, upload_image
@@ -218,7 +220,8 @@ def _resolve_auto_cards(settings: Settings, eligible: list[dict]) -> None:
             player_id = str(matches[0].get("playerid") or "")
             resource_id = str(matches[0].get("resource_id") or "")
             if all(re.fullmatch(r"[1-9][0-9]{0,11}", value) for value in (player_id, resource_id)):
-                item.update(status="pending_download", player_id=player_id, resource_id=resource_id)
+                item.update(status="pending_download", player_id=player_id, resource_id=resource_id,
+                            card=_normalize_api_player(matches[0]))
             else:
                 item["reason"] = "EA_CARD_ID_MISSING"
 
@@ -233,9 +236,16 @@ def stage_auto_image(settings: Settings, client: Any, owner: str, batch_id: str,
     if item["status"] != "pending_download":
         return item
     try:
-        content, events = fetch_card_image(item["player_id"], item["resource_id"])
+        live = {}
+        if _has_icon(item["before"]["icon"]):
+            live = _identity(client, model_id, item["futbin_id"])
+            if live["icon"] != item["before"]["icon"]:
+                raise StateError("IMAGE_MODEL_CHANGED")
+        card = item.get("card") or {"FUTBIN ID": item["futbin_id"], "playerid": item["player_id"],
+                                    "resource_id": item["resource_id"]}
+        content, size, events, _ = obtain_card(settings, card, item["title"], fetch_card_image, live=live)
         item["fetch_events"] = events
-        artifact = _store_image(root, item, content, "png", settings.image_output_format)
+        artifact = _store_encoded(root, item, content, size, settings.image_output_format)
         item.update(status="matched", artifact=artifact)
     except CardFetchError as exc:
         item.update(status="source_failed", reason=str(exc), fetch_events=exc.events)
@@ -247,6 +257,11 @@ def stage_auto_image(settings: Settings, client: Any, owner: str, batch_id: str,
 
 def _store_image(root: Path, item: dict, content: bytes, extension: str, output_format: str) -> dict:
     encoded, (width, height) = encode_card_image(content, extension, output_format)
+    return _store_encoded(root, item, encoded, (width, height), output_format)
+
+
+def _store_encoded(root, item, encoded, size, output_format):
+    width, height = size
     stored_name = item["futbin_id"] + "." + output_format
     path = root / stored_name
     with path.open("wb") as handle:

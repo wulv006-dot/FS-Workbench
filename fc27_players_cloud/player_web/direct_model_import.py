@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import tempfile
 import time
 import unicodedata
 from decimal import Decimal
@@ -14,6 +15,9 @@ from 球员维护工具.admin_adapter import AdminAdapter, build_existing_model_
 from 球员维护工具.admin_client import _safe_response_code, _safe_response_message
 from 球员维护工具.transformer import EN_HEADERS
 from .direct_model_payload import build_model_payload, validate_model_readback, missing_platforms, resolve_players_types
+from .card_composition import CARD_FIELDS, obtain_card
+from .futgg_cards import CardFetchError, fetch_dynamic_card_image
+from .media_client import ImageUploadError, ImageUploadNotStarted, upload_image
 from .price_lock import shared_price_lock
 from .repository import StateError, canonical, digest, now
 
@@ -65,7 +69,7 @@ def product_slug(text):
     return "-".join(part for part in "".join(out).split("-") if part)
 
 
-def prepare_direct_items(artifact_path, candidates, add_form, *, business_defaults, icons=None, context_artifact_path=None):
+def prepare_direct_items(artifact_path, candidates, add_form, *, business_defaults, icons=None, context_artifact_path=None, auto_image=False):
     """Selected data is frozen; classification uses the same export's full context."""
     artifact = Path(artifact_path)
     context = Path(context_artifact_path) if context_artifact_path is not None else artifact
@@ -105,6 +109,11 @@ def prepare_direct_items(artifact_path, candidates, add_form, *, business_defaul
                        "context_artifact_path": str(context), "context_sha256": context_sha,
                        "source_sha256": source_sha, "form_sha256": digest(add_form),
                        "candidate_sha256": digest(candidates[futbin])})
+        if auto_image and payload and not image["icon"]:
+            candidate = candidates[futbin]
+            result[-1]["auto_image"] = {**{key: source.get(key) for key in CARD_FIELDS},
+                                         "playerid": str(candidate.get("playerid") or ""),
+                                         "resource_id": str(candidate.get("resource_id") or "")}
     if seen != set(candidates):
         raise StateError("DIRECT_SOURCE_SCOPE_CHANGED")
     return result
@@ -228,6 +237,59 @@ def _action(repo, execution_id, item, phase, payload, dispatch, verify, *, allow
         _receipt(repo, execution_id, item, phase, "rejected" if rejected else "unknown", action_sha,
                  previous=receipt["seq"], detail={**_error(exc), "retryable": False})
         return False
+
+
+def _with_card(settings, repo, client, execution_id, item, should_stop):
+    """Resolve the new model's icon once, leaving the reviewed plan immutable."""
+    card = item.get("auto_image")
+    if not card or item["payload"]["icon"]:
+        return item
+    if not settings.model_image_write_enabled:
+        raise StateError("IMAGE_WRITE_DISABLED")
+    if str(card["FUTBIN ID"]).strip() != item["futbin_id"]:
+        raise StateError("CARD_ART_MISMATCH")
+    key = digest(card)
+    with repo.connection() as db:
+        receipt = _latest(db, execution_id, item["futbin_id"], "image")
+    if not receipt or receipt["state"] == "not_started":
+        try:
+            data, _, events, _ = obtain_card(settings, card, item["payload"]["title"], fetch_dynamic_card_image)
+        except CardFetchError as exc:
+            data, events = None, exc.events or (str(exc),)
+        if should_stop and should_stop():
+            raise StateError("STOPPED")
+        with tempfile.TemporaryDirectory(dir=settings.data_root) as folder:
+            path = Path(folder) / (item["futbin_id"] + "." + settings.image_output_format)
+            if data:
+                path.write_bytes(data)
+            receipt, created = _receipt(repo, execution_id, item, "image", "intent", key)
+            if created:
+                detail = {"fetch_events": events}
+                status = "skipped"
+                if data:
+                    try:
+                        result = upload_image(client, path)
+                        detail.update(attachment_id=result["attachment_id"], sha256=hashlib.sha256(data).hexdigest())
+                        url = str(result.get("url") or "")
+                        if url.startswith("https://b2c-static.p2pah.cn/images/") and "?" not in url:
+                            detail["icon_url"] = url
+                        status = "confirmed"
+                    except ImageUploadNotStarted as exc:
+                        status, detail["error_code"] = "not_started", str(exc)
+                    except ImageUploadError as exc:
+                        status, detail["error_code"] = "unknown", str(exc)
+                receipt, _ = _receipt(repo, execution_id, item, "image", status, key,
+                                      previous=receipt["seq"], detail=detail)
+    if receipt["payload_sha256"] != key:
+        raise StateError("DIRECT_ACTION_PAYLOAD_CHANGED")
+    if receipt["state"] == "skipped":
+        return item
+    if receipt["state"] != "confirmed":
+        raise StateError(receipt.get("error_code") or "IMAGE_UPLOAD_UNKNOWN")
+    payload = {**item["payload"], "icon": receipt["attachment_id"]}
+    if receipt.get("icon_url"):
+        payload["_format"] = {**payload["_format"], "icon_format": receipt["icon_url"]}
+    return {**item, "payload": payload}
 
 
 def _model(adapter, client, item, repo, execution_id):
@@ -445,6 +507,8 @@ def execute_direct_plan(settings, repo, client, execution_id, plan, should_stop=
                     unresolved.append(fid)
                     repo.set_execution(execution_id, "running", "direct_conflict", {"futbin_id": fid})
                     continue
+                planned_item = item
+                item = _with_card(settings, repo, client, execution_id, item, should_stop)
                 if not _action(repo, execution_id, item, "add", item["payload"],
                                lambda: client.add_model(item["payload"]),
                                lambda: {"model_id": _model(adapter, client, item, repo, execution_id)}, should_stop=should_stop):
@@ -621,7 +685,7 @@ def execute_direct_plan(settings, repo, client, execution_id, plan, should_stop=
                     continue
                 _model(adapter, client, item, repo, execution_id)
                 _products(client, mid, expected_slug=slug)
-                _finish_person(repo, execution_id, item, mid, phases)
+                _finish_person(repo, execution_id, planned_item, mid, phases)
                 done.append(fid)
             except Exception as exc:
                 unresolved.append(fid)
