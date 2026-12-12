@@ -231,7 +231,13 @@ def defer_customer_types(store, state, flags, *, daily_cutoff=None):
     return dict(status='deferred', reason=reason, cutoff=daily_cutoff or state['cutoff'])
 
 
-def wake(root, loader, now=None, force=False, clock=monotonic, cadence='weekly', *, shared_es=False):
+def blocked_daily_flags(state):
+    return (state and state.get('cadence') == 'daily' and state['phase'] == 'flags'
+            and not state.get('review_start') and state.get('retryable') is False
+            and state.get('error') == 'weekly_customer_type_source_contract')
+
+
+def wake(root, loader, now=None, force=False, clock=monotonic, cadence='weekly', *, shared_es=False, recover=None):
     now = (now or datetime.now(TZ)).astimezone(TZ)
     state = small_state(root)
     if cadence not in ('daily', 'weekly'): raise ValueError('publication_cadence')
@@ -245,12 +251,18 @@ def wake(root, loader, now=None, force=False, clock=monotonic, cadence='weekly',
         if missing:
             priority_cutoff = stamp(missing[-1]) + timedelta(days=1)
     midnight_archive = priority_cutoff is not None
+    manual = recover is not None
+    if manual and (force or not shared_es or cadence != 'daily' or midnight_archive):
+        return dict(status='requires_reconciliation', reason='daily_recovery_preconditions', source_calls=0)
     retiring_backup = state is not None and state['phase'] == 'backup'
     calendar_review = bool(state and state.get('review_policy') in CALENDAR_POLICIES and state.get('review_start'))
-    if state and not midnight_archive and not calendar_review and not retiring_backup and state.get('retryable') is False and not force:
+    in_window = manual or window(now)
+    can_recover_flags = shared_es and cadence == 'daily' and not force and in_window
+    if (state and not midnight_archive and not calendar_review and not retiring_backup
+            and state.get('retryable') is False and not force
+            and not (can_recover_flags and blocked_daily_flags(state))):
         return dict(status='requires_reconciliation', reason=state.get('error'), cutoff=state['cutoff'], source_calls=0)
-    if state and not midnight_archive and not retiring_backup and (not window(now) or state['phase'] == 'complete' and stamp(state['cutoff']) >= latest and not shared_es
-                  or not calendar_review and state.get('retryable') is False and not force):
+    if state and not midnight_archive and not retiring_backup and (not in_window or state['phase'] == 'complete' and stamp(state['cutoff']) >= latest and not shared_es):
         return dict(status='reused', reason='weekly_idle', cutoff=state['cutoff'], source_calls=0)
     store = loader()
     import fcntl
@@ -265,10 +277,35 @@ def wake(root, loader, now=None, force=False, clock=monotonic, cadence='weekly',
             if not window(now):
                 return result
         state = small_state(root)
-        try:
-            published = publication(store, now)
-        except WeeklyUnavailable:
-            published = None
+        archive_recovery = can_recover_flags and blocked_daily_flags(state)
+        if manual:
+            published = stored_publication(store)
+            base, target = recover
+            start = stamp(published['cutoff']) if published else None
+            continuing = (state and state.get('daytime_recovery') is True and state['phase'] in ('windows', 'flags', 'publish')
+                          and state.get('review_policy') == CURRENT_MONTH_POLICY and target == latest.isoformat()
+                          and latest.weekday() != 0 and state.get('retryable') is not False)
+            if (not published or base != published['publication_id'] or not state
+                    or target != (start + timedelta(days=1)).isoformat()
+                    or state.get('cadence') != 'daily' or state.get('review_start')
+                    or not (((archive_recovery or continuing) and state['cutoff'] == target and state['start'] == published['cutoff']
+                             and state.get('base_publication') == base and stamp(target) <= latest)
+                            or (state['phase'] == 'complete' and state['cutoff'] == published['cutoff']
+                                and state.get('final_publication_id') == base
+                                and target == latest.isoformat() and latest.weekday() != 0))):
+                return dict(status='requires_reconciliation', reason='weekly_publication_checkpoint_mismatch', source_calls=0)
+        elif archive_recovery:
+            published = stored_publication(store)
+            current_id = (published or {}).get('publication_id')
+            if current_id != state.get('base_publication') and (
+                    current_id is None or current_id != state.get('final_publication_id')):
+                return dict(status='requires_reconciliation', reason='weekly_publication_checkpoint_mismatch',
+                            cutoff=state['cutoff'], source_calls=0)
+        else:
+            try:
+                published = publication(store, now)
+            except WeeklyUnavailable:
+                published = None
         if state is None and published and published.get('origin') in ('weekly', 'daily'):
             state = dict(contract='fs-users-weekly-work-v1', cutoff=published['cutoff'], phase='backup', cadence=published.get('cadence', 'weekly'))
         if state and state['phase'] == 'backup' and not calendar_review:
@@ -276,7 +313,7 @@ def wake(root, loader, now=None, force=False, clock=monotonic, cadence='weekly',
                 return dict(status='requires_reconciliation', reason='weekly_publication_checkpoint_mismatch', source_calls=0)
             # Old pending copies are left intact; they no longer block the next weekly publication.
             return dict(finish_week(store, state, published, now), source_calls=0)
-        if not window(now):
+        if not in_window:
             if published and state is None:
                 record_state(store, dict(contract='fs-users-weekly-work-v1', cutoff=published['cutoff'], phase='complete', cadence=published.get('cadence', 'weekly')))
             return dict(status='reused', reason='weekly_outside_window', source_calls=0)
@@ -313,17 +350,24 @@ def wake(root, loader, now=None, force=False, clock=monotonic, cadence='weekly',
             if cadence == 'daily':
                 state.update(review_policy=review_policy, review_start=review_start.isoformat() if review_start else None,
                              initial_published_cutoff=(published or {}).get('cutoff'))
+            if manual:
+                state['daytime_recovery'] = True
             record_state(store, state)
         review_blocked = state.get('retryable') is False and not force
-        if review_blocked and not (state.get('review_policy') in CALENDAR_POLICIES and state.get('review_start')):
+        if review_blocked and not archive_recovery and not (state.get('review_policy') in CALENDAR_POLICIES and state.get('review_start')):
             return dict(status='requires_reconciliation', reason=state.get('error'), cutoff=state['cutoff'])
         if not review_blocked:
             state.pop('error', None); state.pop('retryable', None)
             state.pop('source_reason', None)
         try:
-            return run(store, state, published, now, clock, force=force, shared_es=shared_es)
+            return run(store, state, published, now, clock, force=force, shared_es=shared_es,
+                       archive_recovery=archive_recovery, manual=manual)
         except (OSError, ValueError, RuntimeError, KeyError, TypeError) as error:
-            state.update(error_state(error))
+            evidence = error_state(error)
+            if archive_recovery and state['phase'] == 'flags':
+                return dict(status='requires_reconciliation', reason=state['error'], cutoff=state['cutoff'],
+                            archive_reason=evidence['error'], source_calls=0)
+            state.update(evidence)
             record_state(store, state)
             return dict(status='deferred' if state['retryable'] else 'requires_reconciliation', reason=state['error'], cutoff=state['cutoff'])
 
@@ -420,7 +464,7 @@ def advance_daily_during_review(store, state, published, now, checkpoint, *, sha
     return None
 
 
-def run(store, state, published, now, clock, force=False, *, shared_es=False):
+def run(store, state, published, now, clock, force=False, *, shared_es=False, archive_recovery=False, manual=False):
     from user_jobs import synchronize_day, targeted_refresh, payment_day_watermarks
     from user_customer_types import ensure_period
     cutoff = stamp(state['cutoff'])
@@ -433,7 +477,7 @@ def run(store, state, published, now, clock, force=False, *, shared_es=False):
         return now + timedelta(seconds=max(0, clock()-started))
     def checkpoint():
         record_state(store, state)
-        return clock() >= deadline or not window(now + timedelta(seconds=clock()-started))
+        return clock() >= deadline or (not manual and not window(now + timedelta(seconds=clock()-started)))
     if published and ((calendar_policy and state.get('final_publication_id') == published['publication_id'])
                       or not calendar_policy and published['cutoff'] == state['cutoff']):
         state['phase'] = 'backup'  # Reconcile a commit whose checkpoint was interrupted.
@@ -501,7 +545,7 @@ def run(store, state, published, now, clock, force=False, *, shared_es=False):
                         return dict(status='deferred', reason='existing_source_busy', cutoff=state['cutoff'])
                 state['historical_done'].append(site)
                 if checkpoint():return dict(status='continuing', phase=state['phase'], cutoff=state['cutoff'])
-            if site not in state.get('backfill_done', []):
+            if not manual and site not in state.get('backfill_done', []):
                 complete = [stamp(j['start']) for j in store.coverage() if j['site'] == site and j['state'] == 'complete']
                 floor = stamp(store.config.get('history_backfill_start', '1970-01-01'))
                 if complete and min(complete) > floor:
@@ -523,7 +567,9 @@ def run(store, state, published, now, clock, force=False, *, shared_es=False):
             state['targeted_done'].append(site)
             if checkpoint():return dict(status='continuing', phase=state['phase'], cutoff=state['cutoff'])
         state['phase'] = 'flags'; record_state(store, state)
-    if state['phase'] == 'flags':
+    if state['phase'] == 'flags' and manual and not archive_recovery:
+        state['phase'] = 'publish'
+    if state['phase'] == 'flags' and not archive_recovery:
         flag_start = min(stamp(state['start']), cutoff-timedelta(days=7))
         options = dict(daily=state.get('cadence') == 'daily')
         if policy == CURRENT_MONTH_POLICY and review_start is None:
@@ -540,7 +586,8 @@ def run(store, state, published, now, clock, force=False, *, shared_es=False):
             return defer_customer_types(store, state, result)
         state['phase'] = 'publish'; record_state(store, state)
         if checkpoint():return dict(status='continuing', phase=state['phase'], cutoff=state['cutoff'])
-    if state['phase'] == 'publish':
+    if state['phase'] == 'publish' or (state['phase'] == 'flags' and archive_recovery):
+        # A blocked daily checkpoint may use complete pinned archives without requesting an export.
         from user_lifecycle import covered
         jobs = store.coverage()
         if not covered(jobs, list(store.config['sites']), stamp(state['start']), cutoff):
@@ -548,6 +595,9 @@ def run(store, state, published, now, clock, force=False, *, shared_es=False):
         publish_cutoff = max(cutoff, stamp(published['cutoff'])) if calendar_policy and published else cutoff
         value, evidence = publication_candidate(store, state['start'], publish_cutoff, at(), 'daily' if state.get('cadence') == 'daily' else 'weekly')
         if value is None:
+            if archive_recovery:
+                return dict(status='requires_reconciliation', reason=state['error'], cutoff=state['cutoff'],
+                            archive_reason=evidence, source_calls=0)
             state['phase'] = 'flags'; record_state(store, state)
             return dict(status='deferred', reason=evidence, cutoff=state['cutoff'])
         shared_window = None
@@ -564,8 +614,11 @@ def run(store, state, published, now, clock, force=False, *, shared_es=False):
         record_state(store, state)
         write_publication(store, value, state['base_publication'], shared_window=shared_window)
         state['phase'] = 'backup'; record_state(store, state)
+    if archive_recovery:
+        state.pop('error', None)
+        state.pop('source_reason', None)
     result = finish_week(store, state, stored_publication(store), at(), force=force)
-    if shared_es:
+    if shared_es and not archive_recovery and not manual:
         result['shared_es'] = retry_shared_es(store, checkpoint, force, now=at())
     return result
 

@@ -726,7 +726,7 @@ class FutggCardsTests(unittest.TestCase):
             self.opening.side_effect = [self.blocked() for _ in range(1 + PROXY_TRIES)]
             with self.assertRaisesRegex(CardFetchError, '^FUTGG_PROXY_BLOCKED$') as caught:
                 self.fetch()
-        self.assertEqual(caught.exception.events, ('FUTGG_DIRECT_BLOCKED', 'FUTGG_PROXY_BLOCKED'))
+        self.assertEqual(caught.exception.events, ('FUTGG_DIRECT_BLOCKED', '代理 · 球员页面 · HTTP 403'))
         self.assertEqual(self.opening.call_count, 1 + PROXY_TRIES)
 
     def test_proxy_missing_card_is_final_and_never_reaches_relay(self):

@@ -4,7 +4,7 @@ from datetime import datetime, timezone, timedelta
 from urllib.parse import urlsplit, parse_qs, urlencode
 from urllib.request import Request, build_opener
 from delivery import NoRedirect
-from collector import atomic
+from collector import CRITICAL_OUTBOX, atomic
 
 
 def load_bot(path):
@@ -29,6 +29,7 @@ def load_bot(path):
 
 
 ISSUE_TEXT = {
+    'all_auth_deferred_before_dispatch':'Order 后台单价和公开售价已确认；ALL 登录暂不可用且未派发写价，保留提醒，不阻塞金币自动改价。',
     'historical_prewrite_failure':'历史自动改价任务因写价前保护拒绝而失败，已确认该任务未提交写价；新采集和依赖检查通过，按两次健康观察后再运行新一轮，失败记录保留。',
     'latest_coin_job_failed':'最近一次 FC 金币自动改价任务失败，未完成正常更新。',
     'latest_attempt_or_monitor_run_unverified':'最新采集任务状态或数据编号未对齐，尚未确认数据可用于报价。',
@@ -92,6 +93,10 @@ def format_message(event):
         'critical':'发现异常，需要处理', 'warning':'有状态提醒', 'unverified':'当前状态待核实',
         'healthy':'本次检查正常'}.get(event['status'], '当前状态待核实')
     if cycle_confirmed:title = 'FC 新自然周期已完成，其他提醒仍保留'
+    recovered_codes = [code for code in event.get('recovered_codes', [])
+                       if re.fullmatch(r'[A-Za-z0-9_.:-]{1,160}', code)]
+    if recovering and recovered_codes:
+        title = '已恢复'
     demo_title = 'RPG中文消息演练' if any(code.startswith('rpg_') for code in codes) else '中文消息演练'
     lines = ['FS服务器巡检【'+(demo_title if event.get('synthetic') else title)+'】']
     try:
@@ -147,7 +152,9 @@ def format_message(event):
         lines.append('售卖提醒：仅暂停自动写价不能证明已经止损，需要另外核对现有售价及售卖保护。')
     if cycle_confirmed:
         lines.append('此消息仅确认上述平台的新周期结果，不代表所有来源或其他模块已恢复，也不单独证明售卖保护有效。')
-    elif recovering:lines.append('此消息仅表示巡检状态改善，不代表自动改价或售卖保护已恢复。')
+    elif recovering and not recovered_codes:lines.append('此消息仅表示巡检状态改善，不代表自动改价或售卖保护已恢复。')
+    if recovered_codes:
+        lines.append('已恢复：' + '、'.join(recovered_codes))
     for operation in event.get('operation_ids', [])[:24]:
         if re.fullmatch(r'[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}', operation):
             lines.append('原操作编号：'+operation)
@@ -180,14 +187,14 @@ def deliver_bot(directory, path, transport=send_bot, loader=load_bot):
     try:
         config = loader(path)
         pending = []
-        for target in (directory/'outbox').glob('*.json'):
+        for target in (directory / CRITICAL_OUTBOX).glob('*.json'):
             event = json.loads(target.read_text())
             if event.get('delivery_state') != 'pending':continue
             if datetime.fromisoformat(event['created_at']) < datetime.fromisoformat(config['activated_at']):
                 event['delivery_state'] = 'retained_pre_activation';atomic(target,event);continue
             pending.append((target,event))
         pending.sort(key=lambda row:row[1]['created_at'])
-        # ponytail: two transitions per five-minute tick; reuse existing bounded outbox.
+        # Keep the existing delivery limit when several rounds have pending transitions.
         for target,event in pending[:2]:
             event['attempt_count'] += 1;atomic(target,event)
             transport(config,event)
