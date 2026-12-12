@@ -55,7 +55,7 @@ def overview(client, catalog, all_models, goods, settings, path, *, record=False
     for g in goods:
         if g.live and g.site_id == 266:
             live[g.model_id].append(g)
-    index = {int(m["id"]): m for m in all_models}
+    index = {int(m["id"]): m for m in all_models if not models.is_combo(m)}
     candidates = []
     for sid, item in catalog.items.items():
         deadline = catalog.deadline(sid)

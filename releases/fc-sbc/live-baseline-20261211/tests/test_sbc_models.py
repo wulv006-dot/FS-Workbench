@@ -52,6 +52,196 @@ class FakeAdmin:
             self.models[mid]["more"] = more
 
 
+class ComboTest(unittest.TestCase):
+    def test_two_phase_listing_checks_prices_before_enable_and_never_replays(self):
+        import sbc_trial
+        import hashlib
+        from unittest.mock import Mock
+        now = datetime.now(timezone.utc)
+        data = dict(site=266, rows=[dict(mid=45296325, cid=9971, sid="253",
+                    title="Marquee Matchups(Non-repeatable)", expires=now.isoformat(),
+                    prices=dict(PS="2.8", XBOX="2.8", PC="3.4567"), issue="")],
+                    tiers={p: {100: v} for p, v in zip(sbc_trial.AREAS, ["3.98", "4.26", "4.45"])})
+        expected = {"PS": "6.78", "XBOX": "7.06", "PC": "7.91"}
+        for fail in (False, True):
+            app = Mock()
+            client = app.SESSION.client
+            models, goods = [], []
+            app._all_models.side_effect = lambda cid: models
+            app._paged_goods.side_effect = lambda **kw: goods
+            app._auto_settings_load.return_value.data = {"sbc_db_max_age_hours": 3}
+            client.upload_image.return_value = {"id": 22}
+            client.add_model.side_effect = lambda m: models.append(dict(m, id=95)) or {"code": 1}
+            client.get_model.side_effect = lambda mid: {"data": {"row": models[0]}}
+
+            def shelves(**opts):
+                self.assertEqual(opts["site_ids"], [266])
+                self.assertEqual(opts["model_ids"], [95])
+                for i, aid in enumerate(opts["aids"], 1):
+                    goods.append(dict(models[0], id=i, mid=95, aid=aid, site_id=266, num=1,
+                                      unit_price=models[0]["price"]))
+                return {"code": 1}
+
+            def reprice(gid, unit_price):
+                self.assertEqual(int(models[0]["status"]), 0)
+                goods[gid - 1].update(price=unit_price, unit_price=unit_price)
+                if fail:
+                    raise TimeoutError()
+                return {"code": 1}
+
+            def enable(mid, status):
+                self.assertEqual(mid, 95)
+                self.assertEqual([str(g["price"]) for g in goods], list(expected.values()))
+                for item in models + goods:
+                    item["status"] = status
+                return {"code": 1}
+
+            client.shelves.side_effect = shelves
+            client.edit_goods_price.side_effect = reprice
+            client.edit_model_status.side_effect = enable
+            with tempfile.TemporaryDirectory() as tmp, patch("sbc_combo.snapshot", return_value=data):
+                app.OUTPUT_DIR = Path(tmp)
+                path = Path(tmp) / "card.png"
+                path.write_bytes(b"test")
+                trial = (*sbc_trial.TRIALS["253"][:3], hashlib.sha256(b"test").hexdigest())
+                with patch.dict(sbc_trial.TRIALS, {"253": trial}):
+                    if fail:
+                        with self.assertRaises(TimeoutError):
+                            sbc_trial.publish(app, "253", path, expected)
+                        client.edit_model_status.assert_not_called()
+                    else:
+                        result = sbc_trial.publish(app, "253", path, expected)
+                        self.assertEqual(result["events"][-1][-1], "verified")
+                    with self.assertRaises(ValueError):
+                        sbc_trial.publish(app, "253", path, expected)
+                    client.add_model.assert_called_once()
+                    client.shelves.assert_called_once()
+
+
+    def test_combo_is_separate_and_expires_with_source(self):
+        import sbc_combo
+        from sbc_trial import offer, payload, verify_goods
+        data = dict(site=266, rows=[dict(mid=46029677, cid=9971, sid="245", title="3x 80+ Upgrade",
+                    expires="2026-12-15T02:00:03+08:00", prices=dict(PS=".40914", XBOX=".40768", PC=".42474"),
+                    issue="")], tiers={p: {200: v} for p, v in zip(sbc_combo.AREAS, ["7.96", "8.52", "8.9"])})
+        plan = offer(data, "245")
+        self.assertEqual(plan["prices"], {"PS": "8.37", "XBOX": "8.93", "PC": "9.32"})
+        self.assertEqual(plan["title"], "[SBC + 200K Coins] 3x 80+ Upgrade")
+        model = dict(payload(plan, 34, "image"), id=57)
+        self.assertEqual(int(model["status"]), 0)
+        self.assertIsNone(webapp.sbc_models.model_set_id(model))
+        self.assertEqual(webapp.sbc_models.expiry_key(model), ("245", data["rows"][0]["expires"]))
+        self.assertEqual(sbc_combo.catalog_rows([dict(model, status=1)], [], None), [])
+        goods = [dict(id=i, site_id=266, mid=57, gid=1327, cid=9971, title=plan["title"],
+                      aid=aid, num=1, discount=100, price=plan["prices"][p],
+                      unit_price=plan["prices"][p], status=1) for i, (p, aid) in enumerate(sbc_combo.AREAS.items(), 1)]
+        self.assertEqual(len(verify_goods(goods, 57, plan)), 3)
+        for bad in [goods[:2], goods + [dict(goods[0], site_id=1)], [dict(goods[0], price="1")] + goods[1:]]:
+            with self.assertRaises(ValueError):
+                verify_goods(bad, 57, plan)
+        data["rows"][0]["sid"] = "777"
+        with self.assertRaises(ValueError):
+            offer(data, "245")
+
+
+    def test_preview_admin_get_only_and_no_collection(self):
+        import sbc_combo
+        handler = object.__new__(webapp.Handler)
+        handler.headers = {"X-SBC-User": "test", "X-SBC-Role": "readonly"}
+        handler.path = webapp.BASE_PREFIX + "/api/sbc-combo-preview"
+        handler._json = lambda obj, code=200: (obj, code)
+        with patch.object(handler, "_json") as denied:
+            handler.do_GET()
+            self.assertEqual(denied.call_args.args[1], 403)
+        handler.headers["X-SBC-Role"] = "admin"
+        session = webapp.Session()
+        session.client = FakeAdmin()
+        products = {key: (i, aid) for i, (key, aid) in enumerate(sbc_combo.AREAS.items(), 1)}
+        calls = []
+
+        def read(method, path, params):
+            calls.append((method, path))
+            pid = params["id"]
+            data = {"id": pid, "site_id": 266, "aid": list(sbc_combo.AREAS.values())[pid - 1],
+                    "gid": 1327, "cid": 9623, "mid": 41217957, "unit": "K", "status": 1,
+                    "more": {"gold": [100], "price": [4], "give": [0]}}
+            return {"code": 1, "data": {"row": data}}
+
+        session.client._json = read
+        with patch.object(webapp, "SESSION", session), patch.object(webapp, "_all_models", return_value=[]), \
+                patch.object(webapp, "_paged_goods", return_value=[]) as goods, \
+                patch.object(webapp, "_auto_settings_load", return_value=SimpleNamespace(
+                    data={"sbc_db_max_age_hours": 3})), \
+                patch.dict(sys.modules, fc_purchase_rate=SimpleNamespace(PRODUCTS=products)), \
+                patch.object(sbc_db.Catalog, "fetch", return_value=SimpleNamespace(
+                    now=datetime.now(timezone.utc))) as catalog:
+            result, code = handler.do_GET()
+            self.assertEqual(code, 200)
+            self.assertTrue(result["ok"])
+            goods.assert_called_once_with(cid=9625, site_id=266)
+            self.assertIs(catalog.call_args.kwargs["trigger"], False)
+            self.assertEqual(calls, [("GET", "/admin/goods.Goods/edit")] * 3)
+
+    def test_combo_report_uses_original_paid_quantity_and_deduplicated_shipping(self):
+        import sbc_combo
+        now = datetime(2026, 12, 12, 4, tzinfo=timezone.utc)
+        paid = {"site": 266, "order": "A", "paid_at": now, "usd": "23.82",
+                "items": [{"k": 100, "quantity": 3}]}
+        shipped = {"site": 266, "order": "A", "id": 1, "traded_at": now,
+                   "sales_cny": "60.45", "cost_cny": "50"}
+        self.assertIsNone(sbc_combo.report(now)["今日"]["usd"])
+        yesterday = dict(paid, order="B", paid_at=datetime(2026, 12, 11, 15, tzinfo=timezone.utc))
+        res = sbc_combo.report(now, [paid, paid, yesterday, dict(paid, site=1)],
+                               [shipped, shipped, dict(shipped, id=2)])
+        self.assertEqual(res["今日"], dict(orders=1, usd="23.82", average="23.82",
+                                          coins=300, gross="20.90", gaps=0))
+        self.assertEqual(res["昨日"]["orders"], 1)
+        self.assertEqual(res["近 7 天"]["orders"], 2)
+        gaps = sbc_combo.report(now, [paid], [dict(shipped, cost_cny=None)])["今日"]
+        self.assertEqual(gaps["gaps"], 1)
+        self.assertIsNone(gaps["gross"])
+        with self.assertRaises(ValueError):
+            sbc_combo.report(now, [paid, dict(paid, usd="40")], [])
+
+    def test_combos_take_the_exact_paid_tier_only(self):
+        import sbc_combo
+        row = {"id": 33, "site_id": 266, "aid": 21587, "gid": 1327, "cid": 9623,
+               "mid": 41217957, "unit": "K", "status": 1,
+               "more": {"gold": [100, 200, 300], "give": [0, 0, 10], "price": [4, 7.91, 12]}}
+        prices = sbc_combo.paid_prices(row, 33, 21587)
+        self.assertEqual(prices, {100: "4", 200: "7.91"})
+        for field in ("gid", "mid", "id", "status", "aid", "site_id", "cid", "unit"):
+            with self.assertRaises(ValueError):
+                sbc_combo.paid_prices(dict(row, **{field: 0}), 33, 21587)
+        row["more"]["gold"][2] = 200
+        with self.assertRaises(ValueError):
+            sbc_combo.paid_prices(row, 33, 21587)
+
+
+    def test_preview_matches_unique_live_main_site_rows_and_current_set(self):
+        import sbc_combo
+        now = datetime(2026, 12, 12, tzinfo=timezone.utc)
+        catalog = sbc_db.Catalog([dict(set_id=17, name="Pick", updated_at=now.isoformat(),
+                                      time_left="2026-12-15 01:00:00")], now=now, max_age_hours=3)
+        model = dict(id=91, title="Pick(Repeatable:3)", status=1, cid=9971,
+                     more={"extend": [{"key": "set_id", "value": "17"}]},
+                     full_url="https://b2c-static.p2pah.cn/images/pic.png")
+        goods = [dict(id=aid, mid=91, gid=1327, cid=9971, site_id=266, status=1,
+                      aid=aid, num=1, price=price)
+                 for aid, price in [(21587, "1.90"), (21585, "1.85"), (21589, "2.05")]]
+        def check(rows, models=None):
+            return sbc_combo.catalog_rows(models or [model], rows, catalog)
+        self.assertEqual(check(goods)[0]["prices"]["PC"], "2.05")
+        self.assertFalse(check(goods)[0]["issue"])
+        for rows in (goods[:2], goods + [dict(goods[0], id=93)],
+                     goods[:2] + [dict(goods[2], site_id=0)], goods[:2] + [dict(goods[2], price=0)]):
+            self.assertTrue(check(rows)[0]["issue"])
+        self.assertTrue(all(r["issue"] for r in check(goods, [model, dict(model, id=92)])))
+        self.assertEqual(check([], [dict(model, status=0)]), [])
+        catalog.now = datetime(2026, 12, 16, tzinfo=timezone.utc)
+        self.assertTrue(check(goods)[0]["issue"])
+
+
 class ModelTest(unittest.TestCase):
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()
@@ -328,6 +518,18 @@ class ModelTest(unittest.TestCase):
             confirmed = json.loads(receipts.read_text(encoding="utf-8"))
             self.assertEqual([(r["operation_id"], r["state"]) for r in confirmed], [(operation, "confirmed")])
             self.assertEqual(len(self.admin.edits), 1)
+
+    def test_combo_not_delisted_by_title_or_missing_source(self):
+        self.session.rows = [row(44)]
+        for mid, year in [(74, "2020"), (75, "2099")]:
+            self.admin.model(mid, "[SBC + 100K Coins] Marquee Matchups")
+            self.admin.models[mid]["more"]["extend"] = [
+                {"key": "combo_issue", "value": str(mid)},
+                {"key": "combo_until", "value": year + "-01-01T00:00:00+08:00"}]
+        with patch.object(sbc_db.Catalog, "fetch", side_effect=sbc_db.CatalogUnavailable("offline")):
+            result = webapp.do_delist({"dry_run": True})
+        self.assertEqual((result["delisted"], result["kept"]), (1, 1))
+        self.assertEqual(result["details"][0]["mid"], 74)
 
     def test_精确下架区分同名两期并保留保护名单与未知截止(self):
         for mid, name, set_id in [(80, "Marquee Matchups", 43), (81, "Marquee Matchups", 44),

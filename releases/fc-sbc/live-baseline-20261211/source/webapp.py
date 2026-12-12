@@ -69,6 +69,8 @@ import repricer  # noqa: E402
 import sbc_art  # noqa: E402
 import sbc_board  # noqa: E402
 import sbc_db  # noqa: E402
+import sbc_combo  # noqa: E402
+import combo_export  # noqa: E402
 import sbc_models  # noqa: E402
 import watermark  # noqa: E402
 import workbook as wb  # noqa: E402
@@ -1595,7 +1597,7 @@ def do_delist(body: dict) -> dict:
         if is_sbc:
             try:
                 detail = model if isinstance(model.get("more"), Mapping) else sbc_models.read_model(SESSION.client, mid)
-                set_id = sbc_models.model_set_id(detail)
+                set_id, combo_until = sbc_models.expiry_key(detail)
             except Exception as exc:
                 kept += 1
                 SESSION.log(f"自动下架｜模型 {mid} 无法确认 set_id，保留：{exc}")
@@ -1613,7 +1615,10 @@ def do_delist(body: dict) -> dict:
                     except sbc_db.CatalogUnavailable as exc:
                         SESSION.log(f"自动下架｜数据站截止不可用，保留已绑定期次的 SBC：{exc}")
                 deadline = catalog.deadline(set_id) if catalog else None
-                if not deadline or deadline > catalog.now:
+                if combo_until and not deadline:
+                    deadline = sbc_db.parse_time(combo_until)
+                now = catalog.now if catalog else datetime.now(sbc_db.BEIJING)
+                if not deadline or deadline > now:
                     kept += 1
                     if catalog and not deadline:
                         SESSION.log(f"自动下架｜模型 {mid} 的 set_id={set_id} 缺少截止，保留")
@@ -2640,6 +2645,17 @@ class Handler(BaseHTTPRequestHandler):
                 "selected": SESSION.selected_count(),
                 "dirty": SESSION.dirty,
             })
+        if path == "/api/sbc-combo-preview":
+            if not SESSION.logged_in:
+                return self._json({"ok": False, "error": "请先登录 Admin。"})
+            try:
+                return self._json(sbc_combo.snapshot(
+                    SESSION.client, _all_models(ac.CID_SBC),
+                    _paged_goods(cid=ac.CID_SBC, site_id=266),
+                    _auto_settings_load().data["sbc_db_max_age_hours"]))
+            except Exception as exc:
+                SESSION.log(f"SBC 金币组合预览取数失败：{type(exc).__name__}")
+                return self._json({"ok": False, "error": "无法核对主站商品、金币档位或 8001 数据，请重新取数。"})
         if path == "/api/bundle-inventory":
             try:
                 remove_id = parse_qs(urlparse(self.path).query).get("remove", [None])[0]
@@ -4111,7 +4127,8 @@ PAGE = (
 # 云端部署：把 URL 前缀注入前端（本地 BASE_PREFIX 为空串，注入后是 ""）。
 # 前端所有 API 调用都经 `BASE + path` 拼接，路由侧用 _route_path() 剥前缀，两边对齐。
 PAGE = PAGE.replace("__BASE_PREFIX__", json.dumps(BASE_PREFIX))
-PAGE = PAGE.replace("__OPERATIONS__", (APP_DIR / "operations.html").read_text(encoding="utf-8"))
+PAGE = PAGE.replace("__OPERATIONS__", (APP_DIR / "operations.html").read_text(encoding="utf-8")
+                    + combo_export.fragment())
 PAGE = PAGE.replace("__PACKS_SCRIPT__", "\n".join(
     (APP_DIR / name).read_text(encoding="utf-8") for name in ("packs.js", "bundles.js")))
 PAGE = PAGE.replace("</body>", (APP_DIR / "workbench.html").read_text(encoding="utf-8") + "</body>")

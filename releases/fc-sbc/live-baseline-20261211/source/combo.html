@@ -1,0 +1,89 @@
+<style>
+#coins{color:var(--text);font:14px/1.55 system-ui,"Microsoft YaHei",sans-serif;font-variant-numeric:tabular-nums;min-width:0}
+#coins *{box-sizing:border-box}
+#coins [hidden]{display:none!important}
+#coins :is(h2,h3,p){margin:0}
+#coins h2{font-size:21px;letter-spacing:-.4px}
+#coins h3{font-size:17px;overflow-wrap:anywhere}
+#coins :is(button,input,select){border:1px solid var(--line);padding:8px 12px;background:var(--card);color:var(--text);border-radius:8px;font:inherit;max-width:100%;min-height:38px}
+#coins button{cursor:pointer;font-weight:550}
+#coins button:hover{border-color:var(--accent);color:var(--accent)}
+#coins button:disabled{opacity:.55;cursor:default}
+#coins button.cc-primary{background:#3555c8;color:white;border-color:#3555c8}
+#coins :is(small,.cc-tag){color:var(--ok);font-size:12px;background:color-mix(in srgb,var(--ok) 9%,transparent);border-radius:5px;padding:4px 8px;vertical-align:middle;font-weight:600;letter-spacing:0}
+#coins :is(.cc-line,.cc-actions){display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap}
+#coins .cc-actions{justify-content:flex-start;gap:7px}
+#coins :is(#cc-meta,#cc-hint,p,.cc-footer){font-size:13px;color:var(--muted);margin:5px 0}
+#coins #cc-status:not(:empty){margin:14px 0;color:var(--warn)}
+#coins #cc-tiers{margin:16px 0 20px;background:var(--card);border:1px solid var(--line);padding:14px 18px;border-radius:12px}
+#coins #cc-tiers strong{color:var(--accent)}
+#coins .cc-bar{border-bottom:1px solid var(--line);padding-bottom:9px}
+#coins #cc-tabs button{background:none;border:0;color:var(--muted);padding:6px 10px}
+#coins #cc-tabs [aria-pressed=true]{background:color-mix(in srgb,var(--accent) 10%,transparent);color:var(--accent)}
+#coins #cc-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(285px,100%),1fr));gap:18px;margin:15px 0 24px}
+#coins article{background:var(--card);border:1px solid var(--line);border-radius:14px;overflow:hidden;display:flex;flex-direction:column}
+#coins .cc-art{width:100%;aspect-ratio:1.65;background:#14243b;display:grid;place-items:center;overflow:hidden;position:relative;color:#fff}
+#coins .cc-art :is(canvas,img){width:100%;height:100%;object-fit:contain;position:absolute;inset:0}
+#coins .cc-art img{padding:8px;background:radial-gradient(ellipse at top,#47618b,#172639)}
+#coins .cc-body{padding:14px 16px;display:flex;flex-direction:column;flex:1;gap:13px}
+#coins .cc-name{font-size:15px;font-weight:650;overflow-wrap:anywhere;line-height:1.46;flex:1}
+#coins .cc-price{display:grid;grid-template-columns:repeat(3,1fr);gap:8px}
+#coins .cc-price b{display:block;font-size:18px;letter-spacing:-.5px}
+#coins .cc-price span,#coins .cc-rank{color:var(--muted);font-size:12px}
+#coins .cc-body button{font-size:13px;padding:5px 10px;min-height:32px}
+#coins .cc-body .cc-line{border-top:1px solid var(--line);padding-top:11px}
+#coins dialog{border:1px solid var(--line);border-radius:16px;box-shadow:0 18px 70px #0003;color:var(--text);background:var(--card);width:min(610px,96vw);padding:20px;max-height:92dvh;overflow:auto}
+#coins dialog::backdrop{background:#0f183b80}
+#coins dialog :is(.cc-art,.cc-line,p,.cc-table,details){margin:12px 0}
+#coins dialog>.cc-line{margin-top:0;flex-wrap:nowrap}
+#coins dialog .cc-art{border-radius:10px;max-width:420px;margin:auto}
+#coins .cc-table{display:grid;grid-template-columns:auto repeat(3,1fr);gap:9px;text-align:right;font-size:13px;overflow-wrap:anywhere}
+#coins .cc-table :nth-child(4n+1){text-align:left;color:var(--muted)}
+#coins dialog input{width:86px}
+#coins summary{cursor:pointer;font-weight:600}
+#coins .cc-rule{display:flex;gap:8px;align-items:center;margin-bottom:9px;flex-wrap:wrap}
+#coins #cc-diff{background:var(--bg);padding:12px;border-radius:8px;max-height:174px;overflow:auto;margin:12px 0}
+#coins .cc-footer{border-top:1px solid var(--line);padding:14px 0}
+@media(max-width:560px){#coins #cc-query{width:100%}#coins dialog{padding:13px}#coins .cc-table{font-size:12px;gap:5px}#coins #cc-tabs{gap:3px}#coins #cc-tabs button{font-size:13px;padding:5px 6px}#coins .cc-rule{gap:4px}#coins .cc-rule :is(select,input,button){padding:6px}#coins #cc-grid{gap:12px}}
+#coins #cc-live{margin-top:16px;padding:14px 18px;background:var(--card);border-radius:12px;border:1px solid var(--line)}
+#coins #cc-live .cc-line{padding-top:10px;gap:5px;overflow-wrap:anywhere}
+#coins #cc-close{flex:none;white-space:nowrap}
+#coins #cc-overview{margin:-7px 0 16px;color:var(--muted);font-size:13px}
+#coins #cc-overview[open]{padding:12px;border-radius:10px;background:var(--card);border:1px solid var(--line)}
+#coins #cc-overview .cc-table{margin:13px 0;max-width:750px;color:var(--text)}
+#coins #cc-metrics{margin:14px 0}
+#coins #cc-metrics b{display:block;color:var(--text);font-size:16px}
+</style>
+<section id="coins" data-pane="combo" hidden>
+  <div class="cc-line">
+    <div><h2>SBC 金币组合 <small>只读预览</small></h2>
+    <div id="cc-meta"></div></div>
+    <div class="cc-actions">
+      <button id="cc-refresh">重新取数</button><button id="cc-csv" disabled>导出清单</button>
+      <button id="cc-policy" class="cc-primary" disabled>调整策略</button>
+    </div>
+  </div>
+  <div id="cc-status" role="status"></div>
+  <div id="cc-loaded" hidden>
+    <div id="cc-live" hidden></div>
+    <div id="cc-tiers" class="cc-line"></div>
+    <details id="cc-overview"><summary>查看各档售价范围与经营数据</summary>
+      <div id="cc-range" class="cc-table"></div>
+      <p>按商品列出三平台组合试算价的最低值和最高值。没有按销量加权。</p>
+      <div class="cc-line"><h3>组合订单</h3><select aria-label="统计周期" id="cc-period"><option>今日</option><option>昨日</option><option>近 7 天</option><option>近 30 天</option></select></div>
+      <div id="cc-metrics" class="cc-line"></div><p id="cc-gaps"></p>
+    </details>
+    <div class="cc-line cc-bar"><div id="cc-tabs" class="cc-actions"></div>
+      <input id="cc-query" type="search" placeholder="搜索商品名或 Set ID" aria-label="搜索商品名或 Set ID">
+    </div>
+    <div id="cc-hint"></div>
+    <div id="cc-grid"></div>
+    <details class="cc-footer"><summary>后续自动维护计划</summary>
+      <p>预览不会创建定时任务。试卖组合按原期次到期下架，暂未开启每小时改价或自动创建。旧订单按购买时的份数和金币数量交付。</p>
+    </details>
+  </div>
+  <dialog id="cc-dialog" aria-labelledby="cc-heading">
+    <div class="cc-line"><h3 id="cc-heading"></h3><button id="cc-close" aria-label="关闭">关闭</button></div>
+    <div id="cc-content"></div>
+  </dialog>
+</section>
