@@ -708,8 +708,6 @@ class Maintenance:
                     continue
                 entry = entry_view(row)
                 terms = coupon_terms(entry['rule_body'])
-                if coupon_validity(terms, row['dispatch_at'], at) != 'active':
-                    continue
                 customer.update(rank=0, score=None, reason='邮件发券满 72 小时未下单',
                                 days_since_last_paid=(day - coupon_time(customer['last_paid_at']).date()).days)
                 item = recommendation_item(customer, entry['rule_body'], entry, 'granted')
@@ -730,14 +728,17 @@ class Maintenance:
             return result
         begin = min(r['sent'] for r in candidates)
         orders = self.admin.reminder_orders({email_key(r['email']) for r in candidates}, begin, at)
-        issued = {r['batch'] for r in candidates if r['coupon_status'] == 'confirmed'}
-        expiries = self.admin.reminder_expiries(issued) if issued else {}
+        # A pending registration may now have a member coupon. Read actual grants in batches.
+        expiries = self.admin.reminder_expiries({r['batch'] for r in candidates})
         ready = []
         for row in candidates:
             if orders.get(email_key(row['email']), 0) >= int(row['sent'].timestamp()):
                 continue
-            if row['batch'] in issued:
-                row['expiry'] = expiries.get(row['batch'])
+            if row['batch'] in expiries:
+                row['coupon_status'] = 'confirmed'
+                row['expiry'] = expiries[row['batch']]
+            elif row['coupon_status'] == 'confirmed':
+                continue
             if row['expiry'] and row['expiry'] > at:
                 ready.append(row)
         ready.sort(key=lambda r:(r['customer_id'] not in chosen, r['tier'] != 'ultra', r['expiry'], r['batch']))

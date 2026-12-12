@@ -1186,7 +1186,17 @@ class Integration(unittest.TestCase):
         self.admin.reminder_orders = lambda *a: {'buyer@example.net': int(self.now.timestamp())}
         self.assertEqual([], follow())
         self.admin.reminder_orders = lambda *a: {}
+        self.receipt_grant('customer-A', batch, at, state='pending_register')
+        self.admin.reminder_expiries = lambda batches: {}
+        self.assertEqual('pending_register', follow()[0]['coupon_status'])
+        self.admin.reminder_expiries = lambda batches: dict.fromkeys(batches, at + timedelta(days=8))
+        row, = follow()
+        self.assertEqual('confirmed', row['coupon_status'])
+        self.assertNotIn('signing up', row['body'])
+        self.receipt_grant('customer-A', batch, at)
         self.now = at + timedelta(days=7)
+        self.assertEqual(1, len(follow()))
+        self.now = at + timedelta(days=8)
         self.assertEqual([], follow())
         self.assertFalse(self.bridge.sent)
 
