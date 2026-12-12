@@ -1,0 +1,8 @@
+[Unit]
+Description=Daily FS release retention outside the pricing window
+
+[Timer]
+OnCalendar=*-*-* 03:47:00
+
+[Install]
+WantedBy=timers.target

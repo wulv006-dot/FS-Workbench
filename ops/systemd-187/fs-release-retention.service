@@ -1,0 +1,10 @@
+[Unit]
+Description=Retire superseded FS release payloads
+
+[Service]
+Type=oneshot
+UMask=0077
+Nice=19
+IOSchedulingClass=idle
+TimeoutStartSec=10min
+ExecStart=/opt/python39/bin/python3 -B /usr/local/sbin/release_retention.py --apply

@@ -859,7 +859,7 @@ RELEASE_CHECK_GROUPS = {
 def select(paths):
     groups=set();unmapped=[]
     for name in paths:
-        if name.startswith("ops/systemd-187/"):
+        if name.startswith("ops/systemd-187/") or name == "mmoexp_google_data/deployment/server_publish_module.py":
             groups.add("systemd-187");continue
         if name.startswith("ops/nginx-187/"):
             groups.add("nginx-187");continue
@@ -1310,7 +1310,7 @@ def main():
             units('releases/d4-build-console', ['test_revenue'])
             continue
         if group == 'systemd-187':
-            units('ops/systemd-187', ['test_systemd_187'])
+            units('ops/systemd-187', ['test_systemd_187', 'test_release_retention'])
             continue
         if group == 'nginx-187':
             units('ops/nginx-187', ['test_nginx_187'])

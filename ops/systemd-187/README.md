@@ -29,3 +29,11 @@ cgroup v1 的 `memory.swappiness=0` 只约束 cgroup 内存回收。全局内存
 | `fs-hermes-desktop` | 3,668,090,880 | 7 GiB | `--memory=5248m --memory-swap=5248m` |
 
 `fc27-cloud-browser` 现场仍为 3 GiB 内存上限。Batch 4 目标是无内存硬上限，在 FC 自然轮空闲窗口重建时配置 `--init --oom-score-adj=-900`。
+
+## 发布文件与日志保留
+
+- 营销日报在既有采集锁内完成 current 切换后，保留当前导出和最近两版。页面程序变更前后的导出额外保留 7 天。仅处理已知结构，weekly 软链的目标不随导出删除。
+- 在 187 把 `release_retention.py` 装入 `/usr/local/sbin`，将同目录的 `fs-release-retention.service` 和 `.timer` 安装到 `/etc/systemd/system`。只启动 timer。每天 03:47 低优先级使用导航发布锁。命令 `/opt/python39/bin/python3 -B /usr/local/sbin/release_retention.py` 默认预览，`--group stage|monitor|backup|d4` 分批选择，`--apply` 才执行。
+- 导航和 FS 暂存根据已应用的发布日志、清单与候选文件哈希核销。监控暂存要求成功回执与源码哈希。只清超过 7 天的可核对程序和静态资源。导航的两套回退目录按目标路径保留至少两个有完整文件的历史版本，任一目标还需要时保留整批。保留日志、清单、回滚工具、配置、未核销材料和业务数据。正式静态目录及监控 outbox 不在范围内。
+- 将 `d4follow.logrotate` 装为 `/etc/logrotate.d/d4follow`。按日压缩留 30 天，负载采样等写入方每次重新打开文件。独立任务日志由上述 timer 在完成后满一天压缩，按原写入时间满 30 天清理。保留异常、未结束、含待复核标记的任务和其他游戏的状态文件。
+- `retention_config.py docker|users 原配置路径 新候选路径` 只生成候选。Docker 默认 json-file 日志 10m × 3，保留原有其他选项。执行 `dockerd --validate --config-file 候选路径` 后再替换。下次 Docker 正常启动后供新建容器使用，不为此重启。用户分析沿用原保护日期，启用已有的两份校验恢复点规则。仅在按需整库备份成功后评估，依旧要求当日已校验、保留点足够且计划未漂移。日常 recipe 不新增整库备份。
