@@ -736,7 +736,8 @@ class DynamicUpdateTests(unittest.TestCase):
                                          ("代理 · 球员页面 · HTTP 403 · 站点验证页",))
                 return _png_bytes(), ("FUTGG_PROXY_OK",)
 
-            with patch("player_web.dynamic_update_service.fetch_dynamic_card_image", side_effect=fetch), \
+            with patch("player_web.card_composition._source_card", side_effect=StateError("CARD_ART_UNAVAILABLE")), \
+                 patch("player_web.dynamic_update_service.fetch_dynamic_card_image", side_effect=fetch), \
                  patch("player_web.dynamic_update_service.upload_image",
                        return_value={"attachment_id": 17099999, "url": "https://cdn.example/new.png"}):
                 receipt = execute_dynamic_update_plan(cfg, repo, backend, exec_id, stored_plan)

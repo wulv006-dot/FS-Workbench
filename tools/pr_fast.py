@@ -639,6 +639,8 @@ def selfcheck():
                  "fc27_players_cloud/player_web/direct_model_import.py", "fc27_players_cloud/player_web/direct_model_payload.py",
                  "fc27_players_cloud/player_web/new_card_service.py", "fc27_players_cloud/player_web/static/images.js",
                  "fc27_players_cloud/player_web/dynamic_update_service.py", "fc27_players_cloud/player_web/static/updates.html",
+                 "fc27_players_cloud/player_web/card_composition.py", "fc27_players_cloud/player_web/collection.py",
+                 "fc27_players_cloud/球员维护工具/player_database.py",
                  "fc27_players_cloud/player_web/static/updates.js", "fc27_players_cloud/tests_cloud/test_dynamic_updates.py"):
         if select([path]) != ["fc-players-cloud10"]:raise RuntimeError("players_image_mapping_missing:"+path)
     if select(['releases/fc-players/media-signer-20261107/upgrade_media_signer.py']) != ['fc-players-media-signer']:
@@ -989,6 +991,8 @@ def select(paths):
                     "fc27_players_cloud/player_web/direct_model_import.py", "fc27_players_cloud/player_web/direct_model_payload.py",
                     "fc27_players_cloud/player_web/new_card_service.py", "fc27_players_cloud/player_web/static/images.js",
                     "fc27_players_cloud/player_web/card_images.py", "fc27_players_cloud/player_web/futgg_cards.py",
+                    "fc27_players_cloud/player_web/card_composition.py", "fc27_players_cloud/player_web/collection.py",
+                    "fc27_players_cloud/球员维护工具/player_database.py",
                     "fc27_players_cloud/player_web/static/models.html", "fc27_players_cloud/player_web/static/index.html",
                     "fc27_players_cloud/player_web/static/app.css", "fc27_players_cloud/player_web/static/updates.html",
                     "fc27_players_cloud/player_web/static/updates.js", "fc27_players_cloud/player_web/dynamic_update_service.py", "fc27_players_cloud/player_web/retention.py",

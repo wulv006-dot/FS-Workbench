@@ -3,6 +3,7 @@
 这个模块只允许访问文档中已核实的只读端点：
 
 * ``GET /api/players``
+* ``GET /api/players/by-futbin/{futbin_id}``
 * ``GET /api/export/players``
 * ``GET /api/status``
 
@@ -183,7 +184,7 @@ def _safe_url_path(path: str) -> str:
     if parsed.scheme or parsed.netloc or parsed.query or parsed.fragment:
         raise ReadOnlyViolation(f"只允许传入相对 API 路径: {path}")
     normalized = "/" + parsed.path.lstrip("/")
-    if normalized not in READ_ONLY_PATHS:
+    if normalized not in READ_ONLY_PATHS and not re.fullmatch(r"/api/players/by-futbin/[1-9][0-9]{0,11}", normalized):
         raise ReadOnlyViolation(f"路径不在只读白名单中: {normalized}")
     return normalized
 
@@ -224,6 +225,14 @@ class PlayerDatabaseClient:
         if not isinstance(payload, Mapping):
             raise PlayerDatabaseHttpError("/api/status 返回的 JSON 根节点不是对象")
         return payload
+
+    def get_card(self, futbin_id: str) -> Mapping[str, Any]:
+        if not re.fullmatch(r"[1-9][0-9]{0,11}", futbin_id):
+            raise ReadOnlyViolation("FUTBIN ID 无效")
+        row = self._request_json("/api/players/by-futbin/" + futbin_id)
+        if not isinstance(row, Mapping) or str(row.get("futbin_id")) != futbin_id:
+            raise PlayerDatabaseError("单卡身份不匹配")
+        return row
 
     def list_players(
         self,
