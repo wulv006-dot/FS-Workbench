@@ -65,7 +65,8 @@ class ComboAutomationTest(unittest.TestCase):
         self.row = dict(mid=22, sid="55", cid=9971, title="Pick (1 of 2)(Repeatable:3;1-day Refresh)",
                         expires="2099-01-01T00:00:00+08:00", prices=dict(PS="1", XBOX="1", PC="1"),
                         issue="", image="https://b2c-static.p2pah.cn/images/pick.png")
-        data = dict(site=266, rows=[self.row], tiers={p: {200: "7"} for p in sbc_trial.AREAS})
+        data = self.snapshot = dict(site=266, rows=[self.row], trials=[dict(mid=31, title="Pick")],
+                                    tiers={p: {200: "7"} for p in sbc_trial.AREAS})
         snapshot = patch("sbc_combo.snapshot", return_value=data)
         snapshot.start()
         self.addCleanup(snapshot.stop)
@@ -89,6 +90,28 @@ class ComboAutomationTest(unittest.TestCase):
             self.goods[pid - 1].update(price=unit_price, unit_price=unit_price)
             return {"code":1}
         c.edit_goods_price.side_effect = edit
+
+    def test_inactive_original_is_visible_without_repricing_the_combo(self):
+        self.snapshot["rows"].clear()
+        result = self.run_auto(self.app, discover=True)
+        self.assertEqual(result["unmatched"], [31])
+        self.assertEqual(result["checked"], 0)
+        self.c.edit_goods_price.assert_not_called()
+
+    def test_image_download_is_bounded_and_refuses_redirects(self):
+        import sbc_auto
+        from io import BytesIO
+        with patch("sbc_auto.build_opener") as build:
+            op = build.return_value
+            op.open.return_value = BytesIO(b"image")
+            self.assertEqual(sbc_auto.download(self.row["image"]), b"image")
+            self.assertIsNone(build.call_args.args[0].redirect_request(None, None, 302, "", {}, "https://elsewhere"))
+            with self.assertRaises(ValueError):
+                sbc_auto.download("https://elsewhere/images/1.png")
+            op.open.assert_called_once_with(self.row["image"], timeout=15)
+            op.open.return_value = BytesIO(b"x" * (8 * 1024 * 1024 + 1))
+            with self.assertRaisesRegex(ValueError, "8 MB"):
+                sbc_auto.download(self.row["image"])
 
     def test_only_changed_platform_with_locked_quantity_and_readback(self):
         self.row["prices"]["PC"] = "4.125"
@@ -114,6 +137,7 @@ class ComboAutomationTest(unittest.TestCase):
         self.assertTrue(self.run_auto(self.app, discover=False)["ok"])
 
     def test_discovery_does_not_reopen_manual_stops_or_reuse_receipt(self):
+        self.snapshot["trials"].clear()
         self.row.pop("combo_mid")
         self.row.pop("trial_k")
         self.model["status"] = 0

@@ -6,6 +6,7 @@ import time
 from decimal import Decimal
 from pathlib import Path
 from urllib.parse import urlparse
+from urllib.request import HTTPRedirectHandler, build_opener
 
 import sbc_combo
 import sbc_models
@@ -13,22 +14,28 @@ import sbc_trial
 from uploader import strip_repeat_suffix
 
 
-def render(url, path):
-    import requests
-    from io import BytesIO
-    from PIL import Image
+class _NoRedirect(HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        return None
 
+
+def download(url):
     source = urlparse(url)
     if (source.scheme != "https" or source.netloc != "b2c-static.p2pah.cn"
             or not source.path.startswith("/images/")):
         raise ValueError("原商品图片地址异常")
-    with requests.get(url, stream=True, timeout=15, allow_redirects=False) as response:
-        if response.status_code != 200:
-            raise ValueError(f"原商品图 HTTP {response.status_code}")
-        raw = response.raw.read(8 * 1024 * 1024 + 1)
+    with build_opener(_NoRedirect()).open(url, timeout=15) as response:
+        raw = response.read(8 * 1024 * 1024 + 1)
     if len(raw) > 8 * 1024 * 1024:
         raise ValueError("原商品图超过 8 MB")
-    with Image.open(BytesIO(raw)) as src:
+    return raw
+
+
+def render(url, path):
+    from io import BytesIO
+    from PIL import Image
+
+    with Image.open(BytesIO(download(url))) as src:
         if src.width * src.height > 16000000 or min(src.size) < 32:
             raise ValueError("原商品图片尺寸异常")
         scale = min(490 / src.width, 600 / src.height)
@@ -83,7 +90,7 @@ def run(app, *, discover, dry_run=False):
     client = app.SESSION.client
     journal = app.OUTPUT_DIR / "sbc-combo-prices.json"
     ops = json.loads(journal.read_text(encoding="utf-8")) if journal.exists() else []
-    result = dict(ok=True, checked=0, changed=0, created=0, held=0, errors=[])
+    result = dict(ok=True, checked=0, changed=0, created=0, held=0, unmatched=[], errors=[])
     try:
         for op in ops:
             if op["state"] == "confirmed":
@@ -98,6 +105,8 @@ def run(app, *, discover, dry_run=False):
     models = app._all_models(9625)
     data = sbc_combo.snapshot(client, models, app._paged_goods(cid=9625, site_id=266),
                               app._auto_settings_load().data["sbc_db_max_age_hours"])
+    matched = {r.get("combo_mid") for r in data["rows"]}
+    result["unmatched"] = [t["mid"] for t in data["trials"] if t["mid"] not in matched]
     for row in data["rows"]:
         sid = row["sid"]
         try:
