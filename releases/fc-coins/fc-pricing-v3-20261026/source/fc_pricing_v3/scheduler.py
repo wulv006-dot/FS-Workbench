@@ -44,6 +44,19 @@ def _hourly_slot(now):
     return local.replace(minute=15, second=0, microsecond=0).astimezone(timezone.utc)
 
 
+def manual_cycle_slot(now):
+    return _hourly_slot(now - timedelta(minutes=15))
+
+
+def manual_cycle_conflict(conn, now):
+    if 10 <= now.minute <= 17:
+        return 'pricing_natural_cycle_window'
+    if conn.execute("SELECT 1 FROM durable_jobs WHERE kind='cycle' AND id NOT LIKE 'manual:%' "
+                    "AND (state='running' OR (state='queued' AND due_at<=?)) LIMIT 1",
+                    (now.isoformat(),)).fetchone():
+        return 'pricing_natural_cycle_busy'
+
+
 def _queued_natural_slot(db, plan):
     """Return the original ID and scheduled time of this revision's queued natural cycle."""
     from contextlib import closing
@@ -180,7 +193,7 @@ def finish_cycle(db,conn,body,result,at):
     if result.get('status')=='superseded':return
     plan=db.get('pricing_plans',body.get('plan_id'),conn) if body.get('plan_id') else None
     if plan:
-        if plan.get('write_protocol') == CURVE_WRITE_PROTOCOL and body.get('manual_preview_id'):
+        if plan.get('write_protocol') == CURVE_WRITE_PROTOCOL and body.get('manual_requested'):
             return
         from .smart import STRATEGY_VERSION
         plan['last_cycle_at']=body['scheduled_at'] if body.get('scheduled_at') and plan.get('smart_strategy_version') in SMART_VERSIONS else at
@@ -276,12 +289,24 @@ def cycle(body=None):
         if clock()>=instant(manual['valid_until']):
             raise ValueError('pricing_manual_preview_expired')
     pending=[o for o in reconciliation_operations(db) if set(o['resources'])&set(requested['resources'])]
-    for op in pending:
-        reconcile(op['operation_id'])
     if pending:
+        if not body.get('observe_only'):
+            for op in pending:
+                reconcile(op['operation_id'])
         return dict(status='original_operation_reconciliation_pending')
     policy=load_policy()
     curve_plan = requested.get('write_protocol') == CURVE_WRITE_PROTOCOL
+    manual_curve = curve_plan and body.get('manual_requested') and not manual
+    if manual_curve:
+        if not body.get('actor') or body.get('trigger') != 'manual':
+            return dict(status='manual_authorization_missing', write_performed=False)
+        with db.connect() as conn:
+            now = clock()
+            conflict = manual_cycle_conflict(conn, now)
+        if conflict:
+            return dict(status=conflict, write_performed=False)
+        if body['manual_slot'] != manual_cycle_slot(now).isoformat():
+            return dict(status='expired_cycle', write_performed=False)
     automatic_curve = curve_plan and not body.get('manual_requested')
     natural_curve = automatic_curve and (body.get('_durable_job_id') or '').startswith(
         'cycle:' + requested['plan_id'] + ':')
@@ -289,7 +314,7 @@ def cycle(body=None):
         return dict(status='expired_cycle',scheduled_at=body['scheduled_at'])
     if not policy['system_enabled'] or not body.get('manual_requested') and policy['mode']!='auto':
         return dict(status='operator_paused')
-    if automatic_curve:
+    if automatic_curve or manual_curve:
         from .average_discount_v6 import average_discount_window
 
         started = clock()
@@ -327,6 +352,9 @@ def cycle(body=None):
              created_at=clock().isoformat(),request=dict(policy_revision=policy['revision'],v3_plan_id=requested['plan_id'],
                  v3_operation_id=operation_id,manual_requested=bool(body.get('manual_requested')),request_id=root_key),
              engine_generation=db.generation()['id'])
+    if manual_curve:
+        job['actor'] = body['actor']
+        job['request'].update(trigger='manual', observe_only=body['observe_only'])
     if curve_plan and manual:
         job['actor']=body['actor']
         job['request']['curve_restore_preview_id']=manual['manual_preview_id']
@@ -336,7 +364,7 @@ def cycle(body=None):
     try:
         collected=worker.collect_quote(job)
         quote=json.loads((ROOT/'quotes'/(collected['run_id']+'.json')).read_text())
-        if automatic_curve and average_discount_window(clock()) != average_discount_window(started):
+        if (automatic_curve or manual_curve) and average_discount_window(clock()) != average_discount_window(started):
             result = dict(status=WAITING_FOR_ES, write_performed=False)
             job.update(status='ready', result=result, completed_at=clock().isoformat())
             worker.save_job(job)
@@ -346,6 +374,13 @@ def cycle(body=None):
             job.update(status='ready',result=result,completed_at=clock().isoformat())
             worker.save_job(job)
             return result
+        if manual_curve and quote['result']['status'] == 'READY':
+            candidate = quote['result']['decision_receipt']
+            if body['observe_only'] or (candidate['plan_id'], candidate['revision']) != (body['plan_id'], body['revision']):
+                result = dict(status='superseded', write_performed=False)
+                job.update(status='ready', result=result, completed_at=clock().isoformat())
+                worker.save_job(job)
+                return result
         if curve_plan and quote['result']['status'] != 'READY':
             result = dict(status=quote['result']['status'], rows=quote['result']['rows'], write_performed=False)
             job.update(status='ready', result=result, completed_at=clock().isoformat())
@@ -533,7 +568,8 @@ def run_job(job):
     except Exception as exc:
         code=str(exc)
         terminal=('INFEASIBLE','CAPACITY_UNRESOLVED','pricing_generation_retired','pricing_resource_taken_over',
-                  'pricing_plan_expired','pricing_plan_scope','pricing_competitive_band','pricing_review_pending')
+                  'pricing_plan_expired','pricing_plan_scope','pricing_competitive_band','pricing_review_pending',
+                  'pricing_manual_perception_changed')
         if kind == 'cycle' and body.get('manual_preview_id'):
             terminal += ('pricing_manual_preview_expired', 'pricing_manual_preview_scope_changed',
                          'pricing_curve_restore_preview_invalid', 'pricing_restore_original_before_unbound',

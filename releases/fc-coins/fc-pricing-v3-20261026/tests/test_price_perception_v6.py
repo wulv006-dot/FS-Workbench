@@ -109,7 +109,9 @@ class PricePerception(unittest.TestCase):
         from test_pricing_proof_v6 import fixture
 
         tiers, proof, margin = scenario('9.90', '103.00')
-        margin['decision_round'] = {'is_decision_round': True}
+        from datetime import datetime, timezone
+        margin['decision_round'] = runtime.margin_band_round(
+            datetime(2026, 12, 12, 2, 44, tzinfo=timezone.utc), [9, 13], manual=True, automatic=False)
         editor = dict(EDITOR_CONTRACT, price_edit_policy=TWO_BAND_PRICE_EDIT)
         def curve(site, goods_id):
             row = goods(goods_id, site, '9.90', '103')

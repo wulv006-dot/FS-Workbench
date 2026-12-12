@@ -272,7 +272,7 @@ class MarginBandDecisions(unittest.TestCase):
 
 class MarginBandRuntime(unittest.TestCase):
     def freeze(self, hour, large_cost, *, enabled=True, round_hour=None, offers=True, previous=None,
-               day=18, retained='1', promotion_guard=None, stress_cost=None, lootbar='10.4', yesterday=None):
+               day=18, retained='1', promotion_guard=None, stress_cost=None, lootbar='10.4', yesterday=None, manual=False):
         from datetime import datetime, timedelta, timezone
         from fc_pricing_v3 import runtime
         from fc_pricing_v3.average_discount_v6 import MODEL, average_discount_window, forecast_receipt
@@ -321,7 +321,7 @@ class MarginBandRuntime(unittest.TestCase):
                 plan['parameters']['margin_band']['promotion_guard'] = promotion_guard
         entry = dict(primary_curve=current, all_before=before, editor_contract=editor, native_route=None,
             primary_inputs={curve_key(current): inputs(current)}, all_inputs={}, all_targets={},
-            margin_band_context=dict(automatic=True, history=[], cost_sample_count=6,
+            margin_band_context=dict(automatic=not manual, manual=manual, history=[], cost_sample_count=6,
                 at=now if round_hour is None else now.replace(hour=round_hour)),
             price_insurance=dict(day_anchors={'small': '10', 'large': '95'},
                                   market_per_100k=['10'], below_margin_rounds=0))
@@ -418,6 +418,13 @@ class MarginBandRuntime(unittest.TestCase):
         self.assertEqual(protected['status'], 'PROVEN')
         self.assertGreater(Decimal(protected['final_anchors']['large']), Decimal('95'))
         self.assertIn('large', protected['segments'])
+
+    def test_manual_off_hour_selects_business_price_with_the_same_insurance(self):
+        frozen = self.freeze(15, '80', manual=True)
+        self.assertTrue(frozen['preference']['margin_band']['decision_round']['is_decision_round'])
+        self.assertGreater(Decimal(frozen['normal_anchors']['large']), Decimal('109.25'))
+        self.assertEqual(Decimal(frozen['final_anchors']['large']), Decimal('109.25'))
+        self.assertIn('large', frozen['price_insurance']['clipped'])
 
     def test_business_price_beyond_fifteen_percent_uses_original_insurance(self):
         frozen = self.freeze(13, '80')

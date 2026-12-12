@@ -1041,6 +1041,10 @@ def _external_curve_context(db, platform, current, read_started):
     return result
 
 
+def _strategy_round(row):
+    return row.get('automatic_curve_round') or (row.get('trigger') == 'manual' and not row.get('observe_only'))
+
+
 def _curve_insurance_context(db, platform, evidence, now):
     from .curve_strategy_v6 import band_anchors
 
@@ -1054,9 +1058,10 @@ def _curve_insurance_context(db, platform, evidence, now):
     day = max(windows, key=lambda row: instant(row['opened_at']), default=None)
     with db.connect() as conn:
         reference = _confirmed_cost_references(db, (platform,), conn=conn)[platform]
-        # Old strategy rows contain large forecasts; project only this release's natural rounds.
+        # A manual repair consumes the same margin exception as a scheduled one.
         decisions = [json.loads(raw) for raw, in conn.execute(
-            'SELECT body FROM strategy_decisions WHERE body LIKE ?', ('%"automatic_curve_round": true%',))]
+            'SELECT body FROM strategy_decisions WHERE body LIKE ? OR body LIKE ?',
+            ('%"automatic_curve_round": true%', '%"trigger": "manual"%'))]
     from .curve_strategy_v6 import ANCHORS, _position_quotes
     market_by_band, market_evidence = {}, {}
     for band, quantity in ANCHORS.items():
@@ -1075,7 +1080,7 @@ def _curve_insurance_context(db, platform, evidence, now):
     seen = set()
     decisions.sort(key=lambda row: row.get('created_at', ''), reverse=True)
     for decision in decisions:
-        if not decision.get('automatic_curve_round') or decision.get('curve_round_id') in seen:
+        if not _strategy_round(decision) or decision.get('curve_round_id') in seen:
             continue
         seen.add(decision['curve_round_id'])
         row = next((row for row in decision.get('curve', []) if row['platform'] == platform), None)
@@ -1150,7 +1155,7 @@ def _margin_band_history(db, plan_id):
         for raw, in conn.execute("SELECT body FROM strategy_decisions WHERE body LIKE ? ORDER BY rowid",
                                  ('%"margin_band_plan_id"%',)):
             row = json.loads(raw)
-            if row.get('margin_band_plan_id') != plan_id or not row.get('automatic_curve_round'):
+            if row.get('margin_band_plan_id') != plan_id or not _strategy_round(row):
                 continue
             for decision in row['curve']:
                 selection = (decision.get('selection') or {}).get('margin_band')
@@ -1177,7 +1182,9 @@ def _margin_band_cycle_context(db, plan, job, now, hours):
             failed = any(not row.get('manual_requested')
                          and (row.get('plan_id'), row.get('revision')) == (plan['plan_id'], plan['revision'])
                          for row in (json.loads(raw) for raw, in jobs))
-    return dict(at=at, automatic=automatic, collection_failed=failed)
+    manual = bool(request.get('v3_operation_id') and request.get('manual_requested')
+                  and request.get('trigger') == 'manual' and job.get('actor') and not request.get('observe_only'))
+    return dict(at=at, automatic=automatic, manual=manual, collection_failed=failed)
 
 
 def collect_curve_catalogues(evidence, platforms):
@@ -1399,7 +1406,7 @@ def _margin_band_discount_refresh(now):
     return local.hour == 0 and local.minute < 15
 
 
-def margin_band_round(now, schedule_hours, history=(), *, automatic=True, collection_failed=False,
+def margin_band_round(now, schedule_hours, history=(), *, automatic=True, manual=False, collection_failed=False,
                       evaluated_at=None):
     """Identify the Shanghai slot and its single next-hour retry."""
     from .cost_inputs_v6 import BEIJING
@@ -1412,8 +1419,10 @@ def margin_band_round(now, schedule_hours, history=(), *, automatic=True, collec
     if ((local.hour == 0 and (0 not in schedule_hours or local.minute < 15))
             or (evaluated_at is not None and _margin_band_discount_refresh(evaluated_at))):
         return dict(is_decision_round=False, slot_start=slot_start, retry=False)
+    if manual:
+        return dict(is_decision_round=True, slot_start=hour.isoformat(), retry=False, trigger='manual')
     attempts = [row for row in history if row['decision_round']['slot_start'] == slot_start
-                and row['decision_round']['is_decision_round']]
+                and row['decision_round']['is_decision_round'] and row['decision_round'].get('trigger') != 'manual']
     retry = (hour == slot + timedelta(hours=1) and (attempts or collection_failed)
              and not any(row['decision_round']['retry'] or row['status'] in ('READY', 'KEEP') for row in attempts))
     initial = hour == slot and not attempts
@@ -1597,9 +1606,12 @@ def _freeze_cost_protection(platform, entry, inputs_for, state, plan, evidence, 
             history = context.get('history', ())
             decision = margin_band_round(context.get('at', now), configuration['schedule_hours'], history,
                                          automatic=context.get('automatic', False),
+                                         manual=context.get('manual', False),
                                          collection_failed=context.get('collection_failed', False), evaluated_at=now)
-            prior = next((row for row in reversed(history)
-                          if row['decision_round']['slot_start'] < decision['slot_start'] and row['cost_median']), {})
+            # A supplemental decision can follow a natural decision in the same hour.
+            prior = next((row for row in reversed(history) if row['cost_median'] and (
+                row['decision_round']['slot_start'] < decision['slot_start']
+                or context.get('manual') or row['decision_round'].get('trigger') == 'manual')), {})
             current_input = entry['primary_inputs'].get(curve_key(current)) or inputs_for(current)
             current_proof = _validated_curve(current, current_input)
             observed = band_anchors(current)
@@ -2716,7 +2728,17 @@ def calculate_curve_cycle(db, evidence, plan, request, now):
             result['status'] = 'HARD_CONSTRAINT_FAILED'
         elif 'NO_FEASIBLE_CURVE' in states:
             result['status'] = 'NO_FEASIBLE_CURVE'
-    if status == 'READY':
+    source = {}
+    if active and request.get('trigger') == 'manual':
+        source = dict(trigger='manual', observe_only=request.get('observe_only', False))
+    elif active and request.get('natural_curve_cycle') and not request.get('manual_requested'):
+        source = dict(trigger='natural')
+    if source:
+        source['price_perception_modes'] = {
+            p: (frozen.get(p) or {}).get('price_perception_mode', 'off') for p in platforms if frozen.get(p)}
+    if request.get('observe_only') and status == 'READY':
+        result.update(status='CURVE_CANDIDATE_PROVEN', execution_authorized=False)
+    elif status == 'READY':
         resources = ['base:' + p for p in ready]
         deadline = [instant(plan['ends_at'])] if plan.get('ends_at') else []
         if restore_id:
@@ -2754,9 +2776,10 @@ def calculate_curve_cycle(db, evidence, plan, request, now):
             receipt.update(curve_restore_preview_id=restore_id,
                            restore_source_execution_id=restore_intent['restore_source_execution_id'],
                            curve_decision_policy='v6_restore_original_price_table')
+        receipt.update(source)
         receipt['sha256'] = fingerprint(receipt)
         result['decision_receipt'] = receipt
-    snapshot = dict(snapshot_id=evidence['run_id'], origin='live_collector', mode='production',
+    snapshot = dict(snapshot_id=evidence['run_id'], origin='live_collector', mode='production', **source,
                     plan_id=plan['plan_id'] if active else None, plan_revision=plan['revision'] if active else None,
                     write_protocol=CURVE_WRITE_PROTOCOL, created_at=now.isoformat(), evidence=evidence, result=result)
     if restore_id:
@@ -2765,7 +2788,7 @@ def calculate_curve_cycle(db, evidence, plan, request, now):
         db.put('pricing_snapshots', evidence['run_id'], snapshot, conn)
         decision_record = dict(curve=rows, created_at=now.isoformat(), anchor_shadow=result['anchor_shadow'],
             automatic_curve_round=bool(active and not restore_id and not request.get('manual_requested')),
-            curve_round_id=request.get('v3_operation_id'))
+            curve_round_id=request.get('v3_operation_id'), **source)
         recovery = {}
         if active and not restore_id and not request.get('manual_requested') and request.get('natural_curve_cycle'):
             from .competitor_offers import POLICY
@@ -2784,7 +2807,7 @@ def calculate_curve_cycle(db, evidence, plan, request, now):
             decision_record['cost_recovery'] = recovery
         if configuration:
             decision_record.update(margin_band_plan_id=plan['plan_id'], curve_selection=result['curve_selection'])
-        if active and not restore_id:
+        if active and not restore_id and not request.get('observe_only'):
             for platform, decision in decisions.items():
                 if decision['status'] != 'KEEP':
                     continue
@@ -2799,7 +2822,7 @@ def calculate_curve_cycle(db, evidence, plan, request, now):
                     accepted = db.observe_curve_keep(plan, evidence['run_id'], platform, curve,
                         primary_readback.get('received_at') or data['captured_at'],
                         'curve-proof-inputs:' + evidence['run_id'] + ':' + fingerprint(observed), conn,
-                        selection=decision.get('selection'))
+                        selection=decision.get('selection'), trigger=source.get('trigger'))
                     if platform in recovery and accepted and primary_readback.get('received_at'):
                         recovery[platform].update(readback_sha256=primary_readback['response_sha256'],
                                                   readback_at=primary_readback['received_at'])
@@ -3405,6 +3428,14 @@ def curve_dispatch_platforms(bundle):
     return selected
 
 
+def _manual_perception_changed(bundle):
+    if bundle.get('trigger') != 'manual':
+        return False
+    from .price_perception_v6 import price_perception_modes
+    current = price_perception_modes()
+    return any(current.get(p, 'off') != bundle['price_perception_modes'][p] for p in bundle['affected_platforms'])
+
+
 def execute_run(run_id):
     import fc27_cloud_worker as worker
     db=ledger()
@@ -3424,6 +3455,8 @@ def execute_run(run_id):
         return complete_player_followup(existing) if existing['status'] in ('COMPLETED','NO_CHANGE') else reconcile(existing['operation_id'])
     if write_protocol(bundle) == CURVE_WRITE_PROTOCOL:
         selected = curve_dispatch_platforms(bundle)
+        if _manual_perception_changed(bundle):
+            raise ValueError('pricing_manual_perception_changed')
     else:
         selected=[p for p in PLATFORMS if number(quote['evidence']['storefront']['rows'][p]['package_usd'])!=number(bundle['action']['base_prices'][p])]
         if set(selected)&{'PS','XBOX'}:
@@ -3504,6 +3537,8 @@ def _drive_steps(operation,quote):
         checked = verify_quote(quote,load_policy(),list(PLATFORMS),for_execution=True)
         if curve and checked != current['bundle']:
             raise ValueError('pricing_curve_original_dispatch_invalid')
+        if curve and _manual_perception_changed(checked):
+            return db.cancel_not_sent(operation_id, 'pricing_manual_perception_changed')
         if step['kind']=='region':
             previous=[s for s in current['steps'][:current['steps'].index(step)] if s['kind']=='region' and s['state']=='CONFIRMED']
             if previous:
