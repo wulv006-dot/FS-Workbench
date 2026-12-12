@@ -1,0 +1,10 @@
+/opt/d4follow/logs/host_load.log /opt/d4follow/logs/auto_collect.log /opt/d4follow/logs/cache_retry.log /opt/d4follow/logs/db_lock_watch.log {
+    daily
+    rotate 30
+    maxage 30
+    compress
+    dateext
+    missingok
+    notifempty
+    nocreate
+}

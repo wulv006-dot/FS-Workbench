@@ -79,6 +79,7 @@ class Systemd187Contracts(unittest.TestCase):
 
     def test_drop_in_inventory_matches_187_scope(self):
         expected = {*P0_DROP_INS, CORE_GUARD, *PERIPHERAL_DROP_INS,
+                    'fs-release-retention.service', 'fs-release-retention.timer',
                     'zram-2g.service', 'journald-300m.conf', 'fc-ops-readonly-monitor.timer.d/interval.conf'}
         actual = {
             path.relative_to(INVENTORY).as_posix()

@@ -1,5 +1,5 @@
 """Approval-gated atomic export of sanitized readonly marketing assets only."""
-import datetime as dt,json,os,shutil,uuid
+import datetime as dt,json,os,re,shutil,time,uuid
 from pathlib import Path
 ROOT=Path('/opt/mmoexp-marketing');TARGET=Path('/var/www/mmoexp-marketing')
 FILES=['index.html','marketing-module.js','marketing-module.css','business-module.js','data.json']
@@ -11,6 +11,44 @@ def public_directory(path):
     path.mkdir(exist_ok=True,mode=0o755)
     if not path.is_dir() or path.stat().st_uid!=0:raise SystemExit('ROOT_OWNED_EXPORT_DIRECTORY_REQUIRED')
     path.chmod(0o755)
+
+def prune_releases(target):
+    """Called under collector.lock, after the atomic switch."""
+    current = target / 'current'
+    releases = target / 'releases'
+    active = current.resolve(strict=True)
+    if not current.is_symlink() or active.parent != releases.resolve() or releases.is_symlink():
+        raise ValueError('unexpected marketing release')
+    previous = []
+    for folder in releases.iterdir():
+        if (not re.fullmatch(r'[0-9]{8}T[0-9]{6}-[a-f0-9]{8}', folder.name)
+                or folder.name >= active.name or folder.is_symlink() or not folder.is_dir()):
+            continue
+        names = {p.name for p in folder.iterdir()}
+        assets = names - {'weekly'}
+        if assets not in (set(FILES), set(FILES) - {'business-module.js'}):
+            continue
+        if 'weekly' in names and not (folder / 'weekly').is_symlink():
+            continue
+        if all((folder / name).is_file() and not (folder / name).is_symlink() for name in assets):
+            previous.append(folder)
+    # A daily data refresh is not an application upgrade. Keep the pre-upgrade
+    # version throughout the observation period even across daily refreshes.
+    ordered = [active] + sorted(previous, reverse=True)
+    cutoff = time.time() - 7 * 86400
+    keep = set(ordered[:3])
+    for newer, folder in zip(ordered, ordered[1:]):
+        if newer.stat().st_mtime > cutoff and any(
+                not (folder / name).exists() or not (newer / name).exists()
+                or (folder / name).read_bytes() != (newer / name).read_bytes()
+                for name in FILES if name != 'data.json'):
+            keep.update((newer, folder))
+    for folder in previous:
+        if folder in keep:
+            continue
+        if current.resolve(strict=True) != active:
+            raise ValueError('marketing release changed')
+        shutil.rmtree(folder)
 
 def main():
     if os.getenv('MMOEXP_MARKETING_PUBLISH')!='approved':raise SystemExit('PUBLICATION_DISABLED')
@@ -39,6 +77,7 @@ def main():
         if state.get('schemaVersion')!=1 or state.get('status') not in ['ready','waiting_for_exact_business_range']:raise SystemExit('WEEKLY_STATE_REQUIRES_REVIEW')
         (release/'weekly').symlink_to(weekly)
     temporary=TARGET/('current-'+uuid.uuid4().hex+'.tmp');temporary.symlink_to(release);temporary.replace(current)
+    prune_releases(TARGET)
     print(json.dumps({'published':True,'path':str(current),'files':FILES,'secret_files_exported':False}))
 
 if __name__=='__main__':main()
