@@ -23,6 +23,19 @@ from test_price_curve_v6 import EDITOR_CONTRACT
 
 class CurveRuntime(unittest.TestCase):
 
+    def test_manual_decisions_count_toward_margin_exception_limit_but_observations_do_not(self):
+        self.prepare()
+        now = datetime.now(timezone.utc)
+        for index, (trigger, observe, operation) in enumerate((
+                ('natural', False, 'one'), ('manual', False, 'two'), ('manual', False, 'two'),
+                ('manual', True, 'three'))):
+            self.db.put('strategy_decisions', str(index), dict(trigger=trigger, observe_only=observe,
+                created_at=(now + timedelta(seconds=index)).isoformat(), automatic_curve_round=trigger == 'natural',
+                curve_round_id=operation, curve=[dict(platform='PS', status='READY',
+                    selection=dict(price_insurance=dict(below_margin=True)))]))
+        context = runtime._curve_insurance_context(self.db, 'PS', {}, now)
+        self.assertEqual(context['below_margin_rounds'], 2)
+
     def test_observation_sites_cannot_supply_price_insurance_or_authorization_evidence(self):
         from test_curve_strategy_v6 import position_offers
 
@@ -1598,6 +1611,25 @@ class CurveRuntime(unittest.TestCase):
         self.assertEqual(runtime.latest_collection(self.root, curve=False), legacy)
         self.assertEqual(runtime.latest_collection(self.root, curve=True), candidate)
 
+    def test_manual_write_uses_verified_curve_and_records_actual_price_source(self):
+        self.run_verified_curve_cycle(manual=True)
+        operation = self.db.get('operations', OPERATION)
+        self.assertEqual(operation['dispatch_context']['actor'], 'wulv')
+        self.assertFalse(operation['dispatch_context']['automatic'])
+        self.assertEqual(operation['bundle']['trigger'], 'manual')
+        window = self.db.get('actual_price_windows', OPERATION)
+        self.assertEqual(window['trigger'], 'manual')
+        self.assertEqual(window['price_perception_modes'], {'PS': 'off'})
+        self.assertTrue(window['opened_at'])
+        self.assertTrue(window['curve_confirmations']['PS']['confirmed_at'])
+        with self.db.transaction() as conn:
+            self.db.observe_curve_keep(self.db.active_plan(), 'next-natural', 'PS', window['action']['curves']['PS'],
+                                       (datetime.now(timezone.utc) + timedelta(hours=1)).isoformat(), 'next-readback',
+                                       conn, trigger='natural')
+        continued, = self.db.all('actual_price_windows')
+        self.assertEqual(continued['trigger'], 'manual')
+        self.assertEqual(continued['continuations'][0]['trigger'], 'natural')
+
     def test_native_candidate_activation_and_execution_use_actual_verifier(self):
         self.run_verified_curve_cycle()
 
@@ -1610,7 +1642,16 @@ class CurveRuntime(unittest.TestCase):
     def test_initial_activation_adopts_current_and_authorizes_verified_repair(self):
         self.run_verified_curve_cycle(cost_repair=True, initial_activation=True)
 
+    def test_manual_keep_marks_only_its_continuation(self):
+        self.check_keep_window(manual_second=True)
+        window, = self.db.all('actual_price_windows')
+        self.assertEqual(window['trigger'], 'natural')
+        self.assertEqual(window['continuations'][0]['trigger'], 'manual')
+
     def test_proven_keep_opens_and_extends_only_readback_window(self):
+        self.check_keep_window()
+
+    def check_keep_window(self, manual_second=False):
         from fc_pricing_v3.competitor_offers import POLICY
         from fc_pricing_v3.price_curve import IDENTITY_FIELDS, curve_key, read_curve
         from test_pricing_proof_v6 import fixture
@@ -1642,8 +1683,16 @@ class CurveRuntime(unittest.TestCase):
                             readbacks=[dict(path='/admin/goods.Goods/edit?id=' + curve['identity']['id'],
                                             http_status=200, response_code=1, response_sha256='fixture-site266')])
             runtime.store_curve_proof_inputs(self.db, source, {PLATFORM: observed})
+            if manual_second and run == first:
+                with self.db.transaction() as conn:
+                    self.db.observe_curve_keep(plan, 'manual-before-first', 'PS', curve, at.isoformat(),
+                                               'first-readback', conn, trigger='manual')
+                self.assertFalse(self.db.all('actual_price_windows'))
             for _ in range(2):
-                result = runtime.calculate_curve_cycle(self.db, source, plan, {'v3_operation_id': OPERATION}, at)
+                request = dict(v3_operation_id=OPERATION, natural_curve_cycle=True)
+                if manual_second and run == second:
+                    request = dict(v3_operation_id=OPERATION, manual_requested=True, trigger='manual')
+                result = runtime.calculate_curve_cycle(self.db, source, plan, request, at)
                 self.assertEqual(result['status'], 'NO_PRICE_CHANGE')
                 self.assertNotIn('decision_receipt', result)
                 self.assertEqual(result['anchor_shadow'][PLATFORM], observed['anchor_shadow'])
@@ -1670,7 +1719,7 @@ class CurveRuntime(unittest.TestCase):
         self.assertEqual(self.db.all('readback_receipts'), [])
         self.assertEqual(self.transport.posts, [])
 
-    def run_verified_curve_cycle(self, *, cost_repair=False, initial_activation=False, perception=False):
+    def run_verified_curve_cycle(self, *, cost_repair=False, initial_activation=False, perception=False, manual=False):
         from fc_pricing_v3.competitor_offers import POLICY
         from fc_pricing_v3.price_curve import IDENTITY_FIELDS, curve_key, read_curve
         from fc_pricing_v3.pricing_proof_v6 import FAILED
@@ -1758,7 +1807,10 @@ class CurveRuntime(unittest.TestCase):
                 self.assertEqual(json.loads(cycle[0]), dict(plan_id='plan', revision=5,
                                                           scheduled_at=next_slot.isoformat()))
             request = dict(v3_plan_id='plan', v3_operation_id=OPERATION)
-            (self.root/'jobs'/(run_id+'.json')).write_text(json.dumps(dict(actor='system-automation', request=request)))
+            if manual:
+                request.update(manual_requested=True, trigger='manual', observe_only=False)
+            actor = 'wulv' if manual else 'system-automation'
+            (self.root/'jobs'/(run_id+'.json')).write_text(json.dumps(dict(actor=actor, request=request)))
             self.assertEqual(runtime.collection_scope(self.db, run_id)['scope']['competitor_policy'], POLICY)
             evidence = dict(run_id=run_id, competitor_policy=POLICY)
             platform_inputs['plan_binding'] = runtime._curve_plan_binding(activated)
@@ -1772,6 +1824,11 @@ class CurveRuntime(unittest.TestCase):
                                  'price_perception_candidate_unavailable')
                 platform_inputs['price_perception_mode'] = 'shadow'
             runtime.store_curve_proof_inputs(self.db, evidence, {'PS': platform_inputs})
+            if manual:
+                observed = runtime.calculate_curve_cycle(self.db, evidence, activated, dict(request, observe_only=True), now)
+                self.assertEqual(observed['status'], 'CURVE_CANDIDATE_PROVEN')
+                self.assertFalse(observed['execution_authorized'])
+                self.assertNotIn('decision_receipt', observed)
             result = runtime.calculate(evidence)
             self.assertEqual(result['status'], 'READY')
             self.bundle = result['decision_receipt']
@@ -1840,6 +1897,12 @@ class CurveRuntime(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, 'pricing_curve_execution_proof_unverified'):
                 runtime.verify_quote(dict(quote, result=dict(result, decision_receipt=tampered)),
                                      policy, ['PS'], for_execution=True)
+            if manual:
+                with patch('fc_pricing_v3.price_perception_v6.price_perception_modes', return_value={'PS': 'live'}):
+                    with self.assertRaisesRegex(ValueError, 'pricing_manual_perception_changed'):
+                        runtime.execute_run(run_id)
+                self.assertFalse(self.transport.posts)
+                self.assertFalse(self.db.all('operations'))
             completed = runtime.execute_run(run_id)
             self.assertEqual(completed['status'], 'COMPLETED', completed['steps'])
             self.assertEqual(completed['readback']['execution_id'], OPERATION)

@@ -151,7 +151,7 @@ const fetch=async (url,options={})=>{
     if(executeGate)await executeGate;
     if(executeFailure)throw Error('fixture network result unknown');
     if(executeReject)return {ok:false,status:executeReject.status,json:async()=>({error:executeReject.error})};
-    return {ok:true,json:async()=>executeReplyMissing?{status:'queued'}:({status:executeStatus,job_key:'manual:'+body.request_key})};
+    return {ok:true,json:async()=>executeReplyMissing?{status:'queued'}:({status:executeStatus,job_key:'manual:'+body.request_key,deduplicated:executeBodies.length===2})};
   }
   return normalFetch(url,options);
 };
@@ -386,7 +386,8 @@ const tick = () => new Promise(resolve => setTimeout(resolve, 5));
   elements['v3-curve-read-id'].value='00000000-0000-0000-0000-000000000000';
   await elements['v3-curve-read'].events.click();
   assert.match(elements['v3-curve-status'].textContent,/未找到原采集.*请核对编号/);
-  assert.equal(elements['v3-curve-collect'].textContent,'采集并预览新定价');
+  assert.match(elements['v3-curve-collect'].textContent,/仅预览.*不写价/);
+  for(const id of ['v3-execute-now','v3-execute'])assert.match(elements[id].textContent,/当前计划.*可能写价/);
   const activationSnapshot=previousCurveId;
   elements['v3-curve-read-id'].value=activationSnapshot;
   await elements['v3-curve-read'].events.click();
@@ -574,6 +575,7 @@ const tick = () => new Promise(resolve => setTimeout(resolve, 5));
   assert.equal(sessionStorage.getItem('fc-v3-execute-plan-1'),null,'confirmed acknowledgement ends this request intent');
   await elements['v3-execute'].events.click();
   assert.equal(executeBodies[1].plan_id,'plan-1');
+  assert.match(elements['v3-result'].textContent,/合并.*原任务/);
   assert.notEqual(executeBodies[0].request_key,executeBodies[1].request_key,'a later action uses a new key even with the same snapshot');
   executeFailure=true;await elements['v3-execute-now'].events.click();
   const unknownKey=executeBodies[2].request_key;
@@ -589,6 +591,10 @@ const tick = () => new Promise(resolve => setTimeout(resolve, 5));
   assert.match(elements['v3-error'].textContent,/回执缺少编号/);
   executeReplyMissing=false;await elements['v3-execute-now'].events.click();
   assert.equal(executeBodies.at(-1).request_key,missingReceiptKey,'missing receipt identities also reuse the same intent');
+  for(const [error,message] of [['pricing_natural_cycle_window',/自然轮.*10.*17/],['pricing_natural_cycle_busy',/自然轮正在/]]){
+    executeReject={status:400,error};await elements['v3-execute-now'].events.click();
+    assert.match(elements['v3-result'].textContent,message);
+  }
   executeReject={status:400,error:'pricing_plan_required'};await elements['v3-execute-now'].events.click();
   const rejectedKey=executeBodies.at(-1).request_key;
   assert.equal(sessionStorage.getItem('fc-v3-execute-plan-1'),null,'an explicit pre-enqueue refusal ends this unused request key');

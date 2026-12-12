@@ -129,6 +129,8 @@ def confirmed_curve_window(op):
         action['curves'][platform] = actual
         decisions[platform] = target_key
         confirmations[platform] = dict(operation_id=op['operation_id'], **mapping)
+        if row['propagation'].get('confirmed_at'):
+            confirmations[platform]['confirmed_at'] = row['propagation']['confirmed_at']
     return action, dict(write_protocol='fc27_curve_v6', price_scope_contract=PRICE_SCOPE_CONTRACT,
                         decision_curve_keys=decisions, curve_confirmations=confirmations)
 
@@ -1258,7 +1260,7 @@ class Ledger:
             raise ValueError('curve_window_protocol_missing')
         return self._store_price_window(op, db, actual_action, curve_metadata, clock().isoformat(), no_change)
 
-    def observe_curve_keep(self, plan, snapshot_id, platform, curve, observed_at, evidence_ref, conn, *, selection=None):
+    def observe_curve_keep(self, plan, snapshot_id, platform, curve, observed_at, evidence_ref, conn, *, selection=None, trigger=None):
         from .curve_strategy_v6 import primary_reference_curve
         from .dispatch import CURVE_WRITE_PROTOCOL
 
@@ -1285,7 +1287,7 @@ class Ledger:
                     return
         observation = dict(operation_id=ident, plan_id=plan['plan_id'], generation=plan['generation'],
                            resources=[resource], bundle=dict(mutable_resources=[resource],
-                               affected_platforms=[platform], assignment_id=snapshot_id,
+                               affected_platforms=[platform], assignment_id=snapshot_id, trigger=trigger,
                                curve_selection={platform: selection} if selection else {}))
         meta = dict(origin='observed_native_curve_window', write_protocol=CURVE_WRITE_PROTOCOL,
                     price_scope_contract=PRICE_SCOPE_CONTRACT, readback_ref=evidence_ref,
@@ -1298,6 +1300,11 @@ class Ledger:
         original_resources=op['bundle'].get('mutable_resources',op['resources'])
         normalize=native_resources if any(r in ('base:PS','base:XBOX','base:PC') for r in original_resources) else lambda resources:list(resources)
         remaining=set(normalize(original_resources))
+        if op['bundle'].get('trigger'):
+            curve_metadata['trigger'] = op['bundle']['trigger']
+            modes = op['bundle'].get('price_perception_modes')
+            if modes:
+                curve_metadata['price_perception_modes'] = modes
         selections = op['bundle'].get('curve_selection') or {}
         learning = {platform: dict(assignment=row['assignment']) for platform, row in selections.items()
                     if row.get('assignment')}
@@ -1324,6 +1331,8 @@ class Ledger:
                     if same:
                         continuation = dict(operation_id=operation_id, assignment_id=op['bundle']['assignment_id'],
                                             resources=sorted(same), at=opened)
+                        if curve_metadata.get('trigger'):
+                            continuation['trigger'] = curve_metadata['trigger']
                         if curve_metadata.get('observation_id'):
                             continuation.update(readback_ref=curve_metadata['readback_ref'], write_performed=False)
                         continuation_learning = {platform: selection for platform, selection in learning.items()
@@ -1342,7 +1351,8 @@ class Ledger:
                 for resource in affected:closed.setdefault(resource,opened)
                 if all(resource in normalize(closed) for resource in normalize(window.get('resources',[]))):window['closed_at']=max(closed.values())
                 self.put('actual_price_windows',row[0],window,db)
-        if not remaining:
+        # A manual KEEP can confirm an existing price, never originate a manual exposure.
+        if not remaining or (no_change and curve_metadata.get('trigger') == 'manual'):
             return actual_action
         if learning:
             curve_metadata['curve_selection'] = learning
