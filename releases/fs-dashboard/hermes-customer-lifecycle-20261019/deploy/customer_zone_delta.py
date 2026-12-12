@@ -183,6 +183,13 @@ SCOPES = {SCHEDULE_SCOPE: (SCHEDULE_TARGETS, set()),
               CAMPAIGN_EFFECTS_SOURCE, 'frontend/index.html', 'frontend/phase.js')}, set()),
           'customer-zone-ui-upgrade-20261211': ({name: TARGETS[name] for name in (
               'frontend/index.html', 'frontend/page.css', 'frontend/phase.js')}, set()),
+          'customer-zone-mail-history-20261212': ({
+              **{name: MID_TARGETS[name] for name in ('source/maintenance_contact_effects.py',
+                  'source/maintenance_email.py', 'source/maintenance_service.py', REMINDER_SOURCE,
+                  'frontend/index.html', 'frontend/phase.js')},
+              'source/maintenance_dispatch.py': '/opt/fs-hermes-fc/maintenance_dispatch.py',
+              'source/maintenance_mail_recovery.py': '/opt/fs-hermes-fc/maintenance_mail_recovery.py',
+          }, {'source/maintenance_mail_recovery.py'}),
           'customer-zone-realized-effects-20261212': ({name: MID_TARGETS[name] for name in (
               'source/maintenance_contact_effects.py', 'source/maintenance_mid.py',
               'source/maintenance_mid_effects.py', 'source/maintenance_ledger.py',

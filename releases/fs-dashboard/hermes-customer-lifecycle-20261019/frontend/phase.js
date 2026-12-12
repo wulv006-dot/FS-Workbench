@@ -1690,7 +1690,8 @@
     list.hidden = false;
   }
 
-  const contactChannels = [['whatsapp', 'WhatsApp（人工）'], ['email_auto', '自动邮件'], ['email', '人工邮件']];
+  const contactChannels = [['whatsapp', 'WhatsApp（人工）'], ['email_auto', '自动邮件'], ['email', '人工邮件'],
+    ['email_history', '人工邮件（未接入系统记录）']];
   const contactNames = Object.fromEntries(contactChannels);
   const mailStages = [['accepted', '受理', '封'], ['delivered', '送达', '封'], ['opened', '打开', '人'],
     ['clicked', '点击', '人'], ['coupon_paid', '用券付款', '张券']];
@@ -1825,11 +1826,14 @@
     const channels = new Map((data.channels || []).map(row => [row.channel, row]));
     for (const [channel, title] of contactChannels) {
       const row = channels.get(channel);
+      const reach = data.reach?.[channel];
       const card = node('article', undefined, 'zone-channel-card');
       card.dataset.selected = String(effectChannel === channel);
       card.append(node('h5', title));
       const facts = node('dl');
       for (const [name, value] of [
+        [channel === 'email_auto' ? '累计受理人数' : channel === 'email_history' ? '审批发券人数' : '累计触达人数', count(reach?.people)],
+        ['首次归因人数', count(row?.measured)],
         ['维护后下单人数', row?.measured ? count(row.returned) : '—'],
         ['订单毛利', grossLabel(row)],
         ['回购率', row ? ratio(row.return_rate, row.returned, row.measured, metricState(row)) : '—'],
@@ -1897,13 +1901,25 @@
       }
     }
     const focus = effectChannel ? contactNames[effectChannel] || label(effectChannel) : '全部渠道';
-    const conclusion = row.measured ? focus + '已联系的 ' + count(row.measured) + ' 人中，' +
+    const reach = data.reach?.[effectChannel];
+    if (data.reach?.email_history) panel.append(node('p',
+      '这批人工邮件因故障中断，业绩从 2026 年 11 月 30 日至 12 月 5 日的原审批发券时间起算，补发邮件只按实际受理回执计数。', 'hint'));
+    if (reach) {
+      const detail = effectChannel === 'email_auto'
+        ? '自动邮件累计受理 ' + count(reach.people) + ' 人，其中券通知 ' + count(reach.coupon_people) +
+          ' 人、提醒 ' + count(reach.reminder_people) + ' 人，同一人可能收到两种邮件。中档另见随机试验。'
+        : effectChannel === 'email_history' ? '原审批发券 ' + count(reach.people) + ' 人。'
+        : focus + '累计触达 ' + count(reach.people) + ' 人。';
+      panel.append(node('p', detail, 'hint'));
+    }
+    const conclusion = row.measured ? focus + '首次联系归因 ' + count(row.measured) + ' 人，其中 ' +
       count(row.returned) + ' 人下单，实付 ' + amount(row.paid_usd) + '。' :
-      mature ? '暂无完整的满窗样本，可切回截至目前查看已实现结果。' : '暂无订单快照已覆盖的联系。';
-    panel.append(node('p', conclusion, 'zone-callout'), realizedCards(row, row.measured, '已联系'),
+      mature ? '暂无完整的满窗样本，可切回截至目前查看已实现结果。' :
+        reach ? '当前没有可按此渠道首次联系归因的已覆盖样本。' : '暂无订单快照已覆盖的联系。';
+    panel.append(node('p', conclusion, 'zone-callout'), realizedCards(row, row.measured, '首次归因'),
       node('p', contactNet(row), 'hint'));
     const guide = node('details', undefined, 'phase-guide');
-    guide.append(node('summary', '这块怎么读？'), node('p', '同一末购周期由首次联系渠道归因。邮件后的 WhatsApp 补打单独计人。回购按有效 FC27 订单计算，不限用券。累计统计到订单快照截止，满窗只统计所选天数内的订单。参考组取同档同阶段未联系客户，无法排除人群差异。'),
+    guide.append(node('summary', '这块怎么读？'), node('p', '同一末购周期由首次联系渠道归因。累计触达按各渠道分别去重，同一人可在多个渠道出现，不能相加。自动邮件按受理回执计，含提醒。回购按有效 FC27 订单计算，不限用券。累计统计到订单快照截止，满窗只统计所选天数内的订单。参考组取同档同阶段未联系客户，无法排除人群差异。'),
       node('p', '渠道卡的用券付款统计首次联系归到该渠道、且用券付款的客户人数。邮件漏斗统计每封邮件的原券批次，按券计。首次联系来自 WhatsApp 的客户后来用邮件对应的券付款，该券可计入邮件漏斗，客户会计入 WhatsApp 渠道卡。'),
       node('p', '漏斗的受理和送达按封计，打开和点击按客户去重。各步使用实际回执，付款也可直接在商城完成。'));
     if (mature && funnel?.counts?.accepted) {
@@ -1922,7 +1938,7 @@
       compareContactChannels(data));
     if (effectChannel === 'email_auto') panel.append(emailFunnel(funnel));
     panel.append(guide);
-    const columns = [mature ? '成熟样本' : '已联系', '下单人数', '回购率', '未联系同档（非随机）', '用券率', '用券并付款', '回购实付 USD', '毛利 USD', '覆盖状态'];
+    const columns = [mature ? '成熟样本' : '首次归因', '下单人数', '回购率', '未联系同档（非随机）', '用券率', '用券并付款', '回购实付 USD', '毛利 USD', '覆盖状态'];
     const stats = item => [count(item.measured), item.measured ? count(item.returned) : '—', ratio(item.return_rate, item.returned, item.measured, metricState(item)),
       ratio(item.baseline.rate, item.baseline.returned, item.baseline.eligible), percent(item.coupon_rate),
       item.coupon_eligible ? count(item.coupon_paid) : '—', amount(item.paid_usd), grossLabel(item),

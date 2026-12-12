@@ -555,9 +555,13 @@ class Maintenance:
         return CouponMail(self)
 
     def notify_coupon_email(self):
+        dispatch = os.environ.get('FS_CUSTOMER_MAINTENANCE_DISPATCH') == '1'
+        if dispatch:
+            from maintenance_mail_recovery import run
+            run(self.coupon_mail)
         self.coupon_mail.run()
         self.reminder_mail.run()
-        self.mid.run(dispatch=os.environ.get('FS_CUSTOMER_MAINTENANCE_DISPATCH') == '1')
+        self.mid.run(dispatch=dispatch)
 
     @cached_property
     def mid(self):
@@ -1518,6 +1522,7 @@ class Maintenance:
                        (day, last['runs'] + 1 if last else 1, canonical(facts.token)))
 
     def update_effects(self, facts=None):
+        from maintenance_email import RECOVERY
         at = self.clock()
         if facts is None:
             facts = self.facts()
@@ -1526,7 +1531,7 @@ class Maintenance:
             rows = db.execute(f"""SELECT c.*,e.event_at,e.body FROM maintenance_entries c
                                  JOIN maintenance_events e ON c.event_id=e.id
                                  WHERE (e.status='active' OR c.dispatch_at IS NOT NULL)
-                                   AND c.rule_id NOT IN {MID_RULE_SQL}""")
+                                   AND c.rule_id NOT IN {MID_RULE_SQL} AND c.rule_id<>?""", (RECOVERY,))
             for row in rows:
                 entry = dict(row)
                 entry['config_version'] = json.loads(entry.pop('body'))['config_version']
