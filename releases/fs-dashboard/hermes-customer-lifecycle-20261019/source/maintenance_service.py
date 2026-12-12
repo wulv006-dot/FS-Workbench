@@ -20,7 +20,7 @@ from maintenance_effects import effects
 from maintenance_ledger import (AWAITING, DISPATCHED_PENDING, IN_FLIGHT, MANUAL_RULE, MANUAL_WAITING,
                                 REVOCABLE, Ledger, SHANGHAI, active_customer,
                                 enqueue_entry, entry_view, fetch_entry, fetch_rule, marks, quota_used,
-                                record_dispatch_identity, rule_view, stamp, transition)
+                                record_dispatch_identity, rule_view, stamp, transition, with_customer_snapshots)
 from maintenance_outreach import Outreach, TEMPLATE_PATH, coupon_validity
 from maintenance_review import (CouponIndex, canonical, coupon_time, digest, email_key,
                                 manual_evidence, member_id, review_evidence, valid_email)
@@ -1390,16 +1390,30 @@ class Maintenance:
                     next_offset=offset+page_size if total > offset+page_size else None)
 
     def followup_customer(self, db, ident):
-        return db.execute('''SELECT v.body FROM maintenance_whatsapp_daily w
+        row = db.execute('''SELECT v.body FROM maintenance_whatsapp_daily w
                              JOIN maintenance_entries e ON e.batch=w.batch AND e.customer_id=w.customer_id
                              JOIN maintenance_events v ON v.id=e.event_id WHERE w.customer_id=? AND w.day=?''',
                           (ident, self.clock().astimezone(SHANGHAI).date().isoformat())).fetchone()
+        if row is None:
+            return None
+        snapshot = db.execute('SELECT body FROM maintenance_customers WHERE customer_id=?', (ident,)).fetchone()
+        if snapshot is None:
+            snapshot = next(with_customer_snapshots(db, ({'customer_id': ident, 'body': None},)), None)
+        if snapshot is None:
+            return row
+        customer = json.loads(row['body'])
+        current = json.loads(snapshot['body'])
+        customer['identity_link'] = current.get('identity_link', {})
+        customer['email_conflict'] = (bool(current.get('email_conflict'))
+                                      or email_key(current['email']) != email_key(customer['email']))
+        return {'body': canonical(customer)}
 
     def customer_view(self, ident, source_rows=None):
         strict_id(ident)
         with self.ledger.db() as db:
             row = db.execute('SELECT body FROM maintenance_customers WHERE customer_id=?', (ident,)).fetchone()
-            row = row or self.followup_customer(db, ident)
+            followup = self.followup_customer(db, ident)
+            row = row or followup
             if not row and (not source_rows or ident not in source_rows):
                 raise LookupError('maintenance_customer_missing')
             customer = json.loads(row['body']) if row else source_rows[ident]
@@ -1422,7 +1436,7 @@ class Maintenance:
                                template_revision=digest(rule['template']))
                           for coupon, rule in sorted(self._approved_manual_rules(db).items())]
             return dict(customer=customer, case=link, matching_cases=exact if not case_id else [],
-                        whatsapp_followup=bool(self.followup_customer(db, ident)),
+                        whatsapp_followup=bool(followup),
                         manual_coupons=manual,
                         display_tier=override['tier'] if override else None, timeline=timeline, contacts=contacts)
 

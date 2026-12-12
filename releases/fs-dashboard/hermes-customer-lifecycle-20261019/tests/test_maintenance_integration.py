@@ -1251,6 +1251,12 @@ class Integration(unittest.TestCase):
         self.tick(run=False)
         row, = follow()
         self.assertEqual('customer-A', row['customer_id'])
+        case_id = self.service.customer_view('customer-A')['case']['case_id']
+        self.insert_case('a' * 32)
+        self.tick(1)
+        self.service.resolve_case('admin', dict(customer_id='customer-B', case_id=case_id, request_id='alias-case'))
+        row, = follow()
+        self.assertEqual(case_id, self.service.customer_view(row['customer_id'])['case']['case_id'])
         self.admin.reminder_orders = lambda *a: {'buyer@example.net': int(self.now.timestamp())}
         self.assertEqual([], follow())
         self.admin.reminder_orders = lambda *a: {}
