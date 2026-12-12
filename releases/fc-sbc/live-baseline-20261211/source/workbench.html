@@ -1,0 +1,183 @@
+<style>
+body{--bg:var(--fs-bg,#f4f6fa);--card:var(--fs-surface,#fff);--text:var(--fs-text,#172339);--line:var(--fs-line,#dce3ec);--muted:var(--fs-muted,#52627a);--accent:var(--fs-brand,#3655cf);--ok:var(--fs-ok,#047857);--warn:var(--fs-warn,#92400e);--danger:var(--fs-danger,#be123c);font-variant-numeric:tabular-nums}
+@media(prefers-color-scheme:dark){body{--bg:var(--fs-bg,#101624);--card:var(--fs-surface,#182235);--text:var(--fs-text,#edf2fc);--line:var(--fs-line,#34425a);--muted:var(--fs-muted,#b2bfd5);--accent:var(--fs-brand,#9db4ff);--ok:var(--fs-ok,#67e8be);--warn:var(--fs-warn,#fdcb85);--danger:var(--fs-danger,#ff93ab)}}
+body [hidden]{display:none!important}
+body>header{background:var(--card);position:static;gap:12px}
+body>header h1{font-size:19px;font-weight:700}
+main{margin:auto;max-width:1520px;min-width:0}
+main .card h2,#board h2{color:var(--text);font-size:16px;font-weight:650;margin:0}
+main .card h2{margin-bottom:14px}
+main :is(input,select,textarea,button:not(.primary,.danger),.auto-box,.auto-steps,.grid td,.grid th),.dlg{background:var(--card);color:var(--text);border-color:var(--line);max-width:100%}
+main .auto-grid,main .split{grid-template-columns:repeat(auto-fit,minmax(min(100%,420px),1fr))}
+main .card,main .auto-box,main .row,main .split>*{min-width:0;overflow-wrap:anywhere}
+main .scroll{max-width:100%;overflow:auto}
+main button:focus-visible,main input:focus-visible,main select:focus-visible{outline:3px solid var(--accent);outline-offset:2px}
+#sb-tabs{display:flex;gap:23px;border-bottom:1px solid var(--line);overflow:auto;margin-bottom:18px}
+#sb-tabs button{border:0;border-bottom:3px solid transparent;border-radius:0;white-space:nowrap;font-size:14px;padding:9px 1px;color:var(--muted);background:none}
+#sb-tabs button[aria-pressed=true]{color:var(--accent);border-color:currentColor;font-weight:700}
+.sb-bar{display:flex;gap:12px;flex-wrap:wrap;align-items:center}
+.sb-bar .grow{flex:1 1 auto}
+#sb-time,#board small,#board .sub,#sb-cycle{font-size:12px;color:var(--muted);font-weight:400}
+#sb-cycle{margin-left:auto;white-space:nowrap}
+#board .sub{display:block;margin-top:3px;overflow-wrap:anywhere}
+#sb-stats{display:grid;grid-template-columns:repeat(4,1fr);gap:14px;margin:0 0 18px}
+#sb-stats button{display:flex;justify-content:space-between;align-items:center;text-align:left;border:1px solid var(--line);border-radius:12px;padding:16px 19px;background:var(--card);white-space:normal;font-size:14px;color:var(--text)}
+#sb-stats button:hover,#sb-stats button[aria-pressed=true]{border-color:var(--accent)}
+#sb-stats strong{font:650 29px/1.25 system-ui;letter-spacing:-1px}
+#board .box{border:1px solid var(--line);border-radius:12px;background:var(--card);overflow:hidden}
+#board .pad{padding:16px 20px}
+#board input{width:225px}
+#board select,#board input,#board button{font-family:inherit;min-height:34px}
+#board .sb-list{overflow:auto}
+#board table{width:100%;border-collapse:collapse;table-layout:fixed;font-size:13px;color:var(--text)}
+#board th,#board td{background:var(--card);padding:12px 18px;border:0;border-top:1px solid var(--line);text-align:left;white-space:normal;overflow-wrap:anywhere}
+#board th{background:var(--bg);color:var(--muted);font-size:12px;font-weight:500;padding-block:9px}
+#board tr:hover td{background:color-mix(in srgb,var(--accent) 4%,var(--card))}
+#board th:first-child{width:26%}
+#board th:last-child{width:21%}
+#board .tag{display:inline-block;font-size:12px;font-weight:600;padding:3px 9px;border-radius:6px;background:color-mix(in srgb,currentColor 9%,transparent)}
+#board .link{background:none;border:0;color:var(--accent);padding:0;min-height:26px;font-size:12px}
+#board .link:hover{text-decoration:underline}
+#sb-note{border-top:1px solid var(--line);color:var(--muted);font-size:12px}
+#sb-art{border-radius:14px;background:var(--card);color:var(--text);border:1px solid var(--line);max-width:min(440px,92vw);padding:20px}
+#sb-art::backdrop{background:#0e172a80}
+#sb-art img{display:block;margin:10px auto;max-height:62vh;max-width:100%}
+#sb-alert{color:var(--danger)}
+#board .notice{padding:36px;text-align:center;color:var(--muted)}
+@media(max-width:930px){
+ #sb-stats{grid-template-columns:repeat(2,1fr);gap:9px}
+ #sb-stats button{padding:12px}#sb-stats strong{font-size:24px}
+ #board .pad{padding:14px}#board input{flex:1;min-width:120px}
+ #board table,#board tbody{display:block}#board thead{display:none}
+ #board tr{display:grid;grid-template-columns:1fr 1fr;gap:9px 14px;padding:14px;border-top:1px solid var(--line)}
+ #board td{display:block;padding:0;border:0;min-width:0}
+ #board td:first-child,#board td:last-child{grid-column:1/-1}
+ #board td[data-name]::before{content:attr(data-name);color:var(--muted);display:block;font-size:11px}
+ #sb-tabs{display:grid;grid-template-columns:repeat(3,1fr);gap:0 8px}#sb-cycle{margin:0}
+ body main{padding:10px}body>header{padding:12px;gap:8px}
+ main .card{padding:12px}#board .sb-bar{gap:9px}#sb-time{width:100%}
+}
+</style>
+<div id="sb-tabs" role="group" aria-label="维护模块"></div>
+<section id="board">
+  <div id="sb-stats"></div>
+  <div class="box">
+    <div class="sb-bar pad">
+      <h2 id="sb-title" class="grow">维护清单</h2>
+      <span id="sb-time"></span>
+      <input id="sb-query" type="search" placeholder="名称或 ID" aria-label="搜索名称、Set ID 或模型 ID">
+      <select id="sb-filter" aria-label="筛选清单"></select>
+      <button id="sb-reload">刷新核对</button>
+    </div>
+    <div id="sb-result" aria-live="polite" class="sb-list"></div>
+    <div id="sb-note" class="pad"></div>
+  </div>
+</section>
+<dialog id="sb-art" aria-label="奖励卡预览">
+  <div class="sb-bar"><b id="sb-player" class="grow"></b><button id="sb-close">关闭</button></div>
+  <div id="sb-picture" role="status"></div>
+  <small>仅预览候选图，不上传或替换在售图片。</small>
+</dialog>
+<script>
+(()=>{
+ const el=id=>document.getElementById(id), board=el('board'), tabs=el('sb-tabs'), main=document.querySelector('main');
+ main.prepend(tabs,board);
+ const cycle=document.createElement('span');
+ cycle.id='sb-cycle';el('state').parentNode.append(cycle);
+ const panes={home:'维护总览',list:'采集与上架',prices:'价格监控',tools:'图片与 Packs',auto:'自动化',records:'运行记录'};
+ const states={renew:'待换期',new:'待上架',expired:'已到期',check:'待核对',hold:'保持停售',live:'在售'};
+ const colors={renew:'accent',new:'accent',expired:'warn',check:'warn',hold:'muted',live:'ok'};
+ const num=n=>n>0?Number(n).toLocaleString('en-US'):'—';
+ const filter=el('sb-filter'),query=el('sb-query'),result=el('sb-result'),stats=el('sb-stats'),refresh=el('sb-reload');
+ let data=null,view='home',loading=false,error='',previous='';
+ function schedule(a){
+   const last=a.last_pipeline, warning=last?.steps?.some(step=>step.warning);
+   cycle.textContent=(a.settings?.sbc_source==='db'?'主源 8001　':'备用源　')+(a.running?'正在运行 '+a.running:(a.next_pipeline?'下次维护 '+a.next_pipeline:'自动维护已关闭')+(last?'  ｜  上轮'+(!last.ok?'失败':warning?'有提醒':'完成'):''));
+   cycle.style.color=last&&(!last.ok||warning)?'var(--warn)':'';
+   if(previous&&!a.running) load();
+   previous=a.running;
+ }
+ document.addEventListener('sbc-schedule',e=>schedule(e.detail));
+ tabs.innerHTML=Object.entries(panes).map(([key,label])=>'<button data-view="'+key+'">'+label+'</button>').join('');
+ function go(key,selected=''){
+   view=key;
+   tabs.querySelectorAll('button').forEach(b=>b.setAttribute('aria-pressed',b.dataset.view===view));
+   main.querySelectorAll('[data-pane]').forEach(p=>p.hidden=p.dataset.pane!==view);
+   board.hidden=!['home','prices'].includes(view);
+   if(board.hidden)return;
+   const options=view==='prices'?{'':'全部在售','alert':'仅异常',gap:'缺资料',icons:'仅 Icons'}:{'':'全部状态',todo:'待处理',...states,player:'球员奖励'};
+   filter.innerHTML=Object.entries(options).map(([v,n])=>'<option value="'+v+'">'+n+'</option>').join('');
+   filter.value=selected;query.value='';render();
+ }
+ tabs.onclick=e=>{if(e.target.dataset.view)go(e.target.dataset.view)};
+ function render(){
+   const prices=view==='prices', f=filter.value;
+   stats.hidden=prices||!data;
+   el('sb-title').textContent=prices?'MMOEXP 在售价核对':'维护清单';
+   el('sb-note').textContent=prices?'Admin 负责全部 SBC 调价。按平台核对美元售价、挑战成本及最近记录的金币折算价。成本变化但售价至少 4 小时未变会提示复查，不能据此判定脚本故障。':'时间为北京时间。主机成本用于 PS 和 Xbox。PC 缺价会单独提示。球员图片只在新上架时自动补充。';
+   if(!data){result.innerHTML='<div class="notice">'+esc(error||'正在读取 8001 与 Admin 在售数据…')+'</div>';return}
+   const all=data.rows, todo=r=>['new','renew','check','expired'].includes(r.state);
+   const cards=[['匹配在售',all.filter(r=>r.state==='live').length,'live','ok'],['待处理',all.filter(todo).length,'todo','warn'],['价格异常',data.alerts,'alert','danger'],['保持停售',all.filter(r=>r.state==='hold').length,'hold','muted']];
+   stats.innerHTML=cards.map(([label,n,id,color])=>'<button data-id="'+id+'" aria-pressed="'+(f===id)+'">'+label+'<strong style="color:var(--'+color+')">'+n+'</strong></button>').join('');
+   const search=query.value.toLowerCase().trim();
+   const rows=all.filter(r=>!prices||r.quotes.length).filter(r=>!f||(f==='todo'?todo(r):f==='alert'?r.alert:f==='gap'?r.gap:f==='icons'?Number(r.cid)===10931:f==='player'?r.player:r.state===f))
+     .filter(r=>[r.title,r.sid,r.mid].some(v=>String(v??'').toLowerCase().includes(search)))
+     .sort((a,b)=>prices?Number(b.alert)-Number(a.alert)||Number(b.gap)-Number(a.gap):Object.keys(states).indexOf(a.state)-Object.keys(states).indexOf(b.state)||a.end.localeCompare(b.end));
+   el('sb-time').textContent=data.at+' 核对　'+rows.length+' 项'+(prices?'　缺资料 '+data.gaps:'');
+   const cols=prices?['商品 / Set ID','PS · USD','Xbox · USD','PC · USD','监控结果']:['挑战 / Set ID','维护状态','主机金币','PC 金币','截止时间','下一步'];
+   function cells(r){
+     const category=({10931:'Icons',10203:'Players',9971:'Upgrade'})[r.cid]||'SBC';
+     const title='<b>'+esc(r.title)+'</b><small class="sub">'+category+'　Set '+esc(r.sid||'—')+(r.mid?'　模型 '+esc(r.mid):'')+'</small>';
+     const tag=(text,color)=>'<span class="tag" style="color:var(--'+color+')">'+esc(text)+'</span>';
+     if(prices)return [title,...r.quotes.map(q=>(q.price?'$'+esc(q.price):'—')+'<small class="sub">'+num(q.coins)+' 金币</small>'+(q.issue?tag(q.issue,'warn'):'')),r.alert?tag('价格需核对','warn'):r.gap?tag('缺资料','muted'):tag('未发现异常','ok')];
+     const action=(r.state==="renew"?"核验后换期 ":"")+r.reason||(!r.image?'后台缺图':r.alert?'核对价格':r.gap?'成本缺失':'自动维护中');
+     return [title,tag(states[r.state],colors[r.state]),num(r.ps),num(r.pc),esc(r.end||'—'),
+       (r.alert||r.gap?'<button class="link" data-price="'+esc(r.mid)+'">'+esc(action)+'</button>':esc(action))+
+       (r.stale&&r.sid?'<small class="sub">缺少有效快照</small>':'')+
+       (r.player?'<div><button class="link" data-preview="'+esc(r.sid)+'">预览奖励卡</button></div>':'')];
+   }
+   result.innerHTML=rows.length?'<table><thead><tr>'+cols.map(c=>'<th>'+c+'</th>').join('')+'</tr></thead><tbody>'+rows.map(r=>'<tr>'+cells(r).map((c,i)=>'<td'+(i?' data-name="'+cols[i]+'"':'')+'>'+c+'</td>').join('')+'</tr>').join('')+'</tbody></table>':'<div class="notice">没有符合当前条件的记录</div>';
+ }
+ async function load(){
+   if(loading)return;
+   loading=refresh.disabled=true;refresh.textContent='核对中…';error='';data=null;el('sb-time').textContent='';render();
+   try{
+     const res=await fetch(BASE+'/api/workbench',{cache:'no-store'}), d=await res.json();
+     if(!d.ok)throw Error(d.error||'读取失败');data=d;
+   }catch(e){error='核对未完成，请刷新重试。'+e.message}
+   finally{loading=refresh.disabled=false;refresh.textContent='刷新核对';render()}
+ }
+ stats.onclick=e=>{const id=e.target.closest('button')?.dataset.id;if(id)go(id==='alert'?'prices':'home',filter.value===id?'':id)};
+ filter.onchange=query.oninput=render;refresh.onclick=load;
+ const modal=el('sb-art'),picture=el('sb-picture');
+ el('sb-close').onclick=()=>modal.close();
+ result.onclick=async e=>{
+   const {preview,price}=e.target.dataset;
+   if(price){go('prices');query.value=price;render();return}
+   if(!preview)return;
+   el('sb-player').textContent=data.rows.find(r=>r.sid===preview).title;
+   picture.textContent='正在核对球员和奖励版本…';modal.showModal();
+   e.target.disabled=true;modal.dataset.sid=preview;
+   try{
+     const d=await api('/api/reward-preview',{sid:preview});
+     if(modal.dataset.sid!==preview)return;
+     if(!d.ok)throw Error(d.error);
+     const img=new Image();img.alt=el('sb-player').textContent;img.src='data:image/png;base64,'+d.image;
+     picture.replaceChildren(img,d.source+'　'+d.size.join(' × '));
+   }catch(err){if(modal.dataset.sid===preview)picture.textContent=err.message}
+   finally{e.target.disabled=false}
+ };
+ const mode=el('rp_mode');
+ function modeChanged(){
+   const sbc=mode.value==='sbc';
+   const tools=mode.closest('[data-pane]');
+   tools.querySelectorAll('button[onclick="rpSaveSettings()"],label[for="rp_pack_markup"],#rp_pack_markup').forEach(n=>n.hidden=sbc);
+   el('rp_getrate').closest('.row').hidden=sbc;
+   GGOODS=[];RP_SEL.clear();renderRp();el('rp_plan').textContent='';
+ }
+ mode.onchange=modeChanged;
+ const historyBox=el('auto_hist').closest('details');
+ el('log').before(historyBox);historyBox.open=true;
+ go('home');load();
+})();
+</script>

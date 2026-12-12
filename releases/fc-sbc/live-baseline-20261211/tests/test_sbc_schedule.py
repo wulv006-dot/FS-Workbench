@@ -41,7 +41,7 @@ class ScheduleTest(unittest.TestCase):
             self.assertEqual((settings["schedule_anchor"], settings["schedule_interval_hours"]), ("02:30", 4))
             self.assertEqual(settings["last_pipeline"]["slot"], "2026-12-11T02:30")
             self.assertEqual((settings["enabled"], settings["delist_enabled"], settings["markup"]), (True, True, "1.2"))
-            self.assertEqual(settings["sbc_source"], "legacy")
+            self.assertEqual(settings["sbc_source"], "db")
 
     def test_自定义旧采集时间继承为共同锚点(self):
         with tempfile.TemporaryDirectory() as tmp:

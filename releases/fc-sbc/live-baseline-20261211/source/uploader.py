@@ -337,6 +337,7 @@ class Uploader:
         base_fee: Decimal = BASE_FEE,
         skip_existing: bool = True,
         planned_sbc_titles: Optional[set[str]] = None,
+        pc: bool = False,
     ) -> Plan:
         """per_coin 是「每 1 枚金币的美元价」，由 pricing.fetch_coin_prices() 提供。"""
 
@@ -351,7 +352,7 @@ class Uploader:
         for row in rows:
             row.status = "待处理"
             row.include = True
-            price = row.effective_price(per_coin, markup, base_fee)
+            price = row.effective_price(per_coin, markup, base_fee, pc=pc)
             if not row.title:
                 row.status = "无效：缺少产品名称"
                 row.include = False

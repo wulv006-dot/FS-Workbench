@@ -51,6 +51,31 @@ class Match:
     message: str
     change_from: str | None = None
     change: bool = False
+    reopen: bool = False
+
+
+MANUAL_OFF = {"3": "Intro to Upgrade SBCs", "10": "League & Nation Advanced",
+              "153": "Gallery Milestone SBC"}
+
+
+def manual_off(sid, title):
+    return sid in MANUAL_OFF or normalize_title(title) in {normalize_title(t) for t in MANUAL_OFF.values()}
+
+
+MARQUEE = normalize_title("Marquee Matchups")
+
+
+def check_marquee(catalog, old_id, new_id):
+    from sbc_db import parse_time, BEIJING
+    from datetime import timedelta
+    old, new = catalog.deadline(old_id), catalog.deadline(new_id)
+    current = catalog.items.get(new_id, {})
+    updated = parse_time(current.get("updated_at"), default_zone=BEIJING)
+    if (not old or not new or not old <= catalog.now < new or int(old_id) >= int(new_id)
+            or not updated or catalog.now - updated > timedelta(hours=catalog.max_age_hours)
+            or normalize_title(catalog.items[old_id]["name"]) != MARQUEE
+            or normalize_title(current["name"]) != MARQUEE):
+        raise ValueError("Marquee Matchups 新旧期次或截止时间未确认，保留停售")
 
 
 def match_listings(client, models, rows):
@@ -80,10 +105,19 @@ def match_listings(client, models, rows):
         exact = by_id.get(new_id, [])
         name = normalize_title(row.title)
         candidates = by_name.get(name, [])
+        if manual_off(new_id, name):
+            matches[id(row)] = Match(exact[0][0] if len(exact) == 1 else None, "手动停售，禁止自动创建或恢复")
+            continue
         if exact:
             matches[id(row)] = (Match(exact[0][0], "后台已有该 set_id，沿用原模型")
                                 if len(exact) == 1 else Match(None, "后台该 set_id 对应多个模型，跳过"))
             continue
+        if (name == MARQUEE and len(candidates) == 1 and len(by_listing_name[sbc_listing_title_key(row.title)]) == 1
+                and selected_names[name] == 1 and row.selected and row.coins and new_id):
+            mid, old_id, online = candidates[0]
+            if not online and old_id and old_id not in current_ids and int(new_id) > int(old_id):
+                matches[id(row)] = Match(mid, "核对截止后换期并恢复上架", old_id, True, True)
+                continue
         live = [model for model in candidates if model[2]]
         candidates = live or [model for model in candidates if model[1] is None]
         if len(candidates) == 1:
@@ -180,8 +214,11 @@ class SetIdWrites:
 
     def _confirm(self, receipt):
         mid = receipt["mid"]
-        if model_set_id(read_model(self.client, mid)) != receipt["set_id"]:
+        model = read_model(self.client, mid)
+        if model_set_id(model) != receipt["set_id"]:
             raise ValueError("模型 set_id 读回不一致")
+        if receipt.get("reopen") and str(model.get("status")) != "1":
+            raise ValueError("新期次尚未恢复在售，需核对原操作")
         if receipt["coins"] is not None:
             self.settings.set_coins(model_id=mid, title="", coins=receipt["coins"])
             self.settings.save()
@@ -206,12 +243,18 @@ class SetIdWrites:
         except Exception as exc:
             raise self._unknown(receipt, exc) from exc
 
-    def apply(self, row: SbcRow, match: Match):
+    def apply(self, row: SbcRow, match: Match, catalog=None):
         mid = match.mid
         new_id = sbc_set_id(row)
         model = read_model(self.client, mid)
+        if match.reopen:
+            if (normalize_title(row.title) != MARQUEE or str(model.get("gid")) != "1327"
+                    or str(model.get("cid")) != "9971" or str(model.get("is_put")) != "1"
+                    or str(model.get("id")) != str(mid)):
+                raise ValueError("Marquee Matchups 停售模型身份变化")
+            check_marquee(catalog, match.change_from, new_id)
         if (model_set_id(model) != match.change_from
-                or (match.change_from and str(model.get("status")) != "1")
+                or (match.change_from and str(model.get("status")) != ("0" if match.reopen else "1"))
                 or normalize_title(model.get("title") or "") != normalize_title(row.title)):
             raise ValueError(f"模型 {mid} 的期次、在售状态或标题已变化，停止写入")
         more = dict(model["more"])
@@ -219,10 +262,20 @@ class SetIdWrites:
         more["extend"].append({"key": "set_id", "value": new_id})
         receipt = {"mid": mid, "set_id": new_id, "previous_set_id": match.change_from,
                    "coins": row.coins, "state": "unknown", "operation_id": str(time.time_ns())}
+        if match.reopen:
+            receipt["reopen"] = True
         self.receipts.append(receipt)
         write_receipts(self.path, self.receipts)
         try:
             self.client.edit_model_more(mid, more)
+            if match.reopen:
+                after = read_model(self.client, mid)
+                if (model_set_id(after) != new_id or str(after.get("status")) != "0"
+                        or normalize_title(after.get("title", "")) != MARQUEE
+                        or str(after.get("id")) != str(mid) or str(after.get("cid")) != "9971"
+                        or str(after.get("gid")) != "1327" or str(after.get("is_put")) != "1"):
+                    raise ValueError("换期后模型读回异常，未重新上架")
+                self.client.edit_model_status(mid, 1)
         except Exception as exc:
             raise self._unknown(receipt, exc) from exc
         self._read_back(receipt)
