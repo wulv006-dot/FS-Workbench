@@ -2651,7 +2651,7 @@
     },
     {
       "id": "mmoexp.knowledge.navigation",
-      "revision": "mmoexp-navigation-retention-20261211",
+      "revision": "mmoexp-navigation-fc27-products-20261212",
       "layer": "current",
       "status": "effective",
       "modules": [
@@ -2663,7 +2663,7 @@
       "source_commit": null,
       "source": {
         "path": "knowledge/navigation.md",
-        "sha256": "79da383254b2ff038021f0aa332eab7f801c8ca5ad8add3dc7f29cb0cab30ecf",
+        "sha256": "94ed8bfa8447092427382c22703d2be82436b9066fa2ed092e5882c4fa7d5bb8",
         "hash_basis": "utf8_lf"
       },
       "supersedes": [
@@ -2673,7 +2673,8 @@
         "mmoexp.knowledge.navigation@mmoexp-navigation-fc-reporting-v1",
         "mmoexp.knowledge.navigation@mmoexp-navigation-business-v1",
         "mmoexp.knowledge.navigation@mmoexp-navigation-business-v2",
-        "mmoexp.knowledge.navigation@mmoexp-navigation-retention-20261209"
+        "mmoexp.knowledge.navigation@mmoexp-navigation-retention-20261209",
+        "mmoexp.knowledge.navigation@mmoexp-navigation-retention-20261211"
       ],
       "provenance": [
         {
@@ -2710,6 +2711,71 @@
           "kind": "project_contract",
           "date": "2026-12-09",
           "path": "docs/planning/fs-ops-automation-20261209/KNOWLEDGE-CLOSEOUT.md"
+        },
+        {
+          "kind": "business_method_source",
+          "path": "fc27_players_cloud/README.md",
+          "date": "2026-12-12"
+        },
+        {
+          "kind": "business_method_source",
+          "path": "fc27_players_cloud/player_web/dynamic_update_service.py",
+          "date": "2026-12-12"
+        },
+        {
+          "kind": "business_method_source",
+          "path": "fc27_players_cloud/player_web/new_card_service.py",
+          "date": "2026-12-12"
+        },
+        {
+          "kind": "business_method_source",
+          "path": "fc27_players_cloud/player_web/card_composition.py",
+          "date": "2026-12-12"
+        },
+        {
+          "kind": "business_method_source",
+          "path": "releases/fc-sbc/live-baseline-20261211/source/sbc_art.py",
+          "date": "2026-12-12"
+        },
+        {
+          "kind": "business_method_source",
+          "path": "releases/fc-sbc/live-baseline-20261211/source/sbc_db.py",
+          "date": "2026-12-12"
+        },
+        {
+          "kind": "business_method_source",
+          "path": "releases/fc-sbc/live-baseline-20261211/source/sbc_models.py",
+          "date": "2026-12-12"
+        },
+        {
+          "kind": "business_method_source",
+          "path": "releases/fc-sbc/live-baseline-20261211/README.md",
+          "date": "2026-12-12"
+        },
+        {
+          "kind": "business_method_source",
+          "path": "releases/fc-sbc/live-baseline-20261211/source/sbc_trial.py",
+          "date": "2026-12-12"
+        },
+        {
+          "kind": "business_method_source",
+          "path": "releases/fc-sbc/live-baseline-20261211/source/sbc_auto.py",
+          "date": "2026-12-12"
+        },
+        {
+          "kind": "business_method_source",
+          "path": "releases/fc-sbc/live-baseline-20261211/source/webapp.py",
+          "date": "2026-12-12"
+        },
+        {
+          "kind": "business_method_source",
+          "path": "fc27_pack_bundles_20261013/src/pack_bundles_server.py",
+          "date": "2026-12-12"
+        },
+        {
+          "kind": "business_method_source",
+          "path": "ui-system/modules/navigation-experience/README.md",
+          "date": "2026-12-12"
         }
       ],
       "time_precision": "date_only",
@@ -2729,7 +2795,7 @@
         "fc.reporting.business": "fc27-coin-profit-metrics-20261211",
         "fc.marketing.retention-email": "retention-email-20261211"
       },
-      "knowledge_updated_at": "2026-12-11"
+      "knowledge_updated_at": "2026-12-12"
     },
     {
       "id": "fs.history.old-prs-20261210",
