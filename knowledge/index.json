@@ -486,7 +486,7 @@
       "source_commit": null,
       "source": {
         "path": "docs/planning/fs-fc-admin-es-20261112/HERMES-V61-CONTRACT.md",
-        "sha256": "0b73d0c7916a3c98711990107409f81b8b7ea80eabc2657f92677c0b941f0083",
+        "sha256": "2b7bdfb4359bd7f50f1bd44e8af4e4ae3dc91a693c27dbd408fa6257c2c34e50",
         "hash_basis": "utf8_lf",
         "selector": {
           "start": "## 财务、竞品和地区",
@@ -1761,7 +1761,7 @@
     },
     {
       "id": "fc.pricing.v3",
-      "revision": "fc_v61_manual_execution_attribution_20261212",
+      "revision": "fc_v61_partial_inversion_20261212",
       "layer": "current",
       "status": "effective",
       "modules": [
@@ -1774,7 +1774,7 @@
       "source_commit": null,
       "source": {
         "path": "docs/planning/fs-fc-admin-es-20261112/HERMES-V61-CONTRACT.md",
-        "sha256": "0b73d0c7916a3c98711990107409f81b8b7ea80eabc2657f92677c0b941f0083",
+        "sha256": "2b7bdfb4359bd7f50f1bd44e8af4e4ae3dc91a693c27dbd408fa6257c2c34e50",
         "hash_basis": "utf8_lf",
         "selector": {
           "start": "### 每周定位溢价修复（2026-11-17）"
@@ -1811,7 +1811,8 @@
         "fc.pricing.v3@fc_v61_market_observation_receipts_20261124",
         "fc.pricing.v3@fc_v61_u4gm_only_observation_20261125",
         "fc.pricing.v3@fc_v61_weekly_daily_cost_20261201",
-        "fc.pricing.v3@fc_v61_perception_readback_20261209"
+        "fc.pricing.v3@fc_v61_perception_readback_20261209",
+        "fc.pricing.v3@fc_v61_manual_execution_attribution_20261212"
       ],
       "provenance": [
         {
@@ -2006,6 +2007,12 @@
           "path": "docs/planning/fs-fc-admin-es-20261112/HERMES-V61-CONTRACT.md",
           "pr": 1605,
           "decision": "手动补跑与实价归属纳入本段知识，保留上一修订供历史核对。"
+        },
+        {
+          "kind": "project_contract",
+          "path": "docs/planning/fs-fc-admin-es-20261112/HERMES-V61-CONTRACT.md",
+          "pr": 1620,
+          "decision": "唯一跨段倒挂无解时仅允许有证明的部分改善，保留未消除报警。"
         }
       ],
       "consumers": [
@@ -2663,7 +2670,7 @@
       "source_commit": null,
       "source": {
         "path": "docs/planning/fs-fc-admin-es-20261112/HERMES-V61-CONTRACT.md",
-        "sha256": "0b73d0c7916a3c98711990107409f81b8b7ea80eabc2657f92677c0b941f0083",
+        "sha256": "2b7bdfb4359bd7f50f1bd44e8af4e4ae3dc91a693c27dbd408fa6257c2c34e50",
         "hash_basis": "utf8_lf",
         "selector": {
           "start": "### 历史回放：三站与试价",
@@ -2812,7 +2819,7 @@
       "context_mode": "on_demand",
       "source_references": {
         "fc.pricing.constraints": "fc_v61_recent_admin_refunds_20261210",
-        "fc.pricing.v3": "fc_v61_manual_execution_attribution_20261212",
+        "fc.pricing.v3": "fc_v61_partial_inversion_20261212",
         "fs.pricing.parameter-identity": "fc_v61_cost_roles_receipts_20261202",
         "fc.reporting.data": "fc27-coin-profit-metrics-20261211",
         "fs.data.sources": "fs-report-order-session-20261209",
