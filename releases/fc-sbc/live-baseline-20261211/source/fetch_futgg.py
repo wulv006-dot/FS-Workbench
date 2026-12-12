@@ -1075,7 +1075,7 @@ def run_fetch_sbc(
     log: Callable[[str], None] = print,
     stats: Optional[dict] = None,
     sync_out: Optional[dict] = None,
-    sbc_source: str = "legacy",
+    sbc_source: str = "db",
     db_max_age_hours: int = DEFAULT_MAX_AGE_HOURS,
     shadow_path: Optional[Path] = None,
 ) -> tuple[Path, int]:

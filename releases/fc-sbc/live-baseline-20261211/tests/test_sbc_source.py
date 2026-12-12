@@ -62,7 +62,7 @@ class SbcSourceTest(unittest.TestCase):
         self.assertEqual(second.expires, "2026-12-11 20:00:02+08:00")
         self.assertEqual(second.icon_url, "")
 
-    def test_默认并跑只用旧源写入工作簿且按期报告(self):
+    def test_显式并跑只用旧源写入工作簿且按期报告(self):
         import fetch_futgg
         import sbc_db
         import workbook
@@ -77,7 +77,7 @@ class SbcSourceTest(unittest.TestCase):
                     patch.object(fetch_futgg.sbc_index, "_request", side_effect=db_http([db_row(44), db_row(45)])) as request, \
                     patch.object(fetch_futgg.time, "sleep"), patch.object(sbc_db, "datetime", FixedTime), \
                     patch.object(fetch_futgg, "_futgenie_sbc_image_map", side_effect=AssertionError("并跑不取图")):
-                fetch_futgg.run_fetch_sbc(path, history_path=Path(tmp) / "history.json")
+                fetch_futgg.run_fetch_sbc(path, history_path=Path(tmp) / "history.json", sbc_source="legacy")
             self.assertEqual([call.kwargs.get("method", "GET") for call in request.call_args_list], ["POST", "GET"])
             self.assertEqual([(r.sbc_id, r.coins) for r in workbook.read_rows(path)], [("gg44", 13200)])
             record, db_only = [json.loads(line) for line in report.read_text(encoding="utf-8").splitlines()]
@@ -126,7 +126,7 @@ class SbcSourceTest(unittest.TestCase):
                     patch.object(fetch_futgg.sbc_index, "probe_image", return_value=False), \
                     patch.object(fetch_futgg, "_get", return_value=(
                         '<a href="/sbc?cat=Icons">Icons</a> {"fallbackSrc":"https://example.invalid/fallback"}')):
-                fetch_futgg.run_fetch_sbc(path, history_path=Path(tmp) / "history.json", sbc_source="db")
+                fetch_futgg.run_fetch_sbc(path, history_path=Path(tmp) / "history.json")
             rows = {r.sbc_id: r for r in workbook.read_rows(path)}
             self.assertEqual(set(rows), {"fg1", "gg44", "gg45", "gg46"})
             self.assertEqual((rows["gg44"].cid, rows["gg45"].cid, rows["gg46"].cid), (10931, 9971, 10931))

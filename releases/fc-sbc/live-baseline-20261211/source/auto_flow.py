@@ -34,11 +34,11 @@ from typing import Any, Callable, Optional
 # --------------------------------------------------------------------------- #
 
 _DEFAULTS: dict[str, Any] = {
-    # —— 自动采集改价 ——
+    # —— 自动维护 ——
     "enabled": False,
     "schedule_anchor": "02:30",    # 北京时间 HH:MM
     "schedule_interval_hours": 4,
-    "sbc_source": "legacy",
+    "sbc_source": "db",
     "sbc_db_max_age_hours": 3,
     "markup": "",                 # SBC 上架加成；空 = 用 pricing.DEFAULT_MARKUP
     "pack_markup": "",            # Pack 上架加成；空 = 用 pricing.DEFAULT_MARKUP
@@ -302,8 +302,8 @@ class Automation:
                 st = AutoSettings(self.settings_path).load()
                 _host_get(self._host, "log")(
                     "⑥ 自动化调度已启动："
-                    + (f"自动采集改价 {st.data['schedule_anchor']} 起每 {st.data['schedule_interval_hours']} 小时；" if st.enabled
-                       else "自动采集改价 已停用；")
+                    + (f"自动维护 {st.data['schedule_anchor']} 起每 {st.data['schedule_interval_hours']} 小时；" if st.enabled
+                       else "自动维护 已停用；")
                     + ("自动下架同一时段，在流水线之后（每 20 秒检查一次）"
                        if st.delist_enabled else "自动下架 已停用（每 20 秒检查一次）"))
             except Exception:  # noqa: BLE001 —— 启动日志失败不影响调度
@@ -419,7 +419,8 @@ class Automation:
         ("⑤ 一键添加水印", "watermark"),
         ("⑥ 按 MMOEXP 取回最新每金币价", "fetch_rates"),
         ("⑦ 用采集的金币价", "fill_coins"),
-        ("⑧ 改价", "reprice"),
+        ("⑧ Packs 改价", "reprice"),
+        ("⑨ SBC 价格监控", "monitor"),
     )
 
     @staticmethod
@@ -439,7 +440,7 @@ class Automation:
             if not got:
                 # 推迟**不算"今天已跑"**（不落痕）—— 下个 tick 会再试
                 postponed = True
-                self._log("自动化：用户正在操作（忙），本轮自动采集改价推迟（稍后自动重试）")
+                self._log("自动化：用户正在操作（忙），本轮自动维护推迟（稍后自动重试）")
                 return
             self._log(f"自动化：开始执行整条链（触发={'定时' if trigger == 'auto' else '手动'}）")
             steps: list[dict] = record["steps"]
@@ -450,6 +451,8 @@ class Automation:
                 entry = {"name": name, "ok": False, "detail": ""}
                 try:
                     result = _host_get(self._host, key)()
+                    if isinstance(result, dict) and result.get("warning"):
+                        entry["warning"] = True
                     entry["ok"] = bool(result.get("ok", True)) if isinstance(result, dict) else True
                     entry["detail"] = (_summarize(name, result) if entry["ok"] else
                                        str(result.get("error") or result.get("message") or "步骤失败"))
@@ -526,12 +529,14 @@ def _summarize(step: str, result: Any) -> str:
     parts: list[str] = []
     for key, label in (
         ("added", "新增"), ("created", "上架"), ("count", "行数"),
-        ("updated", "改价"), ("delisted", "下架"), ("kept", "保留"),
+        ("changed", "改价"), ("delisted", "下架"), ("kept", "保留"),
         ("skipped", "跳过"), ("watermarked", "水印"), ("filled", "填金币"),
     ):
         value = result.get(key)
         if isinstance(value, int):
             parts.append(f"{label}{value}")
+    if result.get("set_id", {}).get("fixed"):
+        parts.append(f"更新期次{result['set_id']['fixed']}，恢复上架{result['set_id']['reopened']}")
     message = result.get("message") or result.get("summary")
     if message:
         parts.append(str(message)[:80])
