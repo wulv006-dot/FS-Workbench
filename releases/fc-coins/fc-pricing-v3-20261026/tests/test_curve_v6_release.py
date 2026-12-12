@@ -80,6 +80,7 @@ class CurveV6Release(unittest.TestCase):
             'shared-order': ('business_source.py', 'runtime.py', 'average_discount_v6.py'),
             'round-latency': ('business_source.py', 'runtime.py', 'planning_baskets_v6.py'),
             'manual-decision': ('api.py', 'ledger.py', 'runtime.py', 'scheduler.py'),
+            'inversion-repair': ('price_perception_v6.py', 'runtime.py'),
             'recent-orders': ('business_source.py', 'planning_baskets_v6.py', 'runtime.py'),
             'catalogue-inputs': ('runtime.py',),
             'cycle-recovery': ('scheduler.py',),
@@ -119,8 +120,9 @@ class CurveV6Release(unittest.TestCase):
                 if fix in ('bf-cost-guard', 'bf-fixes'):
                     for name in ('fc-pricing-v3.js', 'fc27-coins.html'):
                         expected['source/' + name] = '/var/www/dashboard/' + name
-                if fix == 'manual-decision':
+                if fix in ('manual-decision', 'inversion-repair'):
                     expected = {key: value for key, value in expected.items() if 'hermes-copy' not in key}
+                if fix == 'manual-decision':
                     expected['source/fc-pricing-v3.js'] = '/var/www/dashboard/fc-pricing-v3.js'
                     expected['source/fc27_cloud_api.py'] = '/opt/fc27-cloud-browser/fc27_cloud_api.py'
                 if fix == 'cycle-recovery':
@@ -137,6 +139,13 @@ class CurveV6Release(unittest.TestCase):
                 manifest = dict(scope=provenance['scope'], releaseReady=True, businessWrites=False,
                                 timersChanged=False, files=files)
                 self.assertIs(adapter.checked_manifest(manifest), manifest)
+                if fix == 'inversion-repair':
+                    self.assertEqual(provenance['scope'], 'fc-pricing-v6-inversion-repair-20261212')
+                    for index in range(len(files)):
+                        missing = list(files)
+                        missing[index] = dict(missing[index], beforeSha256=None)
+                        with self.assertRaises(ValueError):
+                            adapter.checked_manifest(dict(manifest, files=missing))
                 if fix == 'shared-evidence':
                     extra = dict(files[-1], candidate='source/hermes-copy/fc_pricing_v3/business_source.py',
                                  target='/opt/fs-hermes-fc/fc_pricing_v3/business_source.py')

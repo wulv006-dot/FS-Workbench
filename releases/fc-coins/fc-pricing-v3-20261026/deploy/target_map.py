@@ -383,6 +383,11 @@ CURVE_RECOVERY_TARGETS = {
            for name in ('api.py', 'ledger.py', 'runtime.py', 'scheduler.py')},
     },
     'price-perception': module_targets((PRICE_PERCEPTION_MODULE, 'runtime.py')),
+    # Update the existing decision engine only. Hermes has a separate runtime baseline.
+    'inversion-repair': {
+        'fc_pricing_v3/' + name: '/opt/fc27-cloud-browser/fc_pricing_v3/' + name
+        for name in (PRICE_PERCEPTION_MODULE, 'runtime.py')
+    },
     'original-console': {
         **module_targets(('ledger.py', 'runtime.py')),
         'coin_all_sync_job.py': '/opt/fc27-cloud-browser/coin_all_sync_job.py',
@@ -516,6 +521,7 @@ CURVE_RECOVERY_SCOPES['unit-price-sync'] = 'fc-pricing-v6-unit-price-sync-202611
 CURVE_RECOVERY_SCOPES['shared-evidence'] = 'fc-pricing-v6-recovery-shared-evidence-20261120'
 CURVE_RECOVERY_SCOPES['manual-decision'] = 'fc-pricing-v6-manual-decision-20261212'
 CURVE_RECOVERY_SCOPES['price-perception'] = 'fc-pricing-v6-price-perception-20261208'
+CURVE_RECOVERY_SCOPES['inversion-repair'] = 'fc-pricing-v6-inversion-repair-20261212'
 ORDER_COST_BASELINES_BY_SCOPE = {
     CURVE_RECOVERY_SCOPES['order-http-cost']: ORDER_HTTP_COST_BASELINES,
     CURVE_RECOVERY_SCOPES['own-supply-cost']: OWN_SUPPLY_COST_BASELINES,
