@@ -96,6 +96,7 @@ class FakeAdmin:
     def __init__(self):
         self.calls = []
         self.token = None
+        self.cache_responses = []
         self.rows = {}
         for platform, aid, coin, your, provided in (
             ('PS', 21587, 163329309, 188199497, 188201267),
@@ -133,6 +134,8 @@ class FakeAdmin:
                 self.rows[product] = data
             result = {'row': self.rows[product]}
         elif url.path == '/admin/tools.Caches/clear':
+            if self.cache_responses:
+                return self.cache_responses.pop(0)
             result = {}
         else:
             raise AssertionError(path)
@@ -240,6 +243,59 @@ class GalleryRunTests(unittest.TestCase):
             run_task(second, admin, storefront_reader=matching_storefront)
             self.assertTrue(all(data is None for _, _, data in admin.calls))
             self.assertEqual(second['status'], 'confirmed')
+
+    def test_cache_rate_limit_retries_without_replaying_price_writes(self):
+        from runner import run_task
+        from storage import read
+
+        admin = FakeAdmin()
+        admin.cache_responses = [(200, json.dumps({'code': 0, 'msg': '操作过于频繁'}).encode())]
+        with TemporaryDirectory() as root, patch('runner.ROOT', Path(root)), patch('time.sleep') as sleep:
+            job = {'id': 'apply', 'kind': 'apply', 'revision': 1, 'settings': SETTINGS}
+            run_task(job, admin, storefront_reader=offline_storefront)
+            saved = read(Path(root, 'jobs', 'apply.json'))
+
+        self.assertEqual(saved['status'], 'confirmed')
+        self.assertEqual(saved['cache_status'], 'cleared')
+        self.assertEqual(saved['cache_attempts'], ['cache_rate_limited', 'cleared'])
+        self.assertEqual([path for path, _, data in admin.calls if data is not None],
+                         ['/admin/goods.Goods/edit'] * 3 + ['/admin/tools.Caches/clear'] * 2)
+        sleep.assert_called_once_with(31)
+
+    def test_exhausted_cache_retries_leave_confirmed_prices_and_retry_on_unchanged_run(self):
+        from runner import run_task
+        from storage import read
+
+        admin = FakeAdmin()
+        admin.cache_responses = [(200, b'{"code":0}')] * 3
+        with TemporaryDirectory() as root, patch('runner.ROOT', Path(root)), patch('time.sleep') as sleep:
+            root = Path(root)
+            original_path = root/'jobs'/'apply.json'
+
+            def check_persisted_confirmation(_delay):
+                saved = read(original_path)
+                self.assertEqual(saved['status'], 'confirmed')
+                self.assertEqual(saved['cache_status'], 'cache_clear_pending')
+
+            sleep.side_effect = check_persisted_confirmation
+            job = {'id': 'apply', 'kind': 'apply', 'revision': 1, 'settings': SETTINGS}
+            run_task(job, admin, storefront_reader=offline_storefront)
+            saved = read(original_path)
+            self.assertEqual(saved['status'], 'confirmed')
+            self.assertEqual(saved['cache_status'], 'cache_clear_pending')
+            self.assertEqual(saved['cache_attempts'], ['backend_request_rejected'] * 3)
+            self.assertTrue(read(root/'applied.json')['cache_clear_pending'])
+            self.assertEqual([args[0] for args, _ in sleep.call_args_list], [31, 60])
+
+            admin.calls.clear()
+            next_job = {'id': 'natural', 'kind': 'apply', 'revision': 1, 'settings': SETTINGS,
+                        'coin_slot': '2026-12-12T02:15:00+00:00'}
+            run_task(next_job, admin, storefront_reader=offline_storefront)
+            self.assertEqual([path for path, _, data in admin.calls if data is not None],
+                             ['/admin/tools.Caches/clear'])
+            self.assertEqual(next_job['status'], 'confirmed')
+            self.assertEqual(next_job['cache_status'], 'cleared')
+            self.assertFalse(read(root/'applied.json')['cache_clear_pending'])
 
     def test_reconcile_checks_every_admin_target_and_never_replays_a_write(self):
         from runner import run_task
