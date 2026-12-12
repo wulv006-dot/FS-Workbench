@@ -161,7 +161,36 @@ def update_shell_theme(raw, palette):
     return raw
 
 
-def prepare(root, output, scripts=None, shared_theme=False):
+REGISTRY = DASHBOARD + 'fs-home/navigation.json'
+SPORTS = DASHBOARD + 'modules/sports/index.html'
+RETIRED = {'fc27-bundles', 'fc-project-review', 'ops', 'odds'}
+
+
+def sports_update(raw, page, scripts):
+    """Validate that the reviewed scripts change only the four entries and SBC label."""
+    data = json.loads(raw)
+    section = next(s for s in data['sections'] if s['id'] == 'sports')
+    before = len(section['ids'])
+    section['ids'] = [i for i in section['ids'] if i not in RETIRED]
+    data['tools'] = [t for t in data['tools'] if t['id'] not in RETIRED]
+    sbc = next(t for t in data['tools'] if t['id'] == 'fc27-sbc')
+    old_label, old_short = sbc['label'], sbc['short']
+    sbc.update(label='FC27 SBC 维护台', short='管理 SBC、金币组合、Packs 和球员 Bundle')
+    for script in scripts.values():
+        menus = re.findall(r'^\s*const (?:registry|BUILTIN)=(\{.*\});$', script.decode(), re.M)
+        if not menus or any(json.loads(menu) != data for menu in menus):
+            raise ValueError('navigation registry changed, rebuild with the current list')
+    text = page.decode()
+    for key in RETIRED:
+        text = re.sub(r'<a class="tool-card" [^>]*data-tool="' + key + r'">.*?</a>\s*', '', text, flags=re.S)
+    text = text.replace(old_label, sbc['label']).replace(old_short, sbc['short'])
+    text = text.replace(f'{before} 个功能入口', f'{len(section["ids"])} 个功能入口')
+    if set(re.findall(r'data-tool="([^"]+)"', text)) != set(section['ids']):
+        raise ValueError('unexpected sports cards')
+    return (json.dumps(data, ensure_ascii=False, indent=2) + '\n').encode(), text.encode()
+
+
+def prepare(root, output, scripts=None, shared_theme=False, sports=False):
     if shared_theme:
         archive = Path(__file__).resolve().parents[3] / 'releases/fs-dashboard/ui-system-20261015/native/assets/ui/fs-tokens.css'
         palette = archive.read_bytes().replace(b'\r\n', b'\n').split(b'\n', 1)[1].strip()
@@ -173,6 +202,11 @@ def prepare(root, output, scripts=None, shared_theme=False):
     )
     version = 'nav-' + sha(b'\0'.join(new_scripts[target] for target in ASSETS))[:16]
     consumers = dict(sources(root, configs))
+    replacements = {}
+    if sports:
+        consumers[REGISTRY] = (root / REGISTRY.lstrip('/')).read_bytes()
+        replacements[REGISTRY], replacements[SPORTS] = sports_update(
+            consumers[REGISTRY], consumers[SPORTS], new_scripts)
     business_html = (root / BUSINESS_HTML.lstrip('/')).read_bytes()
     if BUSINESS_HTML in consumers:
         raise ValueError('the protected business HTML must use Nginx navigation injection')
@@ -182,7 +216,7 @@ def prepare(root, output, scripts=None, shared_theme=False):
         if target in live_scripts:
             after = new_scripts[target]
         else:
-            after = replace_references(before, version, nginx=target in CONFIGS,
+            after = replace_references(replacements.get(target, before), version, nginx=target in CONFIGS,
                                        html=Path(target).suffix in HTML_SUFFIXES)
             if shared_theme and Path(target).suffix in HTML_SUFFIXES:
                 after = update_shell_theme(after, palette)
@@ -220,7 +254,7 @@ def run_publisher(action, stage, approval=None, release_id=None):
     targets = {}
     for row in manifest['files']:
         target = row['target']
-        if target == BUSINESS_HTML or (target not in (*CONFIGS, *ASSETS) and not is_static(target)):
+        if target == BUSINESS_HTML or (target not in (*CONFIGS, *ASSETS, REGISTRY) and not is_static(target)):
             raise ValueError('navigation-only target required: ' + target)
         if (row['candidate'] != candidate_name(target) or '..' in Path(target).parts
                 or row['beforeSha256'] is None or target in targets.values()):
@@ -256,6 +290,7 @@ def main():
     build = sub.add_parser('prepare')
     build.add_argument('stage', type=Path)
     build.add_argument('--scripts', type=Path, help='directory with the reviewed nav.js and hubnav.js')
+    build.add_argument('--sports', action='store_true', help='synchronize the reviewed sports menu and cards')
     build.add_argument('--shared-theme', action='store_true', help='migrate the installed FS 1.0 palette in static navigation shells')
     for action in ('inspect', 'apply', 'rollback'):
         command = sub.add_parser(action)
@@ -265,7 +300,7 @@ def main():
             command.add_argument('release_id')
     args = parser.parse_args()
     if args.action == 'prepare':
-        result = prepare(Path('/'), args.stage, args.scripts, args.shared_theme)
+        result = prepare(Path('/'), args.stage, args.scripts, args.shared_theme, args.sports)
         print(json.dumps({key: value for key, value in result.items() if key != 'manifest'}))
     else:
         print(json.dumps(run_publisher(args.action, args.stage,

@@ -38,15 +38,18 @@ def render(url, path):
     with Image.open(BytesIO(download(url))) as src:
         if src.width * src.height > 16000000 or min(src.size) < 32:
             raise ValueError("原商品图片尺寸异常")
-        scale = min(490 / src.width, 600 / src.height)
-        art = src.convert("RGBA").resize((round(src.width * scale), round(src.height * scale)),
-                                         Image.Resampling.LANCZOS)
-    # 由 combo_ui.js 的方形画布去掉商品层导出，无数量，只有原图需要逐款合成。
+        art = src.convert("RGBA")
+        bounds = art.getbbox()
+        if not bounds or min(bounds[2]-bounds[0], bounds[3]-bounds[1]) < 32:
+            raise ValueError("原商品图缺少有效内容")
+        art = art.crop(bounds)
+        scale = min(690 / art.width, 796 / art.height)
+        art = art.resize((round(art.width * scale), round(art.height * scale)), Image.Resampling.LANCZOS)
     with Image.open(Path(__file__).with_name("combo-frame.webp")) as frame:
         canvas = frame.convert("RGBA")
-    canvas.alpha_composite(art, (245 - art.width // 2, 452 - art.height // 2))
-    canvas.paste("white", (449, 443, 534, 461))
-    canvas.paste("white", (482, 410, 500, 494))
+    canvas.alpha_composite(art, (360 - art.width // 2, 417 - art.height // 2))
+    with Image.open(Path(__file__).with_name("combo-coins.webp")) as coins:
+        canvas.alpha_composite(coins.convert("RGBA").resize((452, 226), Image.Resampling.LANCZOS), (531, 426))
     canvas.convert("RGB").save(path, "PNG")
 
 
@@ -119,7 +122,7 @@ def _visibility(client, row, plan, ops, journal, result, dry_run):
                   previous=statuses[p], target=target, state="unknown")
         _verify_ordinary(client, op, statuses[p], check_price=True)
         if p in platforms:
-            if target:
+            if target and not row.get("renewed"):
                 last = next((old for old in reversed(ops) if old.get("kind") == "ordinary"
                              and old["sid"] == op["sid"] and old["pid"] == op["pid"]), None)
                 if not last or last["target"] != 0 or last["state"] != "confirmed":
@@ -169,7 +172,7 @@ def run(app, *, discover, dry_run=False):
 
     models = app._all_models(9625)
     data = sbc_combo.snapshot(client, models, app._paged_goods(cid=9625, site_id=266),
-                              app._auto_settings_load().data["sbc_db_max_age_hours"])
+                              app._auto_settings_load().data["sbc_db_max_age_hours"], output=app.OUTPUT_DIR)
     matched = {r.get("combo_mid") for r in data["rows"]}
     result["unmatched"] = [t["mid"] for t in data["trials"] if t["mid"] not in matched]
     for row in data["rows"]:
@@ -177,6 +180,8 @@ def run(app, *, discover, dry_run=False):
         try:
             if row["issue"]:
                 raise ValueError(row["issue"])
+            if row.get("renewed") and "combo_mid" not in row and Decimal(row["prices"]["PS"]) >= 1:
+                _visibility(client, row, row, ops, journal, result, dry_run)
             if "combo_mid" not in row and not discover:
                 continue
             plan = sbc_trial.offer(data, sid)

@@ -196,6 +196,30 @@ class ComboAutomationTest(unittest.TestCase):
         self.assertFalse(self.run_auto(self.app, discover=False)["ok"])
         self.assertEqual(items[11]["status"], 0)
 
+    def test_renewal_restores_only_confirmed_automated_stops_at_new_ps_price(self):
+        import sbc_combo
+        items = self._ordinary()
+        self.assertEqual(self.run_auto(self.app, discover=False)["ordinary_off"],3)
+        self.snapshot["trials"].clear()
+        self.row.pop("combo_mid")
+        self.row.pop("trial_k")
+        self.row.update(sid="56", ordinary_status=dict(PS=0, XBOX=0, PC=0))
+        self.row["prices"]["PS"] = "4.01"
+        items[11].update(price="4.01",unit_price="4.01")
+        self.c.get_model(22)["data"]["row"]["more"]["extend"][0]["value"] = "56"
+        change = dict(mid=22,previous_set_id="55",set_id="56",state="unknown")
+        path = self.app.OUTPUT_DIR / "sbc_set_id_receipts.json"
+        path.write_text(json.dumps([change]))
+        self.assertEqual(sbc_combo.renewed_stops(self.app.OUTPUT_DIR), {})
+        path.write_text(json.dumps([dict(change,state="confirmed")]))
+        stops = sbc_combo.renewed_stops(self.app.OUTPUT_DIR)
+        self.assertEqual(set(stops[22,"56"]),{11,12,13})
+        self.row["renewed"] = True
+        result = self.run_auto(self.app,discover=True)
+        self.assertEqual(result["ordinary_on"],3,result)
+        self.assertEqual([items[i]["status"] for i in (11,12,13)], [1,1,1])
+        self.assertEqual(sbc_combo.renewed_stops(self.app.OUTPUT_DIR), {})
+
     def test_never_hide_if_combo_off_and_never_replay_unknown_status(self):
         items = self._ordinary()
         items[1]["status"] = 0
@@ -227,6 +251,9 @@ class ComboTest(unittest.TestCase):
         data = dict(site=266, rows=[raw], tiers={p: {200:"7.50",100:"4.01"} for p in sbc_trial.AREAS})
         plan = sbc_trial.offer(data, "257")
         self.assertEqual(plan["title"], "[SBC + 200K Coins] Pick (1 of 2)")
+        self.assertIn("<strong", plan["description"])
+        self.assertIn("200,000", plan["description"])
+        self.assertIn("color:", plan["description"])
         self.assertEqual(plan["prices"]["PC"], "9.50")
         self.assertEqual(sbc_trial.payload(plan, 910, "picture")["cid"], 10203)
         raw["prices"]["PC"] = "5"
@@ -485,6 +512,11 @@ class ComboTest(unittest.TestCase):
         self.assertFalse(retained(dict(model, status=0), stopped)[0]["issue"])
         self.assertEqual(retained(dict(model, status=0), stopped, "18"), [])
         self.assertEqual(retained(model, stopped)[0]["ordinary_status"], dict(PS=0, XBOX=0, PC=0))
+        new = sbc_combo.catalog_rows([model], stopped, catalog, renewed={(91,"17"):{21587,21585,21589}})
+        self.assertTrue(new[0]["renewed"])
+        self.assertFalse(new[0]["issue"])
+        manual = sbc_combo.catalog_rows([model], stopped, catalog, renewed={(91,"17"):{21587,21585}})
+        self.assertTrue(manual[0]["issue"])
         self.assertTrue(retained(model, [*stopped, goods[0]])[0]["issue"])
         self.assertTrue(retained(model, [*stopped[:2],dict(stopped[2],price=0)])[0]["issue"])
         self.assertTrue(retained(model, [*stopped[:2],dict(stopped[2],site_id=0)])[0]["issue"])

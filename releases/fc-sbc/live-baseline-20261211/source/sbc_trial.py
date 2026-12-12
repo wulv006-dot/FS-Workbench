@@ -4,6 +4,7 @@ from datetime import datetime, timezone
 
 from sbc_db import parse_time
 import hashlib
+from html import escape
 from decimal import Decimal, ROUND_HALF_UP
 
 import sbc_models
@@ -33,8 +34,9 @@ def offer(data, sid):
         prices[platform] = str(amount.quantize(Decimal("0.01"), rounding=ROUND_HALF_UP))
     return dict(title=title, sid=sid, expires=row["expires"], prices=prices, k=k, cid=row["cid"],
                 source_mid=row["mid"], source_image=row.get("image"),
-                description=f"Full completion of {name} plus {k * 1000:,} additional FC 27 Coins per purchase. "
-                            "The additional coins are yours to keep after the SBC is completed.")
+                description=f'<strong style="color:#c92135;font-size:18px">+{k * 1000:,} FC 27 Coins per bundle</strong>'
+                            f'<br>We complete <strong>{escape(name)}</strong> for you. '
+                            'You keep all the extra coins.')
 
 
 def existing(client, models, plan):
@@ -106,7 +108,7 @@ def publish(app, sid, image, expected, *, image_sha, resume_mid=None):
         raise ValueError("组合图片与已审核的预览不一致")
     models = app._all_models(9625)
     live = sbc_combo.snapshot(client, models, app._paged_goods(cid=9625, site_id=266),
-                              app._auto_settings_load().data["sbc_db_max_age_hours"])
+                              app._auto_settings_load().data["sbc_db_max_age_hours"], output=app.OUTPUT_DIR)
     plan = offer(live, sid)
     if not plan or plan != expected:
         raise ValueError("组合价格变化，请重新核对当前报价")
