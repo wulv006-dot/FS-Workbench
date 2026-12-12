@@ -20,8 +20,8 @@ def offer(data, sid):
     name = strip_repeat_suffix(row["title"])
     if not name or row["cid"] not in SBC_LISTING_CIDS or not row["mid"]:
         raise ValueError("原商品身份不完整")
-    high = max(Decimal(row["prices"][p]) for p in AREAS)
-    k = row.get("trial_k", 200 if high < 2 else 100 if high < 4 else 0)
+    ps = Decimal(row["prices"]["PS"])
+    k = row.get("trial_k", 200 if ps < 2 else 100 if ps < 4 else 0)
     if not k:
         return None
     title = f"[SBC + {k}K Coins] {name}"

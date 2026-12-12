@@ -3025,10 +3025,13 @@ def _step_combo(discover: bool) -> dict:
         SESSION.log("金币组合｜" + error)
     result["delisted"] = removed
     result["message"] = ("发现新品并核价" if discover else "每小时核价")
+    result["message"] += f"，仅售组合{result['combo_only']}款"
+    if result["ordinary_off"] or result["ordinary_on"]:
+        result["message"] += f"，普通版停售{result['ordinary_off']}条、恢复{result['ordinary_on']}条"
     if result["unmatched"]:
         mids = "、".join(map(str, result["unmatched"]))
-        SESSION.log(f"金币组合｜未匹配在售普通版，保持现价，组合模型 {mids}")
-        result["message"] += f"，{len(result['unmatched'])} 款未匹配在售普通版，保持现价"
+        SESSION.log(f"金币组合｜未匹配同一期普通版，保持现价，组合模型 {mids}")
+        result["message"] += f"，{len(result['unmatched'])} 款未匹配同一期普通版，保持现价"
     if result["errors"]:
         result["message"] += f"，{len(result['errors'])} 项待核对，{result['errors'][0]}"
     return result
