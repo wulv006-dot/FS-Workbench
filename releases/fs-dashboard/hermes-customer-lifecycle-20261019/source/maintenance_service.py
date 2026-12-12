@@ -383,7 +383,7 @@ class RecommendationPool:
             for band, pool in ranked.items():
                 pending = sum(any((entry['event'].get('tier'), entry['event'].get('stage')) == band
                                   and same_cycle(entry, customer)
-                                  and entry['state'] in ('reviewing', 'ready', 'needs_decision')
+                                  and self._occupies_stock_slot(entry)
                                   for entry in entries[customer['customer_id']]) for customer in pool)
                 for customer in pool:
                     if pending >= 10:
@@ -410,6 +410,14 @@ class RecommendationPool:
                     used[rule['id']] += 1
                     pending += 1
             db.execute('INSERT INTO maintenance_stock_days VALUES (?,?)', (today, observation))
+
+    @staticmethod
+    def _occupies_stock_slot(entry):
+        if entry['state'] == 'reviewing':
+            # First reviews still reserve slots; known blockers stay on the review queue.
+            result = entry['result'] or {}
+            return result.get('decision') != 'defer' and not result.get('identity_reason')
+        return entry['state'] in ('ready', 'needs_decision')
 
     def view(self, facts, at, limit, *, export=False, source_rows=None, refresh=True):
         with self.ledger.db() as db:

@@ -175,7 +175,9 @@ OVERALL_TARGETS = {**{name: TARGETS[name] for name in ('frontend/index.html', 'f
                    **{f'source/{name}.py': f'/opt/fs-hermes-fc/{name}.py' for name in (
                        'maintenance_service', 'tracking_controller', 'maintenance_ledger',
                        'maintenance_mid', 'maintenance_email', 'maintenance_contact_effects', 'maintenance_campaigns')}}
-SCOPES = {OVERALL_SCOPE: (OVERALL_TARGETS, set()),
+SCOPES = {'customer-zone-stock-slots-20261212': ({
+              'source/maintenance_service.py': TARGETS['source/maintenance_service.py']}, set()),
+          OVERALL_SCOPE: (OVERALL_TARGETS, set()),
           SCHEDULE_SCOPE: (SCHEDULE_TARGETS, set()),
           SHARED_THEME_SCOPE: ({name: target for name, (_, target) in THEME_FILES.items()}, set()),
           CUSTOMER_THEME_SCOPE: ({name: TARGETS[name] for name in ('frontend/index.html', 'frontend/page.css', 'frontend/phase.js')}, set()),

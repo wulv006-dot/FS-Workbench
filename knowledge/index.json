@@ -1396,7 +1396,7 @@
     },
     {
       "id": "fs.customer.lifecycle",
-      "revision": "fc27-high-tier-coupons-20261212",
+      "revision": "fc27-maintenance-stock-slots-20261212",
       "layer": "current",
       "status": "effective",
       "modules": [
@@ -1410,7 +1410,7 @@
       "source_commit": null,
       "source": {
         "path": "knowledge/customer-tracking/BUYER-ID-CANDIDATES.md",
-        "sha256": "920c7380e1987eed28dabf10d300b7476508b05bb859e7670855ae9b45cbceb9",
+        "sha256": "75fd911c38d54554c350978d02f74f0e2107945882c70d23869a094fb46bd8b7",
         "hash_basis": "utf8_lf",
         "selector": {
           "start": "## 当前取数与维护",
@@ -1425,7 +1425,8 @@
         "fs.customer.lifecycle@users-v4-maintenance-20261125-v1",
         "fs.customer.lifecycle@fc27-mid-rpg-maintenance-20261209",
         "fs.customer.lifecycle@fc27-maintenance-groups-20261209",
-        "fs.customer.lifecycle@fc27-overall-maintenance-20261212"
+        "fs.customer.lifecycle@fc27-overall-maintenance-20261212",
+        "fs.customer.lifecycle@fc27-high-tier-coupons-20261212"
       ],
       "provenance": [
         {
@@ -1514,6 +1515,12 @@
           "date": "2026-11-24",
           "path": "docs/planning/users-cohort-maintenance-20261124/PHASE2-MAINTENANCE.md",
           "decision": "吴律确认超高、高两档的沉默只预警，流失与长期流失分别用 1541/1539、1545/1543；12/12 读回生产规则快照一致后补入现行知识。"
+        },
+        {
+          "kind": "direct_user",
+          "date": "2026-12-12",
+          "path": "docs/planning/users-cohort-maintenance-20261124/PHASE2-MAINTENANCE.md",
+          "decision": "吴律确认近期有券顺延及身份待核继续复核，不占每档存量推荐补位名额。"
         }
       ],
       "effective_at_basis": "2026-11-25 用户确认现行口径同步",
@@ -2811,7 +2818,7 @@
         "fs.procurement.inputs": "fc27-procurement-cost-20261202",
         "fs.learning.methods": "fs-learning-protocols-20261202",
         "fs.project.execution": "fs-public-project-20261202",
-        "fs.customer.lifecycle": "fc27-high-tier-coupons-20261212",
+        "fs.customer.lifecycle": "fc27-maintenance-stock-slots-20261212",
         "fc.marketing.attribution": "fc27-mail-effects-20261209",
         "fs.product.identity": "d4-matched-gear-20261209",
         "fc.reporting.business": "fc27-coin-profit-metrics-20261211",

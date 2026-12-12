@@ -342,7 +342,7 @@ class LearningCatalog(unittest.TestCase):
         for row in rows:
             if row['id']=='fs.customer.lifecycle':
                 self.assertEqual(row['effective_at'], '2026-11-25')
-                self.assertEqual(row['revision'], 'fc27-high-tier-coupons-20261212')
+                self.assertEqual(row['revision'], 'fc27-maintenance-stock-slots-20261212')
                 self.assertIn('fs.customer.lifecycle@fc27-overall-maintenance-20261212', row['supersedes'])
                 self.assertIn('fs.customer.lifecycle@buyer-candidates-20261110-v1', row['supersedes'])
             elif row['id'] == 'fs.procurement.inputs':

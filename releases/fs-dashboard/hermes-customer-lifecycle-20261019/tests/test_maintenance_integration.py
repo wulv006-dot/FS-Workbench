@@ -1463,6 +1463,94 @@ class Integration(unittest.TestCase):
         ready = self.service.queue_view('ready')['items']
         self.assertEqual([f'person-{i:02d}@example.net' for i in range(1, 11)], sorted(row['email'] for row in ready))
 
+    def stock_waiting_for_review(self, count):
+        orders = [
+            dict(order(f'order-{i:02d}', f'c-{i:02d}', 100+i, f'person-{i:02d}@example.net'), amount_usd='750')
+            for i in range(25)
+        ]
+        self.source.orders = orders[:count]
+        self.tick(20)
+        self.service.save_rule('admin', dict(id='lost', expected_version=0, tier='high', stage='lost',
+            customer_type='new', enabled=True, priority=0, daily_quota=50,
+            coupon_id=123, alert=False, owner=None))
+        self.service.advance(self.service.facts(), load_config(self.service.config_path)[0])
+        self.assertEqual(count, len(self.service.queue_view('review')['items']))
+        return orders
+
+    def test_stock_fills_slots_behind_customers_deferred_for_recent_coupons(self):
+        for deferred in (9, 10):
+            with self.subTest(deferred=deferred):
+                self.setUp()
+                orders = self.stock_waiting_for_review(deferred)
+                grants = {100+i: dict(self.grant(100+i), member_id=100+i,
+                    start_time=(self.now-timedelta(days=29, hours=23)).isoformat())
+                    for i in range(deferred)}
+                self.admin.grants = lambda uid: [grants[int(uid)]] if int(uid) in grants else []
+                self.service.update()
+                review = self.service.queue_view('review')['items']
+                self.assertEqual(deferred, len(review))
+                self.assertEqual({('defer', 'manual_coupons')},
+                                 {(row['result']['decision'], row['result']['reason']) for row in review})
+
+                self.source.orders = orders[:deferred+6]
+                recent = orders[deferred]
+                grants[recent['uid']] = dict(self.grant(200), member_id=recent['uid'])
+                self.admin.coupons = [list(grants.values())]
+                self.tick(1, run=False)
+                self.service.advance(self.service.facts(), load_config(self.service.config_path)[0])
+                waiting = self.service.queue_view('review')['items']
+                original = {row['id'] for row in review}
+                self.assertEqual(5, sum(row['id'] not in original for row in waiting))
+                self.assertTrue(original.issubset(row['id'] for row in waiting))
+                self.assertNotIn(recent['customer_id'], {row['customer_id'] for row in waiting})
+
+                self.service.update()
+                ready = self.service.queue_view('ready')['items']
+                self.assertEqual(deferred+5, len(ready))
+                self.assertTrue(original.issubset(row['id'] for row in ready))
+                self.assertEqual([], self.bridge.sent)
+
+    def test_stock_fills_slot_behind_pending_identity_and_rechecks_original_entry(self):
+        orders = self.stock_waiting_for_review(10)
+        conflict = dict(order('conflict', 'conflicting-customer', 999, orders[0]['email']), amount_usd='1')
+        self.source.orders.append(conflict)
+        self.tick()
+        blocked, = self.service.queue_view('review')['items']
+        self.assertEqual(('pending_identity', 'email_conflict'),
+                         (blocked['identity_status'], blocked['identity_reason']))
+        self.assertEqual(9, len(self.service.queue_view('ready')['items']))
+
+        self.source.orders = orders[:15] + [conflict]
+        self.tick(1)
+        waiting, = self.service.queue_view('review')['items']
+        self.assertEqual(blocked['id'], waiting['id'])
+        self.assertGreater(waiting['identity_checked_at'], blocked['identity_checked_at'])
+        ready = self.service.queue_view('ready')['items']
+        self.assertEqual(10, len(ready))
+        self.assertEqual([orders[10]['customer_id']], [row['customer_id'] for row in ready
+                         if row['customer_id'] not in {old['customer_id'] for old in orders[:10]}])
+
+        self.source.orders = orders[:15]
+        self.tick()
+        self.assertEqual([], self.service.queue_view('review')['items'])
+        self.assertIn(blocked['id'], [row['id'] for row in self.service.queue_view('ready')['items']])
+        self.assertEqual([], self.bridge.sent)
+
+    def test_stock_reserves_slots_for_first_reviews_and_does_not_duplicate_them(self):
+        orders = self.stock_waiting_for_review(9)
+        original = {row['id'] for row in self.service.queue_view('review')['items']}
+        self.source.orders = orders
+        self.tick(1, run=False)
+        self.service.advance(self.service.facts(), load_config(self.service.config_path)[0])
+        waiting = self.service.queue_view('review')['items']
+        self.assertEqual(10, len(waiting))
+        self.assertTrue(original.issubset(row['id'] for row in waiting))
+        self.assertEqual(10, len({row['customer_id'] for row in waiting}))
+        self.assertTrue(all(row['display']['state'] == 'first_review' for row in waiting))
+        self.service.update()
+        self.assertEqual(10, len(self.service.queue_view('ready')['items']))
+        self.assertEqual([], self.bridge.sent)
+
     def test_stock_waits_for_the_current_completed_shanghai_observation(self):
         self.tick(20)
         self.service.save_rule('admin', dict(id='lost', expected_version=0, tier='high', stage='lost',
