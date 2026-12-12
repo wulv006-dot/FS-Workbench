@@ -1,0 +1,148 @@
+<section data-pane="list" class="ops" hidden>
+  <div class="card">
+    <div class="line"><div><h2>准备上架清单</h2><p>采集只更新导入表。预览后，可对勾选的商品执行上架或换期。</p></div>
+      <div class="actions"><button onclick="reloadRows()">读取上次清单</button><button class="primary" onclick="doFetch()">采集 SBC</button><button onclick="doFetchPacks()">采集 Packs</button></div>
+    </div>
+    <details><summary>采集范围与文件</summary>
+      <div class="fields">
+        <label>主机成本高于（金币）<input id="min_coins" type="number" min="0" value="10000"></label>
+        <label><input type="checkbox" id="append" checked> 保留已有清单并追加新品</label>
+        <label><input type="checkbox" id="sync_live" checked> 更新成本，移除来源已下架的清单项</label>
+        <label><input type="checkbox" id="fill_text"> 填写商品摘要和描述</label>
+        <label><input type="checkbox" id="skip_existing" checked> 跳过相同名称的 Packs（SBC 自动去重）</label>
+      </div>
+      <label>采集结果保存至<input class="w-lg" id="xlsx"></label><label>从此文件读取清单<input class="w-lg" id="import_path"></label>
+      <div class="actions"><button onclick="downloadTable()">下载 Excel</button><button id="fix_btn" onclick="fixIcons()">重新处理本地图片</button><button id="prune_btn" onclick="pruneItemScore()">清除仅有 Item Score 的旧记录</button></div>
+    </details>
+  </div>
+  <div class="card">
+    <div class="line"><h2>新商品定价</h2><button onclick="useDefaults()">恢复自动上架参数</button></div>
+    <div class="fields price-fields">
+      <label>参考平台<select id="area" onchange="document.getElementById('unit_price').value='';updateExample()"></select></label>
+      <label>每千金币价格（美元）<input id="unit_price" type="number" min="0" step="any" placeholder="留空取实时价"></label>
+      <button onclick="refreshPrice().then(updateExample)">获取金币价</button>
+      <label>SBC 价格系数<input id="markup" type="number" step="any" min="0"></label>
+      <label>SBC 固定费用（美元）<input id="base_fee" type="number" min="0" step="any"></label>
+      <label>Packs 价格系数<input id="pack_markup" type="number" step="any" min="0"></label>
+    </div>
+    <div class="explain" id="price-example" aria-live="polite"></div>
+    <p>这里只影响本次新增。清单中指定的单价优先。长期默认值在「自动维护」中设置。</p>
+  </div>
+  <div class="card">
+    <div class="line"><h2>核对商品</h2><span id="dirty"></span><div class="actions"><button id="save_btn" onclick="saveRows()" disabled>保存清单</button><button class="primary" onclick="doPreview()">预览变更</button><button class="danger" onclick="doExecute()">确认上架或换期</button></div></div>
+    <div class="actions"><button onclick="selectAll(true)">全选</button><button onclick="selectAll(false)">取消全选</button><span id="counts">未载入</span></div>
+    <div id="plan" role="status"></div>
+    <div class="scroll"><table class="grid"><thead><tr><th><input type="checkbox" id="check_all" onclick="selectAll(this.checked)" aria-label="全选商品"></th>
+      <th>图片</th><th>商品与期次</th><th>主机 / PC 金币</th><th>上架价</th><th>处理结果</th><th>模型 ID</th><th>操作</th>
+    </tr></thead><tbody id="rows"></tbody></table></div>
+  </div>
+</section>
+
+<section data-pane="tools" class="ops" hidden>
+ <div class="card">
+  <div class="line"><div><h2 id="pack-title">Packs 在售价格</h2><p id="pack-intro">只调整折扣前的单价，Admin 保留原折扣。没有金币数的商品不会自动计价。</p></div>
+   <div class="actions">
+    <select id="rp_mode" aria-label="维护类型"><option value="pack">Packs 定价与图片</option><option value="images">所有 Packs 图片与保护</option><option value="sbc">SBC 图片与保护</option></select>
+    <select id="rp_site" aria-label="站点"><option value="0">全站模板</option></select>
+    <button id="rp_load" class="primary" onclick="rpLoad()">读取在售商品</button>
+   </div>
+  </div>
+  <div id="pack-control">
+   <div class="fields"><label>在售 Packs 默认系数<input id="rp_pack_markup" type="number" step="any" min="0" onchange="renderRp()"></label>
+    <button id="rp_getrate" onclick="rpFetchRates()">刷新平台金币价</button>
+    <button onclick="rpFillCoins()">从清单补充金币数</button><button onclick="rpSaveSettings()">保存定价参数</button>
+   </div>
+   <p id="pack-formula"></p>
+   <p>单品设置优先于默认值，适用于该商品的所有平台。保存后下轮自动改价使用这些参数，立即改价只处理勾选的平台。</p>
+  </div>
+  <div class="line divider"><div class="actions">
+   <input type="search" id="pack-query" placeholder="搜索商品名称" aria-label="搜索商品" oninput="filterPacks()">
+   <select id="pack-filter" onchange="filterPacks()" aria-label="筛选商品"><option value="">全部商品</option><option value="changed">价格有变化</option><option value="own">单品系数</option><option value="missing">资料不全</option></select>
+   <select id="pack-area" onchange="filterPacks()" aria-label="平台"><option value="">所有平台</option><option value="21587">PS</option><option value="21585">Xbox</option><option value="21589">PC</option></select>
+   <span id="rp_counts"></span></div>
+   <div class="actions"><button id="rp_wm" onclick="rpWatermark()">为勾选商品添加水印</button><button id="pack-apply" class="danger" disabled onclick="rpApply()">提交所选改价</button></div>
+  </div>
+  <div id="rp_plan" role="status"></div>
+  <div class="scroll"><table class="grid" id="pack-table">
+   <thead><tr><th><input type="checkbox" id="rp_all" onclick="rpSelectAll(this.checked)" aria-label="全选筛选结果"></th><th>商品</th><th>平台</th><th>当前单价</th><th>折扣后售价</th><th>金币数</th><th>每千金币 / 美元</th><th>系数</th><th>目标单价</th></tr></thead>
+   <tbody id="rp_rows"><tr><td colspan="9">读取在售商品后，可预览价格变化。</td></tr></tbody>
+  </table></div>
+  <details><summary>后台连接与权限</summary><button onclick="rpPermCheck()">检查改价权限</button></details>
+ </div>
+</section>
+
+<section data-pane="bundles" class="ops" hidden>
+ <div class="card">
+  <div class="line"><div><h2>Bundle 球员组合包</h2><p id="bundle-summary">读取组合包和平台绑定…</p></div>
+   <div class="actions"><button id="bundle-reload">刷新状态</button><button id="bundle-new" disabled>新建组合包</button></div>
+  </div>
+  <p id="bundle-note" role="status"></p>
+  <details id="bundle-config" hidden><summary>价格与自动维护 <span id="bundle-policy"></span></summary>
+   <form id="bundle-form">
+    <div class="fields">
+     <label>售价系数<input name="bundle_sale_factor" type="number" required min="0.000001" max="100" step="any"></label>
+     <label>采集间隔（小时）<input name="interval_hours" type="number" required min="0.1" max="168" step="any"></label>
+     <label><input name="write_enabled" type="checkbox">允许改价任务</label>
+     <label><input name="write_auto" type="checkbox">采集后自动执行</label>
+     <label><input name="write_dry_run" type="checkbox">仅试算，禁止写入</label>
+     <button class="primary">保存 Bundle 配置</button>
+    </div>
+    <p id="bundle-formula"></p>
+   </form>
+  </details>
+  <div id="bundle-editor"></div>
+ </div>
+ <div class="card" id="bundle-prices" hidden>
+  <div class="line"><div><h2>平台报价</h2><p>显示全站模板的在售状态与商品 ID。改价范围包括全部绑定，请核对未在售项。缺报价的平台会跳过。</p></div>
+   <div class="actions"><button id="bundle-refresh">采集球员报价</button><button id="bundle-preview">全部试算</button><button id="bundle-write" class="danger">全部改价</button></div>
+  </div>
+  <div id="bundle-list"></div>
+ </div>
+ <div class="card"><div class="line"><h2>Bundle 改价记录</h2><button id="bundle-log-load">刷新记录</button></div><div id="bundle-log"></div></div>
+</section>
+
+<section data-pane="auto" class="ops" hidden>
+  <div class="card">
+   <div class="line"><div><h2>执行时间</h2><p>按北京时间运行。每轮检查 SBC 价格，SBC 的实际调价由 Admin 负责。</p></div><strong id="schedule-text"></strong></div>
+   <div class="fields">
+     <label>起始时间<input type="time" id="auto_schedule_anchor" onchange="autoSave({schedule_anchor:this.value})"></label>
+     <label>间隔（小时）<input type="number" id="auto_schedule_interval" min="1" max="24" step="1" onchange="autoSave({schedule_interval_hours:this.value})"></label>
+     <label>SBC 数据来源<select id="auto_sbc_source" onchange="autoSave({sbc_source:this.value})"><option value="db">8001 数据站优先</option><option value="legacy">使用备用源并对比 8001</option></select></label>
+     <label>允许数据延迟（小时）<input type="number" id="auto_sbc_db_age" min="1" max="24" onchange="autoSave({sbc_db_max_age_hours:this.value})"></label>
+   </div>
+   <details><summary>新商品默认价格 <span id="listing-summary"></span></summary>
+    <p>用于定时上架和手动上架的默认值。已有商品的售价不受这里的参数影响。</p>
+    <div class="fields">
+     <label>SBC 价格系数<input id="auto_markup" type="number" step="any" min="0"></label>
+     <label>SBC 固定费用（美元）<input id="auto_fee" type="number" step="any" min="0"></label>
+     <label>Packs 价格系数<input id="auto_pack_markup" type="number" step="any" min="0"></label>
+     <button onclick="saveListingDefaults()" class="primary">保存上架参数</button>
+    </div><span role="status" id="defaults-state"></span>
+   </details>
+  </div>
+  <div class="split">
+    <div class="card" id="auto_pipeline_box">
+     <div class="line"><h2>自动维护</h2><label><input type="checkbox" id="auto_enabled" onchange="autoSave({enabled:this.checked})"> 定时执行</label></div>
+     <span id="auto_pipeline_state"></span>
+     <p>采集商品、上架和换期、处理新品水印、更新 Packs 价格，并检查 SBC 售价。</p>
+     <div id="auto_steps"></div>
+     <div class="actions"><button onclick="autoRun('pipeline')">立即执行整轮维护</button></div>
+    </div>
+    <div class="card" id="auto_delist_box">
+     <div class="line"><h2>自动下架</h2><label><input type="checkbox" id="auto_delist_enabled" onchange="autoSave({delist_enabled:this.checked})"> 定时执行</label></div>
+     <span id="auto_delist_state"></span>
+     <p>同一轮维护成功后再下架。SBC 按 Set ID 核对到期时间，未绑定的商品和 Packs 按清单名称核对。</p>
+     <div id="auto_delist_steps"></div>
+     <details><summary>下架保护名单 <span id="auto_protect_count"></span></summary>
+       <p>每行一个商品名，支持 * 匹配。名单只防止自动下架，不能锁定售价。</p>
+       <textarea id="auto_delist_protect" aria-label="下架保护名单" rows="6" onchange="autoSave({delist_protect:this.value})"></textarea>
+       <div class="actions"><input id="auto_protect_new" aria-label="要保护的名称" placeholder="输入商品名"><button onclick="autoProtectAdd()">加入保护</button></div>
+     </details>
+     <div class="actions"><button onclick="delistDryRun()">预览待下架商品</button><button onclick="autoRun('delist')">核对并执行下架</button></div>
+    </div>
+  </div>
+</section>
+<section data-pane="records" hidden class="ops">
+ <div class="card"><h2>最近执行</h2><span id="auto_hist_sum"></span><div id="auto_hist"></div></div>
+ <div class="card"><div class="line"><h2>操作日志</h2><button onclick="api('/api/readonly',{}).then(show)">检查 Admin 连接</button></div><pre id="log"></pre></div>
+</section>

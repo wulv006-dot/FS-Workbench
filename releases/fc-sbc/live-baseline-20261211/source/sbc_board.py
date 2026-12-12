@@ -113,6 +113,14 @@ def overview(client, catalog, all_models, goods, settings, path, *, record=False
         sid = models.model_set_id(model if isinstance(model.get("more"), dict)
                                   else models.read_model(client, mid))
         end = catalog.deadline(sid)
+        if sid and end and end > catalog.now and str(model.get("status")) == "1":
+            cost = _int(catalog.items[sid].get("ps_price"))
+            reason = "低于新增门槛" if cost and cost <= int(settings["min_coins"]) else ""
+            if any(fnmatchcase(normalize_title(model["title"]), normalize_title(x))
+                   for x in settings["delist_protect"]):
+                reason = " · ".join(filter(None, (reason, "下架保护")))
+            add(model["title"], sid, mid, "live", reason)
+            continue
         state = "expired" if end and end <= catalog.now else "check"
         reason = "待下架核对" if state == "expired" else ("缺 Set ID" if not sid else "不在本期候选")
         if any(fnmatchcase(normalize_title(model["title"]), normalize_title(x))
