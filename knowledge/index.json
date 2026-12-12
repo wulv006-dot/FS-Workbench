@@ -1043,7 +1043,7 @@
         {
           "kind": "direct_user",
           "date": "2026-12-12",
-          "url": "PR_URL_PLACEHOLDER",
+          "url": "https://github.com/wulv006-dot/FS-Workbench/pull/1614",
           "decision": "吴律直接把自动邮件日上限由 180 提到 220（配置修订 20）；日上限以吴律当次决定为准，健康线红灯自动停发，绿黄灯作调整参考。"
         }
       ],
