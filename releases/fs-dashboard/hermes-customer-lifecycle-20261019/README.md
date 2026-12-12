@@ -57,7 +57,7 @@
 - 在 187 用发布器的共享锁和 CAS 步骤将真实文案安装至 `/var/lib/fs-hermes-fc/maintenance-outreach-templates.json`，目录仅服务账号可访问，文件权限 0600 且服务账号可读。[示例配置](outreach-templates.example.json)用于离线测试。私有文件缺失时名单可读，文案显示「暂无文案」。
 - 已运行二期的站点，按本目录 `deploy/maintenance_release.py` 的 `TARGETS` 核对现役应用和静态路径，从合并 SHA 与 187 捕获的当前 SHA 生成仅含本次改动的增量。原 `prepare()` 用于首次切换二期路由。现站增量沿原发布器的审批、锁、CAS、备份及服务维护窗口执行，保留现役路由、导航、IAM、连接器及定时任务。
 - 增量包含 `/opt/fs-hermes-fc/maintenance_outreach.py` 和 `/opt/fs-hermes-fc/maintenance_contact_countries.json`。首次安装在基线记录两个目标不存在。验收检查运行时 IANA 时区及 Admin 8912、8911 备用路径的只读授权。国家拨号资料来自 [libphonenumber](https://github.com/google/libphonenumber/blob/master/resources/PhoneNumberMetadata.xml)，时区来自 [IANA tzdb](https://www.iana.org/time-zones)。
-- SQLite 无新增表或列。联系渠道和维护客户 ID 写入 `vip_events.payload`，手动请求关联写入 `maintenance_changes`，模板与操作者存在 `maintenance_entries.rule_body`，事件使用 `maintenance_events`。原发券及对账状态继续由同一账本记录。
+- 今日原券跟进用 `maintenance_whatsapp_daily` 按北京日期和客户锁定当日名额，复查订单和拒收后再导出。联系渠道和维护客户 ID 写入 `vip_events.payload`，手动请求关联写入 `maintenance_changes`，模板与操作者存在 `maintenance_entries.rule_body`，事件使用 `maintenance_events`。原发券及对账状态继续由同一账本记录。
 - 验收使用已授权测试账号核对四档和沉默阶段名单、时区、号码状态、复制与 CSV、联系计数和 14 天去重；核对非管理员拒绝。手动发券经业务批准后用小样本验证原批次、券到账或待登记、账本与效果归因。保留原券回执和自然运行记录。
 - 功能回退时先停止进入新的手动请求，沿发布器 CAS 恢复上一版页面及应用源码。保留 SQLite、额度占用、已提交批次和原对账工作；有原任务的条目继续对账，无任务的条目使用待人工核对。已提交的手动券无法靠回退收回。全模块退役使用二期合同的专用回退方案。
 
@@ -81,13 +81,17 @@
 - 热读验收记录服务 `MainPID`、启动时间和原配置 SHA，先用 `phase_email_simulate` 取基线。按批准的域名调整原子替换配置，再用同一入口核对相应候选的抑制变化。用 `MambaOutbox.state` 读回同一时段的 `recent` 与 `circuit_recent`，确认停发域的分子和分母一起变动，复核 PID 与启动时间。没有匹配样本时记录缺口，可用同版本长驻离线进程和临时账本验证热读。
 - 获准测试发信后，两个既有白名单邮箱各绑定并预记一个唯一的 `FCSM_` 加 32 位大写十六进制编号；用 `selected_message(..., 'issued', ...)` 渲染同一券到账示例，调用既有 `MambaOutbox.send(..., mode=TEST_MODE)` 各一次。按原 `sends.id` 查询状态、`provider_id`，按批次与收件人匹配 `events`；遇超时或 unknown 继续查原请求。分别核对 Mamba 受理、送达回执及收件箱折扣和到期时间。
 
+## 整体效果和原券跟进
+
+用 `customer-zone-overall-20261212` 增量发布。效果追踪首卡按人从首次维护累计，渠道独立统计。人工触达默认展示通知受理满 72 小时仍未下单的原券名单。每次提取重查订单、拒收及号码。拒收登记进入现有 FS 邮件和 Mamba 活动抑制账本，不能撤回已下载的 CSV 或已提交给供应商的任务。
+
 ## 阶段 5 mid 自动维护发布
 
 范围与效果口径见 [客户维护合同](../../../docs/planning/users-cohort-maintenance-20261124/PHASE2-MAINTENANCE.md#阶段-5-mid-全自动维护)。
 
 1. 合并后使用 `deploy/customer_zone_delta.py` 的 `customer-zone-retention-mid-20261207` scope。按 `MID_TARGETS` 逐文件捕获活动 SHA 和旧内容并生成 CAS 包。发布会重启 `fs-business-range.service`。旧版本文件应以实际活动源核对，包含已发布的 RPG 和待注册提醒修复。
 2. 读回 mid 开关为关闭、自动邮件原上限与原开关。增量建表包括客户维护账本 `maintenance_mid_policy`、`maintenance_mid_enrollments`、`maintenance_mid_simulation`，邮件账本 `maintenance_mid_sends` 首次预留 mid 邮件时创建。保留既有规则、发券、回执、频控、活动和对账账本。
-3. 在「设置 → 维护规则」分别配置 `mid-lost` 和 `mid-long-lost`，保存两张 Admin 券 ID、启用状态及规则额度。规则启用时核对主站 FC27 定向券快照的面额、上限与领取后有效期。需要正式派发时核对已有派发 worker 开关和券到账通知开关。
+3. 在「设置 → 维护规则」分别配置 `mid-lost` 和 `mid-long-lost`，保存两张 Admin 券 ID、启用状态及规则额度。规则启用时核对 1567（6% off、7 天）和 1569（7% off、14 天）均无减免上限。仅移除上限时，同事务更新原版本未派发且仍待审核的快照。保留已派发券及原始回执。需要正式派发时核对已有派发 worker 开关和券到账通知开关。
 4. 在「自动邮件」按拟上线日上限连续记录 7 个上海自然日。模拟默认使用 120 封，页面同时显示现行上限和模拟上限。预计入组按客户跨日去重，同日重跑更新当日记录。按现有 `test_coupon_email` 方式验收四种预览，测试收件人为 wulv006@gmail.com 和 wulyu006@gmail.com。经业务确认后由管理员把现行总日上限改到 120，再启用 mid。退信率低于 1%、投诉率低于 0.05% 的前一周结果用于人工决定是否升到 220、300。每次保存操作原因。
 5. 读回派发和邮件原批次、实际领取及回执，核对高档优先和 mid 余量、两组入组与成本覆盖。效果页毛利只使用同单实际采购成本及 Admin 实收，退款沿用有效订单排除。Order 发货缓存或同单人民币收入缺失时单列缺成本笔数，暂停解读全组毛利差。
 6. 暂停时在自动邮件设置关闭 mid，原入组、券、邮件、UNKNOWN 和对账状态继续保留。回退发布前在现行页面恢复发布前总日上限，再沿该 scope 的 CAS 备份回滚文件和重启服务。回退后确认高档和两类既有提醒按原配置运行，保留新增表、原批次和发送回执用于后续核对。

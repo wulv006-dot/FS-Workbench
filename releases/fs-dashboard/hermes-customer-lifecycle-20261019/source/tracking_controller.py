@@ -638,6 +638,18 @@ class TrackingController:
         if action == 'phase_mamba_sync_export':
             keys(data, 'week mode')
             return dict(items=phase.mamba_sync.manual_export(data['week'], data['mode']))
+        if action == 'phase_stop_contact':
+            from maintenance_email import channel
+            from maintenance_review import email_key, valid_email
+            keys(data, 'customer_id expected_email sources')
+            customer = phase.customer_view(data['customer_id'], self._phase_sources(phase, data['sources']))['customer']
+            address = email_key(customer['email'])
+            if customer.get('email_conflict') or not valid_email(address) or address != email_key(data['expected_email']):
+                raise ValueError('maintenance_contact_identity')
+            with channel().connect() as db:
+                db.execute('INSERT OR IGNORE INTO external_suppressions VALUES(?,?,?,?)',
+                           (address, 'list_unsubscribe', 'manual_contact', phase.clock().timestamp()))
+            return dict(stopped=True)
         if action == 'phase_mamba_blacklist_import':
             from maintenance_campaigns import import_blacklist
             keys(data, 'csv')
@@ -695,10 +707,10 @@ class TrackingController:
         if action in ('phase_recommendations', 'phase_outreach_export', 'phase_outreach_list'):
             export = action != 'phase_recommendations'
             scopes = self._phase_sources(phase, data.pop('sources', [])) if export else None
-            choices_by_filter = dict(channel=('whatsapp', 'email'), tier=('high', 'ultra', 'unverified'),
+            choices_by_filter = dict(channel=('whatsapp', 'email'), tier=('high', 'ultra', 'mid', 'unverified'),
                                      stage=('silent', 'lost', 'long_lost'),
                                      coupon_status=('none', 'confirmed', 'pending_register', 'unknown'),
-                                     email_auto_filter=('unopened_48h', 'clicked', 'priority'))
+                                     email_auto_filter=('unopened_48h', 'clicked', 'priority', 'whatsapp_72h'))
             filters = {key: data.pop(key) for key in choices_by_filter if export and key in data}
             if any(value not in choices_by_filter[key] for key, value in filters.items()):
                 raise ValueError('maintenance_outreach_filter')

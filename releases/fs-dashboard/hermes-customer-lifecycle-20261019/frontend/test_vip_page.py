@@ -275,9 +275,9 @@ def install(page, *, admin=True, bulk=False, weekly=True, late_phase=False, heal
                     if state.get('layout_fixtures'):
                         exported[0].update(strategy_zh=LAYOUT_LONG_TEXT, last_contact_date='2026-11-17')
                     if retention:
-                        statuses = [('sent_unopened', 'unopened_48h'), ('unsubscribed', 'unsubscribed'),
+                        statuses = [('sent_unopened', 'unopened_48h'), ('sent', None),
                                     ('clicked', None), ('opened', None), ('not_sent', None),
-                                    ('unsubscribed', 'unsubscribed'), ('bounced', None), ('complained', None)]
+                                    ('sent', None), ('bounced', None), ('opened', None)]
                         exported = [dict(exported[0], email=f'retention-fixture-{i}@example.invalid',
                                          customer_id=f'retention-{i}', email_auto=dict(status=status,
                                          sent_at=None if status in ('not_sent', 'unsubscribed') else NOW,
@@ -285,11 +285,14 @@ def install(page, *, admin=True, bulk=False, weekly=True, late_phase=False, heal
                         exported[1].update(phone='', phone_status='no_consent', channel='unavailable',
                                            subject='', body='', wait_for_coupon=True)
                         selected = body.get('email_auto_filter')
+                        if selected == 'whatsapp_72h':
+                            exported = [dict(exported[i], email_auto=dict(status='sent', sent_at=NOW, priority_reason='whatsapp_72h'),
+                                             expires_at=NOW, manual_eligible=False) for i in (0, 2, 5)]
                         if selected == 'priority':
                             exported = [row for row in exported if row['email_auto']['priority_reason']]
                         if selected == 'clicked':
                             exported = [row for row in exported if row['email_auto']['status'] == 'clicked']
-                    available = retention and not state.get('outreach_receipts_missing')
+                    available = not state.get('outreach_receipts_missing')
                     if body.get('email_auto_filter') and not available:
                         exported = []
                     return campaign_task(dict(week=WEEK, items=exported, email_auto_available=available))
@@ -425,7 +428,8 @@ def install(page, *, admin=True, bulk=False, weekly=True, late_phase=False, heal
                 channels = [sample('whatsapp', 40, 14, .35, '4680.00'), sample('email_auto', 50, 13, .26, '5120.00'),
                             sample('email', 20, 4, .20, '1240.00'), sample('email_history', 33, 1, 1/33, '97.10')]
                 focused = next((row for row in channels if row['channel'] == query.get('channel', [''])[0]), None)
-                value.update(summary=focused or sample('', 110, 31, 31/110, '11040.00'), channels=channels,
+                value.update(overall=dict(people=235, returned=43, orders=62, paid_usd='7820.00', gross_usd='1510.00'),
+                             summary=focused or sample('', 110, 31, 31/110, '11040.00'), channels=channels,
                              weeks=[dict(focused or channels[0], week=WEEK)], items=[focused] if focused else channels,
                              observation_date='2026-11-19', orders_through=NOW, updated_at=NOW, email_auto_whatsapp_followup=8,
                              reach={'email_auto': dict(people=63, coupon_people=50, reminder_people=18),
@@ -1225,9 +1229,9 @@ def check_retention_email(browser):
             expect(channel_summary.get_by_text('23', exact=True)).to_be_visible()
             assert len(week.locator('[data-step]').all()) == 5
             capture(overview, 'overview')
-            channel_summary.get_by_role('button', name='筛出补打名单').click()
+            channel_summary.get_by_role('button', name='今日 WhatsApp 跟进').click()
             outreach = page.get_by_role('tabpanel', name='人工触达')
-            expect(outreach.get_by_role('button', name='优先补打', exact=True)).to_have_attribute('aria-pressed', 'true')
+            expect(outreach.get_by_role('button', name='今日 WhatsApp 跟进', exact=True)).to_have_attribute('aria-pressed', 'true')
             expect(outreach.get_by_text('共 3 人。', exact=True)).to_be_visible()
             outreach.get_by_role('button', name='全部待联系', exact=True).click()
             expect(outreach.get_by_text('共 8 人。', exact=True)).to_be_visible()
@@ -1235,6 +1239,7 @@ def check_retention_email(browser):
             page.get_by_role('tab', name='效果追踪').click()
             effects = page.get_by_role('tabpanel', name='效果追踪')
             expect(effects.get_by_role('button', name='全部渠道', exact=True)).to_have_attribute('aria-pressed', 'true')
+            expect(effects.get_by_text('累计维护 235 人', exact=True).first).to_be_visible()
             expect(effects.get_by_role('heading', name='分渠道横比')).to_be_visible()
             expect(effects.get_by_role('heading', name='人工邮件（未接入系统记录）')).to_be_visible()
             expect(effects.get_by_text('原审批发券时间起算，补发邮件只按实际受理回执计数', exact=False)).to_be_visible()
@@ -1242,7 +1247,7 @@ def check_retention_email(browser):
             expect(detail).to_have_count(0)
             effects.get_by_role('group', name='聚焦渠道').get_by_role('button', name='自动邮件', exact=True).click()
             expect(effects.get_by_text('自动邮件累计受理 63 人', exact=False)).to_be_visible()
-            expect(effects.get_by_text('首次联系归因 50 人', exact=False)).to_be_visible()
+            expect(effects.get_by_text('联系后已覆盖 50 人', exact=False)).to_be_visible()
             effects.get_by_label('统计方式').select_option('mature')
             expect(detail.get_by_text('52 封', exact=True)).to_be_visible()
             expect(detail.get_by_text('含中档 20 封。中档用券付款另见实验追踪。', exact=True)).to_be_visible()
@@ -1252,7 +1257,7 @@ def check_retention_email(browser):
             expect(detail.get_by_text('邮件后补打', exact=True)).to_be_visible()
             expect(detail.get_by_text('8', exact=True)).to_be_visible()
             effects.get_by_text('这块怎么读？', exact=True).click()
-            expect(effects.get_by_text('同一末购周期由首次联系渠道归因。', exact=False)).to_be_visible()
+            expect(effects.get_by_text('各渠道从本渠道在末购周期内首次联系起算。', exact=False)).to_be_visible()
             expect(effects.get_by_text('首次联系后用券付款（人数）', exact=True)).to_have_count(4)
             expect(detail.get_by_text('按每封邮件关联的原券批次统计', exact=False)).to_be_visible()
             modes = detail.get_by_role('region', name='分邮件类型的转化')
@@ -1265,10 +1270,12 @@ def check_retention_email(browser):
             effects.get_by_role('button', name='查询', exact=True).click()
             expect(detail.get_by_text('20 封', exact=True)).to_be_visible()
             expect(detail.locator('[data-step="coupon_paid"]').get_by_text('未纳入', exact=True)).to_be_visible()
+            expect(effects.get_by_text('累计维护 235 人', exact=True).first).to_be_visible()
             expect(effects.get_by_role('heading', name='分渠道横比')).to_have_count(0)
             capture(effects, 'effects-mid')
             effects.get_by_role('button', name='全部渠道', exact=True).click()
             expect(tier).to_have_value('')
+            expect(effects.get_by_text('累计维护 235 人', exact=True).first).to_be_visible()
             expect(effects.get_by_role('heading', name='分渠道横比')).to_be_visible()
             expect(effects.get_by_role('heading', name='人工邮件（未接入系统记录）')).to_be_visible()
             expect(effects.get_by_text('原审批发券时间起算，补发邮件只按实际受理回执计数', exact=False)).to_be_visible()
@@ -1277,27 +1284,24 @@ def check_retention_email(browser):
             page.get_by_role('tab', name='人工触达').click()
             outreach = page.get_by_role('tabpanel', name='人工触达')
             table = outreach.get_by_role('region', name='人工触达名单', exact=True).last
-            for status in ('未发', '已发未开', '已打开', '已点击', '邮箱已退订', '邮件退信', '邮件投诉'):
+            for status in ('未发', '已发未开', '已打开', '已点击', '原券通知已发', '邮件退信'):
                 expect(table.get_by_text(status, exact=True).first).to_be_visible()
-            expect(table.locator(f'time[datetime="{NOW}"]')).to_have_count(5)
+            expect(table.locator(f'time[datetime="{NOW}"]')).to_have_count(7)
             assert table.evaluate('grid => grid.scrollWidth <= grid.clientWidth'), (width, theme)
             capture(outreach, 'outreach')
 
-            outreach.get_by_role('button', name='优先补打', exact=True).click()
-            expect(table.get_by_text('满 48 小时未打开', exact=True)).to_be_visible()
-            expect(table.get_by_text('命中邮箱拉黑名单', exact=True)).to_have_count(2)
-            blocked = table.get_by_role('row').filter(has_text='retention-fixture-1@example.invalid')
-            expect(blocked.get_by_text('暂无可用渠道', exact=True)).to_be_visible()
-            expect(blocked.get_by_role('button', name='查看 Email 文案')).to_have_count(0)
+            outreach.get_by_role('button', name='今日 WhatsApp 跟进', exact=True).click()
+            expect(table.get_by_text('发券邮件满 72 小时未下单', exact=True)).to_have_count(3)
+            expect(table.get_by_role('button', name='发券', exact=True)).to_have_count(0)
             expect(table.get_by_role('rowheader')).to_have_count(3)
-            assert state['recommendation_queries'][-1]['email_auto_filter'] == 'priority'
+            assert state['recommendation_queries'][-1]['email_auto_filter'] == 'whatsapp_72h'
             with page.expect_download() as exported:
                 outreach.get_by_role('button', name='导出 CSV').click()
             rows = list(csv.DictReader(io.StringIO(Path(exported.value.path()).read_bytes().decode('utf-8-sig'))))
             by_email = {row['邮箱']: row for row in rows}
-            no_channel = by_email['retention-fixture-1@example.invalid']
+            assert len(by_email) == 3
             whatsapp = by_email['retention-fixture-5@example.invalid']
-            assert (no_channel['推荐渠道'], no_channel['邮件标题'], no_channel['文案']) == ('暂无可用渠道', '', '')
+            assert all(row['原券预计到期（北京时间）'] for row in rows)
             assert (whatsapp['推荐渠道'], whatsapp['邮件标题'], whatsapp['文案']) == ('WhatsApp', '', 'Example outreach text.')
             if (width, theme) == (390, 'dark'):
                 capture(outreach, 'priority')

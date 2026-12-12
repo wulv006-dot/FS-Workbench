@@ -243,7 +243,16 @@ class Ledger:
                            (ident, stamp(at), actor))
             if not body['enabled']:
                 self.void(db, at, actor, rule_id=ident)
-            return fetch_rule(db, ident)
+            saved = fetch_rule(db, ident)
+            if (previous and previous.get('tier') == 'mid' and previous.get('template') and saved.get('template')
+                    and dict(previous, version=saved['version'], template=dict(
+                        previous['template'], max_reduce=saved['template']['max_reduce'])) == saved
+                    and previous['template']['max_reduce'] != saved['template']['max_reduce']):
+                # Only unreviewed entries can adopt the uncapped terms. Keep the original experiment and event.
+                db.execute("UPDATE maintenance_entries SET rule_version=?,rule_body=? "
+                           "WHERE rule_id=? AND rule_version=? AND state='reviewing' AND batch IS NULL",
+                           (saved['version'], canonical(saved), ident, version))
+            return saved
 
     def set_auto(self, ident, enabled, actor, at):
         with self.db(write=True) as db:

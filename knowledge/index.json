@@ -1388,7 +1388,7 @@
     },
     {
       "id": "fs.customer.lifecycle",
-      "revision": "fc27-maintenance-groups-20261209",
+      "revision": "fc27-overall-maintenance-20261212",
       "layer": "current",
       "status": "effective",
       "modules": [
@@ -1402,7 +1402,7 @@
       "source_commit": null,
       "source": {
         "path": "knowledge/customer-tracking/BUYER-ID-CANDIDATES.md",
-        "sha256": "ba012596b7cd9db40f4f523d6b6882904e081a3090bc47c0646e730c7ba41716",
+        "sha256": "9c8d3a1bb2394fafa451d0440d421a2db42f9b55eb8c723ae513d341601e1c13",
         "hash_basis": "utf8_lf",
         "selector": {
           "start": "## 当前取数与维护",
@@ -1415,7 +1415,8 @@
         "fs.customer.lifecycle@users-storage-20261029-v1",
         "fs.customer.lifecycle@buyer-candidates-20261110-v1",
         "fs.customer.lifecycle@users-v4-maintenance-20261125-v1",
-        "fs.customer.lifecycle@fc27-mid-rpg-maintenance-20261209"
+        "fs.customer.lifecycle@fc27-mid-rpg-maintenance-20261209",
+        "fs.customer.lifecycle@fc27-maintenance-groups-20261209"
       ],
       "provenance": [
         {
@@ -1493,11 +1494,16 @@
           "kind": "project_contract",
           "date": "2026-12-09",
           "path": "docs/planning/fs-ops-automation-20261209/KNOWLEDGE-CLOSEOUT.md"
+        },
+        {
+          "kind": "project_contract",
+          "date": "2026-12-12",
+          "path": "docs/planning/users-cohort-maintenance-20261124/PHASE2-MAINTENANCE.md"
         }
       ],
       "effective_at_basis": "2026-11-25 用户确认现行口径同步",
       "original_effective_at": null,
-      "knowledge_updated_at": "2026-12-09"
+      "knowledge_updated_at": "2026-12-12"
     },
     {
       "id": "fs.learning.methods",
@@ -2717,7 +2723,7 @@
         "fs.procurement.inputs": "fc27-procurement-cost-20261202",
         "fs.learning.methods": "fs-learning-protocols-20261202",
         "fs.project.execution": "fs-public-project-20261202",
-        "fs.customer.lifecycle": "fc27-maintenance-groups-20261209",
+        "fs.customer.lifecycle": "fc27-overall-maintenance-20261212",
         "fc.marketing.attribution": "fc27-mail-effects-20261209",
         "fs.product.identity": "d4-matched-gear-20261209",
         "fc.reporting.business": "fc27-coin-profit-metrics-20261211",

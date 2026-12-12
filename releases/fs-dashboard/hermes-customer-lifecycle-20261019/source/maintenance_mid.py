@@ -18,7 +18,7 @@ from maintenance_stages import cohort, day_end, day_start, stock_event
 
 EXPERIMENT = 'fc27-mid-retention-20261207'
 DEFAULT_SIMULATION_LIMIT = 120
-TERMS = {'lost': ('mid-lost', 94, 12, 7), 'long_lost': ('mid-long-lost', 93, 15, 14)}
+TERMS = {'lost': ('mid-lost', 94, 0, 7), 'long_lost': ('mid-long-lost', 93, 0, 14)}
 BANDS = ('100-199', '200-499')
 ERRORS = (LookupError, OSError, ValueError, TypeError, sqlite3.Error, SubprocessError)
 SCHEMA = '''

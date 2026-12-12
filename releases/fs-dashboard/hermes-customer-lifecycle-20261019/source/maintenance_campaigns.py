@@ -223,7 +223,7 @@ class Campaigns:
     def _activity(self, now, *, engagement=False, tag=None, db=None, recipient=None):
         since = now - timedelta(days=90)
         activity = self._receipt_activity(engagement=engagement, engagement_since=since, include_reminders=True,
-                                          frequency_at=now, recipient=recipient, suppressions=recipient is None)
+                                          frequency_at=now, recipient=recipient)
         recent, engaged = set(), set()
         for send in activity['sends'].values():
             address = email_key(send['recipient'])
@@ -447,10 +447,9 @@ class Campaigns:
             now = self.now()
             contacted = db.execute('SELECT 1 FROM maintenance_campaign_contacts WHERE tag=? AND email=?',
                                    (tag, email)).fetchone()
-            if not contacted:
-                _, recent, _, limits = self._activity(now, tag=tag, db=db, recipient=email)
-                if email in recent or limits.get(email):
-                    return 'excluded'
+            suppressed, recent, _, limits = self._activity(now, tag=tag, db=db, recipient=email)
+            if email in suppressed or (not contacted and (email in recent or limits.get(email))):
+                return 'excluded'
             payload = canonical(event)
             prior = db.execute('SELECT payload FROM maintenance_campaign_requests WHERE tag=? AND email=?',
                                (tag, email)).fetchone()

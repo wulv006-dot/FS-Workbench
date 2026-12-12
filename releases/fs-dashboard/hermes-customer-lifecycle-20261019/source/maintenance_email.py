@@ -192,7 +192,7 @@ def selected_message(tier, stage, state, coupon, dispatch_at=None, *, now=None, 
         try:
             percent = Decimal(100) - Decimal(str(coupon['reduce']))
             cap = Decimal(str(coupon['max_reduce']))
-            if str(coupon.get('mode_type')) != '2' or not 0 < percent < 100 or cap <= 0:
+            if str(coupon.get('mode_type')) != '2' or not 0 < percent < 100 or cap < 0 or (cap == 0 and tier != 'mid'):
                 raise ValueError('maintenance_email_coupon_terms')
             if expires_at is not None:
                 end = expires_at
