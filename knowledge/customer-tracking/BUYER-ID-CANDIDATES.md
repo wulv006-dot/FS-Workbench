@@ -6,6 +6,7 @@
 - FC 系列用 `game=series:FC`，覆盖 FC26、FC27。以站内首单归批，`cohort_type` 选批次人群，`customer_type` 筛阶段。默认 30/90/180 天和最近完整月，截止日以发布为准。
 - Hermes `fs_query_user_analytics`、FS 的 `users.summary` 与 `analytics.user_section` 按同一 `snapshot_id` 对数。202 用原 `query_id` 续查，分节另带 `section`。旧快照按原合同。
 - FC27 阶段维护只用单款 1327 的有效消费及末购。原授权管理员按价值档、阶段、新老客查组及邮箱，沿 `next_offset` 翻页。原候选限 FC27 主站 266 的 Coins/Items，ES 订单额严格高于下限且折扣严格低于上限。Buyer ID 的代表订单由 Admin 核邮箱，缺 ID 沿订单号，邮箱冲突待核，缺页或拒权保留缺项。原观察按 Admin 跨游戏首付起算 7/14/30。
+- FC27 阶段维护按同一站点内去除首尾空白并 `casefold` 后的已核邮箱识别人，Admin 用户编号可以不同。维护快照记录原身份与关联依据，沿用原订单、券和联系记录。归一后仍不同的邮箱继续拦截。原身份待核案件须由管理员确认归属或新建案件。用户分析继续沿用原身份口径。[共享合同第 7 节](../../docs/planning/users-cohort-maintenance-20261124/SHARED-CONTRACT.md#7-客户身份)
 
 FC27 单款累计有效消费 $100–499.99、末购第 31–60 天及第 61 天起，分别核 mid 的两条规则。按试验和客户稳定分组，约 20% 留作对照。对照组保留活动群发资格，mid 维护券和邮件只给处理组。按首次入组和原组看满 30 天回购、用券付款及同单采购毛利，另列未满窗和缺成本。中档 1567 为 6% off、领取后 7 天，1569 为 7% off、领取后 14 天，两张均无减免上限。邮件类型、频控、分档额度和停发条件见 [`fc.marketing.retention-email`](RETENTION-EMAIL.md)。D4、PoE2 各按本游戏已关账有效订单、管理员权限和筛选查跟进与复购。发券预览、发放回执和邮箱导出分别取证。[FC27 入组与评估](../../docs/planning/users-cohort-maintenance-20261124/PHASE2-MAINTENANCE.md) · [RPG 客户追踪](../../releases/fs-dashboard/hermes-customer-lifecycle-20261019/RPG-CUSTOMERS.md)
 

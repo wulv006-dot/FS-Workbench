@@ -107,13 +107,19 @@ def replace_expired(mail, row, terms, config):
     template = checked_template(m.bridge.detail(terms['id']), terms['id'], m.clock())
     if template != terms or not ready(mail, row, config):
         return
+    facts = m.facts(latest=True)
+    customer = row['customer_id']
+    if facts.email_conflict(customer, row['email']):
+        return
+    aliases = facts.identity_ids(customer)
     with m.ledger.db(write=True) as db:
+        m._require_projection(facts)
         now = m.clock()
         original = fetch_entry(db, row['id'])
         if (not original or original['state'] != row['state'] or original['batch'] != row['batch']
                 or original['email'] != row['email'] or original['rule_body']['template'] != terms
                 or quiet_hours(now, row['country'])
-                or any(r['id'] != row['id'] for r in active_customer(db, row['customer_id'], now))):
+                or any(r['id'] != row['id'] for r in active_customer(db, customer, now, aliases=aliases))):
             return
         rule = dict(original['rule_body'], id=RECOVERY, version=1, manual_actor=RECOVERY)
         ident = enqueue_entry(db, row['event_id'], row['customer_id'], row['email'], rule, now, state='confirmed')

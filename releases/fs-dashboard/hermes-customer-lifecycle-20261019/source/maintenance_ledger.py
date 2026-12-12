@@ -192,11 +192,13 @@ def record_dispatch_identity(db, ident, at, reason=None):
                    values)
 
 
-def active_customer(db, customer, at):
+def active_customer(db, customer, at, *, aliases=None):
+    owners = aliases or (customer,)
     occupied = db.execute(
-        f'SELECT id,batch,dispatch_at FROM maintenance_entries WHERE customer_id=? AND state IN ({marks(RESERVED)}) '
+        f'SELECT id,batch,dispatch_at FROM maintenance_entries WHERE customer_id IN ({marks(owners)}) '
+        f'AND state IN ({marks(RESERVED)}) '
         'AND dispatch_at>? ORDER BY dispatch_at,id',
-        (customer, *RESERVED, stamp(at - timedelta(days=30))))
+        (*owners, *RESERVED, stamp(at - timedelta(days=30))))
     return [dict(row) for row in occupied]
 
 

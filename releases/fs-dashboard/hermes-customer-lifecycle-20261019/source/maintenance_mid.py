@@ -4,6 +4,7 @@ from datetime import date, timedelta
 from decimal import Decimal, InvalidOperation
 from functools import lru_cache
 import json
+import logging
 import sqlite3
 from subprocess import SubprocessError
 
@@ -11,12 +12,13 @@ from customer_segments import load_config
 from maintenance_email import (MAX_DAILY_LIMIT, CouponMail, campaign_mail_history, frequency_reason, mail_countries,
                                mail_slots, quiet_hours)
 from maintenance_ledger import (AWAITING, DISPATCHED_PENDING, REVOCABLE, enqueue_entry, fetch_entry, fetch_rule,
-                                quota_used, stamp, transition)
+                                marks, quota_used, stamp, transition)
 from maintenance_review import SHANGHAI, canonical, coupon_time, digest, email_key, valid_email
 from maintenance_stages import cohort, day_end, day_start, stock_event
 
 
 EXPERIMENT = 'fc27-mid-retention-20261207'
+LOGGER = logging.getLogger(__name__)
 DEFAULT_SIMULATION_LIMIT = 120
 TERMS = {'lost': ('mid-lost', 94, 0, 7), 'long_lost': ('mid-long-lost', 93, 0, 14)}
 BANDS = ('100-199', '200-499')
@@ -31,6 +33,13 @@ CREATE TABLE IF NOT EXISTS maintenance_mid_simulation (
     day TEXT PRIMARY KEY, body TEXT NOT NULL
 );
 '''
+
+
+class SnapshotLate(LookupError):
+    def __init__(self, cutoff, required):
+        super().__init__('maintenance_mid_snapshot_late')
+        self.cutoff = cutoff
+        self.required = required
 
 
 def assignment(customer_id):
@@ -91,8 +100,9 @@ class MidRetention:
     def _candidates(self, now):
         facts = self.maintenance.facts(latest=True)
         day = now.astimezone(SHANGHAI).date()
-        if facts.cutoff < day_start(day):
-            raise LookupError('maintenance_mid_snapshot_late')
+        required = day_start(day)
+        if facts.cutoff < required:
+            raise SnapshotLate(facts.cutoff, required)
         rows = self._cohort(facts, day, load_config(self.maintenance.config_path)[1])
         return facts, rows
 
@@ -159,18 +169,21 @@ class MidRetention:
                              facts.covered_snapshot, include_mid=True).get(cid)
             live = self.maintenance.admin.reminder_orders({address}, coupon_time(event['payment_start']), now)
             return (current and current['tier'] == 'mid' and not current['unknown_amount_orders']
-                    and latest.get(cid) == event['last_order_key'] and facts.exact_customers({address}).get(address) == cid
+                    and latest.get(cid) == event['last_order_key']
+                    and facts.exact_customers({address}).get(address) == facts.canonical_customer(cid)
                     and not facts.email_conflict(cid, address) and address not in live)
         except ERRORS:
             return False
 
     def _enroll(self, customer, rule, now, cutoff):
         cid = customer['customer_id']
+        aliases = customer.get('identity_link', {}).get('source_customer_ids', (cid,))
         with self.ledger.db(write=True) as db:
             if not self.config(db)['enabled']:
                 return None
-            prior = db.execute('SELECT arm,entry_id FROM maintenance_mid_enrollments WHERE experiment=? AND customer_id=?',
-                               (EXPERIMENT, cid)).fetchone()
+            prior = db.execute('SELECT customer_id,arm,entry_id FROM maintenance_mid_enrollments WHERE experiment=? '
+                               f'AND customer_id IN ({marks(aliases)}) ORDER BY enrolled_at,customer_id LIMIT 1',
+                               (EXPERIMENT, *aliases)).fetchone()
             payment_start = cutoff.isoformat()
             if prior:
                 if prior['entry_id'] is None:
@@ -196,7 +209,7 @@ class MidRetention:
                 ident = enqueue_entry(db, event['id'], cid, customer['email'], rule, now)
             if prior:
                 db.execute('UPDATE maintenance_mid_enrollments SET entry_id=? WHERE experiment=? AND customer_id=?',
-                           (ident, EXPERIMENT, cid))
+                           (ident, EXPERIMENT, prior['customer_id']))
             else:
                 db.execute('INSERT INTO maintenance_mid_enrollments VALUES(?,?,?,?,?,?,?)',
                            (EXPERIMENT, cid, stamp(now), customer['mid_band'], customer['stage'], arm, ident))
@@ -224,8 +237,8 @@ class MidRetention:
         if not self.config()['enabled']:
             return
         mail = self.maintenance.coupon_mail
-        mail.run(mid=True)
-        self.maintenance.reminder_mail.run(mid=True)
+        self.maintenance.mail_step('mid_coupon', lambda: mail.run(mid=True))
+        self.maintenance.mail_step('mid_reminder', lambda: self.maintenance.reminder_mail.run(mid=True))
         if not dispatch:
             return
         now = self.maintenance.clock()
@@ -245,7 +258,12 @@ class MidRetention:
                 'LEFT JOIN maintenance_events v ON v.id=e.event_id '
                 'LEFT JOIN maintenance_review_retries r ON r.entry_id=e.id '
                 'LEFT JOIN maintenance_dispatch_checks d ON d.entry_id=e.id WHERE m.experiment=?', (EXPERIMENT,))}
-        facts, rows = self._candidates(now)
+        try:
+            facts, rows = self._candidates(now)
+        except SnapshotLate as error:
+            LOGGER.info('Mid retention waiting for user analysis: snapshot_cutoff=%s required_cutoff=%s',
+                        error.cutoff.isoformat(), error.required.isoformat())
+            return 'waiting_for_user_analysis'
         pending = []
         shanghai_day = now.astimezone(SHANGHAI).date().isoformat()
         until = stamp(now)

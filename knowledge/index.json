@@ -1396,7 +1396,7 @@
     },
     {
       "id": "fs.customer.lifecycle",
-      "revision": "fc27-maintenance-stock-slots-20261212",
+      "revision": "fc27-maintenance-email-identity-20261212",
       "layer": "current",
       "status": "effective",
       "modules": [
@@ -1410,7 +1410,7 @@
       "source_commit": null,
       "source": {
         "path": "knowledge/customer-tracking/BUYER-ID-CANDIDATES.md",
-        "sha256": "75fd911c38d54554c350978d02f74f0e2107945882c70d23869a094fb46bd8b7",
+        "sha256": "66b5cbe5ca5f36dd39d109926c6c878ff7e437774140734b8e96f7d46228aba9",
         "hash_basis": "utf8_lf",
         "selector": {
           "start": "## 当前取数与维护",
@@ -1426,7 +1426,8 @@
         "fs.customer.lifecycle@fc27-mid-rpg-maintenance-20261209",
         "fs.customer.lifecycle@fc27-maintenance-groups-20261209",
         "fs.customer.lifecycle@fc27-overall-maintenance-20261212",
-        "fs.customer.lifecycle@fc27-high-tier-coupons-20261212"
+        "fs.customer.lifecycle@fc27-high-tier-coupons-20261212",
+        "fs.customer.lifecycle@fc27-maintenance-stock-slots-20261212"
       ],
       "provenance": [
         {
@@ -2818,7 +2819,7 @@
         "fs.procurement.inputs": "fc27-procurement-cost-20261202",
         "fs.learning.methods": "fs-learning-protocols-20261202",
         "fs.project.execution": "fs-public-project-20261202",
-        "fs.customer.lifecycle": "fc27-maintenance-stock-slots-20261212",
+        "fs.customer.lifecycle": "fc27-maintenance-email-identity-20261212",
         "fc.marketing.attribution": "fc27-mail-effects-20261209",
         "fs.product.identity": "d4-matched-gear-20261209",
         "fc.reporting.business": "fc27-coin-profit-metrics-20261211",

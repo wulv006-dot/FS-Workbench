@@ -224,6 +224,13 @@ class TrackingController:
         self.phase_events = {op: threading.Event() for op in PHASE_INTERVALS}
         self.vip_event = threading.Event()
         if auto_start:
+            for module in ('maintenance_service', 'maintenance_mid'):
+                logger = logging.getLogger(module)
+                if not logger.hasHandlers():
+                    handler = logging.StreamHandler()
+                    handler.setFormatter(logging.Formatter('%(levelname)s %(name)s %(message)s'))
+                    logger.addHandler(handler)
+                logger.setLevel(logging.INFO)
             operations = list(PHASE_INTERVALS)
             if MAINTENANCE_ROLLBACK:
                 recovery = self.reconciliation()

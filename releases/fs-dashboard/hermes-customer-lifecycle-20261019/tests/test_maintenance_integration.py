@@ -56,6 +56,7 @@ class Source:
         self.current = INIT.replace(hour=0)
         self.revision = '1'
         self.orders = [order()]
+        self.identities = {}
 
     def token(self):
         return 'publication', self.revision
@@ -68,7 +69,7 @@ class Source:
         receipt = dict(publication_id='publication', cutoff=self.current.isoformat())
         return Facts(receipt, list(self.orders), [
             dict(site='266', state='complete', start='2026-10-01T00:00:00+08:00', end=self.current.isoformat())
-        ], self.token())
+        ], self.token(), identities=self.identities)
 
 
 class Admin:
@@ -360,7 +361,8 @@ class Integration(unittest.TestCase):
         day = datetime(2026, 12, 5, tzinfo=SH)
         cases = [('low', '99.99', 31), ('min', '100', 31), ('upper', '499.99', 60),
                  ('high', '500', 61), ('silent', '200', 30), ('long', '200', 61)]
-        rows = [dict(order(ident, ident), amount_usd=amount, paid_at=(day-timedelta(days=days)).isoformat())
+        rows = [dict(order(ident, ident, address=f'{ident}@example.net'),
+                     amount_usd=amount, paid_at=(day-timedelta(days=days)).isoformat())
                 for ident, amount, days in cases]
         config, _, _ = load_config(self.path.with_name('segments.json'))
         facts = Facts(dict(publication_id='p', cutoff=(day+timedelta(days=1)).isoformat()), rows, [
@@ -396,7 +398,7 @@ class Integration(unittest.TestCase):
         members = [member('a', 'treatment', grant), member('b', 'control'),
                    member('c', 'treatment'), member('d', 'treatment', self.now, self.now)]
         self.source.current = self.now.replace(hour=0)
-        self.source.orders = [dict(order(key, who), paid_at=at.isoformat(), amount_usd='50',
+        self.source.orders = [dict(order(key, who, address=f'{who}@example.net'), paid_at=at.isoformat(), amount_usd='50',
                                    amount_rmb='350', status_format='已完成')
                               for key, who, at in [('early', 'a', start + timedelta(days=1)),
                                                    ('late', 'a', self.now - timedelta(days=2)),
@@ -502,7 +504,9 @@ class Integration(unittest.TestCase):
             'missing_cost_orders', 'cost_coverage', 'gross_usd_per_member')))
         self.assertEqual('high', self.service.customer_view(ids['control'][0])['customer']['tier'])
 
-        self.source.orders.append(dict(order('next-lost', 'treatment-2', 201, 'next-lost@example.invalid'),
+        new_id = next(f'treatment-{i}' for i in range(10, 80)
+                      if assignment(f'treatment-{i}') == 'treatment')
+        self.source.orders.append(dict(order('next-lost', new_id, 201, 'next-lost@example.invalid'),
                                        amount_usd='130', paid_at=(self.now-timedelta(days=34)).isoformat()))
         self.tick(run=False)
         original = self.bridge.grant
@@ -847,6 +851,37 @@ class Integration(unittest.TestCase):
         self.assertEqual(1, len(self.bridge.sent))
         self.assertEqual(1, len(self.service.ledger.queue(('unknown',))))
         self.assertEqual(0, len(self.requests))
+
+    def test_mail_worker_logs_each_step_even_when_recovery_and_coupon_notification_fail(self):
+        with patch.dict('os.environ', FS_CUSTOMER_MAINTENANCE_DISPATCH='1'), \
+                patch('maintenance_mail_recovery.run', side_effect=sqlite3.OperationalError('database is locked')), \
+                patch.object(self.service.coupon_mail, 'run', side_effect=OSError), \
+                patch.object(self.service.reminder_mail, 'run', return_value=None) as reminder, \
+                patch.object(self.service.mid, 'run', return_value=None) as mid, self.assertLogs('maintenance_service') as logs:
+            self.service.notify_coupon_email()
+        reminder.assert_called_once_with()
+        mid.assert_called_once_with(dispatch=True)
+        self.assertIn('recovery failed: OperationalError: database is locked', logs.output[0])
+        self.assertIn('coupon failed: OSError', logs.output[1])
+        self.assertIn('reminder completed', logs.output[2])
+        self.assertIn('mid completed', logs.output[3])
+
+    def test_mid_late_snapshot_waits_and_resumes_on_the_next_run(self):
+        mid = self.mid_fixture([('control-2', '490')])
+        self.admin.reminder_orders = lambda *args: {}
+        current = self.source.current
+        self.source.current -= timedelta(days=1)
+        with self.assertLogs('maintenance_mid', level='INFO') as logs:
+            result = mid.run()
+        self.assertEqual('waiting_for_user_analysis', result)
+        self.assertTrue(all(line.startswith('INFO:') for line in logs.output))
+        self.assertIn('2026-12-04', logs.output[-1])
+        self.assertIn('2026-12-05', logs.output[-1])
+        self.assertEqual([], self.service.ledger.queue(('reviewing', 'issued')))
+        self.source.current = current
+        self.source.revision = '2'
+        self.assertNotEqual('waiting_for_user_analysis', mid.run())
+        self.assertEqual(1, sum(row['enrolled'] for row in mid.effects('2026-12-05', 'realized')['items']))
 
     def test_recovery_queue_rechecks_suppression_usage_and_identity_before_grant(self):
         from maintenance_mail_recovery import enqueue, run
@@ -1513,6 +1548,7 @@ class Integration(unittest.TestCase):
     def test_stock_fills_slot_behind_pending_identity_and_rechecks_original_entry(self):
         orders = self.stock_waiting_for_review(10)
         conflict = dict(order('conflict', 'conflicting-customer', 999, orders[0]['email']), amount_usd='1')
+        self.source.identities['conflicting-customer'] = 'different@example.net'
         self.source.orders.append(conflict)
         self.tick()
         blocked, = self.service.queue_view('review')['items']
@@ -1531,6 +1567,7 @@ class Integration(unittest.TestCase):
                          if row['customer_id'] not in {old['customer_id'] for old in orders[:10]}])
 
         self.source.orders = orders[:15]
+        self.source.identities.clear()
         self.tick()
         self.assertEqual([], self.service.queue_view('review')['items'])
         self.assertIn(blocked['id'], [row['id'] for row in self.service.queue_view('ready')['items']])
@@ -4001,7 +4038,7 @@ class Integration(unittest.TestCase):
         state('issued', 'batch', 'job', self.now.isoformat())
         self.assertEqual(dict(issued=1, dispatched=0, total=1), self.service.group_view()['sent'])
 
-    def test_projection_email_conflict_requires_orders_on_site_266(self):
+    def test_projection_links_case_variants_only_with_main_site_orders(self):
         path = self.path.with_name('customers.sqlite3')
         publication = dict(contract=PUBLICATION_CONTRACT, cadence='daily', cutoff=self.source.current.isoformat(),
                            published_at=self.now.isoformat(), captured_at=self.now.isoformat(),
@@ -4012,17 +4049,29 @@ class Integration(unittest.TestCase):
             db.executescript("""
                 CREATE TABLE meta(key TEXT PRIMARY KEY, value TEXT);
                 INSERT INTO meta VALUES('revision','1');
-                CREATE TABLE orders(site TEXT, customer_id TEXT);
+                CREATE TABLE orders(site TEXT, customer_id TEXT, gid TEXT, paid_at TEXT);
                 CREATE TABLE identities(customer_id TEXT,email TEXT);
-                INSERT INTO orders VALUES('266','customer-A'),('999','customer-B');
-                INSERT INTO identities VALUES('customer-A','buyer@example.net'),('customer-B','BUYER@example.net');
+                INSERT INTO orders VALUES('266','customer-A','1327','2026-10-01'),
+                    ('999','customer-B','1327','2026-09-01');
+                INSERT INTO identities VALUES('customer-A','buyer@example.net'),
+                    ('customer-B',' BUYER@example.net ');
             """)
             db.execute('INSERT INTO meta VALUES (?,?)', (PUBLICATION_META, json.dumps(publication)))
         projection = UserProjection(path)
-        self.assertFalse(projection.read(self.now).email_conflict('customer-A', 'buyer@example.net'))
+        facts = projection.read(self.now)
+        self.assertFalse(facts.email_conflict('customer-A', 'buyer@example.net'))
+        self.assertEqual({}, facts.identity_evidence('customer-A'))
         with closing(sqlite3.connect(path)) as db, db:
-            db.execute("INSERT INTO orders VALUES('266','customer-B')")
-        self.assertTrue(projection.read(self.now).email_conflict('customer-A', 'buyer@example.net'))
+            db.execute("INSERT INTO orders VALUES('266','customer-B','42','2026-09-01')")
+            db.execute("INSERT INTO orders VALUES('266','customer-C','42','2026-09-01')")
+            db.execute("INSERT INTO identities VALUES('customer-C','other@example.net')")
+        facts = projection.read(self.now)
+        self.assertFalse(facts.email_conflict('customer-A', 'buyer@example.net'))
+        self.assertTrue(facts.email_conflict('customer-C', 'buyer@example.net'))
+        self.assertEqual({'buyer@example.net': 'customer-A'}, facts.exact_customers({'BUYER@example.net'}))
+        self.assertEqual({'basis': 'same_site_email_casefold', 'site': '266',
+                          'source_customer_ids': ['customer-A', 'customer-B']},
+                         facts.identity_evidence('customer-A'))
 
     def test_campaign_reads_order_dimensions_and_coupon_use_from_shared_projection(self):
         from shared_es_facts import SCHEMA
@@ -4067,6 +4116,7 @@ class Integration(unittest.TestCase):
     def test_true_email_conflict_is_visible_in_the_review_queue(self):
         entry = self.create()
         self.source.orders += [order('other', customer='customer-B', uid=101)]
+        self.source.identities['customer-B'] = 'different@example.net'
         self.tick()
         rows = self.service.queue_view('review')['items']
         row = next(row for row in rows if row['id'] == entry['id'])
@@ -4500,6 +4550,49 @@ class Integration(unittest.TestCase):
         self.assertEqual('event_invalid', row['result'].get('reason'))
         self.assertEqual([], self.bridge.sent)
 
+    def test_correction_reads_all_orders_without_ledger_write_lock_then_rechecks_projection(self):
+        entry = self.create()
+        self.source.orders = [order(valid=False)]
+        self.tick(run=False)
+        facts = self.service.facts()
+        check = facts.find_orders
+
+        def read(keys):
+            with self.db() as db:
+                db.execute('PRAGMA busy_timeout=0')
+                db.execute('BEGIN IMMEDIATE')
+            self.source.revision = '20'
+            return check(keys)
+
+        with patch.object(facts, 'find_orders', side_effect=read) as read_orders, \
+                self.assertLogs('maintenance_service', level='INFO') as logs:
+            self.service.update()
+        read_orders.assert_called_once_with({'admin:266:a'})
+        self.assertIn("observed=('publication', '20')", logs.output[-1])
+        self.assertIn(f'expected={facts.token!r}', logs.output[-1])
+        self.assertEqual('reviewing', self.service.ledger.entry(entry['id'])['state'])
+        self.service.update()
+        self.assertEqual('void', self.service.ledger.entry(entry['id'])['state'])
+
+    def test_correction_does_not_void_an_event_changed_during_the_batch_read(self):
+        entry = self.create()
+        self.source.orders = [order(valid=False)]
+        self.tick(run=False)
+        facts = self.service.facts()
+        check = facts.find_orders
+
+        def read(keys):
+            with self.db() as db:
+                db.execute("UPDATE maintenance_events SET last_order_key='admin:266:replaced' WHERE id=?",
+                           (entry['event_id'],))
+            return check(keys)
+
+        with patch.object(facts, 'find_orders', side_effect=read):
+            self.service.update()
+        with self.db() as db:
+            self.assertEqual('active', db.execute('SELECT status FROM maintenance_events WHERE id=?',
+                                                  (entry['event_id'],)).fetchone()[0])
+
     def test_dispatch_discards_failure_if_source_changes_during_template_read(self):
         for first_order in (order(valid=False), dict(order(), amount_usd='499')):
             with self.subTest(first_order=first_order):
@@ -4628,6 +4721,27 @@ class Integration(unittest.TestCase):
         self.service.update()
         self.assertEqual('ready', self.service.ledger.entry(entry['id'])['state'])
 
+    def test_case_variants_keep_pending_case_actionable_on_the_same_observation_day(self):
+        self.source.orders = [order(address='Buyer@example.net')]
+        case_id = 'a' * 32
+        self.insert_case(case_id)
+        entry = self.create()
+        with self.db() as db:
+            db.execute("UPDATE maintenance_cases SET case_id=NULL,status='pending_identity'")
+            body = json.loads(db.execute('SELECT body FROM maintenance_customers').fetchone()[0])
+            db.execute('UPDATE maintenance_customers SET body=?', (json.dumps(dict(body, email_conflict=True)),))
+        self.source.orders.append(dict(order('other', 'customer-B', 401, 'buyer@example.net'), gid='42'))
+        self.tick()
+        view = self.service.customer_view('customer-A')
+        self.assertFalse(view['customer']['email_conflict'])
+        self.assertEqual(['customer-A', 'customer-B'], view['customer']['identity_link']['source_customer_ids'])
+        self.assertEqual('pending_identity', view['case']['status'])
+        self.assertEqual([case_id], view['matching_cases'])
+        self.assertEqual('reviewing', self.service.ledger.entry(entry['id'])['state'])
+        self.service.resolve_case('admin', dict(customer_id='customer-A', case_id=case_id, request_id='selected'))
+        self.tick()
+        self.assertEqual('ready', self.service.ledger.entry(entry['id'])['state'])
+
     def test_new_case_conflict_after_review_prevents_dispatch_until_admin_selection(self):
         entry = self.create()
         self.service.update()
@@ -4749,27 +4863,24 @@ class Integration(unittest.TestCase):
         self.assertEqual('issued', self.service.ledger.entry(entry['id'])['state'])
         self.assertEqual('buyer@example.com', self.bridge.sent[0][1])
 
-    def test_casefold_collision_is_visible_and_neither_identity_can_dispatch(self):
+    def test_same_email_case_variants_count_as_one_customer_with_both_fc_orders(self):
         self.source.orders = [order(address='Buyer@example.com'),
                               order('b', 'customer-B', 101, 'buyer@example.com')]
         self.rule()
         self.tick()
         self.tick(2)
-        items = self.service.queue_view('review')['items']
-        self.assertEqual({'customer-A', 'customer-B'}, {row['customer_id'] for row in items})
-        self.assertEqual({'pending_identity'}, {row['identity_status'] for row in items})
-        self.assertEqual({'reviewing'}, {row['state'] for row in items})
-        self.assertEqual({'pending_identity'}, {row['case_status'] for row in self.service.group_view()['items']})
-        self.service.decide_entries('admin', dict(ids='all', decision='confirmed'))
-        self.service.dispatch()
-        self.assertEqual([], self.bridge.sent)
+        customer = self.service.customer_view('customer-A')['customer']
+        self.assertEqual('1000.00', customer['amount_usd'])
+        self.assertEqual(['customer-A', 'customer-B'], customer['identity_link']['source_customer_ids'])
+        self.assertEqual(1, sum(group['count'] for group in self.service.group_view()['groups']))
 
-    def test_new_casefold_collision_in_latest_identities_defers_existing_confirmation(self):
+    def test_different_email_evidence_in_latest_identities_defers_existing_confirmation(self):
         self.source.orders = [order(address='Buyer@example.com')]
         entry = self.create()
         self.service.update()
         self.service.decide_entries('admin', dict(ids='all', decision='confirmed'))
         self.source.orders.append(order('b', 'customer-B', 101, 'buyer@example.com'))
+        self.source.identities['customer-B'] = 'different@example.net'
         self.tick(run=False)
         self.service.dispatch()
         item, = self.service.queue_view('delivery')['items']
@@ -4779,6 +4890,7 @@ class Integration(unittest.TestCase):
         self.assertEqual([], self.bridge.sent)
 
         self.source.orders.pop()
+        self.source.identities.clear()
         self.tick(run=False)
         self.now += timedelta(minutes=2)
         self.service.dispatch()
@@ -4801,6 +4913,7 @@ class Integration(unittest.TestCase):
         blocked, last = entries[:100], entries[-1]
         for i, entry in enumerate(blocked):
             self.source.orders.append(order(f'collision-{i}', f'collision-{i}', 2000+i, entry['email']))
+            self.source.identities[f'collision-{i}'] = f'different-{i}@example.net'
         self.tick(run=False)
 
         with self.assertLogs('maintenance_service', level='WARNING'):

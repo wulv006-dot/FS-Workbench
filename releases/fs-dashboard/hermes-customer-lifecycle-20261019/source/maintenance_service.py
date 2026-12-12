@@ -24,7 +24,7 @@ from maintenance_ledger import (AWAITING, DISPATCHED_PENDING, IN_FLIGHT, MANUAL_
 from maintenance_outreach import Outreach, TEMPLATE_PATH, coupon_validity
 from maintenance_review import (CouponIndex, canonical, coupon_time, digest, email_key,
                                 manual_evidence, member_id, review_evidence, valid_email)
-from maintenance_sources import AdminFacts, UserProjection, locally_flagged_order
+from maintenance_sources import AdminFacts, ProjectionChanged, UserProjection, locally_flagged_order
 from maintenance_stages import (BANDS, FOLLOW_UP, GID, RANK, cohort, coupon_terms, day_end, matches_rule,
                                 mid_band, new_event, payment, rank_customers, stock_event)
 from vip_maintenance import PREFERRED, UK_US, case_closed, events_for, worker_error
@@ -130,6 +130,7 @@ def index_case_identities(db):
 
 def matching_cases(db, customer, case_index=None):
     ident, email = customer['customer_id'], email_key(customer['email'])
+    aliases = customer.get('identity_link', {}).get('source_customer_ids', (ident,))
     exact, conflicts = [], []
     uid_conflict = False
     uid = member_id(customer.get('uid'))
@@ -141,7 +142,7 @@ def matching_cases(db, customer, case_index=None):
     for case, emails, uids in candidates:
         if not (email in emails or uid and uid in uids) or case_closed(db, case['id']):
             continue
-        if emails == {email} and case['customer_id'] in (None, ident):
+        if emails == {email} and (case['customer_id'] is None or case['customer_id'] in aliases):
             exact.append(case['id'])
         else:
             conflicts.append(case['id'])
@@ -184,15 +185,20 @@ def case_binding(db, customer, *, entering_stage=False, case_index=None):
     if prior and prior['status'] == 'pending_identity':
         return None, 'pending_identity', exact, conflicts, reason
     ambiguous = bool(conflicts or len(exact) > 1)
-    if prior and prior['case_id'] in exact:
-        if not ambiguous:
-            return prior['case_id'], 'linked', exact, conflicts, None
+    if prior is None and not ambiguous and exact and customer.get('identity_link'):
+        owner = db.execute('SELECT customer_id FROM maintenance_cases WHERE case_id=?', (exact[0],)).fetchone()
+        if owner:
+            return exact[0], 'linked', exact, conflicts, None
+    if prior and prior['case_id'] in exact and not ambiguous:
+        return prior['case_id'], 'linked', exact, conflicts, None
+    if prior and prior['status'] == 'linked':
         resolution = db.execute("SELECT after_json FROM maintenance_changes WHERE action='case_link' "
                                 'AND subject=? ORDER BY rowid DESC LIMIT 1', (ident,)).fetchone()
         if resolution:
             selected = json.loads(resolution['after_json'])
-            if (selected.get('case_id'), selected.get('candidates')) == (prior['case_id'], [exact, conflicts]):
-                return prior['case_id'], 'linked', exact, conflicts, None
+            if (selected['case_id'] in exact and prior['case_id'] in (None, selected['case_id'])
+                    and selected.get('candidates') == [exact, conflicts]):
+                return selected['case_id'], 'linked', exact, conflicts, None
     if ambiguous or (prior and not (entering_stage and case_closed(db, prior['case_id']))):
         return None, 'pending_identity', exact, conflicts, reason
     return None, 'unlinked', exact, conflicts, reason
@@ -229,11 +235,13 @@ def contact_evidence(db, customer):
     return case_contacts(db, case_id)
 
 
-def event_order_valid(facts, event, customer):
+def event_order_valid(facts, event, customer, orders=None):
     if not event or event['status'] != 'active' or event['customer_id'] != customer:
         return False
-    order = facts.find_order(event['last_order_key'])
-    return bool(order and order['valid'] and order['customer_id'] == customer and str(order['gid']) == GID)
+    key = event['last_order_key']
+    order = facts.find_order(key) if orders is None else orders.get(key)
+    return bool(order and order['valid'] and order['customer_id'] in facts.identity_ids(customer)
+                and str(order['gid']) == GID)
 
 
 def dispatch_event(db, row):
@@ -306,23 +314,27 @@ class RecommendationPool:
         rules = sorted((rule for rule in rules if rule['enabled'] and rule['template']),
                        key=lambda rule: (rule['priority'], rule['id']))
         entries = defaultdict(list)
+        owners = {alias: customer['customer_id'] for customer in customers
+                  for alias in customer.get('identity_link', {}).get('source_customer_ids', (customer['customer_id'],))}
         rows = db.execute('SELECT e.*, v.body AS event_body, v.status AS event_status '
                           'FROM maintenance_entries e JOIN maintenance_events v ON v.id=e.event_id '
-                          'JOIN maintenance_customers c ON c.customer_id=e.customer_id ORDER BY e.created_at,e.id')
+                          'ORDER BY e.created_at,e.id')
         for row in rows:
-            if row['rule_id'] == MANUAL_RULE and not outreach:
+            ident = owners.get(row['customer_id'])
+            if ident is None or (row['rule_id'] == MANUAL_RULE and not outreach):
                 continue
             entry = entry_view(row)
             entry['event'] = json.loads(entry.pop('event_body'))
-            entries[entry['customer_id']].append(entry)
+            entries[ident].append(entry)
         return rank_customers(customers, bands=bands), rules, entries
 
     def _candidate(self, db, customer, at, exclusions, case_index, *, outreach=False):
         ident = customer['customer_id']
         address = customer['email']
         grants, usage = exclusions
-        if (not valid_email(address) or customer.get('email_conflict') or ident in grants
-                or (not outreach and active_customer(db, ident, at))
+        aliases = customer.get('identity_link', {}).get('source_customer_ids', (ident,))
+        if (not valid_email(address) or customer.get('email_conflict') or grants.intersection(aliases)
+                or (not outreach and active_customer(db, ident, at, aliases=aliases))
                 or any(not str((row.get('memberCoupon') or {}).get('grant_batch_no') or '').startswith('FCSM_')
                        for row in usage.for_customer(ident)['matched'])):
             return None
@@ -334,7 +346,7 @@ class RecommendationPool:
         # A case may have been closed or replaced since the last actual contact.
         email = email_key(address)
         exact_history = [case['id'] for case, emails, _ in case_index[0][email]
-                         if emails == {email} and case['customer_id'] in (None, ident)]
+                         if emails == {email} and (case['customer_id'] is None or case['customer_id'] in aliases)]
         contacts = (coupon_time(row['contacted_at'] or row['at'])
                     for historical_id in exact_history for row in case_contacts(db, historical_id))
         last_contact = max((contact for contact in contacts if contact <= at), default=None)
@@ -569,10 +581,19 @@ class Maintenance:
         dispatch = os.environ.get('FS_CUSTOMER_MAINTENANCE_DISPATCH') == '1'
         if dispatch:
             from maintenance_mail_recovery import run
-            run(self.coupon_mail)
-        self.coupon_mail.run()
-        self.reminder_mail.run()
-        self.mid.run(dispatch=dispatch)
+            self.mail_step('recovery', lambda: run(self.coupon_mail))
+        self.mail_step('coupon', lambda: self.coupon_mail.run())
+        self.mail_step('reminder', lambda: self.reminder_mail.run())
+        self.mail_step('mid', lambda: self.mid.run(dispatch=dispatch))
+
+    @staticmethod
+    def mail_step(name, run):
+        try:
+            status = run()
+        except Exception as error:
+            LOGGER.error('Maintenance mail %s failed: %s', name, worker_error(error))
+        else:
+            LOGGER.info('Maintenance mail %s %s', name, status or 'completed')
 
     @cached_property
     def mid(self):
@@ -610,6 +631,7 @@ class Maintenance:
                 break
             self._day(facts, day, config, at)
             day += timedelta(days=1)
+        self._refresh_identity_links(facts)
         self._void_corrected(facts, at)
         try:
             self.recommendation_pool.enqueue_stock(facts, self.clock)
@@ -619,17 +641,57 @@ class Maintenance:
             return False
         return True
 
+    def _require_projection(self, facts):
+        observed = self.source.token()
+        if observed != facts.token:
+            raise ProjectionChanged(facts.token, observed)
+
+    def _refresh_identity_links(self, facts):
+        # Older daily rows become actionable as soon as the association is available.
+        with self.ledger.db() as db:
+            rows = db.execute('SELECT customer_id,body FROM maintenance_customers').fetchall()
+        changes = []
+        for ident, raw in rows:
+            customer = json.loads(raw)
+            conflict = facts.email_conflict(ident, customer['email'])
+            evidence = facts.identity_evidence(ident)
+            if conflict == customer.get('email_conflict') and evidence == customer.get('identity_link', {}):
+                continue
+            if evidence:
+                customer['identity_link'] = evidence
+            else:
+                customer.pop('identity_link', None)
+            customer['email_conflict'] = conflict
+            changes.append((canonical(customer), ident, raw))
+        if changes:
+            with self.ledger.db(write=True) as db:
+                db.executemany('UPDATE maintenance_customers SET body=? WHERE customer_id=? AND body=?', changes)
+                self._require_projection(facts)
+
     def _void_corrected(self, facts, at):
-        with self.ledger.db(write=True) as db:
+        with self.ledger.db() as db:
             active = db.execute("SELECT * FROM maintenance_events WHERE status='active'").fetchall()
-            for row in active:
-                if event_order_valid(facts, row, row['customer_id']):
-                    continue
-                last = coupon_time(json.loads(row['body'])['last_paid_at']).astimezone(SHANGHAI).date()
-                if not facts.covered(day_end(last)-timedelta(days=1), day_end(last)):
-                    continue
-                db.execute("UPDATE maintenance_events SET status='void' WHERE id=?", (row['id'],))
-                self.ledger.void(db, at, ACTOR, event_id=row['id'])
+        if not active:
+            return
+        orders = facts.find_orders({row['last_order_key'] for row in active})
+        corrected = []
+        for row in active:
+            if event_order_valid(facts, row, row['customer_id'], orders):
+                continue
+            end = day_end(coupon_time(json.loads(row['body'])['last_paid_at']).astimezone(SHANGHAI).date())
+            if facts.covered(end - timedelta(days=1), end):
+                corrected.append(row)
+        if not corrected:
+            return
+        with self.ledger.db(write=True) as db:
+            self._require_projection(facts)
+            for row in corrected:
+                changed = db.execute("UPDATE maintenance_events SET status='void' WHERE id=? AND status='active' "
+                                     'AND customer_id=? AND last_order_key=? AND body=?',
+                                     (row['id'], row['customer_id'], row['last_order_key'], row['body']))
+                if changed.rowcount:
+                    self.ledger.void(db, at, ACTOR, event_id=row['id'])
+            self._require_projection(facts)
 
     def _day(self, facts, day, config, at):
         current = facts.stage_cohort(day, config)
@@ -674,7 +736,8 @@ class Maintenance:
             logs.extend(self.admin.logs(start, end))
             start = end
         numbers = {str(log['order_no']) for log in logs if log.get('order_no')}
-        owners = self.source.coupon_orders(numbers, facts.token)
+        owners = [dict(row, customer_id=facts.canonical_customer(row['customer_id']))
+                  for row in self.source.coupon_orders(numbers, facts.token)]
         index = CouponIndex(owners, logs, facts.uid_customers if logs else {})
         self._usage = (at, index, facts.token)
         return index
@@ -932,13 +995,14 @@ class Maintenance:
         payments = [dict(order_key=row['order_key'], paid_at=row['paid_at'])
                     for row in normal if payment_start <= payment(row) <= at]
 
-        used = logs.for_customer(customer)
+        owner = facts.canonical_customer(customer)
+        used = logs.for_customer(owner)
         # Automatic batches are already covered by the local ledger.
         used['matched'] = [row for row in used['matched'] if not str(
             (row.get('memberCoupon') or {}).get('grant_batch_no') or '').startswith('FCSM_')]
         uids = {member_id(row.get('uid')) for row in orders} - {None}
         relevant = [dict(uid=uid, customer_id=cid) for uid in uids for cid in facts.uid_customers[uid]]
-        coupons = manual_evidence(relevant, customer, at, self.admin.grants, used)
+        coupons = manual_evidence(relevant, owner, at, self.admin.grants, used)
         return dict(coupons=coupons, payments=payments, exceptions=exceptions, event_at=event_at,
                     last_normal_paid_at=last_normal['paid_at'] if last_normal else None)
 
@@ -952,7 +1016,7 @@ class Maintenance:
             raise LookupError('maintenance_contact_evidence_missing')
         email = last.get('email')
         return dict(customer_id=customer, email=email, uid=last.get('uid'),
-                    email_conflict=facts.email_conflict(customer, email))
+                    email_conflict=facts.email_conflict(customer, email), identity_link=facts.identity_evidence(customer))
 
     @staticmethod
     def _local_evidence(db, entry, at, evidence, current):
@@ -976,7 +1040,8 @@ class Maintenance:
             "SELECT details FROM maintenance_transitions WHERE entry_id=? AND prior='needs_decision' "
             "AND next='ready' ORDER BY rowid DESC LIMIT 1", (entry['id'],)).fetchone()
         approved = json.loads(approval['details'])['evidence']['decision_evidence'] if approval else ()
-        return review_evidence(**evidence, automatic=active_customer(db, customer, at), contacts=contacts,
+        aliases = current['identity_link'].get('source_customer_ids', (customer,))
+        return review_evidence(**evidence, automatic=active_customer(db, customer, at, aliases=aliases), contacts=contacts,
                                at=at, approved=approved)
 
     def review(self, entry, facts, at, logs):
@@ -1074,10 +1139,12 @@ class Maintenance:
         revision = (facts.token, at.astimezone(SHANGHAI).date(), version, self._rule_generation)
         if self._advanced_revision == revision and not expiring and not self.ledger.review_queue(at, limit=1):
             return
-        if self.advance(facts, config):
-            self._advanced_revision = revision
-        else:
+        try:
+            self._advanced_revision = revision if self.advance(facts, config) else None
+        except ProjectionChanged as error:
             self._advanced_revision = None
+            LOGGER.info('Maintenance update waiting for current projection: %s', worker_error(error))
+            return
         reviewing = self.ledger.review_queue(at)
         if not reviewing:
             return
@@ -1104,7 +1171,8 @@ class Maintenance:
                 detail = str(error)
                 code = detail if re.fullmatch(r'maintenance_[a-z_]+', detail) else type(error).__name__
                 self.ledger.fail_review(entry['id'], self.clock(), code)
-                failures[worker_error(error) if isinstance(error, sqlite3.OperationalError) else code] += 1
+                failures[worker_error(error) if isinstance(error, (sqlite3.OperationalError, ProjectionChanged))
+                         else code] += 1
         if failures:
             LOGGER.warning('Maintenance review failures by cause: %s', dict(failures))
 
@@ -1372,9 +1440,13 @@ class Maintenance:
                 raise ValueError('maintenance_case_email_mismatch')
             at = self.clock()
             ident = value or create_case(db, customer, at)
-            store_case_link(db, customer_id, ident, 'linked')
+            # One stored owner per case. An existing alias owner retains its original link.
+            linked = db.execute('SELECT customer_id FROM maintenance_cases WHERE case_id=?', (ident,)).fetchone()
+            store_case_link(db, customer_id, None if linked and linked['customer_id'] != customer_id else ident, 'linked')
             after = {'selected': value, 'case_id': ident}
             resolution = dict(after, candidates=[exact if value else [ident], conflicts])
+            if customer.get('identity_link'):
+                resolution['identity_link'] = customer['identity_link']
             db.execute('INSERT INTO maintenance_changes VALUES(?,?,?,?,?,?,?)',
                        (request_id, actor, 'case_link', customer_id, 'null', canonical(resolution), stamp(at)))
             return after
