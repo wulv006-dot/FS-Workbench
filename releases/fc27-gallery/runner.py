@@ -167,8 +167,17 @@ def run_task(job, manager, storefront_reader=collect_storefront):
         persist(job)  # Durable intent before POST: no blind retry after interruption.
         try:
             api(manager, product_path(step['product_id']), payload)
-            after = read_row(manager, package, platform)
-            if not verify_saved(current, after, package, platform) or tier_prices(after['more']['lv_price']) != tier_prices(step['after']):
+            target_prices = tier_prices(step['after'])
+            for attempt in range(3):
+                if attempt:
+                    time.sleep(5)
+                after = read_row(manager, package, platform)
+                prices = after['more']['lv_price']
+                if verify_saved(current, after, package, platform) and tier_prices(prices) == target_prices:
+                    break
+                record.setdefault('readback_mismatches', []).append({'checked_at': now(), 'prices': prices.split(',')})
+                persist(job)
+            else:
                 raise ValueError('write_readback_mismatch')
         except Exception as error:
             record['status'] = 'uncertain'

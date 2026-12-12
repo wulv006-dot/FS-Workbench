@@ -349,6 +349,56 @@ class GalleryRunTests(unittest.TestCase):
             self.assertEqual(job['steps'][-1]['status'], 'uncertain')
             self.assertEqual(job['steps'][-1]['reason'], 'backend_request_rejected')
 
+    def test_write_readback_retries_only_reads_and_records_mismatch_prices(self):
+        from runner import run_task
+        from storage import read
+
+        product = 188201267
+        route = '/admin/goods.Goods/edit'
+
+        class StaleReadback(FakeAdmin):
+            def __init__(self, stale_reads):
+                super().__init__()
+                self.old_prices = self.rows[product]['more']['lv_price']
+                self.stale_reads = stale_reads
+                self.written = False
+
+            def request(self, path, *, data, token):
+                status, body = super().request(path, data=data, token=token)
+                url = urlsplit(path)
+                if url.path == route and parse_qs(url.query).get('id') == [str(product)]:
+                    if data is not None:
+                        self.written = True
+                    elif self.written and self.stale_reads:
+                        self.stale_reads -= 1
+                        result = json.loads(body)
+                        result['data']['row']['more']['lv_price'] = self.old_prices
+                        return status, json.dumps(result).encode()
+                return status, body
+
+        for stale_reads in (2, 3):
+            with (self.subTest(stale_reads=stale_reads), TemporaryDirectory() as root,
+                  patch('runner.ROOT', Path(root)), patch('time.sleep') as sleep):
+                admin = StaleReadback(stale_reads)
+                job = {'id': 'apply', 'kind': 'apply', 'revision': 1, 'settings': SETTINGS}
+                if stale_reads == 2:
+                    run_task(job, admin, storefront_reader=offline_storefront)
+                    self.assertEqual(job['status'], 'confirmed')
+                else:
+                    with self.assertRaisesRegex(ValueError, 'write_uncertain_do_not_replay'):
+                        run_task(job, admin, storefront_reader=offline_storefront)
+                    self.assertEqual(job['steps'][-1]['status'], 'uncertain')
+                    self.assertEqual(job['steps'][-1]['reason'], 'write_readback_mismatch')
+                    self.assertFalse(any(path == '/admin/tools.Caches/clear' for path, _, _ in admin.calls))
+                saved = read(Path(root, 'jobs', 'apply.json'))
+                step = next(x for x in saved['steps'] if x['product_id'] == product)
+                self.assertEqual([x['prices'] for x in step['readback_mismatches']],
+                                 [admin.old_prices.split(',')] * stale_reads)
+                self.assertEqual([args[0] for args, _ in sleep.call_args_list], [5, 5])
+                writes = [payload for path, query, payload in admin.calls
+                          if path == route and query.get('id') == [str(product)] and payload is not None]
+                self.assertEqual(len(writes), 1)
+
     def test_preview_reports_incremental_and_storefront_totals_without_admin_writes(self):
         from runner import run_task
 
