@@ -3778,6 +3778,48 @@ def recover_curve_cost_alerts(snapshot_id, operation_id, *, check_completed=Fals
                       snapshot_id, operation_id)
 
 
+def _container_start_refusal(op, step, path):
+    """The V6 writer atomically creates its audit before any business POST."""
+    history = step.get('receipt_history') or []
+    ident = op['operation_id']
+    if (len(history) != 1 or history[0]['state'] != 'UNKNOWN'
+            or history[0]['receipt'] != dict(status='UNKNOWN', reason='process_output_invalid',
+                                              exit_code=125, write_protocol=CURVE_WRITE_PROTOCOL)
+            or step['receipt'] != dict(status='UNKNOWN', reason='pricing_curve_original_audit_unconfirmed',
+                                       execution_id=ident, write_protocol=CURVE_WRITE_PROTOCOL)):
+        return None
+
+    from coin_all_sync_job import editable, read_row
+    from fc_shared_admin import SessionManager, read_private_config
+
+    bundle = op['bundle']
+    try:
+        # Docker's exit code alone cannot distinguish a lost client from a
+        # failed launch. Even a removed audit would have changed the directory.
+        modified = path.parent.stat().st_mtime_ns
+        if modified >= instant(step['dispatched_at']).timestamp() * 1e9 or path.is_symlink():
+            return None
+        selected = curve_dispatch_platforms(bundle)
+        if not selected or selected != op['dispatch_context']['selected'] or bundle['decision_bundle_id'] != ident:
+            return None
+        manager = SessionManager(read_private_config())
+        hashes = {}
+        for platform in selected:
+            before = bundle['before_action']['curves'][platform]['native_payload']
+            expected = {'0': fingerprint(editable(before)), '266': bundle['curve_primary_before_hashes'][platform]}
+            live = {str(site): fingerprint(editable(read_row(manager, platform, site))) for site in (0, 266)}
+            if live != expected:
+                return None
+            hashes[platform] = live
+        if path.exists() or path.parent.stat().st_mtime_ns != modified:
+            return None
+    except (OSError, ValueError, KeyError, TypeError) as exc:
+        LOG.warning('curve_container_readback_failed operation_id=%s error=%s', ident, type(exc).__name__)
+        return None
+    return dict(reason='pricing_curve_container_not_started', exit_code=125, writer_started=False,
+                audit_directory_mtime_ns=modified, before_hashes=hashes, checked_at=clock().isoformat())
+
+
 def _reconcile_curve(op, *, retry_readback=True):
     """Recover claimed work from the original F4 audit and read-only transport."""
     from .adapters import reconcile_base
@@ -3829,6 +3871,11 @@ def _reconcile_curve(op, *, retry_readback=True):
                            and prior.get('write_protocol') == CURVE_WRITE_PROTOCOL
                            and prior.get('execution_id', ident) == ident
                            and (prior.get('business_dispatch_started') is False or prior.get('exit_code') == 75))
+    if retry_readback and audit is None and recovered is None and not step.get('transport_claimed_at'):
+        refusal = _container_start_refusal(op, step, path)
+        if refusal:
+            prior = refusal
+            refused_before_send = True
     if (audited_not_sent or refused_before_send) and not step.get('transport_claimed_at'):
         receipt = dict(prior, status='NOT_SENT', write_protocol=CURVE_WRITE_PROTOCOL, execution_id=ident,
                        business_dispatch_started=False)

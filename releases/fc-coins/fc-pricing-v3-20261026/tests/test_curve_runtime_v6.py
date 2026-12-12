@@ -1471,6 +1471,57 @@ class CurveRuntime(unittest.TestCase):
         self.assertFalse(self.leased())
         self.dispatch.assert_called_once()
 
+    def failed_container_start(self, code=125):
+        import os
+        from test_curve_writer_v6 import PRIMARY_ID
+
+        self.prepare()
+        os.utime(self.audit_path.parent, (1, 1))
+        self.bundle['curve_primary_before_hashes'] = {
+            PLATFORM: fingerprint(writer.editable(self.transport.rows[PRIMARY_ID]))}
+        self.bundle.pop('sha256')
+        self.bundle['sha256'] = fingerprint(self.bundle)
+        self.dispatch.side_effect = None
+        self.dispatch.return_value = dict(status='UNKNOWN', write_protocol=CURVE_WRITE_PROTOCOL,
+                                          exit_code=code, reason='process_output_invalid')
+        first = self.execute()
+        self.assertEqual(first['status'], 'UNKNOWN')
+        self.assertEqual(first['steps'][0]['receipt']['reason'], 'pricing_curve_original_audit_unconfirmed')
+        self.addCleanup(self.dispatch.assert_called_once)
+        self.addCleanup(self.reconcile.assert_not_called)
+        self.addCleanup(self.assertEqual, self.transport.posts, [])
+
+    def test_failed_container_start_recovers_original_only_after_both_tables_match(self):
+        from test_curve_writer_v6 import ALL_ID, PRIMARY_ID
+
+        self.failed_container_start()
+        with patch('fc_shared_admin.SessionManager', return_value=self.transport):
+            for goods_id in (ALL_ID, PRIMARY_ID):
+                with patch.dict(self.transport.rows[goods_id], unit_price='0.98'):
+                    self.assertEqual(runtime.reconcile(OPERATION)['status'], 'UNKNOWN')
+                    self.assertTrue(self.leased())
+            closed = runtime.reconcile(OPERATION)
+        self.assertEqual(closed['status'], 'CANCELLED_NOT_SENT')
+        self.assertEqual(closed['cancellation_reason'], 'pricing_curve_container_not_started')
+        self.assertEqual(closed['steps'][0]['receipt_history'][0]['receipt']['exit_code'], 125)
+        self.assertFalse(closed['write_performed'])
+        self.assertFalse(self.leased())
+        self.assertEqual(runtime.reconcile(OPERATION), closed)
+
+    def test_missing_audit_after_directory_change_cannot_prove_container_not_started(self):
+        self.failed_container_start()
+        self.save_audit({'status': 'RUNNING'})
+        self.audit_path.unlink()
+        with patch('fc_shared_admin.SessionManager', return_value=self.transport):
+            self.assertEqual(runtime.reconcile(OPERATION)['status'], 'UNKNOWN')
+        self.assertTrue(self.leased())
+
+    def test_timeout_without_audit_and_unchanged_prices_stays_unknown(self):
+        self.failed_container_start(code=124)
+        with patch('fc_shared_admin.SessionManager', return_value=self.transport):
+            self.assertEqual(runtime.reconcile(OPERATION)['status'], 'UNKNOWN')
+        self.assertTrue(self.leased())
+
     def test_original_f4_audit_proves_send_intent_was_not_dispatched(self):
         self.prepare()
         def refuse(_):
