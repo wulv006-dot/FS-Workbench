@@ -153,6 +153,13 @@ class MaintenanceRelease(unittest.TestCase):
         self.assertTrue(all(name.startswith('source/coupon-email-templates/') for name in targets))
         self.assertEqual(set(), new_files)
 
+    def test_realized_effects_scope_only_replaces_existing_program_files(self):
+        targets, new_files = delta.SCOPES['customer-zone-realized-effects-20261212']
+        self.assertEqual({'frontend/index.html', 'frontend/phase.js', 'source/maintenance_contact_effects.py',
+                          'source/maintenance_mid.py', 'source/maintenance_mid_effects.py',
+                          'source/maintenance_ledger.py'}, set(targets))
+        self.assertFalse(new_files)
+
     def test_mid_email_funnel_scope_updates_only_existing_funnel_files(self):
         targets, new_files = delta.SCOPES['customer-zone-mid-email-funnel-20261211']
         self.assertEqual({

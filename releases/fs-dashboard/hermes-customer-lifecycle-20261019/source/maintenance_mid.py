@@ -10,7 +10,8 @@ from subprocess import SubprocessError
 from customer_segments import load_config
 from maintenance_email import (MAX_DAILY_LIMIT, CouponMail, campaign_mail_history, frequency_reason, mail_countries,
                                mail_slots, quiet_hours)
-from maintenance_ledger import AWAITING, REVOCABLE, enqueue_entry, fetch_entry, fetch_rule, quota_used, stamp, transition
+from maintenance_ledger import (AWAITING, DISPATCHED_PENDING, REVOCABLE, enqueue_entry, fetch_entry, fetch_rule,
+                                quota_used, stamp, transition)
 from maintenance_review import SHANGHAI, canonical, coupon_time, digest, email_key, valid_email
 from maintenance_stages import cohort, day_end, day_start, stock_event
 
@@ -390,7 +391,8 @@ class MidRetention:
             raise ValueError('maintenance_mid_effect_date')
         with self.ledger.db() as db:
             members = [dict(row) for row in db.execute(
-                'SELECT m.*,e.batch FROM maintenance_mid_enrollments m LEFT JOIN maintenance_entries e '
+                f"SELECT m.*,e.batch,CASE WHEN e.state='issued' OR ({DISPATCHED_PENDING}) THEN e.dispatch_at END AS action_at "
+                'FROM maintenance_mid_enrollments m LEFT JOIN maintenance_entries e '
                 'ON e.id=m.entry_id WHERE m.experiment=? AND enrolled_at<?',
                 (EXPERIMENT, stamp(min(day_end(day), now + timedelta(microseconds=1)))))]
         return measure(self.maintenance, members, BANDS, day, period, now)

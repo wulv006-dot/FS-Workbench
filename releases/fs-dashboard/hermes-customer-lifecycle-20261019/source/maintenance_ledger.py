@@ -507,7 +507,8 @@ class Ledger:
                 retry_at = None
                 if expected == 'pending_register' or state == 'pending_register':
                     age = at - coupon_time(row['dispatch_at'] or row['created_at'])
-                    delay = timedelta(minutes=5) if age < timedelta(hours=1) else timedelta(hours=1)
+                    delay = (timedelta(minutes=5) if age < timedelta(hours=1) else
+                             timedelta(hours=1) if age <= timedelta(days=1) else timedelta(hours=6))
                     retry_at = stamp(at + delay)
                 db.execute('INSERT OR REPLACE INTO maintenance_reconcile_checks(entry_id,retry_at) VALUES(?,?)',
                            (ident, retry_at))
