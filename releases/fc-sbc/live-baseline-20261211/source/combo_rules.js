@@ -33,9 +33,8 @@ const ComboRules = (() => {
     const rows=data.rows.map((raw,index)=>{
       const id=raw.sid, item={...raw,index,k:0};
       if(raw.issue)return item;
-      const highest=platforms.reduce((p,q)=>fixed(raw.prices[p])>=fixed(raw.prices[q])?p:q);
-      item.highest=highest;
-      const anchor=locked[id]??raw.prices[highest];
+      const anchor=locked[id]??raw.prices.PS;
+      item.comboOnly=fixed(raw.prices.PS)<scale;
       anchors[id]=anchor;
       item.anchor=anchor;
       const automatic=bands.find(b=>fixed(anchor)<b.ceiling)?.k??0;
@@ -54,11 +53,11 @@ const ComboRules = (() => {
         totals[p]=usd(sum*factor,scale**3n);
         const separate=fixed(usd(fixed(raw.prices[p])+fixed(data.tiers[p][item.k])));
         const saved=separate-fixed(totals[p]);
-        savings[p]=saved>0n ? Number(saved*100n/separate) : 0;
+        savings[p]=!item.comboOnly && saved>0n ? Number(saved*100n/separate) : 0;
       }
       item.totals=totals;
       item.savings=savings;
-      paired.push(single);
+      if(!item.comboOnly)paired.push(single);
       const name=item.combo_name||item.title;
       combos.push({...item,combo:true,title:'[SBC + '+item.k+'K Coins] '+name,
         description:'Full completion of '+name+' plus '+(item.k*1000).toLocaleString('en-US')+

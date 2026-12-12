@@ -86,21 +86,86 @@ def _changes(app, row, plan, receipt):
     return changes
 
 
+def _verify_ordinary(client, op, status, *, check_price=False):
+    g = client.get_goods(op["pid"])
+    identity = dict(id=op["pid"], mid=op["mid"], gid=1327, cid=op["cid"], aid=op["aid"],
+                    title=op["title"], status=status, site_id=266, num=1)
+    if (any(str(g.get(k)) != str(v) for k, v in identity.items())
+            or check_price and Decimal(str(g["price"])) != Decimal(op["price"])):
+        raise ValueError(f"普通版商品 {op['pid']} 身份、状态或价格不符，核对操作 {op['id']}")
+
+
+def _visibility(client, row, plan, ops, journal, result, dry_run):
+    # 只操作主站已有商品。组合已核验后才允许停止单卖，不切换跨站模型。
+    target = int(Decimal(row["prices"]["PS"]) >= 1)
+    statuses = row["ordinary_status"]
+    if not target:
+        result["combo_only"] += 1
+    if not row["model_on"]:
+        if target:
+            raise ValueError("普通版共享模型已关闭，需核对跨站恢复范围")
+        return
+    platforms = [p for p in sbc_combo.AREAS if statuses[p] != target]
+    if not platforms:
+        return
+    source = sbc_models.read_model(client, row["mid"])
+    if (int(source["id"]) != row["mid"] or int(source["status"]) != 1
+            or source["title"] != row["title"] or sbc_models.model_set_id(source) != plan["sid"]):
+        raise ValueError("普通版模型或期次变化")
+    pending = []
+    for p, aid in sbc_combo.AREAS.items():
+        op = dict(kind="ordinary", id=str(time.time_ns()), mid=row["mid"], pid=row["pids"][p],
+                  cid=row["cid"], title=row["title"], aid=aid, price=row["prices"][p], sid=row["sid"],
+                  previous=statuses[p], target=target, state="unknown")
+        _verify_ordinary(client, op, statuses[p], check_price=True)
+        if p in platforms:
+            if target:
+                last = next((old for old in reversed(ops) if old.get("kind") == "ordinary"
+                             and old["sid"] == op["sid"] and old["pid"] == op["pid"]), None)
+                if not last or last["target"] != 0 or last["state"] != "confirmed":
+                    raise ValueError("普通版没有本期自动停售记录，保留手动停售")
+            pending.append(op)
+    for op in pending:
+        if not dry_run:
+            ops.append(op)
+            sbc_models.write_receipts(journal, ops)
+            reply = client._json("POST", "/admin/goods.Goods/edit",
+                                 json_body={"id": op["pid"], "status": target})
+            if str(reply.get("code")) != "1":
+                raise ValueError(f"普通版商品 {op['pid']} 没有成功回执")
+            # Admin 接受状态写入后，商品详情可能短暂返回旧状态。只重读，不重发。
+            for attempt in range(3):
+                try:
+                    _verify_ordinary(client, op, target)
+                    break
+                except ValueError:
+                    if attempt == 2:
+                        raise
+                    time.sleep(1)
+            op["state"] = "confirmed"
+            sbc_models.write_receipts(journal, ops)
+        result["ordinary_on" if target else "ordinary_off"] += 1
+
+
 def run(app, *, discover, dry_run=False):
     client = app.SESSION.client
     journal = app.OUTPUT_DIR / "sbc-combo-prices.json"
     ops = json.loads(journal.read_text(encoding="utf-8")) if journal.exists() else []
-    result = dict(ok=True, checked=0, changed=0, created=0, held=0, unmatched=[], errors=[])
+    result = dict(ok=True, checked=0, changed=0, created=0, held=0, unmatched=[], errors=[],
+                  combo_only=0, ordinary_on=0, ordinary_off=0)
     try:
         for op in ops:
             if op["state"] == "confirmed":
                 continue
-            _check_price(client, op, op["target"])
+            if op.get("kind") == "ordinary":
+                _verify_ordinary(client, op, op["target"])
+            else:
+                _check_price(client, op, op["target"])
             if not dry_run:
                 op["state"] = "confirmed"
                 sbc_models.write_receipts(journal, ops)
     except Exception as exc:
-        return dict(result, ok=False, errors=[f"上次改价未确认，暂停写入：{exc}"])
+        return dict(result, ok=False, errors=[f"上次写入未确认，暂停写入：{exc}"])
 
     models = app._all_models(9625)
     data = sbc_combo.snapshot(client, models, app._paged_goods(cid=9625, site_id=266),
@@ -134,6 +199,8 @@ def run(app, *, discover, dry_run=False):
                         sbc_trial.publish(app, sid, image, plan,
                                           image_sha=hashlib.sha256(image.read_bytes()).hexdigest())
                 result["created"] += 1
+                if Decimal(row["prices"]["PS"]) < 1:
+                    _visibility(client, row, plan, ops, journal, result, dry_run)
                 continue
             changes = _changes(app, row, plan, json.loads(path.read_text(encoding="utf-8")))
             result["checked"] += 1
@@ -149,6 +216,7 @@ def run(app, *, discover, dry_run=False):
                     op["state"] = "confirmed"
                     sbc_models.write_receipts(journal, ops)
                 result["changed"] += 1
+            _visibility(client, row, plan, ops, journal, result, dry_run)
         except Exception as exc:
             result["ok"] = False
             result["errors"].append(f"Set {sid}：{exc}")

@@ -102,7 +102,7 @@
     $('tabs').innerHTML=Object.entries(options).map(([k,[name,rows]])=>
       '<button data-tab="'+k+'" aria-pressed="'+(tab===k)+'">'+name+' '+rows.length+'</button>').join('');
     $('hint').textContent=({
-      combos:'按三平台最高单卖价分档，同一期锁定数量。价格为美元，点击详情查看计算过程。',
+      combos:'按 PS 普通版价格分档，低于 $1 只卖组合。已上架组合锁定金币数，三平台独立计价。',
       standard:'保留普通商品，可在详情中为本期单独指定金币数量。',
       shop:'模拟展示顺序为组合优先，其次是仅单卖的商品，最后是组合对应的普通版。同组沿用源列表顺序。',
       issues:'资料不全、已截止或档位缺价的商品不会生成组合。'
@@ -117,7 +117,7 @@
       el.innerHTML='<div class="cc-art"></div><div class="cc-body"><div class="cc-name">'+esc(r.title)+'</div>'+
         (r.issue?'<p>'+esc(r.issue)+'</p>':'<div class="cc-price">'+all(p=>price(r,p))+'</div>')+
         '<div class="cc-line"><span class="cc-rank">'+(tab==='shop'?'#'+r.rank+'　':'')+
-        (r.combo?'<small>'+r.k+'K</small>':r.issue?'待核对':'普通版')+(r.manual?' 人工指定':r.trial_k?' 本期锁档':'')+' · Set '+esc(r.sid||'—')+
+        (r.combo?'<small>'+r.k+'K'+(r.comboOnly?' · 仅售组合':'')+'</small>':r.issue?'待核对':'普通版')+(r.manual?' 人工指定':r.trial_k?' 本期锁档':'')+' · Set '+esc(r.sid||'—')+
         '</span><button data-index="'+r.index+'" data-original="'+(!r.combo)+'">查看详情</button></div></div>';
       grid.append(el);art(el.firstChild,r);
     }
@@ -141,10 +141,10 @@
     const valid=!data.rows[index].issue;
     modal(r.title,'<div class="cc-art" id="cc-picture"></div>'+meta+
       (row.issue?'<p>'+esc(row.issue)+'</p>':'')+
-      (r.combo?'<p lang="en">'+esc(r.description)+'</p><p>每份额外交付 '+r.k+'K 金币，多份按件数累加。原 SBC 仍单独销售。</p>':'')+
-      (valid?'<p>首次分档依据为 $'+esc(row.anchor)+'。当前最高价为 '+label(row.highest)+' $'+row.prices[row.highest]+'。</p>'+
+      (r.combo?'<p lang="en">'+esc(r.description)+'</p><p>每份额外交付 '+r.k+'K 金币，多份按件数累加。'+(row.comboOnly?'仅售组合，普通版后台留存价用于计算服务费。':'普通版与组合可分别销售。')+'</p>':'')+
+      (valid?'<p>当前 PS 普通版价格为 $'+esc(row.prices.PS)+'。'+(row.trial_k?'本期沿用已上架的 '+row.trial_k+'K。':'预览分档基准为 $'+esc(row.anchor)+'。')+'</p>'+
         '<div class="cc-table"><span>USD</span>'+all(p=>'<b>'+label(p)+'</b>')+
-        '<span>原 SBC</span>'+all(p=>'<span>$'+row.prices[p]+'</span>')+
+        '<span>SBC 服务价</span>'+all(p=>'<span>$'+row.prices[p]+(row.ordinary_status?.[p]===0?'（留存）':'')+'</span>')+
         (combo?'<span>'+row.k+'K 金币</span>'+all(p=>'<span>$'+data.tiers[p][row.k]+'</span>')+
         '<span>组合售价</span>'+all(p=>'<b>$'+combo.totals[p]+'</b>'):'')+'</div>'+
         (combo?'<p>（原 SBC × '+policy.service+' ＋ 金币）× '+policy.factor+'，最后四舍五入到美分。</p>':'')+
@@ -177,7 +177,7 @@
   }
   function settings(){
     modal('调整组合策略',
-      '<p>按最高平台原价，从上到下匹配第一条满足的规则。大于或等于最后一档上限时仅单卖。本期人工选择优先。</p>'+
+      '<p>按 PS 普通版价格，从上到下匹配第一条满足的规则。大于或等于最后一档上限时仅单卖。本期人工选择优先。</p>'+
       '<div id="cc-bands"></div><button id="cc-add">＋ 新增档位</button>'+
       '<details><summary>价格系数与优惠</summary><p>（原 SBC 售价 × 服务系数 ＋ 金币档位售价）× 组合系数</p>'+
       '<div class="cc-actions"><label>服务系数 <input id="cc-service" inputmode="decimal"></label>'+

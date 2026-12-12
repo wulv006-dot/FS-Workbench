@@ -71,7 +71,8 @@ class ComboAutomationTest(unittest.TestCase):
         snapshot.start()
         self.addCleanup(snapshot.stop)
         plan = self.plan = sbc_trial.offer(data, "55")
-        self.row.update(combo_mid=31, trial_k=200)
+        self.row.update(combo_mid=31, trial_k=200, model_on=True,
+                        ordinary_status=dict(PS=1, XBOX=1, PC=1))
         self.model = dict(id=31, title=plan["title"], status=1, cid=9971, gid=1327,
                           more={"extend": [dict(key="combo_issue", value="55"),
                                            dict(key="combo_until", value=plan["expires"])]})
@@ -154,6 +155,62 @@ class ComboAutomationTest(unittest.TestCase):
             publish.assert_called_once()
             self.assertFalse(publish.call_args.args[2].exists())
 
+    def _ordinary(self):
+        self.row.update(prices=dict(PS="0.99", XBOX="1", PC="1.50"), model_on=True,
+                        ordinary_status=dict(PS=1, XBOX=1, PC=1), pids=dict(PS=11, XBOX=12, PC=13))
+        source = dict(id=22, title=self.row["title"], status=1, cid=9971, gid=1327,
+                      more={"extend":[dict(key="set_id", value="55")]})
+        items = {g["id"]:g for g in self.goods}
+        for p, pid in self.row["pids"].items():
+            items[pid] = dict(self.goods[pid-11], id=pid, mid=22, title=source["title"],
+                              price=self.row["prices"][p], unit_price=self.row["prices"][p])
+        self.c.get_goods.side_effect = lambda pid: dict(items[pid])
+        self.c.get_model.side_effect = lambda mid: {"code":1,"data":{"row":source if mid==22 else self.model}}
+        def status(method, path, json_body):
+            self.assertEqual((method, path), ("POST","/admin/goods.Goods/edit"))
+            pid = json_body["id"]
+            self.assertIn(pid, (11,12,13))
+            items[pid]["status"] = json_body["status"]
+            return {"code":1}
+        self.c._json.side_effect = status
+        return items
+
+    def test_ps_controls_only_266_and_reopens_at_one(self):
+        items = self._ordinary()
+        result = self.run_auto(self.app, discover=False, dry_run=True)
+        self.assertEqual(result["ordinary_off"], 3)
+        self.c._json.assert_not_called()
+        result = self.run_auto(self.app, discover=False)
+        self.assertTrue(result["ok"], result)
+        self.assertEqual([items[i]["status"] for i in (11,12,13)], [0,0,0])
+        self.assertEqual(items[3]["price"], "8.50")
+        self.c.edit_model_status.assert_not_called()
+        self.row.update(ordinary_status=dict(PS=0, XBOX=0, PC=0))
+        self.row["prices"]["PS"] = "1"
+        items[11].update(price="1", unit_price="1")
+        result = self.run_auto(self.app, discover=False)
+        self.assertEqual(result["ordinary_on"], 3, result)
+        self.assertEqual([items[i]["status"] for i in (11,12,13)], [1,1,1])
+        items[11]["status"] = 0
+        self.row["ordinary_status"].update(PS=0, XBOX=1, PC=1)
+        self.assertFalse(self.run_auto(self.app, discover=False)["ok"])
+        self.assertEqual(items[11]["status"], 0)
+
+    def test_never_hide_if_combo_off_and_never_replay_unknown_status(self):
+        items = self._ordinary()
+        items[1]["status"] = 0
+        self.assertFalse(self.run_auto(self.app, discover=False)["ok"])
+        self.c._json.assert_not_called()
+        items[1]["status"] = 1
+        self.c._json.side_effect = TimeoutError("unknown")
+        self.assertFalse(self.run_auto(self.app, discover=False)["ok"])
+        self.assertFalse(self.run_auto(self.app, discover=False)["ok"])
+        self.c._json.assert_called_once()
+        items[11]["status"] = 0
+        self.row["ordinary_status"]["PS"] = 0
+        self.c._json.side_effect = None
+        self.assertEqual(self.run_auto(self.app, discover=False, dry_run=True)["ordinary_off"], 2)
+
     def test_regular_payload_preserves_pick_and_strips_schedule(self):
         import uploader
         body = uploader.build_add_payload(row(55, self.row["title"]), gid=1327, cid=9971,
@@ -172,9 +229,11 @@ class ComboTest(unittest.TestCase):
         self.assertEqual(plan["title"], "[SBC + 200K Coins] Pick (1 of 2)")
         self.assertEqual(plan["prices"]["PC"], "9.50")
         self.assertEqual(sbc_trial.payload(plan, 910, "picture")["cid"], 10203)
-        raw["prices"]["PC"] = "2"
+        raw["prices"]["PC"] = "5"
+        self.assertEqual(sbc_trial.offer(data, "257")["k"], 200)
+        raw["prices"]["PS"] = "2"
         self.assertEqual(sbc_trial.offer(data, "257")["k"], 100)
-        raw["prices"]["PC"] = "4"
+        raw["prices"]["PS"] = "4"
         self.assertIsNone(sbc_trial.offer(data, "257"))
         raw.update(trial_k=100, title="Matchups(Non-repeatable)")
         self.assertEqual(sbc_trial.offer(data, "257")["title"], "[SBC + 100K Coins] Matchups")
@@ -419,6 +478,16 @@ class ComboTest(unittest.TestCase):
             self.assertTrue(check(rows)[0]["issue"])
         self.assertTrue(all(r["issue"] for r in check(goods, [model, dict(model, id=92)])))
         self.assertEqual(check([], [dict(model, status=0)]), [])
+        stopped = [dict(g, status=0, title=model["title"], unit_price=g["price"], discount=100) for g in goods]
+        self.assertEqual(check(stopped, [dict(model, status=0)]), [])
+        def retained(source, rows, sid="17"):
+            return sbc_combo.catalog_rows([source], rows, catalog, live_issues={sid})
+        self.assertFalse(retained(dict(model, status=0), stopped)[0]["issue"])
+        self.assertEqual(retained(dict(model, status=0), stopped, "18"), [])
+        self.assertEqual(retained(model, stopped)[0]["ordinary_status"], dict(PS=0, XBOX=0, PC=0))
+        self.assertTrue(retained(model, [*stopped, goods[0]])[0]["issue"])
+        self.assertTrue(retained(model, [*stopped[:2],dict(stopped[2],price=0)])[0]["issue"])
+        self.assertTrue(retained(model, [*stopped[:2],dict(stopped[2],site_id=0)])[0]["issue"])
         catalog.now = datetime(2026, 12, 16, tzinfo=timezone.utc)
         self.assertTrue(check(goods)[0]["issue"])
 
@@ -466,6 +535,25 @@ class ModelTest(unittest.TestCase):
             hold = match_listings(self.admin, [], [candidate])[id(candidate)]
             self.assertFalse(hold.change)
             self.assertIn("停售", hold.message)
+
+    def test_overview_only_hides_missing_prices_for_a_complete_live_combo(self):
+        from sbc_board import overview
+        now = datetime.now(timezone.utc)
+        cat = sbc_db.Catalog([dict(set_id=44, name="New", updated_at=now.isoformat(),
+                                   time_left="2099-10-04 00:00:00", ps_price=33000)], now=now, max_age_hours=3)
+        self.admin.model(81, "New", 44)
+        self.admin.model(82, "[SBC + 200K Coins] New")
+        self.admin.models[82]["more"]["extend"] = [dict(key="combo_issue",value="44"),
+                                                    dict(key="combo_until",value="2099-10-04T00:00:00Z")]
+        goods = [repricer.row_from_api(dict(id=mid+aid, mid=mid, site_id=266, aid=aid, price="0.92",
+                                             status=int(mid==82))) for mid in (81,82) for aid in (21585,21587,21589)]
+        args = (self.admin,cat,list(self.admin.models.values()),goods,{"min_coins":10000,"delist_protect":[]},
+                self.root / "monitor.json")
+        report = overview(*args)
+        self.assertEqual(report["alerts"],0)
+        self.assertIn("仅售组合", report["rows"][0]["reason"])
+        goods.pop()
+        self.assertEqual(overview(*args)["alerts"],1)
 
     def test_overview_read_only_distinguishes_missing_set_from_bad_price(self):
         from sbc_board import overview

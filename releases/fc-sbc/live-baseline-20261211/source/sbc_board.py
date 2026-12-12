@@ -55,6 +55,18 @@ def overview(client, catalog, all_models, goods, settings, path, *, record=False
     for g in goods:
         if g.live and g.site_id == 266:
             live[g.model_id].append(g)
+    combo_issues = set()
+    for m in all_models:
+        if models.is_combo(m) and str(m.get("status")) == "1":
+            rows = live.get(int(m["id"]), [])
+            if len(rows) == 3 and {r.aid for r in rows} == set(AREAS):
+                try:
+                    detail = m if isinstance(m.get("more"), dict) else models.read_model(client, int(m["id"]))
+                    combo_issues.add(models.expiry_key(detail)[0])
+                except ValueError:
+                    continue
+    stopped_ps = {g.model_id for g in goods if g.site_id == 266 and g.aid == 21587
+                  and not g.live and g.price and g.price.is_finite() and 0 < g.price < 1}
     index = {int(m["id"]): m for m in all_models if not models.is_combo(m)}
     candidates = []
     for sid, item in catalog.items.items():
@@ -75,7 +87,10 @@ def overview(client, catalog, all_models, goods, settings, path, *, record=False
         quotes = []
         if mid:
             seen.add(mid)
-        if mid and (mid in live or str(model.get("status")) == "1") and state != "renew":
+        if (state in ("live", "hold") and sid in combo_issues and mid in stopped_ps
+                and mid not in live and end and end > catalog.now):
+            state, reason = "hold", "仅售组合，PS 普通版低于 $1"
+        elif mid and (mid in live or str(model.get("status")) == "1") and state != "renew":
             quotes = prices(live[mid], {} if stale else raw, f"{mid}:{sid}", previous, current,
                             int(catalog.now.timestamp()))
         rows.append({"title": title, "sid": sid, "mid": mid, "cid": model.get("cid"),

@@ -38,18 +38,22 @@ def paid_prices(row, pid, aid):
     return result
 
 
-def catalog_rows(models, goods, catalog, *, client=None):
-    active = defaultdict(list)
+def catalog_rows(models, goods, catalog, *, client=None, live_issues=()):
+    active, retained = defaultdict(list), defaultdict(list)
     for g in goods:
         if (str(g.get("site_id")) == "266" and str(g.get("gid")) == "1327"
                 and str(g.get("status")) == "1" and g.get("is_put") in (1, "1", None)):
             active[int(g["mid"])].append(g)
+        elif (str(g.get("site_id")) == "266" and str(g.get("gid")) == "1327"
+              and str(g.get("status")) == "0"):
+            retained[int(g["mid"])].append(g)
     result = []
     for model in models:
         if sbc_models.is_combo(model):
             continue
         mid = int(model["id"])
-        if str(model.get("status")) != "1" and mid not in active:
+        model_on = str(model.get("status")) == "1"
+        if not model_on and mid not in active and not (live_issues and mid in retained):
             continue
         title = model["title"].strip()
         detail = model
@@ -58,6 +62,9 @@ def catalog_rows(models, goods, catalog, *, client=None):
             if int(detail["id"]) != mid or detail["title"].strip() != title:
                 raise ValueError("模型列表与详情身份不一致")
         sid = sbc_models.model_set_id(detail) if isinstance(detail.get("more"), dict) else None
+        paired = sid in live_issues
+        if not model_on and mid not in active and not paired:
+            continue
         item = catalog.items.get(sid, {})
         deadline = catalog.deadline(sid)
         updated = sbc_db.parse_time(item.get("updated_at"), default_zone=sbc_db.BEIJING)
@@ -66,7 +73,8 @@ def catalog_rows(models, goods, catalog, *, client=None):
         if parsed.scheme != "https" or parsed.netloc != "b2c-static.p2pah.cn" or not parsed.path.startswith("/images/"):
             url = ""
         issues = []
-        if str(model.get("status")) != "1" or sbc_models.manual_off(sid, title):
+        if (not model_on and (not paired or str(model.get("status")) != "0" or active.get(mid))
+                or sbc_models.manual_off(sid, title)):
             issues.append("停售状态待核对")
         if not sid or not item or not deadline or deadline <= catalog.now:
             issues.append("期次无效或已截止")
@@ -76,9 +84,10 @@ def catalog_rows(models, goods, catalog, *, client=None):
             issues.append("8001 数据过期")
         if not url:
             issues.append("缺商品图")
-        prices, pids = {}, {}
+        prices, pids, statuses = {}, {}, {}
+        candidates = active[mid] + (retained[mid] if paired else [])
         for platform, aid in AREAS.items():
-            found = [g for g in active[mid] if str(g["aid"]) == str(aid)]
+            found = [g for g in candidates if str(g["aid"]) == str(aid)]
             if len(found) != 1:
                 issues.append(platform + (" 缺在售价" if not found else " 多个在售商品"))
                 continue
@@ -91,11 +100,16 @@ def catalog_rows(models, goods, catalog, *, client=None):
                     or str(g["cid"]) != str(model["cid"]) or not int(g.get("id") or 0)):
                 issues.append(platform + " 商品或单价异常")
                 continue
+            if str(g["status"]) == "0" and (g.get("title") != title
+                    or Decimal(str(g["unit_price"])) != price or Decimal(str(g["discount"])) != 100):
+                issues.append(platform + " 留存价身份或金额异常")
+                continue
+            statuses[platform] = int(g["status"])
             prices[platform] = format(price, "f")
             pids[platform] = int(g["id"])
         result.append(dict(mid=mid, sid=sid, title=title, combo_name=uploader.strip_repeat_suffix(title),
                            cid=int(model["cid"]), image=url,
-                           prices=prices, pids=pids, issue=" · ".join(issues),
+                           prices=prices, pids=pids, ordinary_status=statuses, model_on=model_on, issue=" · ".join(issues),
                            expires=deadline.astimezone(sbc_db.BEIJING).isoformat() if deadline else ""))
     counts = Counter(x["sid"] for x in result)
     for x in result:
@@ -150,7 +164,6 @@ def snapshot(client, models, goods, max_age_hours):
     from fc_purchase_rate import PRODUCTS
 
     catalog = sbc_db.Catalog.fetch(trigger=False, log=lambda _: None, max_age_hours=max_age_hours)
-    rows = catalog_rows(models, goods, catalog, client=client)
     tiers = {}
     for platform, aid in AREAS.items():
         pid, mapped = PRODUCTS[platform]
@@ -160,7 +173,7 @@ def snapshot(client, models, goods, max_age_hours):
         if str(reply.get("code")) != "1":
             raise ValueError(platform + " 金币价表读取失败")
         tiers[platform] = paid_prices(reply["data"]["row"], pid, aid)
-    trials = []
+    trials, bindings = [], []
     for m in models:
         if not sbc_models.is_combo(m) or str(m.get("status")) != "1":
             continue
@@ -179,6 +192,9 @@ def snapshot(client, models, goods, max_age_hours):
             k = int(m["title"].split("K Coins] ", 1)[0].split("+ ")[1])
         except (ValueError, IndexError):
             continue
+        bindings.append((sid, k, m))
+    rows = catalog_rows(models, goods, catalog, client=client, live_issues={sid for sid, _, _ in bindings})
+    for sid, k, m in bindings:
         for row in rows:
             if row["sid"] != sid:
                 continue

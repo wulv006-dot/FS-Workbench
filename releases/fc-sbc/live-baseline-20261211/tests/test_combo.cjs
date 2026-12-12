@@ -3,7 +3,7 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 const {plan, defaults} = require('../source/combo_rules.js');
 const tiers = {PS:{100:'3.98',200:'7.96',300:'11.94'}, XBOX:{100:'4.26',200:'8.52',300:'12.78'}, PC:{100:'4.45',200:'8.90',300:'13.35'}};
-const row=(sid,p)=>({sid,mid:100+Number(sid),title:'SBC '+sid, prices:{PS:'1.87310',XBOX:'1.8614',PC:p}});
+const row=(sid,p)=>({sid,mid:100+Number(sid),title:'SBC '+sid, prices:{PS:p,XBOX:'1.8614',PC:'1.87310'}});
 const data={site:266,tiers,rows:[row('1','2.10451'),row('2','1.99999'),row('3','4'),row('4','2')]};
 
 test('live trial quantity survives opening a fresh preview after an Admin price move',()=>{
@@ -19,14 +19,22 @@ test('short storefront title retains the actual pick condition',()=>{
   assert.doesNotMatch(v.combos[0].description,/Repeatable/);
 });
 
-test('highest platform, raw prices, exact breakpoints and three display groups',()=>{
+test('PS price, raw prices, exact breakpoints and three display groups',()=>{
   const v=plan(data,defaults());
   assert.deepEqual(v.rows.map(r=>r.k),[100,200,0,100]);
   assert.deepEqual(v.shop.map(x=>x.sid),['1','2','4','3','1','2','4']);
   assert.equal(v.shop[0].title,'[SBC + 100K Coins] SBC 1');
-  assert.deepEqual(v.shop[0].totals,{PS:'5.85',XBOX:'6.12',PC:'6.55'});
+  assert.deepEqual(v.shop[0].totals,{PS:'6.08',XBOX:'6.12',PC:'6.32'});
   assert.equal(v.shop[6].title,'SBC 4');
   assert.match(v.shop[1].description,/200,000 additional/);
+});
+
+test('PS decides visibility, exact $1 keeps the ordinary version even with a different PC price',()=>{
+  const sample={...data,rows:['0.99999','1','1.99999','2','4'].map((PS,i)=>({...row(String(i),PS),prices:{PS,XBOX:'1.60',PC:'5.20'}}))};
+  const v=plan(sample,defaults());
+  assert.deepEqual(v.rows.map(x=>x.k),[200,200,200,100,0]);
+  assert.deepEqual(v.shop.filter(x=>!x.combo).map(x=>x.sid),['4','1','2','3']);
+  assert.equal(v.combos[0].totals.PC,'14.10');
 });
 
 test('same issue locks, next issue resets, global edits spare manual choices',()=>{
@@ -49,7 +57,7 @@ test('unavailable sources excluded, never invent prices or extra offers',()=>{
   assert.throws(()=>plan(data,{...defaults(),factor:'0'}));
 });
 test('round only final amount, display savings only against actual separate prices',()=>{
-  const sample={...data,rows:[row('1','2.105')]};
+  const sample={...data,rows:[{...row('1','2.105'),prices:{PS:'2.1',XBOX:'2',PC:'2.105'}}]};
   const normal=plan(sample,defaults()).combos[0];
   assert.equal(normal.totals.PC,'6.56');
   assert.equal(normal.savings.PC,0);
