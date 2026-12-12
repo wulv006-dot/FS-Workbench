@@ -8,7 +8,7 @@ from maintenance_email import (RECOVERY, campaign_mail_history, coupon_expiry, q
                                selected_message)
 from maintenance_dispatch import checked_template
 from maintenance_ledger import (SHANGHAI, active_customer, batch_for, enqueue_entry, fetch_entry,
-                               stamp, transition)
+                               stamp, transition, with_customer_snapshots)
 from maintenance_outreach import COUNTRIES
 from maintenance_review import coupon_time, digest, email_key, valid_email
 
@@ -71,13 +71,14 @@ def queue(ledger):
     with ledger.db() as db:
         if not db.execute("SELECT 1 FROM sqlite_master WHERE name='maintenance_recovery_20261212'").fetchone():
             return []
-        return [dict(r) for r in db.execute("""
+        rows = db.execute("""
             SELECT e.*,q.country,q.due,q.fingerprint,c.body,v.body AS event_body,r.id AS replacement,r.batch AS new_batch
             FROM maintenance_recovery_20261212 q JOIN maintenance_entries e USING(batch)
-            JOIN maintenance_customers c ON c.customer_id=e.customer_id
+            LEFT JOIN maintenance_customers c ON c.customer_id=e.customer_id
             JOIN maintenance_events v ON v.id=e.event_id
             LEFT JOIN maintenance_entries r ON r.customer_id=e.customer_id AND r.event_id=e.event_id AND r.rule_id=?
-            WHERE q.done=0 ORDER BY q.due,e.dispatch_at""", (RECOVERY,))]
+            WHERE q.done=0 ORDER BY q.due,e.dispatch_at""", (RECOVERY,))
+        return list(with_customer_snapshots(db, rows))
 
 
 def pending_batches(ledger):

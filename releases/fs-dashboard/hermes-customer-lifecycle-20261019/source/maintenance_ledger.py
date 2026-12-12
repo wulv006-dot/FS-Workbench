@@ -202,6 +202,23 @@ def active_customer(db, customer, at, *, aliases=None):
     return [dict(row) for row in occupied]
 
 
+def with_customer_snapshots(db, rows):
+    """Keep original ledger IDs and read the current cohort body for their aliases."""
+    aliases = None
+    for row in rows:
+        body = row['body']
+        if body is None:
+            if aliases is None:
+                aliases = {}
+                for (snapshot,) in db.execute('SELECT body FROM maintenance_customers WHERE body LIKE ?',
+                                              ('%"identity_link"%',)):
+                    for ident in json.loads(snapshot).get('identity_link', {}).get('source_customer_ids', ()):
+                        aliases[ident] = snapshot
+            body = aliases.get(row['customer_id'])
+        if body is not None:
+            yield dict(row, body=body)
+
+
 def quota_used(db, rule_id, day):
     return db.execute(
         f'SELECT count(*) FROM maintenance_entries WHERE rule_id=? AND dispatch_day=? '

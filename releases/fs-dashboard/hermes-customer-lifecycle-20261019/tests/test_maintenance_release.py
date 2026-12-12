@@ -98,7 +98,8 @@ class MaintenanceRelease(unittest.TestCase):
         targets, new_files = delta.SCOPES['customer-zone-email-identity-20261212']
         self.assertEqual({f'source/{name}.py': f'/opt/fs-hermes-fc/{name}.py' for name in (
             'maintenance_service', 'maintenance_sources', 'maintenance_ledger', 'maintenance_mid',
-            'vip_maintenance', 'maintenance_mail_recovery', 'tracking_controller')}, targets)
+            'vip_maintenance', 'maintenance_mail_recovery', 'tracking_controller', 'maintenance_email',
+            'maintenance_reminders')}, targets)
         self.assertFalse(new_files)
 
     def test_stock_slot_scope_only_replaces_the_existing_maintenance_program(self):

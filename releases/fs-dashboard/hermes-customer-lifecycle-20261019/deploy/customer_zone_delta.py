@@ -178,7 +178,7 @@ OVERALL_TARGETS = {**{name: TARGETS[name] for name in ('frontend/index.html', 'f
 IDENTITY_SCOPE = 'customer-zone-email-identity-20261212'
 IDENTITY_TARGETS = {f'source/{name}.py': f'/opt/fs-hermes-fc/{name}.py' for name in (
     'maintenance_service', 'maintenance_sources', 'maintenance_ledger', 'maintenance_mid', 'vip_maintenance',
-    'maintenance_mail_recovery', 'tracking_controller')}
+    'maintenance_mail_recovery', 'tracking_controller', 'maintenance_email', 'maintenance_reminders')}
 SCOPES = {IDENTITY_SCOPE: (IDENTITY_TARGETS, set()),
           'customer-zone-stock-slots-20261212': ({
               'source/maintenance_service.py': TARGETS['source/maintenance_service.py']}, set()),

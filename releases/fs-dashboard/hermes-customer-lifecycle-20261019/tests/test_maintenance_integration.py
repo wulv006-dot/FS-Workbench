@@ -866,6 +866,34 @@ class Integration(unittest.TestCase):
         self.assertIn('reminder completed', logs.output[2])
         self.assertIn('mid completed', logs.output[3])
 
+    def test_original_coupon_mail_and_reminders_read_the_linked_current_customer(self):
+        from maintenance_email import SAMPLE
+        from maintenance_mail_recovery import queue
+
+        issued = self.record_coupon_for_email('legacy', self.now - timedelta(days=2), SAMPLE)
+        pending = self.record_coupon_for_email('unregistered', self.now - timedelta(days=2), SAMPLE,
+                                               state='pending_register')
+        before = list(self.service.coupon_mail.candidates(self.now))
+        self.assertEqual({issued, pending}, {row['batch'] for row, _, _ in before})
+        with self.db() as db:
+            for old, current in [('legacy', 'primary'), ('unregistered', 'primary-unregistered')]:
+                body = dict(tier='high', amount_usd='500', email=f'{old.upper()}@example.invalid',
+                            identity_link=dict(source_customer_ids=[old, current]))
+                db.execute('UPDATE maintenance_customers SET customer_id=?, body=? WHERE customer_id=?',
+                           (current, json.dumps(body, separators=(',', ':')), old))
+
+        after = list(self.service.coupon_mail.candidates(self.now))
+        self.assertEqual({(issued, 'legacy'), (pending, 'unregistered')},
+                         {(row['batch'], row['customer_id']) for row, _, _ in after})
+        self.assertEqual([issued], [row['batch'] for row in self.service.reminder_mail._grants('expiry')])
+        self.assertEqual([pending], [row['batch'] for row in self.service.reminder_mail._grants('register')])
+        with self.db() as db:
+            db.execute('CREATE TABLE maintenance_recovery_20261212 (batch TEXT, fingerprint TEXT, country TEXT, '
+                       'due REAL, done INTEGER)')
+            db.execute("INSERT INTO maintenance_recovery_20261212 VALUES (?,'fp','US',0,0)", (issued,))
+        row, = queue(self.service.ledger)
+        self.assertEqual((issued, 'legacy'), (row['batch'], row['customer_id']))
+
     def test_mid_late_snapshot_waits_and_resumes_on_the_next_run(self):
         mid = self.mid_fixture([('control-2', '490')])
         self.admin.reminder_orders = lambda *args: {}
