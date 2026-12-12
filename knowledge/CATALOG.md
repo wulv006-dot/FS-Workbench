@@ -27,7 +27,7 @@
 | 业务问题 | 层 / 状态 | ID@修订 | 模块 | 原文 |
 | --- | --- | --- | --- | --- |
 | Admin、Order 与其他数据源分别回答什么？ | `current/effective` | `fs.data.sources@fs-report-order-session-20261209` | FS、FC27 | [1. 取数原则与来源分工](../docs/planning/fs-business-baseline-20261021/BUSINESS-BASELINE.md#1-取数原则与来源分工) |
-| 怎样查复购、生命周期和客户维护名单？ | `current/effective` | `fs.customer.lifecycle@fc27-high-tier-coupons-20261212` | FS、FC27 | [当前取数与维护](customer-tracking/BUYER-ID-CANDIDATES.md#当前取数与维护) |
+| 怎样查复购、生命周期和客户维护名单？ | `current/effective` | `fs.customer.lifecycle@fc27-maintenance-stock-slots-20261212` | FS、FC27 | [当前取数与维护](customer-tracking/BUYER-ID-CANDIDATES.md#当前取数与维护) |
 | 怎样确认游戏、商品、平台和查询范围？ | `current/effective` | `fs.product.identity@d4-matched-gear-20261209` | FS、FC27 | [8. 产品身份和查询边界](../docs/planning/fs-business-baseline-20261021/BUSINESS-BASELINE.md#8-产品身份和查询边界) |
 | 怎样筛选跨月、多游戏订单并导出邮箱？ | `current/effective` | `fs.orders.email_export@order-email-all-games-20261118` | FS、marketing | [order-email-export.md](order-email-export.md) |
 | 游客、注册用户和去重买家怎样区分？ | `current/effective` | `fs.customer.identity@fs-fc-admin-es-shared-20261113-r1` | FS、FC27 | [UID=0 是正常游客](../docs/planning/fs-business-baseline-20261021/BUSINESS-BASELINE.md#3-admin-全站订单下载优惠和客户) |
