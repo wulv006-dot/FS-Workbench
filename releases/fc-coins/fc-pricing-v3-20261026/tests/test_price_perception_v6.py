@@ -1,6 +1,7 @@
 import sys
 import tempfile
 import unittest
+from decimal import Decimal
 from pathlib import Path
 from unittest.mock import patch
 
@@ -45,8 +46,44 @@ class PricePerception(unittest.TestCase):
             with self.subTest(limits=limits):
                 audit = price_perception(*scenario('9.90', '103.00', small_high='9.94', **limits))
                 self.assertEqual(audit['gap'], 'inversion_unresolved')
-                self.assertEqual(audit['new_tiers'], audit['old_tiers'])
-                self.assertEqual(audit['new_inversions'][0]['excess_usd_per_delivered_k'], '0.001')
+                self.assertEqual(audit['new_anchors'], {'small': '9.94', 'large': '102.50'})
+                self.assertEqual(audit['old_inversions'][0]['excess_usd_per_delivered_k'], '0.001')
+                self.assertLess(Decimal(audit['new_inversions'][0]['excess_usd_per_delivered_k']),
+                                Decimal('0.00012'))
+                self.assertGreaterEqual(Decimal(audit['new_margins']['large']), Decimal('.28'))
+                self.assertEqual(audit['rounding'], {})
+
+    def test_partial_repair_stops_at_both_margin_limits_without_rounding(self):
+        # Synthetic net costs. Raising another cent breaks 36%, cutting another breaks 28%.
+        for large in ('45.27', '42.44'):
+            audit = price_perception(*scenario('3.98', large, small_cost='2.585', large_cost='29.95',
+                                               small_high='4.52', large_low='37.73'))
+            self.assertEqual(audit['new_anchors'], dict(small='4.03', large='41.60'))
+            self.assertEqual(audit['gap'], 'inversion_unresolved')
+            self.assertNotIn('repair_anchors', audit)
+            self.assertEqual(audit['new_tiers']['800'], '32.24')
+            self.assertEqual(audit['new_tiers']['5000'], '208.00')
+
+    def test_partial_repair_respects_locked_bands_and_exact_market_limits(self):
+        inputs = scenario('9.90', '103.00')
+        position = dict(market_bands={
+            'small': dict(reference_package_usd={'Lootbar': '9.945'}),
+            'large': dict(reference_package_usd={'Lootbar': '102.495'})},
+            parameters={'small': dict(p='0', p_low='-.1'), 'large': dict(p='.1', p_low='0')})
+        for locked, small, large in (((), '9.94', '102.50'), (('small',), '9.90', '102.50'),
+                                     (('large',), '9.94', '103.00'), (('small', 'large'), '9.90', '103.00')):
+            with self.subTest(locked=locked):
+                audit = price_perception(*inputs, position=position, locked_bands=locked)
+                self.assertEqual(audit['gap'], 'inversion_unresolved')
+                self.assertEqual(audit['new_anchors'], dict(small=small, large=large))
+
+    def test_in_band_bonus_inversion_does_not_justify_cutting_the_large_band(self):
+        tiers, proof, margin = scenario('9.90', '103.00', small_high='9.94', large_low='102.50')
+        next(row for row in tiers if row['purchase_k'] == '1500')['promised_bonus_k'] = '0'
+        audit = price_perception(tiers, proof, margin)
+        self.assertEqual(len(audit['old_inversions']), 2)
+        self.assertEqual(audit['new_tiers'], audit['old_tiers'])
+        self.assertEqual(audit['gap'], 'inversion_unresolved')
 
     def test_cent_rounding_of_derived_tiers_is_not_an_inversion(self):
         # 1500K = 97.29 x 1.5 = 145.935, written as 145.94: half a cent of rounding, not a price signal.
@@ -124,7 +161,8 @@ class PricePerception(unittest.TestCase):
             _, baskets, evidence, domain = fixture()
             key = curve_key(candidate)
             domain['curve_key'] = evidence['curve_key'] = evidence['paths'][0]['curve_key'] = key
-            evidence['paths'][0].update(regular_usd='103', net_receipt_usd='103')
+            price = next(t['native_price_usd'] for t in candidate['tiers'] if t['purchase_k'] == '1000')
+            evidence['paths'][0].update(regular_usd=price, net_receipt_usd=price)
             return dict(baskets=baskets, evidence=evidence, domain=domain)
 
         current = curve(266, PRIMARY_ID)
@@ -158,6 +196,52 @@ class PricePerception(unittest.TestCase):
                 after = entry['all_targets'][key]
                 self.assertEqual(after['tiers'], frozen['final_curve']['tiers'])
                 self.assertEqual(runtime._validated_curve(after, entry['all_inputs'][curve_key(after)])['status'], 'PROVEN')
+
+        # A valid residual must also survive native compilation and both proofs.
+        margin['bands']['small']['high'] = '9.94'
+        margin['bands']['large']['low'] = '102.50'
+        for mode, decision in (('live', True), ('shadow', True), ('live', False)):
+            entry = deepcopy(base)
+            policy = deepcopy(margin)
+            policy['decision_round']['is_decision_round'] = decision
+            runtime._freeze_price_perception(entry, inputs, proof, mode, policy, schedule_hold=False)
+            frozen = entry['temporary_cost_protection']
+            audit = frozen['preference']['price_perception']
+            self.assertEqual(audit['gap'], 'inversion_unresolved')
+            self.assertEqual(audit['would_apply_live'], decision, audit)
+            if decision and mode == 'live':
+                key = frozen['final_key']
+                self.assertEqual(entry['all_targets'][key]['tiers'], frozen['final_curve']['tiers'])
+                self.assertEqual({t['purchase_k']: Decimal(t['native_price_usd'])
+                                  for t in frozen['final_curve']['tiers'] if t['purchase_k'] in ('100', '1000')},
+                                 {'100': Decimal('9.94'), '1000': Decimal('102.50')})
+            else:
+                self.assertEqual(frozen['final_curve'], current)
+                self.assertEqual(entry['all_targets'], {})
+
+        blocked = deepcopy(base)
+        blocked['price_insurance']['day_anchors']['large'] = '200'
+        runtime._freeze_price_perception(blocked, inputs, proof, 'live', margin, schedule_hold=False)
+        frozen = blocked['temporary_cost_protection']
+        audit = frozen['preference']['price_perception']
+        self.assertFalse(audit['would_apply_live'])
+        self.assertIn('pricing_curve_daily_move_exceeded', audit['validation_gaps'])
+        self.assertEqual(frozen['final_curve'], current)
+        self.assertEqual(blocked['all_targets'], {})
+
+        def failing_inputs(candidate):
+            data = inputs(candidate)
+            data['evidence']['paths'][0].update(safe_cost_usd='90', stress_cost_usd='92')
+            return data
+
+        entry = deepcopy(base)
+        runtime._freeze_price_perception(entry, failing_inputs, proof, 'live', margin, schedule_hold=False)
+        frozen = entry['temporary_cost_protection']
+        audit = frozen['preference']['price_perception']
+        self.assertFalse(audit['would_apply_live'])
+        self.assertTrue(audit['validation_gaps'])
+        self.assertEqual(frozen['final_curve'], current)
+        self.assertEqual(entry['all_targets'], {})
 
 
 if __name__ == '__main__':

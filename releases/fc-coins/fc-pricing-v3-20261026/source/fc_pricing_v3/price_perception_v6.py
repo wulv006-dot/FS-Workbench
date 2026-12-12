@@ -79,6 +79,17 @@ def _cent_prices(start, stop, *, down=False):
     return (n * CENT for n in range(first, last + step, step) if n > 0)
 
 
+def smaller_boundary_gap(before, after):
+    """Only the same, strictly smaller small-to-large inversion is admissible."""
+    if len(before) != 1 or len(after) != 1:
+        return False
+    old, new = before[0], after[0]
+    return (old['previous_k'] == new['previous_k'] and old['purchase_k'] == new['purchase_k']
+            and coin_quantity_band(old['previous_k']) == 'small'
+            and coin_quantity_band(old['purchase_k']) == 'large'
+            and Decimal(new['excess_usd_per_delivered_k']) < Decimal(old['excess_usd_per_delivered_k']))
+
+
 def _repair_inversion(prices, table, proof, bounds, upper_margin, retained, locked):
     small, large = prices['small'], prices['large']
     high = bounds['small'][1]
@@ -97,11 +108,13 @@ def _repair_inversion(prices, table, proof, bounds, upper_margin, retained, lock
         small_candidates.append((price, small_table))
         if not price_inversions(small_table + table('large', large)):
             return dict(small=price, large=large)
-    if not small_candidates or low is None or 'large' in locked:
+    if not small_candidates:
         return None
     # Cut the large anchor by the least amount that works with the available
     # small-side headroom, then keep the smallest raise needed at that price.
-    for price in _cent_prices(large - CENT, low, down=True):
+    large_steps = (_cent_prices(large - CENT, low, down=True) if low is not None and 'large' not in locked else ())
+    lowest = large
+    for price in large_steps:
         margin = band_margin(proof, 'large', anchor_price=price)
         if margin is None or margin < LARGE_MARGIN_FLOOR:
             break
@@ -109,7 +122,15 @@ def _repair_inversion(prices, table, proof, bounds, upper_margin, retained, lock
         if not price_inversions(small_candidates[-1][1] + large_table):
             minimum = next(small for small, rows in small_candidates if not price_inversions(rows + large_table))
             return dict(small=minimum, large=price)
-    return None
+        lowest = price
+    # At fixed bonuses the cross-band gap decreases monotonically in both
+    # search directions. Preserve locked anchors and never round a residual.
+    best = dict(small=small_candidates[-1][0], large=lowest)
+    for band, value in best.items():
+        lo, hi = bounds[band]
+        if value != prices[band] and (lo is None or hi is None or not lo <= value <= hi):
+            return None
+    return best
 
 
 def _legal_ending(cents):
@@ -192,6 +213,12 @@ def price_perception(tiers, proof, margin_band, *, position=None, locked_bands=(
                 if old_inversions else anchors)
     rounding = {}
     prices = anchors.copy()
+    if repaired is not None and old_inversions:
+        remaining = price_inversions(tables(repaired))
+        if remaining:
+            if smaller_boundary_gap(old_inversions, remaining):
+                prices = repaired
+            repaired = None
     if repaired is not None and round_endings:
         def rounding_limits(band, price):
             # A band priced below the target band (large capped by the market) may round
