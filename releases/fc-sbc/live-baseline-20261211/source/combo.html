@@ -63,6 +63,7 @@
       <button id="cc-policy" class="cc-primary" disabled>调整策略</button>
     </div>
   </div>
+  <p id="cc-schedule" hidden></p>
   <div id="cc-status" role="status"></div>
   <div id="cc-loaded" hidden>
     <div id="cc-live" hidden></div>
@@ -78,8 +79,8 @@
     </div>
     <div id="cc-hint"></div>
     <div id="cc-grid"></div>
-    <details class="cc-footer"><summary>后续自动维护计划</summary>
-      <p>预览不会创建定时任务。在售组合按原期次到期下架，暂未开启每小时改价或自动创建。旧订单按购买时的份数和金币数量交付。</p>
+    <details class="cc-footer"><summary>自动维护规则</summary>
+      <p>每小时按各平台普通版售价加同平台金币实价跟价，每 4 小时发现新品。三平台最高价低于 $2 配 200K，满 $2 且低于 $4 配 100K。上架后锁定金币数，随原期次到期下架。此页试算不改变线上规则。</p>
     </details>
   </div>
   <dialog id="cc-dialog" aria-labelledby="cc-heading">

@@ -14,6 +14,37 @@ import auto_flow
 
 
 class ScheduleTest(unittest.TestCase):
+    def test_combo_after_pipeline_once_per_hour_and_discover_every_four(self):
+        class Clock(datetime):
+            hour_now = 6
+            @classmethod
+            def now(cls):
+                return cls(2026, 12, 11, cls.hour_now, 35)
+
+        with tempfile.TemporaryDirectory() as tmp, patch.object(auto_flow, "datetime", Clock):
+            path = Path(tmp) / "auto_settings.json"
+            st = auto_flow.AutoSettings(path).load()
+            st.update({"enabled":True, "delist_enabled":True})
+            st.data["last_pipeline"] = dict(slot="2026-12-11T06:30", ok=True)
+            st.data["last_delist"] = dict(slot="2026-12-11T06:30", ok=True)
+            st.save()
+            calls = []
+            runner = auto_flow.Automation(path)
+            runner.bind({"session": SimpleNamespace(lock=threading.Lock(), busy=False),
+                         "log": lambda _: None, "combo":lambda discover: calls.append(discover) or
+                         dict(ok=True, detail="verified")})
+            def start(kind, job, trigger, slot):
+                job(trigger=trigger, slot=slot)
+            with patch.object(runner, "_start_job", side_effect=start):
+                runner._tick()
+                runner._tick()
+                Clock.hour_now = 7
+                runner._tick()
+                runner._tick()
+                self.assertEqual(calls, [True, False])
+                self.assertTrue(runner.status()["last_combo"]["ok"])
+                self.assertEqual(runner.status()["history"][0]["kind"], "combo")
+
     def test_四小时时段与下架窗口跨日仍按原时段去重(self):
         at = "02:30"
         day = datetime(2026, 12, 11)

@@ -8,6 +8,13 @@
   const all=fn=>platforms.map(fn).join('');
   const fmt=k=>k?k+'K':'仅单卖';
   let policy=defaults(), data, view, tab='combos', busy=false;
+  if(!offline) document.addEventListener('sbc-schedule',({detail:s})=>{
+    const line=$('schedule'), last=s.last_combo;
+    line.hidden=false;
+    const state=s.running==='combo'?'组合维护中':s.settings?.enabled?'下次跟价 '+s.next_combo:'自动维护已关闭';
+    const recent=last?'上轮 '+last.finished_at+' '+(last.ok?'完成':'待核对')+' · '+(last.steps?.[0]?.detail||''):'暂无运行记录';
+    line.textContent=[state,s.settings?.delist_enabled?'到期自动下架':'自动下架已关闭',recent].join('  |  ');
+  });
   const images=new Map();
   function loadImg(src){
     if(!images.has(src)){

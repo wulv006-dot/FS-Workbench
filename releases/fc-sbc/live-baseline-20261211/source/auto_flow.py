@@ -325,6 +325,8 @@ class Automation:
             "running": self._job_running,
             "next_pipeline": next_slot if st.enabled else None,
             "next_delist": next_slot if st.delist_enabled else None,
+            "next_combo": next_run_text(datetime.now(), st.data["schedule_anchor"], 1) if st.enabled else None,
+            "last_combo": st.data.get("last_combo"),
             "last_pipeline": st.data.get("last_pipeline"),
             "last_delist": st.data.get("last_delist"),
             # 最近几轮执行历史（页面日志只留 600 行，回看靠它）
@@ -355,6 +357,11 @@ class Automation:
             self.run_pipeline(trigger="auto", slot=slot)
             return
         if not st.delist_enabled or last_delist.get("slot") == slot:
+            if (st.enabled and last_pipeline.get("slot") == slot and last_pipeline.get("ok")
+                    and (not st.delist_enabled or last_delist.get("ok"))):
+                hour = _slot_key(slot_at(now, anchor, 1))
+                if (st.data.get("last_combo") or {}).get("slot") != hour:
+                    self._start_job("combo", self._combo_job, "auto", hour)
             return
         if not is_due(now, anchor, interval, last_delist.get("slot"), window_minutes=DELIST_WINDOW_MINUTES):
             note = f"自动下架：已过 {slot} 的 {DELIST_WINDOW_MINUTES} 分钟执行窗口，本时段不补跑"
@@ -488,6 +495,12 @@ class Automation:
                 self._release_busy()
 
     def _delist_job(self, *, trigger: str, slot: str) -> None:
+        self._single_step("delist", "自动下架", trigger, slot)
+
+    def _combo_job(self, *, trigger: str, slot: str) -> None:
+        self._single_step("combo", "金币组合", trigger, slot)
+
+    def _single_step(self, kind, label, trigger, slot):
         record = self._record(trigger, slot)
         got = False
         postponed = False
@@ -495,30 +508,37 @@ class Automation:
             got = self._acquire_busy()
             if not got:
                 postponed = True
-                self._log("自动化：用户正在操作（忙），本轮自动下架推迟（稍后自动重试）")
+                self._log(f"自动化：用户正在操作（忙），本轮{label}推迟（稍后自动重试）")
                 return
-            self._job_running = "自动下架"
-            entry = {"name": "自动下架", "ok": False, "detail": ""}
+            self._job_running = kind
+            entry = {"name": label, "ok": False, "detail": ""}
             try:
-                result = _host_get(self._host, "delist")()
+                action = _host_get(self._host, kind)
+                if kind == "combo":
+                    st = AutoSettings(self.settings_path).load()
+                    when = datetime.fromisoformat(slot)
+                    discover = _slot_key(slot_at(when, st.data["schedule_anchor"], 4)) == slot
+                    result = action(discover)
+                else:
+                    result = action()
                 entry["ok"] = bool(result.get("ok", True)) if isinstance(result, dict) else True
-                entry["detail"] = _summarize("自动下架", result)
+                entry["detail"] = _summarize(label, result)
                 record["ok"] = entry["ok"]
             except Exception as exc:  # noqa: BLE001
                 entry["detail"] = f"{type(exc).__name__}: {exc}"
-                self._log(f"自动化｜自动下架失败：{exc}")
+                self._log(f"自动化｜{label}失败：{exc}")
             record["steps"].append(entry)
-            self._log(f"自动化｜自动下架完成：{entry['detail']}")
+            self._log(f"自动化｜{label}完成：{entry['detail']}")
         except Exception as exc:  # noqa: BLE001
             record["steps"].append({"name": "内部错误", "ok": False,
                                     "detail": f"{type(exc).__name__}: {exc}"})
-            self._log(f"自动化｜自动下架内部错误：{type(exc).__name__}: {exc}")
+            self._log(f"自动化｜{label}内部错误：{type(exc).__name__}: {exc}")
             traceback.print_exc()
         finally:
             # 与流水线同口径：先落痕再清"正在跑"
             if not postponed:
                 record["finished_at"] = datetime.now().strftime("%m-%d %H:%M:%S")
-                _save_record(self.settings_path, "last_delist", record)
+                _save_record(self.settings_path, "last_" + kind, record)
             self._job_running = None
             if got:
                 self._release_busy()
@@ -530,7 +550,7 @@ def _summarize(step: str, result: Any) -> str:
         return "完成"
     parts: list[str] = []
     for key, label in (
-        ("added", "新增"), ("created", "上架"), ("count", "行数"),
+        ("checked", "核价组合"), ("held", "保持停售"), ("added", "新增"), ("created", "上架"), ("count", "行数"),
         ("changed", "改价"), ("delisted", "下架"), ("kept", "保留"),
         ("skipped", "跳过"), ("watermarked", "水印"), ("filled", "填金币"),
     ):
@@ -539,7 +559,7 @@ def _summarize(step: str, result: Any) -> str:
             parts.append(f"{label}{value}")
     if result.get("set_id", {}).get("fixed"):
         parts.append(f"更新期次{result['set_id']['fixed']}，恢复上架{result['set_id']['reopened']}")
-    message = result.get("message") or result.get("summary")
+    message = result.get("error") or result.get("message") or result.get("summary")
     if message:
         parts.append(str(message)[:80])
     return "，".join(parts) if parts else "完成"
@@ -565,7 +585,7 @@ def _append_history(settings_path: Path, key: str, record: dict) -> None:
     row = {
         "date": record.get("date"),
         "slot": record.get("slot"),
-        "kind": "delist" if key == "last_delist" else "pipeline",
+        "kind": key.removeprefix("last_"),
         "started_at": record.get("started_at"),
         "finished_at": record.get("finished_at"),
         "ok": record.get("ok"),

@@ -23,18 +23,18 @@ from typing import Callable, Iterable, Mapping, Optional, Sequence
 from admin_client import CID_SBC_ADD, GID_FC27, AdminClient, AdminError
 from fetch_sbc import http_download
 from iconfix import SUPPORTED_EXT, TARGET_EDGE, fix_icon
-from workbook import (BASE_FEE, DEFAULT_MARKUP, NON_REPEATABLE_SUFFIX, PRICE_FLOOR,
-                      SbcRow, effective_title, PACKS_PRICE_CIDS, pack_coin_title, sbc_set_id,
+from workbook import (BASE_FEE, DEFAULT_MARKUP, PRICE_FLOOR,
+                      SbcRow, PACKS_PRICE_CIDS, pack_coin_title, sbc_set_id,
                       DEFAULT_CID, CID_SBC_PLAYERS, CID_SBC_ICONS)
 
 JPEG_EXT = (".png", ".jpg", ".jpeg", ".webp", ".gif")
 
 
 #: 尾部「重复规则」括号后缀：``(Non-repeatable)`` / ``(Repeatable:1;3-day Refresh)`` /
-#: ``（Repeatable: Unlimited）`` 都算。**只认括号里有 repeat 的**（2026-10-21 用户口径），
+#: ``（Repeatable: Unlimited）`` 都算。**只认括号里有 repeat 或 refresh 的**（2026-10-21 用户口径），
 #: 名字里别的括号（如 ``(Player Pick)``）不动 —— 宁可少合并，不可错合并。
 _TRAILING_REPEAT_SUFFIX = re.compile(
-    r"\s*[（(][^（()）]*repeat[^（()）]*[)）]\s*$", re.IGNORECASE)
+    r"\s*[（(][^（()）]*(?:repeat|refresh)[^（()）]*[)）]\s*$", re.IGNORECASE)
 
 
 def strip_repeat_suffix(title: str) -> str:
@@ -188,8 +188,7 @@ def build_add_payload(row: SbcRow, *, gid: int, cid: int, top_cid: int, price: D
         "cid": int(cid),
         "top_cid": int(top_cid),
         "tid": "0",
-        # Use the supplied title for creation; legacy suffix matching stays in plan().
-        "title": (row.title or "").strip(),
+        "title": strip_repeat_suffix(row.title) if cid in SBC_LISTING_CIDS else (row.title or "").strip(),
         "icon": int(icon_id),
         "pic": "",
         "partner": "",
@@ -374,7 +373,7 @@ class Uploader:
                 plan.invalid.append(row)
                 continue
             row.price_usd = price
-            submitted_title = effective_title(row)
+            submitted_title = strip_repeat_suffix(row.title) if is_sbc else row.title
             same_cat = existing.get(submitted_title) or existing.get(row.title)
             if is_sbc:
                 listing_key = sbc_listing_title_key(row.title)

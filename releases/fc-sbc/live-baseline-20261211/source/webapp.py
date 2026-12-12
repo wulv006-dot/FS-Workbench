@@ -1528,7 +1528,7 @@ def _all_models(cid: int) -> list[dict]:
     return rows
 
 
-def do_delist(body: dict) -> dict:
+def do_delist(body: dict, *, combos_only=False) -> dict:
     """按 set_id 和数据站的精确截止下架；无 set_id 的 SBC 与 Packs 沿用标题判断。"""
     dry_run = _truthy(body.get("dry_run", False))
     if not SESSION.logged_in:
@@ -1543,7 +1543,7 @@ def do_delist(body: dict) -> dict:
                 return {"ok": False, "state": "unknown", "error": "存在未确认下架，已停止；请核对原模型及回执，不得重复提交"}
             receipt["state"] = "confirmed"
             _save_delist_receipts(receipts)
-    if not SESSION.rows:
+    if not combos_only and not SESSION.rows:
         do_reload({})
     # 保护名单口径与「跨类目去重」一致（用户口径 B）：**剥掉 (Non-repeatable) 后缀再比** ——
     # 后台 9971 里的 ``X(Non-repeatable)`` 与表里归 10203 的 ``X`` 是同一个 SBC，
@@ -1555,7 +1555,10 @@ def do_delist(body: dict) -> dict:
 
     try:
         models = [(model, True) for model in _all_models(ac.CID_SBC)]
-        models.extend((model, False) for model in _all_models(ac.CID_PACKS))
+        if combos_only:
+            models = [(m, True) for m, _ in models if sbc_models.is_combo(m)]
+        else:
+            models.extend((model, False) for model in _all_models(ac.CID_PACKS))
     except RuntimeError as exc:
         SESSION.log(f"自动下架：{exc}")
         return {"ok": False, "error": str(exc)}
@@ -3005,6 +3008,28 @@ def _step_monitor():
         return {"ok": True, "warning": True, "message": "价格监控未完成，请查运行记录"}
 
 
+def _step_combo(discover: bool) -> dict:
+    import sbc_auto
+
+    if not SESSION.logged_in:
+        return {"ok": False, "error": "未登录 Admin，跳过组合维护"}
+    settings = _auto_settings_load()
+    removed = 0
+    if settings.delist_enabled and not discover:
+        expiry = do_delist({}, combos_only=True)
+        if not expiry["ok"]:
+            return {"ok": False, "error": expiry.get("error") or "组合下架未确认，检查原回执"}
+        removed = expiry["delisted"]
+    result = sbc_auto.run(sys.modules[__name__], discover=discover)
+    for error in result["errors"]:
+        SESSION.log("金币组合｜" + error)
+    result["delisted"] = removed
+    result["message"] = ("发现新品并核价" if discover else "每小时核价")
+    if result["errors"]:
+        result["message"] += f"，{len(result['errors'])} 项待核对，{result['errors'][0]}"
+    return result
+
+
 def _step_delist() -> dict:
     return do_delist({})
 
@@ -3047,6 +3072,7 @@ AUTOMATION.bind({
     "reprice": _step_reprice,
     "monitor": _step_monitor,
     "delist": _step_delist,
+    "combo": _step_combo,
     "log": SESSION.log,
     "session": SESSION,
 })
@@ -4029,7 +4055,7 @@ PAGE = (
     '  // 收起时摘要行就够用：条数 + 最近一次的类型/时间/结果\n'
     '  const lastRow = rows[rows.length - 1];\n'
     '  if (sum) {\n'
-    "    const kind = lastRow.kind === 'delist' ? '自动下架' : '商品维护';\n"
+    "    const kind = lastRow.kind === 'combo' ? '金币组合' : lastRow.kind === 'delist' ? '自动下架' : '商品维护';\n"
     "    const when = String(lastRow.started_at || '').slice(0, 14) || '—';\n"
     "    const detail = (lastRow.steps || []).map(function (x) { return x.detail; }).filter(Boolean).join('；');\n"
     "    sum.textContent = '（' + rows.length + ' 条）最近：' + (lastRow.ok ? '✅' : '❌') + ' ' + kind + ' · ' + when\n"
@@ -4037,7 +4063,7 @@ PAGE = (
     "      + (detail ? ' · ' + detail.slice(0, 40) : '') + '\u3000— 点这里展开/收起';\n"
     '  }\n'
     '  box.innerHTML = rows.slice().reverse().map(function (r) {\n'
-    "    const kind = r.kind === 'delist' ? '自动下架' : '商品维护';\n"
+    "    const kind = r.kind === 'combo' ? '金币组合' : r.kind === 'delist' ? '自动下架' : '商品维护';\n"
     "    const when = String(r.started_at || '').slice(0, 14) || '—';\n"
     "    const detail = (r.steps || []).map(function (x) { return x.detail; }).filter(Boolean).join('；');\n"
     "    const tail = (r.trigger === 'auto' ? '（定时）' : '（手动）');\n"
@@ -4052,9 +4078,9 @@ PAGE = (
     '  const running = data.running;\n'
     '  // 状态徽标\n'
     "  const pState = document.getElementById('auto_pipeline_state');\n"
-    "  pState.className = 'auto-state ' + (running === 'pipeline' || (running && running !== 'delist') ? 'busy'\n"
+    "  pState.className = 'auto-state ' + (running === 'pipeline' || (running && running !== 'delist' && running !== 'combo') ? 'busy'\n"
     "    : (st.enabled ? 'on' : ''));\n"
-    "  pState.textContent = running && running !== 'delist' ? `执行中：${running}`\n"
+    "  pState.textContent = running && running !== 'delist' && running !== 'combo' ? `执行中：${running}`\n"
     "    : (st.enabled ? `已启用 · 下次 ${data.next_pipeline || '—'}` : '已停用');\n"
     "  const dState = document.getElementById('auto_delist_state');\n"
     "  dState.className = 'auto-state ' + (running === 'delist' ? 'busy' : (st.delist_enabled ? 'on' : ''));\n"
@@ -4062,7 +4088,7 @@ PAGE = (
     "    : (st.delist_enabled ? `已启用 · 下次 ${data.next_delist || '—'}` : '已停用');\n"
     '  // 时间线\n'
     '  const last = data.last_pipeline || {};\n'
-    "  _renderSteps('auto_steps', running && running !== 'delist' ? { ...last, running: true } : data.last_pipeline);\n"
+    "  _renderSteps('auto_steps', running && running !== 'delist' && running !== 'combo' ? { ...last, running: true } : data.last_pipeline);\n"
     '  const lastD = data.last_delist || {};\n'
     "  _renderSteps('auto_delist_steps', running === 'delist' ? { ...lastD, running: true } : data.last_delist);\n"
     '  _renderHistory(data.history || []);\n'
@@ -4074,7 +4100,7 @@ PAGE = (
     '  if (!data || !data.ok) return;\n'
     '  autoRender(data);\n'
     '  const running = data.running;\n'
-    '  if (autoWasRunning && !running) {\n'
+    '  if (autoWasRunning && autoWasRunning !== "combo" && !running) {\n'
     '    // 一轮刚结束：弹一次汇总，日志区里有完整过程\n'
     "    const rec = autoWasRunning === 'delist' ? data.last_delist : data.last_pipeline;\n"
     '    if (rec) {\n'

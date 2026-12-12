@@ -67,28 +67,6 @@ def pack_coin_title(coins: Optional[int]) -> str:
     text = format(value / Decimal(1000), "f")
     return (text.rstrip("0").rstrip(".") if "." in text else text) + "k"
 
-# 非 Players 的 SBC **标题后缀**（2026-10-15 用户口径）：
-# 上架时除 Players（cid 10203）外，标题后面加 "(Non-repeatable)" ——
-# 后台现有的非可重复 SBC 就是这么命名的（如 "Marquee Matchups(Non-repeatable)"）。
-NON_REPEATABLE_SUFFIX = "(Non-repeatable)"
-
-
-def effective_title(row: "SbcRow") -> str:
-    """上架时真正发给后台的标题。
-
-    * **SBC 里除 Players 类目（cid 10203）外** → 加 ``(Non-repeatable)`` 后缀；
-    * Players 的 SBC、Packs、手工行（无 sbc_id）→ 原样。
-
-    ⚠️ 去重（plan）、自动下架的保护名单都必须用这个「生效标题」，
-    否则后台里的 ``X(Non-repeatable)`` 与表里的 ``X`` 会被当成两个东西 ——
-    上架会重复建同名模型、下架会把刚建的自己点灭。
-    """
-    title = (row.title or "").strip()
-    if not title:
-        return title
-    if row.sbc_id and int(row.cid or 0) == DEFAULT_CID:   # 9971 = SBC 非 Players 那一桶
-        return title + NON_REPEATABLE_SUFFIX
-    return title
 DEFAULT_DISCOUNT = 100
 DEFAULT_MIN_QTY = 1
 
