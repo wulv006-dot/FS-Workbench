@@ -241,6 +241,7 @@ class DynamicUpdateTests(unittest.TestCase):
                                     response(_png_bytes(), "image/png")])
         with patch.dict(os.environ, {"FUTGG_PROXY": "http://proxy.test"}), \
              patch.object(futgg_cards, "_scrapling_enabled", return_value=False), \
+             patch.object(futgg_cards, "_stealth_enabled", return_value=False), \
              patch.object(futgg_cards, "_proxy_opener", return_value=opening), \
              patch.object(futgg_cards, "_pauses", {}), \
              patch.object(futgg_cards.time, "sleep"):
@@ -263,6 +264,7 @@ class DynamicUpdateTests(unittest.TestCase):
         ])
         with patch.dict(os.environ, {"FUTGG_PROXY": "http://proxy.test"}), \
              patch.object(futgg_cards, "_scrapling_enabled", return_value=False), \
+             patch.object(futgg_cards, "_stealth_enabled", return_value=False), \
              patch.object(futgg_cards, "_proxy_opener", return_value=opening), \
              patch.object(futgg_cards, "_pauses", {}), \
              patch.object(futgg_cards.time, "sleep"):
@@ -383,6 +385,111 @@ class DynamicUpdateTests(unittest.TestCase):
             with self.assertRaises(futgg_cards.CardFetchError) as raised:
                 futgg_cards._scrapling_page(entry, "123", card, "http://proxy.test")
         self.assertEqual(str(raised.exception), "FUTGG_PROXY_BLOCKED")
+
+    def test_dynamic_images_use_stealth_channel_after_http_exhaustion(self):
+        from player_web import futgg_cards
+
+        image = _png_bytes()
+        blocked = futgg_cards.CardFetchError("FUTGG_PROXY_BLOCKED", ("代理 · 球员页面 · HTTP 403",))
+        with patch.dict(os.environ, {"FUTGG_PROXY": "http://proxy.test"}), \
+             patch.object(futgg_cards, "_scrapling_enabled", return_value=False), \
+             patch.object(futgg_cards, "_proxy_opener", return_value="OPENER"), \
+             patch.object(futgg_cards, "_proxy_image", side_effect=blocked), \
+             patch.object(futgg_cards, "_stealth_enabled", return_value=True), \
+             patch.object(futgg_cards, "_stealth_image",
+                          return_value=(image, ("FUTGG_STEALTH_OK",))) as stealth:
+            self.assertEqual(futgg_cards.fetch_dynamic_card_image("123", "456"),
+                             (image, ("FUTGG_STEALTH_OK",)))
+        stealth.assert_called_once_with(
+            futgg_cards.PAGE_ORIGIN + "/players/123/27-456/", "123", "27-456",
+            "http://proxy.test", ())
+
+    def test_stealth_failure_keeps_every_channel_evidence(self):
+        from player_web import futgg_cards
+
+        blocked = futgg_cards.CardFetchError("FUTGG_PROXY_BLOCKED", ("代理 · 球员页面 · HTTP 403",))
+        stealth_blocked = futgg_cards.CardFetchError(
+            "FUTGG_STEALTH_BLOCKED", ("代理 · 球员页面 · 浏览器通道 · HTTP 403",))
+        with patch.dict(os.environ, {"FUTGG_PROXY": "http://proxy.test"}), \
+             patch.object(futgg_cards, "_scrapling_enabled", return_value=False), \
+             patch.object(futgg_cards, "_proxy_opener", return_value="OPENER"), \
+             patch.object(futgg_cards, "_proxy_image", side_effect=blocked), \
+             patch.object(futgg_cards, "_stealth_enabled", return_value=True), \
+             patch.object(futgg_cards, "_stealth_image", side_effect=stealth_blocked):
+            with self.assertRaises(futgg_cards.CardFetchError) as raised:
+                futgg_cards.fetch_dynamic_card_image("123", "456")
+        self.assertEqual(str(raised.exception), "FUTGG_STEALTH_BLOCKED")
+        self.assertEqual(raised.exception.events, (
+            "代理 · 球员页面 · HTTP 403", "代理 · 球员页面 · 浏览器通道 · HTTP 403"))
+
+    def test_stealth_channel_can_be_disabled(self):
+        from player_web import futgg_cards
+
+        with patch.dict(os.environ, {"FUTGG_SCRAPLING_STEALTH": "0"}):
+            self.assertFalse(futgg_cards._stealth_enabled())
+
+    def test_stealth_launch_budget_caps_browser_starts_per_window(self):
+        from player_web import futgg_cards
+
+        budget = {"launches": 0, "since": time.monotonic()}
+        with patch.object(futgg_cards, "_stealth_budget", budget):
+            self.assertTrue(all(futgg_cards._stealth_launch()
+                                for _ in range(futgg_cards.STEALTH_MAX_LAUNCHES)))
+            self.assertFalse(futgg_cards._stealth_launch())
+        stale = {"launches": futgg_cards.STEALTH_MAX_LAUNCHES, "since": 0.0}
+        with patch.object(futgg_cards, "_stealth_budget", stale):
+            self.assertTrue(futgg_cards._stealth_launch())
+
+    def test_stealth_page_checks_identity_and_content_type(self):
+        import sys as _sys
+        import types
+        from player_web import futgg_cards
+
+        card = "27-456"
+        entry = futgg_cards.PAGE_ORIGIN + "/players/123/27-456/"
+        canonical = futgg_cards.PAGE_ORIGIN + "/players/123-enzo/27-456/"
+        other = futgg_cards.PAGE_ORIGIN + "/players/999-other/27-456/"
+        asset = "2027/futgg-player-item-card/27-456." + "a" * 64 + ".webp"
+
+        class Response:
+            def __init__(self, status, body=b"", url="", headers=None):
+                self.status = status
+                self.body = body
+                self.url = url
+                self.headers = headers or {}
+
+        class StealthyFetcher:
+            def __init__(self, responses):
+                self.responses = list(responses)
+
+            def fetch(self, url, **kwargs):
+                return self.responses.pop(0)
+
+        fake = StealthyFetcher([])
+        module = types.ModuleType("scrapling.fetchers")
+        module.StealthyFetcher = fake
+        package = types.ModuleType("scrapling")
+        package.fetchers = module
+        with patch.dict(_sys.modules, {"scrapling": package, "scrapling.fetchers": module}):
+            fake.responses = [Response(200, asset.encode(), canonical,
+                                       {"Content-Type": "text/html; charset=utf-8"})]
+            self.assertEqual(futgg_cards._stealth_page(entry, "123", card, "http://proxy.test"),
+                             asset.encode())
+
+            fake.responses = [Response(200, asset.encode(), other, {"Content-Type": "text/html"})]
+            with self.assertRaisesRegex(StateError, "FUTGG_IDENTITY_MISMATCH"):
+                futgg_cards._stealth_page(entry, "123", card, "http://proxy.test")
+
+            fake.responses = [Response(200, b"<html></html>", "",
+                                       {"Content-Type": "text/html"})]
+            with self.assertRaisesRegex(StateError, "FUTGG_RESPONSE_FORMAT"):
+                futgg_cards._stealth_asset(asset, "http://proxy.test")
+
+            fake.responses = [Response(403, b"", "", {"Content-Type": "text/html"})]
+            with self.assertRaises(futgg_cards.CardFetchError) as raised:
+                futgg_cards._stealth_asset(asset, "http://proxy.test")
+        self.assertEqual(str(raised.exception), "FUTGG_STEALTH_BLOCKED")
+        self.assertEqual(raised.exception.events, ("代理 · 图片 CDN · 浏览器通道 · HTTP 403",))
 
     def test_unverified_http_source_is_blocked(self):
         with tempfile.TemporaryDirectory() as tmp:

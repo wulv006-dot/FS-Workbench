@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import os
 import re
+import shutil
 import threading
 import time
 import urllib.error
@@ -26,11 +27,16 @@ BROWSER_UA = ("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
               "(KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36")
 PROXY_TRIES = 10
 PROXY_GAP_SECONDS = 0.3
+STEALTH_MAX_LAUNCHES = 6
+STEALTH_WINDOW_SECONDS = 1800
+CHROME_CANDIDATES = ("/opt/google/chrome/chrome", "/usr/bin/google-chrome",
+                     "/usr/bin/google-chrome-stable")
 RETRYABLE_PROXY_REASONS = {"FUTGG_PROXY_BLOCKED", "FUTGG_PROXY_RATE_LIMITED",
                            "FUTGG_PROXY_UNAVAILABLE"}
 _REQUEST_LOCK = threading.Lock()
 _next_request = 0.0
 _pauses: dict[str, tuple[float, str]] = {}
+_stealth_budget = {"launches": 0, "since": 0.0}
 
 
 class CardFetchError(StateError):
@@ -268,6 +274,93 @@ def _scrapling_image(entry: str, player_id: str, card: str, proxy: str,
     return content, (*prefix, "FUTGG_SCRAPLING_OK")
 
 
+def _chrome_path() -> str:
+    for path in CHROME_CANDIDATES:
+        if os.path.exists(path):
+            return path
+    return shutil.which("google-chrome") or shutil.which("google-chrome-stable") or ""
+
+
+def _stealth_enabled() -> bool:
+    """Last resort: a real browser can clear the site's interstitial when HTTP exits cannot."""
+    if os.environ.get("FUTGG_SCRAPLING_STEALTH", "1").strip().lower() in {"0", "false", "no", "off"}:
+        return False
+    try:
+        from scrapling.fetchers import StealthyFetcher  # noqa: F401
+    except Exception:  # noqa: BLE001 - optional dependency
+        return False
+    return bool(_chrome_path())
+
+
+def _stealth_launch() -> bool:
+    """A browser start costs seconds and memory, so cap launches inside a run window."""
+    now = time.monotonic()
+    if now - _stealth_budget["since"] > STEALTH_WINDOW_SECONDS:
+        _stealth_budget["since"] = now
+        _stealth_budget["launches"] = 0
+    if _stealth_budget["launches"] >= STEALTH_MAX_LAUNCHES:
+        return False
+    _stealth_budget["launches"] += 1
+    return True
+
+
+def _stealth_get(url: str, proxy: str):
+    from scrapling.fetchers import StealthyFetcher
+    return StealthyFetcher.fetch(
+        url, headless=True, real_chrome=True, solve_cloudflare=True, proxy=proxy,
+        timeout=60_000, network_idle=True,
+        extra_flags=["--no-sandbox", "--disable-dev-shm-usage"])
+
+
+def _stealth_body(response, limit: int, mime: str, stage: str) -> bytes:
+    status = int(getattr(response, "status", 0) or 0)
+    if status != 200:
+        raise CardFetchError("FUTGG_STEALTH_BLOCKED",
+                             (f"代理 · {stage} · 浏览器通道 · HTTP {status}",))
+    if _header(response, "content-type").split(";")[0].strip() != mime:
+        raise StateError("FUTGG_RESPONSE_FORMAT")
+    body = getattr(response, "body", b"") or b""
+    if not 1 <= len(body) <= limit:
+        raise StateError("FUTGG_RESPONSE_SIZE")
+    return body
+
+
+def _stealth_page(entry: str, player_id: str, card: str, proxy: str) -> bytes:
+    canonical = re.compile(rf"{re.escape(PAGE_ORIGIN)}/players/{player_id}-[a-z0-9%_-]+/{card}/")
+    try:
+        response = _stealth_get(entry, proxy)
+    except Exception:  # noqa: BLE001 - browser or proxy failure is a lost attempt
+        raise StateError("FUTGG_STEALTH_UNAVAILABLE") from None
+    if not canonical.fullmatch(str(getattr(response, "url", "") or "")):
+        raise StateError("FUTGG_IDENTITY_MISMATCH")
+    return _stealth_body(response, MAX_PAGE_BYTES, "text/html", "球员页面")
+
+
+def _stealth_asset(path: str, proxy: str) -> bytes:
+    try:
+        response = _stealth_get(ASSET_ROOT + path, proxy)
+    except Exception:  # noqa: BLE001
+        raise StateError("FUTGG_STEALTH_UNAVAILABLE") from None
+    return _stealth_body(response, MAX_INPUT_BYTES, "image/png", "图片 CDN")
+
+
+def _stealth_image(entry: str, player_id: str, card: str, proxy: str,
+                   prefix: tuple[str, ...]) -> tuple[bytes, tuple[str, ...]]:
+    if not _stealth_launch():
+        raise CardFetchError("FUTGG_STEALTH_BUDGET", (*prefix, "FUTGG_STEALTH_BUDGET"))
+    html = _stealth_page(entry, player_id, card, proxy)
+    path = _asset_path(html, card)
+    try:
+        content = _proxy_retry(lambda: _asset_bytes(_proxy_opener(proxy), path,
+                                                    channel="proxy", ua=BROWSER_UA), prefix)
+    except CardFetchError:
+        # The page needed the browser, so the CDN may too; reuse one more launch.
+        if not _stealth_launch():
+            raise
+        content = _stealth_asset(path, proxy)
+    return content, (*prefix, "FUTGG_STEALTH_OK")
+
+
 def _relay_image(opener, entry: str, card: str,
                  prefix: tuple[str, ...]) -> tuple[bytes, tuple[str, ...]]:
     step = "FUTGG_RELAY_READER"
@@ -299,6 +392,8 @@ def fetch_dynamic_card_image(player_id: str, resource_id: str) -> tuple[bytes, t
 
     The proxy rotates its exit IP on every request, so a blocked exit is only a
     lost attempt; retry the page and image across exits before failing the card.
+    When every HTTP exit is challenged, one real browser clears the site's
+    interstitial instead of dropping the card.
     """
     if not all(re.fullmatch(r"[1-9][0-9]{0,11}", value) for value in (player_id, resource_id)):
         raise StateError("EA_CARD_ID_MISSING")
@@ -314,7 +409,17 @@ def fetch_dynamic_card_image(player_id: str, resource_id: str) -> tuple[bytes, t
                 prefix = exc.events
             except StateError as exc:
                 prefix = (str(exc),)
-        return _proxy_image(_proxy_opener(proxy), entry, player_id, card, prefix)
+        try:
+            return _proxy_image(_proxy_opener(proxy), entry, player_id, card, prefix)
+        except CardFetchError as exc:
+            if not _stealth_enabled():
+                raise
+            try:
+                return _stealth_image(entry, player_id, card, proxy, ())
+            except CardFetchError as stealth_exc:
+                raise CardFetchError(str(stealth_exc), (*exc.events, *stealth_exc.events)) from None
+            except StateError as stealth_exc:
+                raise CardFetchError(str(stealth_exc), (*exc.events, str(stealth_exc))) from None
     opener = urllib.request.build_opener(_NoRedirect()).open
     try:
         data = _direct_image(opener, entry, player_id, card, channel="direct")
