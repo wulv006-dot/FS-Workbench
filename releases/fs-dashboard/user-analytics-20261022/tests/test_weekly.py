@@ -361,6 +361,9 @@ class Worker(WeeklyFixture):
             self.assertEqual(published['cutoff'], '2026-10-31T00:00:00+08:00')
             self.assertEqual(self.wake(today, recover=first, **options)['status'], 'requires_reconciliation')
             second = (published['publication_id'], '2026-11-01T00:00:00+08:00')
+            with patch.object(jobs, 'synchronize_day', return_value=dict(status='deferred')):
+                self.assertEqual(self.wake(today, recover=second, **options)['reason'], 'existing_source_busy')
+            self.assertEqual(weekly.small_state(self.store.root)['phase'], 'windows')
             self.assertEqual(self.wake(today, recover=second, **options)['status'], 'complete')
             self.assertEqual(weekly.stored_publication(self.store)['cutoff'], second[1])
             self.assertEqual(weekly.small_state(self.store.root)['phase'], 'complete')

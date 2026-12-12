@@ -282,10 +282,13 @@ def wake(root, loader, now=None, force=False, clock=monotonic, cadence='weekly',
             published = stored_publication(store)
             base, target = recover
             start = stamp(published['cutoff']) if published else None
+            continuing = (state and state.get('daytime_recovery') is True and state['phase'] in ('windows', 'flags', 'publish')
+                          and state.get('review_policy') == CURRENT_MONTH_POLICY and target == latest.isoformat()
+                          and latest.weekday() != 0 and state.get('retryable') is not False)
             if (not published or base != published['publication_id'] or not state
                     or target != (start + timedelta(days=1)).isoformat()
                     or state.get('cadence') != 'daily' or state.get('review_start')
-                    or not ((archive_recovery and state['cutoff'] == target and state['start'] == published['cutoff']
+                    or not (((archive_recovery or continuing) and state['cutoff'] == target and state['start'] == published['cutoff']
                              and state.get('base_publication') == base and stamp(target) <= latest)
                             or (state['phase'] == 'complete' and state['cutoff'] == published['cutoff']
                                 and state.get('final_publication_id') == base
@@ -347,6 +350,8 @@ def wake(root, loader, now=None, force=False, clock=monotonic, cadence='weekly',
             if cadence == 'daily':
                 state.update(review_policy=review_policy, review_start=review_start.isoformat() if review_start else None,
                              initial_published_cutoff=(published or {}).get('cutoff'))
+            if manual:
+                state['daytime_recovery'] = True
             record_state(store, state)
         review_blocked = state.get('retryable') is False and not force
         if review_blocked and not archive_recovery and not (state.get('review_policy') in CALENDAR_POLICIES and state.get('review_start')):
