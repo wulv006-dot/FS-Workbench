@@ -52,7 +52,7 @@
 | --- | --- | --- | --- | --- |
 | Hermes 如何学习并复核业务判断？ | `current/effective` | `fs.learning.methods@fs-learning-protocols-20261202` | FS、FC27 | [10. Hermes 的学习和决策方法](../docs/planning/fs-business-baseline-20261021/BUSINESS-BASELINE.md#10-hermes-的学习和决策方法) |
 | 任务、授权、发布和真实验收按什么约定执行？ | `current/effective` | `fs.project.execution@fs-public-project-20261202` | FS、FC27 | [HOTFIX.md](../docs/ops/HOTFIX.md) |
-| 按业务问题怎样选合同和证据？ | `current/effective` | `mmoexp.knowledge.navigation@mmoexp-navigation-retention-20261211` | FS（按需读取） | [navigation.md](navigation.md) |
+| 按业务问题怎样选合同和证据？怎样核对 FC27 球员更新、补图、SBC 金币组合、Packs 与 Bundle？ | `current/effective` | `mmoexp.knowledge.navigation@mmoexp-navigation-fc27-products-20261212` | FS（按需读取） | [navigation.md](navigation.md) |
 
 ## 已确认决定 · 按决定时点解释
 

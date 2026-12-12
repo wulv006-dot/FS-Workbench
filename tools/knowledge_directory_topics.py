@@ -33,7 +33,7 @@ QUESTIONS = {
     'fc.reporting.methods': (REPORTS, 'FC 日报、周报和月报从哪一份方法开始？'),
     'fc.reporting.report': (REPORTS, '怎样用图表呈现经营判断和行动？'),
     'fc.reporting.maintenance': (REPORTS, '报告方法怎样维护、审核和记录采用情况？'),
-    'mmoexp.knowledge.navigation': (OPERATIONS, '按业务问题怎样选合同和证据？'),
+    'mmoexp.knowledge.navigation': (OPERATIONS, '按业务问题怎样选合同和证据？怎样核对 FC27 球员更新、补图、SBC 金币组合、Packs 与 Bundle？'),
     'fs.learning.methods': (OPERATIONS, 'Hermes 如何学习并复核业务判断？'),
     'fs.project.execution': (OPERATIONS, '任务、授权、发布和真实验收按什么约定执行？'),
     'fs.experience.archive-cycle': (OPERATIONS, '怎样复查日报归档周期的验证范围？'),
