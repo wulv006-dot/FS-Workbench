@@ -1246,6 +1246,17 @@ class Integration(unittest.TestCase):
         row, = follow()
         self.assertEqual(('whatsapp', False, 'confirmed'), (row['channel'], row['manual_eligible'], row['coupon_status']))
         self.assertIn('coupon', row['body'])
+        self.source.orders.append(dict(order('earlier-alias', 'customer-B', 101, 'BUYER@example.net'),
+                                       amount_usd='1', paid_at='2026-10-01T10:00:00+08:00'))
+        self.tick(run=False)
+        row, = follow()
+        self.assertEqual('customer-A', row['customer_id'])
+        case_id = self.service.customer_view('customer-A')['case']['case_id']
+        self.insert_case('a' * 32)
+        self.tick(1)
+        self.service.resolve_case('admin', dict(customer_id='customer-B', case_id=case_id, request_id='alias-case'))
+        row, = follow()
+        self.assertEqual(case_id, self.service.customer_view(row['customer_id'])['case']['case_id'])
         self.admin.reminder_orders = lambda *a: {'buyer@example.net': int(self.now.timestamp())}
         self.assertEqual([], follow())
         self.admin.reminder_orders = lambda *a: {}
@@ -4769,6 +4780,24 @@ class Integration(unittest.TestCase):
         self.service.resolve_case('admin', dict(customer_id='customer-A', case_id=case_id, request_id='selected'))
         self.tick()
         self.assertEqual('ready', self.service.ledger.entry(entry['id'])['state'])
+
+    def test_new_primary_customer_inherits_an_alias_pending_case_until_admin_confirms(self):
+        self.create()
+        with self.db() as db:
+            case_id = db.execute('SELECT case_id FROM maintenance_cases WHERE customer_id=?',
+                                 ('customer-A',)).fetchone()[0]
+            db.execute("UPDATE maintenance_cases SET status='pending_identity' WHERE customer_id='customer-A'")
+        self.source.orders.append(dict(order('earlier', 'customer-B', 101, 'BUYER@example.net'),
+                                       paid_at='2026-10-01T10:00:00+08:00', amount_usd='1'))
+        self.tick(1)
+        view = self.service.customer_view('customer-B')
+        self.assertEqual('pending_identity', view['case']['status'])
+        self.assertEqual([case_id], view['matching_cases'])
+        self.service.resolve_case('admin', dict(customer_id='customer-B', case_id=case_id, request_id='selected'))
+        self.assertEqual(case_id, self.service.customer_view('customer-B')['case']['case_id'])
+        with self.db() as db:
+            self.assertEqual(('linked', case_id), tuple(db.execute(
+                'SELECT status,case_id FROM maintenance_cases WHERE customer_id=?', ('customer-A',)).fetchone()))
 
     def test_new_case_conflict_after_review_prevents_dispatch_until_admin_selection(self):
         entry = self.create()
