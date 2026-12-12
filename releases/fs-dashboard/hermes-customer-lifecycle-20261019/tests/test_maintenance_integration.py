@@ -200,7 +200,7 @@ class Integration(unittest.TestCase):
         self.admin.reminder_orders = lambda *args: {}
         self.bridge.detail = lambda coupon: dict(TEMPLATE, id=coupon, mode_type=2,
                                                reduce=94 if coupon == 123 else 93,
-                                               max_reduce=12 if coupon == 123 else 15,
+                                               max_reduce=0,
                                                days=7 if coupon == 123 else 14)
         self.now = datetime(2026, 12, 5, 10, tzinfo=SH)
         self.source.current = self.now.replace(hour=0)
@@ -217,6 +217,19 @@ class Integration(unittest.TestCase):
             self.service.coupon_mail.save('admin', 0, True, limit, reason='fixture')
             self.service.mid.save('admin', 0, True, 'fixture')
         return self.service.mid
+
+    def test_removing_mid_cap_updates_only_not_yet_reviewed_original_entries(self):
+        self.mid_fixture([('treatment-0', '480')])
+        with self.db() as db:
+            key = 'mid-lost'
+            old = json.loads(db.execute('SELECT body FROM maintenance_rules WHERE id=?', (key,)).fetchone()[0])
+            old['template']['max_reduce'] = '12.00'
+            db.execute('UPDATE maintenance_rules SET body=? WHERE id=?', (json.dumps(old), key))
+        ident = self.service.ledger.enqueue('original', 'treatment-0', 'fixture@example.invalid', key, self.now)
+        self.service.save_rule('admin', dict(id=key, expected_version=1, **{k:v for k,v in old.items() if k != 'template'}))
+        row = self.service.ledger.entry(ident)
+        self.assertEqual(('reviewing', 2, 0), (row['state'], row['rule_version'], row['rule_body']['template']['max_reduce']))
+        self.assertFalse(self.bridge.sent)
 
     def test_mid_enrolls_only_after_live_order_check_and_keeps_later_repurchase_in_original_arm(self):
         mid = self.mid_fixture([('control-2', '490'), ('treatment-0', '480'), ('treatment-1', '470')])
@@ -414,7 +427,7 @@ class Integration(unittest.TestCase):
                                                 from_name='Test', reply_to='b@example.invalid'))
         self.admin.reminder_countries = lambda orders: dict.fromkeys(orders.values(), 'SG')
         self.admin.reminder_orders = lambda *args: {}
-        self.bridge.detail = lambda coupon: dict(TEMPLATE, id=coupon, mode_type=2, reduce=94, max_reduce=12)
+        self.bridge.detail = lambda coupon: dict(TEMPLATE, id=coupon, mode_type=2, reduce=94, max_reduce=0)
         self.service.coupon_mail.outbox = MambaOutbox(load=lambda: channel, ledger=self.service.ledger)
         self.now = datetime(2026, 12, 5, 10, tzinfo=SH)
         self.source.current = self.now.replace(hour=0)
@@ -884,6 +897,9 @@ class Integration(unittest.TestCase):
             refresh_contact_effects(self.service, self.service.facts(), self.now)
             refresh_contact_effects(self.service, self.service.facts(), self.now)
         effect = self.service.contact_effect_view(14, {'channel': 'email_history'})
+        overall = effect['overall']
+        self.assertEqual((5, 1, 1, '25.00', '15.00'), tuple(overall[k] for k in
+                         ('people', 'returned', 'orders', 'paid_usd', 'gross_usd')))
         row = effect['summary']
         self.assertEqual((2, 1, '25.00', '15.00'), (row['samples'], row['returned'], row['paid_usd'], row['gross_usd']))
         self.assertEqual(0, self.service.email_funnel_view(7, {})['counts']['accepted'])
@@ -931,7 +947,7 @@ class Integration(unittest.TestCase):
         self.assertEqual((1, '35.00', 2, None), (row['returned'], row['paid_usd'], row['missing_cost_orders'], row['gross_usd']))
         self.assertEqual(0, result['mature_view']['summary']['returned'])
 
-    def test_first_contact_owns_repeat_purchase_and_later_whatsapp_is_counted_separately(self):
+    def test_channels_overlap_and_later_whatsapp_is_counted_separately(self):
         store = Store(self.path.parent / 'auto-effects-store')
         self.path = store.path
         self.vip = VipMaintenance(store, clock=lambda: self.now)
@@ -973,14 +989,14 @@ class Integration(unittest.TestCase):
         self.tick(9, run=False)
         self.service.update_effects()
         result = controller.get('admin', effect_query)[1]
-        self.assertEqual({'email': 1, 'email_auto': 1},
+        self.assertEqual({'email': 1, 'email_auto': 2, 'whatsapp': 1},
                          {row['channel']: row['returned'] for row in result['items']})
         self.assertEqual(2, result['summary']['mature'])
         auto = controller.get('admin', dict(effect_query, channel=['email_auto']))[1]
-        self.assertEqual(1, auto['summary']['returned'])
+        self.assertEqual(2, auto['summary']['returned'])
         self.assertEqual(1, auto['email_auto_whatsapp_followup'])
-        self.assertEqual(2, len(auto['channels']))
-        self.assertEqual(1, auto['summary']['measured'])
+        self.assertEqual(3, len(auto['channels']))
+        self.assertEqual(2, auto['summary']['measured'])
         self.assertEqual(2, auto['reach']['email_auto']['people'])
         # A rollback reader strips samples and email, then forwards remaining metadata.
         with self.db() as db:
@@ -1116,6 +1132,64 @@ class Integration(unittest.TestCase):
             _, unavailable = controller.get('admin', dict(query, tier=['mid']))
             self.assertEqual(('unavailable', None), (unavailable['status'], unavailable['counts']))
 
+    def test_daily_whatsapp_ranks_ultra_then_expiry_and_caps_across_exports(self):
+        ledger = self.receipt_ledger()
+        self.source.orders = [dict(order(str(i), 'c'+str(i), 100+i, f'c{i}@example.invalid'),
+                                   amount_usd='5000' if i==21 else '700') for i in range(22)]
+        self.rule()
+        self.service.save_rule('admin', dict(id='ultra', expected_version=0, tier='ultra', stage='silent',
+            customer_type='new', enabled=True, priority=0, daily_quota=1, coupon_id=123, alert=True, owner=None))
+        self.tick()
+        self.tick(2, run=False)
+        self.service.advance(self.service.facts(), {'version':0, 'stages':{'1327':[14,30,60]}, 'tiers':{}})
+        expiry = {}
+        for i in range(22):
+            batch = 'FCSM_' + f'{i:032X}'
+            self.receipt_grant(f'c{i}',batch,self.now)
+            self.receipt_send(ledger,batch,self.now,address=f'c{i}@example.invalid')
+            expiry[batch] = self.now + timedelta(days=4,hours=i)
+        self.now += timedelta(hours=73)
+        self.admin.reminder_expiries = lambda batches: expiry
+        self.admin.reminder_orders = lambda *a: {}
+        def verified(rows, at):
+            for row in rows:
+                row.update(channel='whatsapp', phone_status='verified')
+        with patch.object(self.service.outreach,'enrich',verified):
+            def selected():
+                return [r['customer_id'] for r in self.service.recommendations(None, export=True,
+                    filters={'email_auto_filter':'whatsapp_72h'})['items']]
+            ids = selected()
+            self.assertEqual(20,len(ids))
+            self.assertEqual(['c21','c0','c1'],ids[:3])
+            self.admin.reminder_orders = lambda *a: {'c0@example.invalid':int(self.now.timestamp())}
+            self.assertEqual([cid for cid in ids if cid!='c0'],selected())
+
+    def test_whatsapp_uses_original_coupon_from_72_hours_until_expiry_and_rechecks_orders(self):
+        ledger = self.receipt_ledger()
+        self.create()
+        batch = 'FCSM_' + 'C'*32
+        at = self.now
+        self.receipt_grant('customer-A', batch, at)
+        self.receipt_send(ledger, batch, at, events=[('open', at)])
+        self.admin.reminder_orders = lambda *a: {}
+        self.admin.reminder_expiries = lambda batches: {batch: at + timedelta(days=7)}
+        self.admin.contact_orders = lambda *a: [dict(order_no='a', email='buyer@example.net', site_id='266',
+            gid='1327', paytime='2026-10-01T12:00:00+08:00', telephone='020 7946 0958', country_code='GB')]
+        def follow():
+            return self.service.recommendations(None, export=True, filters={'email_auto_filter':'whatsapp_72h'})['items']
+        self.now = at + timedelta(hours=72) - timedelta(seconds=1)
+        self.assertEqual([], follow())
+        self.now += timedelta(seconds=1)
+        row, = follow()
+        self.assertEqual(('whatsapp', False, 'confirmed'), (row['channel'], row['manual_eligible'], row['coupon_status']))
+        self.assertIn('coupon', row['body'])
+        self.admin.reminder_orders = lambda *a: {'buyer@example.net': int(self.now.timestamp())}
+        self.assertEqual([], follow())
+        self.admin.reminder_orders = lambda *a: {}
+        self.now = at + timedelta(days=7)
+        self.assertEqual([], follow())
+        self.assertFalse(self.bridge.sent)
+
     def test_outreach_filters_latest_automatic_email_at_the_48_hour_boundary(self):
         ledger = self.receipt_ledger()
         entry = self.create()
@@ -1162,45 +1236,37 @@ class Integration(unittest.TestCase):
         with ledger.connect() as db:
             db.execute('INSERT INTO external_suppressions VALUES (?,?,?,?)',
                        ('buyer@example.net', 'mamba_unsubscribe', 'mamba_contact', self.now.timestamp()))
-        self.assertEqual('unsubscribed', outreach()[0]['email_auto']['status'])
-        self.assertEqual('unsubscribed', outreach(email_auto_filter='priority')[0]['email_auto']['priority_reason'])
+        self.assertEqual([], outreach())
+        self.assertEqual([], outreach(email_auto_filter='priority'))
         self.assertEqual([], outreach(email_auto_filter='clicked'))
 
-
-    def test_suppressed_mailbox_uses_verified_whatsapp_or_has_no_copy_in_list_and_export(self):
+    def test_suppressed_mailboxes_never_enter_list_or_export_even_with_verified_whatsapp(self):
         ledger = self.receipt_ledger()
         self.create()
         self.receipt_grant('customer-A', 'FCSM_' + 'F'*32, self.now)
+        self.admin.contact_orders = lambda *a: [dict(order_no='a', email='buyer@example.net', site_id='266',
+            gid='1327', paytime='2026-10-01T12:00:00+08:00', telephone='020 7946 0958', country_code='GB')]
         controller = TrackingController(self.path.parent / 'suppressed-outreach', lambda user: user == 'admin',
                                         auto_start=False)
         controller.maintenance = self.service
-        query = dict(kind='hermes_customer_tracking', action='phase_outreach_list', limit=10)
-        for reason, status, priority_count in [
-            ('mamba_unsubscribe', 'unsubscribed', 1), ('list_unsubscribe', 'unsubscribed', 1),
-            ('link_unsubscribe', 'unsubscribed', 1), ('bounce', 'bounced', 0), ('spam_complaint', 'complained', 0),
-            ('mamba_blacklist', 'blacklisted', 0),
-        ]:
-            with self.subTest(reason=reason), ledger.connect() as db:
+        for reason in ('mamba_unsubscribe', 'list_unsubscribe', 'link_unsubscribe', 'spam_complaint','mamba_blacklist'):
+            with ledger.connect() as db:
                 db.execute('DELETE FROM external_suppressions')
                 db.execute('INSERT INTO external_suppressions VALUES (?,?,?,?)',
                            ('buyer@example.net', reason, 'mamba_callback', self.now.timestamp()))
-            row, = self.complete_maintenance_read(controller, 'admin', query)[1]['items']
-            self.assertEqual(status, row['email_auto']['status'])
-            self.assertEqual(('unavailable', '', ''), (row['channel'], row['subject'], row['body']))
-            _, priority = self.complete_maintenance_read(controller, 'admin', dict(query, email_auto_filter='priority'))
-            self.assertEqual(priority_count, len(priority['items']))
-            _, email = self.complete_maintenance_read(controller, 'admin', dict(query, channel='email'))
-            self.assertEqual([], email['items'])
-            _, exported = self.complete_maintenance_read(controller, 'admin', dict(query, action='phase_outreach_export'))
-            self.assertEqual(('unavailable', '', ''),
-                             tuple(exported['items'][0][key] for key in ('channel', 'subject', 'body')))
-        with patch.object(self.admin, 'contact_orders', return_value=[
-            dict(order_no='a', email='buyer@example.net', site_id='266', gid='1327',
-                 paytime='2026-10-01T12:00:00+08:00', telephone='020 7946 0958', country_code='GB')
-        ]):
-            self.service.outreach.cache.clear()
-            row, = self.complete_maintenance_read(controller, 'admin', dict(query, action='phase_outreach_export'))[1]['items']
-        self.assertEqual(('whatsapp', ''), (row['channel'], row['subject']))
+            for action in ('phase_outreach_list','phase_outreach_export'):
+                query = dict(kind='hermes_customer_tracking', action=action, limit=10)
+                self.assertEqual([], self.complete_maintenance_read(controller, 'admin', query)[1]['items'])
+        with ledger.connect() as db:
+            db.execute('DELETE FROM external_suppressions')
+        request = dict(kind='hermes_customer_tracking',action='phase_stop_contact',customer_id='customer-A',sources=[],
+                       expected_email='buyer@example.net')
+        with patch('maintenance_email.channel',return_value=ledger):
+            for _ in range(2):
+                self.assertTrue(controller.post('admin',dict(request))[1]['stopped'])
+        from maintenance_email import read_coupon_activity
+        self.assertIn('buyer@example.net',read_coupon_activity(suppressions=True)['suppressed'])
+        self.assertEqual([], self.complete_maintenance_read(controller,'admin',query)[1]['items'])
 
     def test_recovered_email_uses_order_at_acceptance_but_payment_matches_original_coupon(self):
         from maintenance_email import MambaOutbox
@@ -1254,8 +1320,9 @@ class Integration(unittest.TestCase):
         result = controller.get('admin', query)[1]
         paid_by_channel = {row['channel']: row['paid_usd'] for row in result['channels']}
         self.assertEqual('25.50', paid_by_channel.get('email_auto', '0.00'))
-        self.assertEqual('0.00', paid_by_channel.get('whatsapp', '0.00'))
-        self.assertEqual({'email_auto'}, set(paid_by_channel))
+        self.assertEqual('25.50', paid_by_channel['whatsapp'])
+        self.assertEqual({'email_auto', 'whatsapp'}, set(paid_by_channel))
+        self.assertEqual((1, 1, '525.50'), tuple(result['overall'][k] for k in ('people', 'returned', 'paid_usd')))
         self.assertEqual(1, result['email_auto_whatsapp_followup'])
         funnel = controller.get('admin', dict(query, view=['phase_email_funnel']))[1]
         self.assertEqual(1, funnel['counts']['coupon_paid'])
@@ -1398,6 +1465,7 @@ class Integration(unittest.TestCase):
         self.assertEqual(['buyer@example.net'], [row['email'] for row in self.service.queue_view('ready')['items']])
 
     def test_private_outreach_excludes_recent_coupon_and_contact_but_returns_unentered_stock(self):
+        self.receipt_ledger()
         self.source.orders = [
             dict(order(f'order-{i:02d}', f'c-{i:02d}', 100+i, f'person-{i:02d}@example.net'), amount_usd='750')
             for i in range(4)
@@ -1440,6 +1508,7 @@ class Integration(unittest.TestCase):
         self.assertEqual(0, view['ready_count'])
 
     def test_private_outreach_resolves_authorized_phone_and_customer_time(self):
+        self.receipt_ledger()
         self.source.orders = [dict(order(), amount_usd='750')]
         self.tick(20)
         self.service.save_rule('admin', dict(id='lost', expected_version=0, tier='high', stage='lost',
@@ -1563,7 +1632,7 @@ class Integration(unittest.TestCase):
         self.assertEqual(200, code)
         self.assertEqual((1, 1, '25.50'), (result['summary']['mature'], result['summary']['returned'],
                                          result['summary']['paid_usd']))
-        self.assertEqual('whatsapp', result['items'][0]['channel'])
+        self.assertEqual({'whatsapp','email'}, {r['channel'] for r in result['items']})
         self.assertEqual('non_random', result['summary']['baseline']['method'])
         self.assertEqual(1, result['summary']['baseline']['eligible'])
         _, immature = controller.get('admin', dict(query, days=['14']))
@@ -1588,6 +1657,7 @@ class Integration(unittest.TestCase):
 
 
     def test_weekly_outreach_sources_deduplicate_and_keep_below_pool_customers_out_of_grants(self):
+        self.receipt_ledger()
         self.source.orders.extend([
             dict(order('weekly', 'customer-B', 101, 'weekly@example.net'), amount_usd='99.99'),
             dict(order('mid-weekly', 'customer-mid', 102, 'mid-weekly@example.net'), amount_usd='350'),
@@ -3187,6 +3257,27 @@ class Integration(unittest.TestCase):
         return campaigns.prepare('admin', dict(name=slug, slug=slug, planned_at=self.now.isoformat(), filters={},
                                  fingerprint=preview['fingerprint'], method=method))['tag']
 
+    def test_mamba_campaign_rechecks_opt_out_between_recipients(self):
+        from maintenance_campaigns import Campaigns
+        channel = self.receipt_ledger()
+        addresses = ['first@example.invalid', 'second@example.invalid']
+        self.source.orders = [order(str(i), f'buyer-{i}', i + 1, address) for i, address in enumerate(addresses)]
+        submitted = []
+
+        def write(event):
+            submitted.append(event['data']['id'])
+            with channel.connect() as db:
+                db.execute('INSERT OR IGNORE INTO external_suppressions VALUES(?,?,?,?)',
+                           (addresses[1], 'list_unsubscribe', 'manual_contact', self.now.timestamp()))
+
+        adapter = SimpleNamespace(audience=lambda _: {a: dict(origin=a.split('@')[0], subscribed=True, tags=[])
+                                                      for a in addresses}, write=write)
+        campaigns = Campaigns(self.service, adapter)
+        self.prepare_frequency_campaign(campaigns, 'events-stop-contact', 'events')
+        campaigns.run()
+        self.assertEqual(['first'], submitted)
+        self.assertEqual(1, campaigns.list()[0]['excluded'])
+
     def test_campaign_events_recheck_new_auto_receipts_between_recipients(self):
         from maintenance_campaigns import Campaigns
         from maintenance_email import REMINDER_MODES
@@ -3619,6 +3710,7 @@ class Integration(unittest.TestCase):
         self.assertEqual('issued', next_day['state'])
 
     def test_outreach_granted_wording_uses_actual_coupon_for_issued_and_pending_registration(self):
+        self.receipt_ledger()
         self.source.orders = [order('a', 'c-a'), order('b', 'c-b', 101, 'b@example.net')]
         self.tick(20)
         self.approved_rule(stage='lost')
@@ -3715,6 +3807,7 @@ class Integration(unittest.TestCase):
             self.assertEqual(before, list(db.iterdump()))
 
     def test_needs_decision_lists_order_and_can_be_exported_for_followup(self):
+        self.receipt_ledger()
         self.tick(20)
         self.service.save_rule('admin', dict(id='lost', expected_version=0, tier='high', stage='lost',
             customer_type='new', enabled=True, priority=0, daily_quota=1, coupon_id=123, alert=False, owner=None))
@@ -3749,6 +3842,7 @@ class Integration(unittest.TestCase):
             AdminFacts(lambda *_: dict(total=1, list=[self.grant('8')])).recent_grant_members({'555'}, self.now)
 
     def test_outreach_rechecks_last_order_and_does_not_attribute_shared_uid_grants(self):
+        self.receipt_ledger()
         self.source.orders = [dict(order(f'old-{i}', f'c-{i}', 100, f'person-{i}@example.net'), amount_usd='750')
                               for i in range(3)]
         self.tick(20)

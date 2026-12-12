@@ -74,6 +74,9 @@ CREATE TABLE IF NOT EXISTS maintenance_contact_outcomes (days INTEGER PRIMARY KE
 CREATE TABLE IF NOT EXISTS maintenance_decisions (
     request_id TEXT PRIMARY KEY, actor TEXT NOT NULL, intent TEXT NOT NULL, receipt TEXT NOT NULL
 );
+CREATE TABLE IF NOT EXISTS maintenance_whatsapp_daily (
+    day TEXT NOT NULL, customer_id TEXT NOT NULL, batch TEXT NOT NULL, PRIMARY KEY(day,customer_id)
+);
 CREATE TABLE IF NOT EXISTS maintenance_stock_days (day TEXT PRIMARY KEY, observation_day TEXT NOT NULL UNIQUE);
 '''
 
@@ -668,8 +671,116 @@ class Maintenance:
         self._usage = (at, index, facts.token)
         return index
 
+    def whatsapp_followups(self, at, sources, filters):
+        from maintenance_contact_effects import contacts, effect_mail
+        from maintenance_email import coupon_expiry, read_coupon_activity
+        from maintenance_outreach import COUPONS
+
+        day = at.astimezone(SHANGHAI).date()
+        result = dict(day=day.isoformat(), week=(day - timedelta(days=day.weekday())).isoformat(), items=[], email_auto_available=False)
+        activity = read_coupon_activity(suppressions=True)
+        if activity is None:
+            return result
+        result['email_auto_available'] = True
+        with self.ledger.db() as db:
+            sent = effect_mail(db, activity['sends'], include_mid=True)
+            history = {r['customer']: r['at'] for r in sorted(contacts(db), key=lambda r: r['at'])
+                       if r['channel'] == 'whatsapp'}
+            chosen = dict(db.execute('SELECT customer_id,batch FROM maintenance_whatsapp_daily WHERE day=?',
+                                     (day.isoformat(),)))
+            entries = {r['batch']: r for r in db.execute("""
+                SELECT e.*,v.body AS customer FROM maintenance_entries e JOIN maintenance_events v ON e.event_id=v.id
+                WHERE length(e.batch)>0 AND (e.state='issued' OR e.state='pending_register')""")}
+            cases = index_case_identities(db)
+            candidates = []
+            latest = {r['customer']:r for r in sorted(sent, key=lambda r: r['at'])}
+            for cid, notice in latest.items():
+                start, batch = notice['at'], notice['batch']
+                row = entries.get(batch)
+                if (not row or chosen.get(cid, batch) != batch or at - start < timedelta(hours=72)
+                        or (cid in history and history[cid] >= start)
+                        or email_key(row['email']) in activity['suppressed']):
+                    continue
+                customer = json.loads(row['customer'])
+                if (customer.get('email_conflict') or email_key(customer.get('email')) != email_key(row['email'])
+                        or customer.get('stage') not in ('silent','lost','long_lost')
+                        or case_binding(db, customer, entering_stage=True, case_index=cases)[1] == 'pending_identity'):
+                    continue
+                entry = entry_view(row)
+                terms = coupon_terms(entry['rule_body'])
+                if coupon_validity(terms, row['dispatch_at'], at) != 'active':
+                    continue
+                customer.update(rank=0, score=None, reason='邮件发券满 72 小时未下单',
+                                days_since_last_paid=(day - coupon_time(customer['last_paid_at']).date()).days)
+                item = recommendation_item(customer, entry['rule_body'], entry, 'granted')
+                item.update(customer_id=cid, last_order_key=customer['last_order_key'], manual_eligible=False,
+                            coupon_status='confirmed' if row['state'] == 'issued' else 'pending_register',
+                            contact_coupon=terms, coupon_validity='active', wait_for_coupon=False,
+                            email_auto=dict(status='sent', sent_at=start.isoformat(), priority_reason='whatsapp_72h'),
+                            batch=batch, sent=start, expiry=coupon_expiry(terms, row['dispatch_at']))
+                candidates.append(item)
+        if not candidates:
+            return result
+        facts = self.facts(latest=True)
+        keys = facts.latest_fc_order_keys({r['customer_id'] for r in candidates}, at)
+        owners = facts.exact_customers({email_key(r['email']) for r in candidates})
+        candidates = [r for r in candidates if keys.get(r['customer_id']) == r['last_order_key']
+                      and owners.get(email_key(r['email'])) == r['customer_id']]
+        if not candidates:
+            return result
+        begin = min(r['sent'] for r in candidates)
+        orders = self.admin.reminder_orders({email_key(r['email']) for r in candidates}, begin, at)
+        issued = {r['batch'] for r in candidates if r['coupon_status'] == 'confirmed'}
+        expiries = self.admin.reminder_expiries(issued) if issued else {}
+        ready = []
+        for row in candidates:
+            if orders.get(email_key(row['email']), 0) >= int(row['sent'].timestamp()):
+                continue
+            if row['batch'] in issued:
+                row['expiry'] = expiries.get(row['batch'])
+            if row['expiry'] and row['expiry'] > at:
+                ready.append(row)
+        ready.sort(key=lambda r:(r['customer_id'] not in chosen, r['tier'] != 'ultra', r['expiry'], r['batch']))
+        self.outreach.enrich(ready, at)
+        # Contact reads can take several seconds. Recheck opt-outs before exposing the list.
+        current = read_coupon_activity(suppressions=True)
+        if current is None:
+            return dict(result, email_auto_available=False)
+        used = {cid for cid, when in history.items() if when.astimezone(SHANGHAI).date() == day}
+        with self.ledger.db(write=True) as db:
+            chosen = dict(db.execute('SELECT customer_id,batch FROM maintenance_whatsapp_daily WHERE day=?',
+                                     (day.isoformat(),)))
+            for row in ready:
+                cid, batch = row['customer_id'], row.pop('batch')
+                if (row['channel'] != 'whatsapp' or cid in used or chosen.get(cid, batch) != batch
+                        or email_key(row['email']) in current['suppressed']):
+                    continue
+                if cid not in chosen:
+                    if len(used.union(chosen)) >= WHATSAPP_DAILY_LIMIT:
+                        continue
+                    db.execute('INSERT INTO maintenance_whatsapp_daily VALUES(?,?,?)', (day.isoformat(), cid, batch))
+                    chosen[cid] = batch
+                if sources is not None and cid not in sources:
+                    continue
+                if any(row[k] != v for k, v in filters.items() if k != 'email_auto_filter'):
+                    continue
+                row['sources'] = sources[cid]['sources'] if sources is not None else []
+                row['expires_at'] = row.pop('expiry').isoformat()
+                row['strategy_zh'] = '只提醒原券，不另发券'
+                row['subject'] = ''
+                row['body'] = ('Hey! Check the FC 27 coupon in your email to finish signing up.'
+                               if row['coupon_status'] == 'pending_register' else
+                               'Your FC 27 coupon is still available. Check it here ' + COUPONS)
+                row['rank'] = len(result['items']) + 1
+                for key in ('sent', 'last_order_key', 'contact_coupon'):
+                    del row[key]
+                result['items'].append(row)
+        return result
+
     def recommendations(self, limit, *, export=False, source_rows=None, filters=None):
         at = self.clock()
+        if export and (filters or {}).get('email_auto_filter') == 'whatsapp_72h':
+            return self.whatsapp_followups(at, source_rows, filters)
         result = self.recommendation_pool.view(self.facts(latest=True), at, None if filters else limit,
                                                export=export, source_rows=source_rows)
         if export:
@@ -1180,10 +1291,17 @@ class Maintenance:
                     whatsapp_today=self.whatsapp_today(),
                     next_offset=offset+page_size if total > offset+page_size else None)
 
+    def followup_customer(self, db, ident):
+        return db.execute('''SELECT v.body FROM maintenance_whatsapp_daily w
+                             JOIN maintenance_entries e ON e.batch=w.batch AND e.customer_id=w.customer_id
+                             JOIN maintenance_events v ON v.id=e.event_id WHERE w.customer_id=? AND w.day=?''',
+                          (ident, self.clock().astimezone(SHANGHAI).date().isoformat())).fetchone()
+
     def customer_view(self, ident, source_rows=None):
         strict_id(ident)
         with self.ledger.db() as db:
             row = db.execute('SELECT body FROM maintenance_customers WHERE customer_id=?', (ident,)).fetchone()
+            row = row or self.followup_customer(db, ident)
             if not row and (not source_rows or ident not in source_rows):
                 raise LookupError('maintenance_customer_missing')
             customer = json.loads(row['body']) if row else source_rows[ident]
@@ -1206,6 +1324,7 @@ class Maintenance:
                                template_revision=digest(rule['template']))
                           for coupon, rule in sorted(self._approved_manual_rules(db).items())]
             return dict(customer=customer, case=link, matching_cases=exact if not case_id else [],
+                        whatsapp_followup=bool(self.followup_customer(db, ident)),
                         manual_coupons=manual,
                         display_tier=override['tier'] if override else None, timeline=timeline, contacts=contacts)
 
@@ -1226,13 +1345,15 @@ class Maintenance:
                     raise ValueError('maintenance_request_conflict')
                 return {key: after[key] for key in ('selected', 'case_id')}
             row = db.execute('SELECT body FROM maintenance_customers WHERE customer_id=?', (customer_id,)).fetchone()
+            followup = self.followup_customer(db, customer_id)
+            row = row or followup
             sourced = source_rows and customer_id in source_rows
             if not row and not sourced:
                 raise ValueError('maintenance_case_already_resolved')
             customer = json.loads(row['body']) if row else source_rows[customer_id]
             _, status, exact, conflicts, _ = case_binding(db, customer)
             if status != 'pending_identity' and not (status == 'unlinked' and (
-                    Decimal(customer['amount_usd']) >= 500 or sourced)):
+                    Decimal(customer['amount_usd']) >= 500 or sourced or followup)):
                 raise ValueError('maintenance_case_already_resolved')
             if customer.get('email_conflict'):
                 raise ValueError('maintenance_email_identity_conflict')
