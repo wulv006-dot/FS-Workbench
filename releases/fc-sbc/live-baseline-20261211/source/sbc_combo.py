@@ -38,7 +38,7 @@ def paid_prices(row, pid, aid):
     return result
 
 
-def catalog_rows(models, goods, catalog):
+def catalog_rows(models, goods, catalog, *, client=None):
     active = defaultdict(list)
     for g in goods:
         if (str(g.get("site_id")) == "266" and str(g.get("gid")) == "1327"
@@ -52,7 +52,12 @@ def catalog_rows(models, goods, catalog):
         if str(model.get("status")) != "1" and mid not in active:
             continue
         title = model["title"].strip()
-        sid = sbc_models.model_set_id(model) if isinstance(model.get("more"), dict) else None
+        detail = model
+        if client is not None and (not isinstance(model.get("more"), dict) or "extend" not in model["more"]):
+            detail = sbc_models.read_model(client, mid)
+            if int(detail["id"]) != mid or detail["title"].strip() != title:
+                raise ValueError("模型列表与详情身份不一致")
+        sid = sbc_models.model_set_id(detail) if isinstance(detail.get("more"), dict) else None
         item = catalog.items.get(sid, {})
         deadline = catalog.deadline(sid)
         updated = sbc_db.parse_time(item.get("updated_at"), default_zone=sbc_db.BEIJING)
@@ -144,7 +149,7 @@ def snapshot(client, models, goods, max_age_hours):
     from fc_purchase_rate import PRODUCTS
 
     catalog = sbc_db.Catalog.fetch(trigger=False, log=lambda _: None, max_age_hours=max_age_hours)
-    rows = catalog_rows(models, goods, catalog)
+    rows = catalog_rows(models, goods, catalog, client=client)
     tiers = {}
     for platform, aid in AREAS.items():
         pid, mapped = PRODUCTS[platform]

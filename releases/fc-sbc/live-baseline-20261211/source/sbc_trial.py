@@ -41,6 +41,10 @@ def payload(plan, icon, url):
 
 
 def verify_goods(rows, mid, plan, *, staged=False):
+    # Admin 为每个平台自动生成 0 ALL 模板。只对 266 真实商品行核价和写价。
+    if any(str(g["site_id"]) not in ("0", "266") for g in rows):
+        raise ValueError("试卖出现其他实际站点")
+    rows = [g for g in rows if str(g["site_id"]) == "266"]
     if len(rows) != len(AREAS):
         raise ValueError("试卖商品行数不符")
     result = {}
@@ -63,7 +67,7 @@ def verify_goods(rows, mid, plan, *, staged=False):
         raise ValueError("重复商品")
     return result
 
-def publish(app, sid, image, expected):
+def publish(app, sid, image, expected, *, resume_mid=None):
     """执行已核对的单款试卖。任何中断均保留原回执，禁止自动重放。"""
     import hashlib
     import time
@@ -72,7 +76,7 @@ def publish(app, sid, image, expected):
 
     client = app.SESSION.client
     receipt = app.OUTPUT_DIR / f"sbc-combo-{sid}.json"
-    if receipt.exists():
+    if receipt.exists() and resume_mid is None:
         raise ValueError("已有操作，请先核对原回执")
     if hashlib.sha256(image.read_bytes()).hexdigest() != TRIALS[sid][3]:
         raise ValueError("组合图片与已审核的预览不一致")
@@ -82,7 +86,7 @@ def publish(app, sid, image, expected):
     plan = offer(live, sid)
     if plan["prices"] != expected:
         raise ValueError("试卖价格变化，请重新核对当前报价")
-    if any(m["title"] == plan["title"] for m in models):
+    if resume_mid is None and any(m["title"] == plan["title"] for m in models):
         raise ValueError("该组合已经存在，不能重复创建")
     state = {"plan": plan, "events": []}
 
@@ -98,20 +102,30 @@ def publish(app, sid, image, expected):
             raise ValueError(name + " 没有成功回执")
         note(name + ":accepted")
 
-    receipt.touch(exist_ok=False)
-    note("image:pending")
-    info = client.upload_image(str(image))
-    icon = int(info["id"])
-    if icon <= 0:
-        raise ValueError("缺少附件 ID")
-    note("image:accepted", icon=icon)
-    body = payload(plan, icon, info.get("url") or info.get("full_url") or "")
-    perform("model", client.add_model, body)
-    found = [m for m in app._all_models(9625) if m["title"] == plan["title"]]
-    if len(found) != 1:
-        raise ValueError("新增模型未唯一读回")
-    mid = int(found[0]["id"])
-    note("model:found", mid=mid)
+    if resume_mid is not None:
+        import json
+        state = json.loads(receipt.read_text(encoding="utf-8"))
+        matches = [int(m["id"]) for m in models if m["title"] == plan["title"]]
+        if (matches != [resume_mid] or state["mid"] != resume_mid or state["plan"] != plan
+                or state["events"][-1][-1] != "shelves:accepted" or "goods" in state):
+            raise ValueError("原回执或模型不符合继续核价条件")
+        mid = resume_mid
+        body = payload(plan, state["icon"], "")
+    else:
+        receipt.touch(exist_ok=False)
+        note("image:pending")
+        info = client.upload_image(str(image))
+        icon = int(info["id"])
+        if icon <= 0:
+            raise ValueError("缺少附件 ID")
+        note("image:accepted", icon=icon)
+        body = payload(plan, icon, info.get("url") or info.get("full_url") or "")
+        perform("model", client.add_model, body)
+        found = [m for m in app._all_models(9625) if m["title"] == plan["title"]]
+        if len(found) != 1:
+            raise ValueError("新增模型未唯一读回")
+        mid = int(found[0]["id"])
+        note("model:found", mid=mid)
 
     def check_model(status):
         m = sbc_models.read_model(client, mid)
@@ -120,16 +134,20 @@ def publish(app, sid, image, expected):
             raise ValueError("试卖模型读回不符")
 
     check_model(0)
-    if app._paged_goods(mid=mid):
-        raise ValueError("新模型已有商品，请核对")
-    perform("shelves", client.shelves, model_ids=[mid], site_ids=[266], aids=list(AREAS.values()),
-            num=1, stock=0, duration=0, open_watermark=0)
+    if resume_mid is None:
+        if app._paged_goods(mid=mid):
+            raise ValueError("新模型已有商品，请核对")
+        perform("shelves", client.shelves, model_ids=[mid], site_ids=[266], aids=list(AREAS.values()),
+                num=1, stock=0, duration=0, open_watermark=0)
     for _ in range(24):
         rows = app._paged_goods(mid=mid)
-        if len(rows) >= 3:
+        if sum(str(g["site_id"]) == "266" for g in rows) >= len(AREAS):
             break
         time.sleep(5)
     staged = verify_goods(rows, mid, plan, staged=True)
+    if resume_mid is not None:
+        # 即使两个操作员同时读到同一份回执，也只有一人可以进入改价阶段。
+        receipt.with_suffix(".resume").touch(exist_ok=False)
     note("shelves:found", goods={p: int(g["id"]) for p, g in staged.items()})
     check_model(0)
     for platform, g in staged.items():
