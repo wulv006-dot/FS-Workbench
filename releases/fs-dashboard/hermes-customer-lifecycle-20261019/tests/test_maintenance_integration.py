@@ -1374,6 +1374,18 @@ class Integration(unittest.TestCase):
             self.assertEqual('5.50', row['gross_usd_per_member_difference'])
         self.assertIsNone(immature['mature_view']['summary']['paid_usd'])
         self.assertIsNone(immature['mature_view']['summary']['return_rate'])
+        # A new cost capture or accounting correction may arrive on the same order revision.
+        for cost, overrides, expected in [
+                ({'return': {'costCny': 70}}, {}, '15.50'),
+                ({'return': {'costCny': 70}}, {'return': {'gid': 1327, 'salesUsd': '25.50'}}, '25.50'),
+                ({}, {}, None),
+                ({'return': {'costCny': 140}}, {}, '5.50')]:
+            with patch('maintenance_mid_effects.audit_costs', return_value=(cost, overrides, 'fixture' if cost else None)):
+                self.service.update_effects()
+            updated = self.service.contact_effect_view(14, {})
+            self.assertEqual(expected, updated['summary']['gross_usd'])
+            self.assertEqual(expected, self.service.contact_effect_view(7, {})['mature_view']['summary']['gross_usd'])
+
 
     def test_weekly_outreach_sources_deduplicate_and_keep_below_pool_customers_out_of_grants(self):
         self.source.orders.extend([

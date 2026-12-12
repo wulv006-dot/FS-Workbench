@@ -129,7 +129,9 @@ def refresh_contact_effects(maintenance, facts, now):
         previous = db.execute('SELECT body FROM maintenance_contact_outcomes WHERE days=7').fetchone()
     receipts = {row['id']: dict(at=row['at'].isoformat(), events={
         kind: occurred.isoformat() for kind, occurred in sends[row['id']]['events'].items()}) for row in automatic}
-    fingerprint = digest(['contact_effect_realized_v3', list(facts.token), now.astimezone(SHANGHAI).date().isoformat(),
+    costs, overrides, cost_source = available_costs() if raw else ({}, {}, None)
+    cost_revision = digest([cost_source, overrides, {key: row.get('costCny') for key, row in costs.items()}])
+    fingerprint = digest(['contact_effect_realized_v3', cost_revision, list(facts.token), now.astimezone(SHANGHAI).date().isoformat(),
                           [event['id'] for event in raw], [list(row) for row in grants], receipts])
     if previous and json.loads(previous['body']).get('fingerprint') == fingerprint:
         return
@@ -159,7 +161,6 @@ def refresh_contact_effects(maintenance, facts, now):
     for event in raw:
         recorded[event['customer']].append(event['at'])
     cohorts = {}
-    costs, overrides, cost_source = available_costs() if events else ({}, {}, None)
     context = (facts, now, indexed, owner_index, matches, recorded, cohorts, config,
                maintenance.config_path, costs, overrides)
     realized = contact_samples(events, None, *context)
@@ -187,7 +188,7 @@ def refresh_contact_effects(maintenance, facts, now):
                      orders_through=min(now, facts.cutoff).isoformat(), cost_generated_at=cost_source,
                      email=email, coupon_paid_through=facts.cutoff.astimezone(timezone.utc).isoformat(),
                      email_receipts_as_of=now.astimezone(timezone.utc).isoformat(),
-                     fingerprint=fingerprint if logs is not None else None)
+                     fingerprint=fingerprint if logs is not None and (not raw or cost_source) else None)
         stored.append((days, canonical(value)))
     with maintenance.ledger.db(write=True) as db:
         db.executemany('INSERT OR REPLACE INTO maintenance_contact_outcomes VALUES(?,?)', stored)
