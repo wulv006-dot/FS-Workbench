@@ -86,6 +86,84 @@ class Jobs(unittest.TestCase):
         read.assert_not_called()
         self.assertEqual((result['completed'],result['reused']),(0,1))
 
+    def test_history_opens_only_changed_or_missing_archive_payloads(self):
+        from daily_archive import Archive
+        from live_summary import query
+        store=Archive(self.root, today=lambda:Clock.at.date())
+        self.work=[self.business,self.other]
+        scope='actor:'+jobs.hashlib.sha256(b'wulv').hexdigest()
+        fresh=Clock.now(jobs.timezone.utc).isoformat()
+        selectors=[summary_key(query({k:[v] for k,v in args.items()},self.definitions,
+                                     now=Clock.at,authorization_scope=scope)) for args in self.work]
+        for selector in selectors:
+            store.put('summary',selector,dict(fixture_complete=True,generatedAt=fresh))
+        with patch.object(jobs,'Archive',return_value=store), patch.object(
+                store,'get',wraps=store.get) as opened, patch.object(
+                jobs,'read_route',return_value=(202,dict(status='pending'))) as route:
+            self.assertEqual(jobs.run_once(False,5)['reused'],2)
+            opened.reset_mock()
+            self.assertEqual(jobs.run_once(False,5)['reused'],2)
+            opened.assert_not_called()
+            Clock.at+=timedelta(days=1)
+            self.assertEqual(jobs.run_once(False,5)['reused'],2)
+            opened.assert_not_called()
+            version=store.put('summary',selectors[0],dict(fixture_complete=True,generatedAt=fresh,corrected=True))
+            self.assertEqual(jobs.run_once(False,5)['reused'],2)
+            opened.assert_called_once_with('summary',selectors[0])
+            next(self.root.rglob(version+'.json.gz')).unlink()
+            self.assertEqual(jobs.run_once(False,5)['missingCount'],1)
+            route.assert_called_once()
+
+    def test_daily_correction_receipt_does_not_hide_loss_of_its_verified_archive(self):
+        from daily_archive import Archive
+        from live_summary import query
+        store=Archive(self.root,today=lambda:Clock.at.date())
+        self.work=[self.business]
+        scope='actor:'+jobs.hashlib.sha256(b'wulv').hexdigest()
+        selector=summary_key(query({k:[v] for k,v in self.business.items()},self.definitions,
+                                   now=Clock.at,authorization_scope=scope))
+        version=store.put('summary',selector,dict(fixture_complete=True,generatedAt=Clock.at.isoformat()))
+        with patch.object(jobs,'Archive',return_value=store), patch.object(
+                jobs,'read_route',return_value=(202,dict(status='pending'))) as route:
+            self.assertEqual(jobs.run_once(True,5)['reused'],1)
+            next(self.root.rglob(version+'.json.gz')).unlink()
+            self.assertEqual(jobs.run_once(True,5)['missingCount'],1)
+            route.assert_called_once()
+
+    def test_waiting_gap_is_reported_and_an_early_cache_commit_completes_it(self):
+        from daily_archive import Archive
+        from live_summary import query
+        store=Archive(self.root,today=lambda:Clock.at.date())
+        store.database(True).close()
+        self.work=[self.business]
+        scope='actor:'+jobs.hashlib.sha256(b'wulv').hexdigest()
+        selector=summary_key(query({k:[v] for k,v in self.business.items()},self.definitions,
+                                   now=Clock.at,authorization_scope=scope))
+        self.seed(self.business,daily=False,status='unavailable',retryable=True,failures=1,retryAfter=time.time()+900)
+        with patch.object(jobs,'Archive',return_value=store),patch.object(store,'get',wraps=store.get) as opened,patch.object(jobs,'read_route') as read:
+            self.assertEqual(jobs.run_once(False,5)['missingCount'],1)
+            opened.assert_not_called()
+            store.put('summary',selector,dict(fixture_complete=True,generatedAt=Clock.at.isoformat()))
+            self.assertEqual(jobs.run_once(False,5)['missingCount'],0)
+            opened.assert_called_once_with('summary',selector)
+            read.assert_not_called()
+
+    def test_unchanged_summary_expires_at_its_original_ttl(self):
+        from daily_archive import Archive
+        from live_summary import query
+        store=Archive(self.root,today=lambda:Clock.at.date())
+        self.work=[self.business]
+        scope='actor:'+jobs.hashlib.sha256(b'wulv').hexdigest()
+        q=query({k:[v] for k,v in self.business.items()},self.definitions,now=Clock.at,authorization_scope=scope)
+        generated=Clock.at-timedelta(seconds=q['cacheSeconds']-60)
+        store.put('summary',summary_key(q),dict(fixture_complete=True,generatedAt=generated.isoformat()))
+        with patch.object(jobs,'Archive',return_value=store),patch.object(
+                jobs,'read_route',return_value=(202,dict(status='pending'))) as read:
+            self.assertEqual(jobs.run_once(False,5)['reused'],1)
+            Clock.at+=timedelta(seconds=60)
+            self.assertEqual(jobs.run_once(False,5)['missingCount'],1)
+            read.assert_called_once()
+
     def test_expired_actor_scoped_summary_archive_is_not_reused(self):
         from live_summary import query
         self.work=[self.business]
@@ -529,6 +607,24 @@ class Jobs(unittest.TestCase):
         self.work=[self.business];self.seed(self.business,status='pending',failures=0,retryAfter=0,attemptStartedAt='2026-10-01T00:00:00+00:00')
         with patch.object(jobs,'read_route',return_value=(202,dict(status='pending'))):jobs.run_once(True,5)
         self.assertEqual(self.state()[self.key(self.business)]['attemptStartedAt'],'2026-10-01T00:00:00+00:00')
+
+    def test_due_poll_of_same_pending_attempt_only_persists_its_new_observation(self):
+        self.work=[self.business]
+        now=Clock.now(jobs.timezone.utc).timestamp()
+        with patch.object(jobs.time,'time',return_value=now), patch.object(
+                jobs,'read_route',return_value=(202,dict(status='pending'))):
+            jobs.run_once(False,5)
+        original=self.state()[self.key(self.business,False)]
+        with patch.object(jobs.time,'time',return_value=now+300), patch.object(
+                jobs,'read_route',return_value=(202,dict(status='pending'))) as route, patch.object(
+                jobs,'atomic',wraps=jobs.atomic) as writes:
+            result=jobs.run_once(False,5)
+        route.assert_called_once()
+        self.assertEqual(result['missingCount'],1)
+        self.assertEqual(writes.call_count,1)
+        updated=self.state()[self.key(self.business,False)]
+        self.assertEqual(updated['attemptStartedAt'],original['attemptStartedAt'])
+        self.assertEqual(updated['retryAfter'],now+302)
     def test_pending_does_not_inherit_terminal_flags_from_prior_complete(self):
         self.work=[self.marketing];self.seed(self.marketing,status='complete',retryable=False,reason='existing_complete_archive',retryAfter=0,at='2026-10-27T01:00:00+08:00')
         observed=[]

@@ -19,6 +19,7 @@ import user_version_index
 
 BOUNDED_TAIL_REVISIONS = 16
 BOUNDED_TAIL_BYTES = 8 * 1024 * 1024
+V4_ARCHIVE_RAW_LIMIT = 64 * 1024 * 1024
 
 
 class StoreUnavailable(OSError):
@@ -728,8 +729,8 @@ class Store:
                     return None
                 if check_only:
                     return True
-                raw = stream.read(64 * 1024 * 1024 + 1)
-            if len(raw) <= 64 * 1024 * 1024:
+                raw = stream.read(V4_ARCHIVE_RAW_LIMIT + 1)
+            if len(raw) <= V4_ARCHIVE_RAW_LIMIT:
                 value = json.loads(raw)
                 parts = 3 if slot.startswith('warm-') else 2
                 if isinstance(value, list) and len(value) == parts and all(isinstance(part, dict) for part in value):
@@ -738,14 +739,22 @@ class Store:
         except (OSError, EOFError, ValueError, GzipError):
             return None  # Rebuild an absent or incomplete derived archive.
 
+    def v4_size_limited(self, slot, key, max_bytes):
+        with self.db() as db:
+            row = db.execute('SELECT value FROM meta WHERE key=?', ('v4_size_limit:' + slot,)).fetchone()
+        return row is not None and row[0] == canonical([key, V4_ARCHIVE_RAW_LIMIT, max_bytes])
+
     def write_v4_archive(self, slot, key, value, *, max_bytes):
         path = self.root / 'v4-cache' / (slot + '.json.gz')
         safe(path)
         raw = canonical(value).encode()
-        if len(raw) > 64 * 1024 * 1024:
-            return False
-        compressed = gzip.compress(key.encode('ascii') + b'\n' + raw, compresslevel=3, mtime=0)
-        if len(compressed) > max_bytes:
+        compressed = (gzip.compress(key.encode('ascii') + b'\n' + raw, compresslevel=3, mtime=0)
+                      if len(raw) <= V4_ARCHIVE_RAW_LIMIT else None)
+        if compressed is None or len(compressed) > max_bytes:
+            if slot.startswith('warm-'):
+                with self.db() as db:
+                    db.execute('INSERT OR REPLACE INTO meta VALUES(?,?)',
+                               ('v4_size_limit:' + slot, canonical([key, V4_ARCHIVE_RAW_LIMIT, max_bytes])))
             return False
         path.parent.mkdir(mode=0o700, exist_ok=True)
         fd, tmp = tempfile.mkstemp(dir=path.parent)
