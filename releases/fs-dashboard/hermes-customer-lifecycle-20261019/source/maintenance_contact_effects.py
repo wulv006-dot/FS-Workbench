@@ -2,18 +2,19 @@
 from collections import defaultdict
 from datetime import date, timedelta, timezone
 from decimal import Decimal
+import hashlib
 import json
 
 from customer_segments import SHANGHAI, is_repeat, load_config
 from maintenance_email import AUTO_MODES, MODE, coupon_receipts_available, read_coupon_activity
-from maintenance_ledger import marks
+from maintenance_ledger import DISPATCHED_PENDING, marks
 from maintenance_mid_effects import available_costs, dollars, gross, numeric
 from maintenance_review import CouponIndex, canonical, coupon_time, digest, email_key
 from maintenance_stages import FOLLOW_UP, GID, day_end, latest_fc_order_keys, payment
 
 
 WINDOWS = (7, 14, 30)
-CHANNELS = ('whatsapp', 'email', 'email_auto', 'other')
+CHANNELS = ('whatsapp', 'email', 'email_auto', 'email_history', 'other')
 SNAPSHOT_FIELDS = ('last_order_key', 'tier', 'stage', 'config_version', 'observation_date')
 
 
@@ -33,6 +34,25 @@ def contacts(db):
             result.append(dict(id=request_id, customer=event['maintenance_customer_id'],
                                channel=event.get('channel', 'other'), snapshot=event.get('contact_snapshot'),
                                at=coupon_time(event['contacted_at'])))
+    return result
+
+
+def historical_mail(db):
+    """Confirmed manual mail cohort. Dispatch is the time proxy, never a provider receipt."""
+    rows = db.execute(f"""SELECT e.batch,e.customer_id,e.dispatch_at,v.body
+                          FROM maintenance_entries e JOIN maintenance_events v ON v.id=e.event_id
+                          WHERE e.dispatch_day BETWEEN '2026-11-30' AND '2026-12-05'
+                            AND length(e.batch)>0 AND length(e.dispatch_at)>0
+                            AND (e.state='issued' OR ({DISPATCHED_PENDING}))
+                            AND EXISTS (SELECT 1 FROM maintenance_transitions t
+                                        WHERE t.entry_id=e.id AND t.next='confirmed')""")
+    result = []
+    for batch, customer, at, body in rows:
+        event = json.loads(body)
+        if event.get('tier') in ('high', 'ultra'):
+            result.append(dict(id='email_history:' + batch, customer=customer, channel='email_history',
+                               at=coupon_time(at), snapshot={k: event[k] for k in SNAPSHOT_FIELDS}
+                               if all(k in event for k in SNAPSHOT_FIELDS) else None))
     return result
 
 
@@ -67,6 +87,20 @@ def automatic_contacts(db, sends, *, include_mid=False):
     return result
 
 
+def effect_mail(db, sends, *, include_mid=False):
+    # The Dec 7 recovery used a distinct deterministic request ID for three
+    # rejected notices. Keep the accepted send's time and the original coupon.
+    linked = dict(sends)
+    for batch, at in db.execute("""SELECT batch,dispatch_at FROM maintenance_entries
+                                   WHERE dispatch_day='2026-12-07' AND batch IS NOT NULL"""):
+        retry = 'FCSM_' + hashlib.md5(('retry-20261207:' + batch).encode(), usedforsecurity=False).hexdigest().upper()
+        send = sends.get(retry)
+        if (send and send.get('mode', MODE) == MODE and batch not in sends and at
+                and send['at'] >= coupon_time(at) and send['at'].astimezone(SHANGHAI).date() == date(2026, 12, 7)):
+            linked[retry] = dict(send, batch=batch)
+    return automatic_contacts(db, linked, include_mid=include_mid)
+
+
 def index_contacts(events, config, facts, orders):
     snapshots = {}
     indexed = []
@@ -94,15 +128,17 @@ def index_contacts(events, config, facts, orders):
         indexed.append(dict(event, snapshot=snapshot, cycle=cycle, week=week_of(at),
                             tier=snapshot.get('tier', 'unverified')))
     first, next_whatsapp, mail = {}, {}, {}
+    touches = defaultdict(list)
     for event in reversed(indexed):
         cycle, channel = event['cycle'], event['channel']
         first[cycle] = event
+        touches[cycle].append({key: event.get(key) for key in ('channel', 'mode', 'tier', 'week')})
         if channel == 'whatsapp':
             next_whatsapp[cycle] = event['at']
         if channel == 'email_auto':
             following = next_whatsapp.get(cycle)
             mail[event['id']] = dict(event, whatsapp_after=following if following and following > event['at'] else None)
-    return sorted(first.values(), key=lambda event: (event['at'], event['id'])), mail
+    return sorted(first.values(), key=lambda event: (event['at'], event['id'])), mail, touches
 
 
 def week_of(at):
@@ -121,8 +157,8 @@ def refresh_contact_effects(maintenance, facts, now):
         return
     sends = activity['sends']
     with maintenance.ledger.db() as db:
-        automatic = automatic_contacts(db, sends)
-        raw = contacts(db) + automatic
+        automatic = effect_mail(db, sends)
+        raw = contacts(db) + historical_mail(db) + automatic
         raw.sort(key=lambda event: (event['at'], event['id']))
         grants = db.execute("""SELECT customer_id,batch,state,dispatch_at FROM maintenance_entries
                                WHERE batch IS NOT NULL AND dispatch_at IS NOT NULL ORDER BY batch""").fetchall()
@@ -131,7 +167,7 @@ def refresh_contact_effects(maintenance, facts, now):
         kind: occurred.isoformat() for kind, occurred in sends[row['id']]['events'].items()}) for row in automatic}
     costs, overrides, cost_source = available_costs() if raw else ({}, {}, None)
     cost_revision = digest([cost_source, overrides, {key: row.get('costCny') for key, row in costs.items()}])
-    fingerprint = digest(['contact_effect_realized_v3', cost_revision, list(facts.token), now.astimezone(SHANGHAI).date().isoformat(),
+    fingerprint = digest(['contact_effect_reach_v4', cost_revision, list(facts.token), now.astimezone(SHANGHAI).date().isoformat(),
                           [event['id'] for event in raw], [list(row) for row in grants], receipts])
     if previous and json.loads(previous['body']).get('fingerprint') == fingerprint:
         return
@@ -152,7 +188,7 @@ def refresh_contact_effects(maintenance, facts, now):
         if order['valid'] and order.get('customer_id'):
             indexed[order['customer_id']].append(order)
     config = load_config(maintenance.config_path)[0]
-    events, mail = index_contacts(raw, config, facts, indexed)
+    events, mail, touches = index_contacts(raw, config, facts, indexed)
     owner_index = CouponIndex(orders, logs, facts.uid_customers if logs else {}) if logs is not None else None
     matches = defaultdict(list)
     for grant in grants:
@@ -167,8 +203,9 @@ def refresh_contact_effects(maintenance, facts, now):
     stored = []
     for days in WINDOWS:
         samples = contact_samples(events, days, *context)
-        for sample, current in zip(samples, realized):
+        for sample, current, event in zip(samples, realized, reversed(events)):
             sample['realized'] = current
+            sample['touches'] = touches[event['cycle']]
         email = {}
         for batch, event in mail.items():
             at = event['at']
@@ -343,8 +380,16 @@ def read_contact_effects(db, days, filters):
                     email_receipts_missing=missing)
     result.pop('fingerprint', None)
     items, weeks, channels = defaultdict(list), defaultdict(list), defaultdict(list)
+    # Count distinct people before first-touch attribution. Never return individual contacts.
+    touched = defaultdict(set)
+    notices, reminders = set(), set()
     selected = []
     for sample in result.pop('samples'):
+        for touch in sample.get('touches', ()):
+            if selected_cohort(touch['tier'], touch['week'], filters):
+                touched[touch['channel']].add(sample['customer'])
+                if touch['channel'] == 'email_auto':
+                    (notices if touch['mode'] == MODE else reminders).add(sample['customer'])
         week, tier, channel = sample['week'], sample['tier'], sample['channel']
         if not selected_cohort(tier, week, filters):
             continue
@@ -354,6 +399,9 @@ def read_contact_effects(db, days, filters):
         selected.append(sample)
         items[channel, tier].append(sample)
         weeks[week].append(sample)
+    reach = {channel: dict(people=len(people)) for channel, people in touched.items()}
+    if 'email_auto' in reach:
+        reach['email_auto'].update(coupon_people=len(notices), reminder_people=len(reminders))
     email = result.pop('email', None)
     result.pop('coupon_paid_through', None)
     followup = len({row['customer'] for row in email.values() if row.get('mature') and row['whatsapp_followup']
@@ -368,7 +416,7 @@ def read_contact_effects(db, days, filters):
                     weeks=[dict(week=week, **stats(rows)) for week, rows in sorted(weeks.items())])
 
     return dict(result, status='partial' if missing else 'ready', email_receipts_missing=missing,
-                email_auto_whatsapp_followup=followup, mature_view=report(True), **report(False))
+                email_auto_whatsapp_followup=followup, reach=reach, mature_view=report(True), **report(False))
 
 
 def read_email_funnel(db, days, filters, now, *, current_week=False):
@@ -397,7 +445,7 @@ def read_email_funnel(db, days, filters, now, *, current_week=False):
                            for batch, row in evidence.items()}
     else:
         sends = activity['sends']
-        mail = automatic_contacts(db, sends, include_mid=True)
+        mail = effect_mail(db, sends, include_mid=True)
         events_by_batch = {batch: send['events'] for batch, send in sends.items()}
     transitions = _batch_rows(db, """SELECT e.batch,
                                         min(CASE WHEN t.next='pending_register' THEN t.at END),

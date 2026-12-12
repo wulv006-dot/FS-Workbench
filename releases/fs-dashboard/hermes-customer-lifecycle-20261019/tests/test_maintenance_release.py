@@ -153,6 +153,13 @@ class MaintenanceRelease(unittest.TestCase):
         self.assertTrue(all(name.startswith('source/coupon-email-templates/') for name in targets))
         self.assertEqual(set(), new_files)
 
+    def test_mail_history_adds_only_the_bounded_recovery_worker(self):
+        targets, new_files = delta.SCOPES['customer-zone-mail-history-20261212']
+        self.assertEqual({'frontend/index.html', 'frontend/phase.js', 'source/maintenance_contact_effects.py',
+                          'source/maintenance_email.py', 'source/maintenance_reminders.py', 'source/maintenance_service.py',
+                          'source/maintenance_dispatch.py', 'source/maintenance_mail_recovery.py'}, set(targets))
+        self.assertEqual({'source/maintenance_mail_recovery.py'}, new_files)
+
     def test_realized_effects_scope_only_replaces_existing_program_files(self):
         targets, new_files = delta.SCOPES['customer-zone-realized-effects-20261212']
         self.assertEqual({'frontend/index.html', 'frontend/phase.js', 'source/maintenance_contact_effects.py',

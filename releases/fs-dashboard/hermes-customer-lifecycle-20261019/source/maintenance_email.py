@@ -30,6 +30,7 @@ TEMPLATES = Path(__file__).with_name('coupon-email-templates')
 COPY_TABLE = TEMPLATES / 'coupon-copy.json'
 SIGNUP_URL = 'https://www.mmoexp.com/events/fc27-coupon-signup.html'
 MODE = 'maintenance_coupon'
+RECOVERY = 'maintenance-recovery-20261212'
 REMINDER_MODES = {kind: 'maintenance_reminder_' + kind for kind in ('register', 'expiry')}
 AUTO_MODES = (MODE, *REMINDER_MODES.values())
 AUTO_MODE_SQL = '?,?,?'
@@ -513,7 +514,7 @@ class MambaOutbox:
         modes = AUTO_MODES if mode is None else (mode,)
         slots = ','.join('?' for _ in modes)
         with service.connect() as db:
-            sends = db.execute(f"SELECT id,state,created FROM sends WHERE provider='mamba' AND mode IN ({slots})",
+            sends = db.execute(f"SELECT id,state,created,actor FROM sends WHERE provider='mamba' AND mode IN ({slots})",
                                modes).fetchall()
             events = db.execute(f"""SELECT s.id,e.status,s.created FROM events e JOIN sends s
                                    ON s.provider_id=e.batch_id AND s.recipient=e.recipient
@@ -531,7 +532,7 @@ class MambaOutbox:
         recent = Counter()
         # The breaker judges only mailboxes automatic mail still sends to.
         circuit = Counter()
-        for ident, state, created in sends:
+        for ident, state, created, _ in sends:
             statuses[state] += 1
             if created >= since:
                 recent[state] += 1
@@ -548,10 +549,11 @@ class MambaOutbox:
                                          if status in ('list_unsubscribe', 'link_unsubscribe')})
         return dict(available=True, total=dict(statuses), recent=dict(recent), circuit_recent=dict(circuit),
                     suppressed=suppressed, callback_daily=callback_daily,
-                    failures=failures, sent={row[0] for row in sends}, today=sum(row[2] >= day_start for row in sends),
+                    failures=failures, sent={row[0] for row in sends},
+                    today=sum(row[2] >= day_start and row[3] != RECOVERY for row in sends),
                     history=history, mid_today=mid_today)
 
-    def send(self, row, message, now, *, mode=MODE, original_batch=None, mid_limit=None):
+    def send(self, row, message, now, *, mode=MODE, original_batch=None, mid_limit=None, recovery=False):
         request_id, recipient = row['batch'], email_key(row['email'])
         if not re.fullmatch(r'FCSM_[A-F0-9]{32}', request_id) or not valid_email(recipient):
             raise ValueError('maintenance_email_recipient')
@@ -572,7 +574,7 @@ class MambaOutbox:
                     mid_limit = campaign_db.execute('SELECT daily_limit FROM maintenance_email_policy WHERE id=1').fetchone()[0]
                 midnight = now.astimezone(SHANGHAI).replace(hour=0, minute=0, second=0, microsecond=0).timestamp()
                 today = db.execute(f"SELECT count(*) FROM sends WHERE provider='mamba' AND mode IN ({AUTO_MODE_SQL}) "
-                                   'AND created>=?', (*AUTO_MODES, midnight)).fetchone()[0]
+                                   'AND created>=? AND actor IS NOT ?', (*AUTO_MODES, midnight, RECOVERY)).fetchone()[0]
                 if not mail_slots(mid_limit, today, len(mid_mail_ids(db, midnight)), mid=True):
                     return 'daily_limit'
             if mode != TEST_MODE and mail_domain_paused(recipient, paused_mail_domains()):
@@ -596,7 +598,7 @@ class MambaOutbox:
             payload['from'] = config['from_email']
             db.execute('INSERT INTO sends VALUES (?,?,?,?,?,?,?,?,?)',
                        (request_id, message['revision'], 'mamba', recipient, 'sending', None,
-                        now.timestamp(), 'customer-maintenance', mode))
+                        now.timestamp(), RECOVERY if recovery else 'customer-maintenance', mode))
             if mid_limit is not None:
                 db.execute('CREATE TABLE IF NOT EXISTS maintenance_mid_sends (send_id TEXT PRIMARY KEY, created REAL NOT NULL)')
                 db.execute('INSERT INTO maintenance_mid_sends VALUES(?,?)', (request_id, now.timestamp()))
@@ -723,6 +725,8 @@ class CouponMail:
                     failures=measured.get('failures', []))
 
     def candidates(self, now, since=None, *, mid=False, batch=None):
+        from maintenance_mail_recovery import pending_batches
+        waiting = set() if mid else pending_batches(self.maintenance.ledger)
         earliest = now - timedelta(days=30)
         with self.maintenance.ledger.db() as db:
             pauses = db.execute('SELECT started,ended FROM maintenance_email_pauses WHERE ended IS NOT NULL').fetchall() if since else []
@@ -736,10 +740,12 @@ class CouponMail:
                                  LEFT JOIN maintenance_mid_enrollments m ON m.entry_id=e.id
                                  LEFT JOIN maintenance_email_deferrals d ON d.batch=e.batch
                                  WHERE e.state IN ('issued','pending_register') AND e.batch IS NOT NULL
-                                 AND (m.entry_id IS NOT NULL)=? AND (? IS NULL OR e.batch=?)
+                                 AND e.rule_id<>? AND (m.entry_id IS NOT NULL)=? AND (? IS NULL OR e.batch=?)
                                  AND (m.entry_id IS NOT NULL OR c.body IS NOT NULL)
-                                 AND e.dispatch_day>=? ORDER BY e.dispatch_at,e.batch""", (mid, batch, batch, dispatch_day)).fetchall()
+                                 AND e.dispatch_day>=? ORDER BY e.dispatch_at,e.batch""", (RECOVERY, mid, batch, batch, dispatch_day)).fetchall()
             for row in rows:
+                if row['batch'] in waiting:
+                    continue
                 when = coupon_time(row['dispatch_at'])
                 recovering = bool(since and when < since)
                 if recovering and not any(start <= when.timestamp() < end for start, end in pauses):
