@@ -337,6 +337,37 @@ class Worker(WeeklyFixture):
             retry.assert_not_called()
             discounts.assert_not_called()
 
+    def test_daytime_recovery_is_bound_to_each_publication_and_never_exports(self):
+        morning = stamp('2026-10-31T04:18:00+08:00')
+        today = stamp('2026-11-01T10:00:00+08:00')
+        self.wake(morning - timedelta(days=1), cadence='daily')
+        base = weekly.stored_publication(self.store)['publication_id']
+        options = dict(cadence='daily', shared_es=True)
+        with patch.object(facts, 'fc_pricing_missing_days', return_value=[]), \
+                patch.object(weekly, 'retry_shared_es') as retry, \
+                patch.object(weekly, 'publish_yesterday_es') as export:
+            self.ensure.side_effect = types.CustomerTypeSourceContractError('es_response_contract')
+            self.assertEqual(self.wake(morning, **options)['status'], 'requires_reconciliation')
+            original = weekly.small_state(self.store.root)
+            self.ensure.reset_mock()
+            self.assertEqual(self.wake(today, **options)['status'], 'requires_reconciliation')
+            first = (base, original['cutoff'])
+            self.assertEqual(self.wake(today, recover=first, force=True, **options)['status'], 'requires_reconciliation')
+            with patch.object(facts, 'fc_pricing_missing_days', return_value=['2026-10-31']):
+                self.assertEqual(self.wake(today, recover=first, **options)['status'], 'requires_reconciliation')
+            self.assertEqual(weekly.small_state(self.store.root), original)
+            self.assertEqual(self.wake(today, recover=first, **options)['status'], 'complete')
+            published = weekly.stored_publication(self.store)
+            self.assertEqual(published['cutoff'], '2026-10-31T00:00:00+08:00')
+            self.assertEqual(self.wake(today, recover=first, **options)['status'], 'requires_reconciliation')
+            second = (published['publication_id'], '2026-11-01T00:00:00+08:00')
+            self.assertEqual(self.wake(today, recover=second, **options)['status'], 'complete')
+            self.assertEqual(weekly.stored_publication(self.store)['cutoff'], second[1])
+            self.assertEqual(weekly.small_state(self.store.root)['phase'], 'complete')
+            self.ensure.assert_not_called()
+            retry.assert_not_called()
+            export.assert_not_called()
+
     def test_daily_tick_keeps_es_permission_denial_for_reconciliation(self):
         now = stamp('2026-10-31T04:18:00+08:00')
         source_reason = 'es_export_permission_denied'
