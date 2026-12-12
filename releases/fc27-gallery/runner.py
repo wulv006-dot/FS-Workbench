@@ -5,6 +5,7 @@ from http.client import HTTPException
 import json
 from pathlib import Path
 import sys
+import time
 from urllib.parse import urlencode
 from domain import (AREAS, CATEGORIES, MODELS, PLATFORMS, PRODUCTS, STOREFRONT_PRODUCTS, TITLES, calculate, digest,
                     generated_keywords, make_payload, matches_identity, number, protected,
@@ -17,6 +18,8 @@ ADMIN_IDENTITY = 'chenchaoapi'
 COIN_PRODUCTS = {'PS': 163329309, 'XBOX': 163329275, 'PC': 163329343}
 COIN_MODEL = 41217957
 COIN_CATEGORY = 9623
+CACHE_PATH = '/admin/tools.Caches/clear?server=1'
+CACHE_RETRY_DELAYS = (31, 60)
 
 def api(manager, path, payload=None):
     status, raw = manager.request(path, data=payload, token=manager.token)
@@ -73,6 +76,32 @@ def summary(rows):
              'model_id':row['mid'], 'site_id':row['site_id'], 'title':row['title'],
              'levels':row['more']['lv'],'prices':row['more']['lv_price'],'hours':row['more']['hour']}
             for (package, platform), row in rows.items()]
+
+
+def cache_result(manager):
+    try:
+        status, raw = manager.request(CACHE_PATH, data={'type': 'all', 'file': ''}, token=manager.token)
+    except (OSError, HTTPException):
+        return 'cache_transport_unavailable'
+    if status == 429:
+        return 'cache_rate_limited'
+    if status in (401, 403):
+        return 'cache_access_denied'
+    try:
+        response = json.loads(raw)
+    except (ValueError, UnicodeError):
+        return 'cache_response_invalid'
+    if not isinstance(response, dict):
+        return 'cache_response_invalid'
+    code = response.get('code')
+    if status == 200 and code == 1:
+        return 'cleared'
+    if status == 200 and code == 0 and '操作过于频繁' in str(response.get('msg') or ''):
+        return 'cache_rate_limited'
+    if code in (302, 401, 403):
+        return 'cache_access_denied'
+    return 'backend_request_rejected'
+
 
 def run_task(job, manager, storefront_reader=collect_storefront):
     if job['kind'] not in ('apply', 'preview', 'reconcile'):
@@ -157,19 +186,31 @@ def run_task(job, manager, storefront_reader=collect_storefront):
         row = final[package, platform]
         if not verify_saved(rows[package, platform], row, package, platform) or tier_prices(row['more']['lv_price']) != tier_prices(step['after']):
             raise ValueError('final_verification_failed')
-    if any(step['changed'] for step in plan):
-        job['cache_status']='dispatching'
-        persist(job)
-        api(manager,'/admin/tools.Caches/clear?server=1',{'type':'all','file':''})
-        job['cache_status']='cleared'
-        persist(job)
-    job['status'] = 'confirmed'
-    job['finished_at'] = now()
+    applied_path = ROOT/'applied.json'
+    previous_apply = read(applied_path, {})
+    cache_pending = any(step['changed'] for step in plan) or previous_apply.get('cache_clear_pending', False)
+    applied = {'business_hash': quote['business_hash'], 'rates': rates, 'job_id': job['id'], 'at': now(),
+               'cache_cleared': False, 'cache_clear_pending': cache_pending}
     view['targets'] = summary(final)
     view['applied_at'] = now()
     atomic(ROOT/'latest.json',view)
-    atomic(ROOT/'applied.json', {'business_hash':quote['business_hash'],'rates':rates,'job_id':job['id'],'at':now(),'cache_cleared':job.get('cache_status')=='cleared'})
+    atomic(applied_path, applied)
+    job.update(status='confirmed', finished_at=now())
+    if cache_pending:
+        job.update(cache_status='cache_clear_pending', cache_attempts=[])
+    # Persist the Admin verdict before attempting the independent cache flush.
     persist(job)
+    if cache_pending:
+        for delay in (*CACHE_RETRY_DELAYS, None):
+            result = cache_result(manager)
+            job['cache_attempts'].append(result)
+            if result == 'cleared':
+                atomic(applied_path, {**applied, 'cache_cleared': True, 'cache_clear_pending': False})
+                job['cache_status'] = 'cleared'
+            persist(job)
+            if result in ('cleared', 'cache_access_denied') or delay is None:
+                break
+            time.sleep(delay)
 
 def read_storefront(reader, rows):
     result = reader(rows=rows)

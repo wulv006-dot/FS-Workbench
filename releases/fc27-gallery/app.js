@@ -160,9 +160,15 @@ function render() {
     job.actor === 'scheduler' ? '自动运行' : (jobNames[job.kind] ?? job.kind),
     statusNames[job.status] ?? job.status,
     job.error ?? (job.view?.plan
-      ? `${job.view.plan.filter(row => row.changed).length} 个价格变化，${job.cache_status === 'cleared' ? '已清缓存' : '无清缓存记录'}`
+      ? `${job.view.plan.filter(row => row.changed).length} 个价格变化，${cacheLabel(job.cache_status)}`
       : '—')
   ]), 4, '暂无任务');
+}
+
+function cacheLabel(status) {
+  if (status === 'cleared') return '已清缓存';
+  if (status === 'cache_clear_pending') return '价格已确认，待补清缓存';
+  return '无清缓存记录';
 }
 
 async function refresh() {
