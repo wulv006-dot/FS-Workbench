@@ -1753,7 +1753,7 @@
     },
     {
       "id": "fc.pricing.v3",
-      "revision": "fc_v61_perception_readback_20261209",
+      "revision": "fc_v61_manual_execution_attribution_20261212",
       "layer": "current",
       "status": "effective",
       "modules": [
@@ -1802,7 +1802,8 @@
         "fc.pricing.v3@fc_v61_market_packages_observers_20261124",
         "fc.pricing.v3@fc_v61_market_observation_receipts_20261124",
         "fc.pricing.v3@fc_v61_u4gm_only_observation_20261125",
-        "fc.pricing.v3@fc_v61_weekly_daily_cost_20261201"
+        "fc.pricing.v3@fc_v61_weekly_daily_cost_20261201",
+        "fc.pricing.v3@fc_v61_perception_readback_20261209"
       ],
       "provenance": [
         {
@@ -1991,6 +1992,12 @@
           "kind": "knowledge_refresh",
           "date": "2026-12-09",
           "base_commit": "9f628ba8d97b9e4573b3f33c8f85459e34a26a3e"
+        },
+        {
+          "kind": "project_contract",
+          "path": "docs/planning/fs-fc-admin-es-20261112/HERMES-V61-CONTRACT.md",
+          "pr": 1605,
+          "decision": "手动补跑与实价归属纳入本段知识，保留上一修订供历史核对。"
         }
       ],
       "consumers": [
@@ -1998,7 +2005,7 @@
         "Hermes selected knowledge candidate"
       ],
       "pricing_scope": "native_curve_average_discount",
-      "knowledge_updated_at": "2026-12-09"
+      "knowledge_updated_at": "2026-12-12"
     },
     {
       "id": "fc.reporting.methods",
@@ -2797,7 +2804,7 @@
       "context_mode": "on_demand",
       "source_references": {
         "fc.pricing.constraints": "fc_v61_recent_admin_refunds_20261210",
-        "fc.pricing.v3": "fc_v61_perception_readback_20261209",
+        "fc.pricing.v3": "fc_v61_manual_execution_attribution_20261212",
         "fs.pricing.parameter-identity": "fc_v61_cost_roles_receipts_20261202",
         "fc.reporting.data": "fc27-coin-profit-metrics-20261211",
         "fs.data.sources": "fs-report-order-session-20261209",

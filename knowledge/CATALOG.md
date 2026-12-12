@@ -16,7 +16,7 @@
 
 | 业务问题 | 层 / 状态 | ID@修订 | 模块 | 原文 |
 | --- | --- | --- | --- | --- |
-| V6.1 如何确定市场定位、分段目标和调价阶段？ | `current/effective` | `fc.pricing.v3@fc_v61_perception_readback_20261209` | FC27 | [每周定位溢价修复（2026-11-17）](../docs/planning/fs-fc-admin-es-20261112/HERMES-V61-CONTRACT.md#每周定位溢价修复2026-11-17) |
+| V6.1 如何确定市场定位、分段目标和调价阶段？ | `current/effective` | `fc.pricing.v3@fc_v61_manual_execution_attribution_20261212` | FC27 | [每周定位溢价修复（2026-11-17）](../docs/planning/fs-fc-admin-es-20261112/HERMES-V61-CONTRACT.md#每周定位溢价修复2026-11-17) |
 | 同单采购毛利怎样算，缺成本怎样处理？ | `current/effective` | `fs.finance.procurement@fs-fc-admin-es-shared-20261113-r1` | FS、FC27 | [采购毛利逐单核算更正](../docs/planning/fs-business-baseline-20261021/BUSINESS-BASELINE.md#采购毛利逐单核算更正v102026-10-22) |
 | 同名价格参数和成本分别用于哪一步？ | `current/effective` | `fs.pricing.parameter-identity@fc_v61_cost_roles_receipts_20261202` | FS、FC27 | [6. 金币价格管理：四个同名陷阱](../docs/planning/fs-business-baseline-20261021/BUSINESS-BASELINE.md#6-金币价格管理四个同名陷阱) |
 | 这笔金币操作适用哪一版财务和竞品约束？ | `current/effective` | `fc.pricing.constraints@fc_v61_recent_admin_refunds_20261210` | FC27 | [财务、竞品和地区](../docs/planning/fs-fc-admin-es-20261112/HERMES-V61-CONTRACT.md#财务竞品和地区) |
