@@ -1787,6 +1787,37 @@
     return panel;
   }
 
+  function netEffect(rate, profit, size, random = false) {
+    const group = random ? '对照组' : '同档参考组';
+    const points = rate == null ? '回购率差待核' : rate === 0 ? '回购率与' + group + '持平'
+      : '回购率比' + group + (rate > 0 ? '多 ' : '少 ') + Math.abs(rate * 100).toFixed(2) + ' 个百分点';
+    const money = profit == null ? '待核' : (Number(profit) > 0 ? '+' : '') + amount(profit);
+    return '净效果估计  ' + points + '，人均毛利差 ' + money + '。' + group + ' ' + count(size) + ' 人。' +
+      (random ? '' : '非随机，仅供参考。') + (size < 30 ? '样本还少，仅供参考。' : '');
+  }
+  function contactNet(row) {
+    const rate = row.return_rate == null || row.baseline.rate == null ? null : row.return_rate - row.baseline.rate;
+    return netEffect(rate, row.gross_usd_per_member_difference, row.baseline.eligible);
+  }
+  function realizedCards(row, people, description) {
+    const metrics = node('div', undefined, 'zone-grid zone-effect-kpis');
+    for (const [title, text, note, tone] of [
+      ['维护后下单人数', people ? count(row.returned) : '—', description + ' ' + count(people) + ' 人', 'brand'],
+      ['实付金额', amount(row.paid_usd), count(row.orders) + ' 笔有效订单', 'ok'],
+      [row.missing_cost_orders ? '已核毛利' : '订单毛利', amount(row.gross_usd),
+        row.missing_cost_orders ? count(row.missing_cost_orders) + ' 单成本待核' : '同单实付减采购成本', 'violet'],
+      ['回购率', people ? percent(row.returned / people) : '—', '下单人数 ÷ ' + description + '人数', 'sky']
+    ]) {
+      const card = node('div', undefined, 'phase-kpi');
+      card.dataset.tone = tone;
+      card.append(node('span', title), node('strong', text), node('small', note));
+      metrics.append(card);
+    }
+    return metrics;
+  }
+  function grossLabel(row) {
+    return (row?.missing_cost_orders && row.gross_usd != null ? '仅已核 ' : '') + amount(row?.gross_usd);
+  }
   function compareContactChannels(data) {
     const section = node('section', undefined, 'zone-channel-comparison');
     section.append(node('h4', '分渠道横比'));
@@ -1799,8 +1830,9 @@
       card.append(node('h5', title));
       const facts = node('dl');
       for (const [name, value] of [
-        ['成熟样本', row ? count(row.mature) : '—'],
-        ['回购率', row ? ratio(row.return_rate, row.returned, row.mature, metricState(row)) : '—'],
+        ['维护后下单人数', row?.measured ? count(row.returned) : '—'],
+        ['订单毛利', grossLabel(row)],
+        ['回购率', row ? ratio(row.return_rate, row.returned, row.measured, metricState(row)) : '—'],
         ['用券率', row ? ratio(row.coupon_rate, row.coupon_used, row.coupon_eligible) : '—'],
         ['首次联系后用券付款（人数）', count(row?.coupon_paid)],
         ['回购实付 USD', amount(row?.paid_usd)],
@@ -1810,7 +1842,9 @@
         metric.append(node('dt', name), node('dd', value));
         facts.append(metric);
       }
-      card.append(facts, button(channel === 'email_auto' ? '查看邮件漏斗' : '聚焦' + title,
+      card.append(facts);
+      if (row) card.append(node('p', contactNet(row), 'hint'));
+      card.append(button(channel === 'email_auto' ? '查看邮件漏斗' : '聚焦' + title,
         () => focusEffectChannel(channel)));
       cards.append(card);
     }
@@ -1834,22 +1868,25 @@
       grantStats.append(kpi(title, data.dispatch?.[state] ?? 0, '张券', tone));
     }
     grants.append(grantStats);
-    const returned = board('联系后的客户回来了吗？', '联系后 14 天，已满窗且数据完整的客户。');
+    const returned = board('联系后的客户回来了吗？', '累计订单截至 ' + shanghaiTime(effect?.orders_through) + '（北京）。');
     returned.classList.add('zone-return-card');
     returned.dataset.tone = 'violet';
     const row = effect?.summary;
     returned.append(node('p', row && effect.status !== 'waiting' ?
-      ratio(row.return_rate, row.returned, row.mature, metricState(row)) : '数据待核', 'zone-return-value'));
+      ratio(row.return_rate, row.returned, row.measured, metricState(row)) : '数据待核', 'zone-return-value'));
     if (effect?.email_receipts_missing) returned.append(node('p', '邮件回执证据缺口。', 'hint'));
-    if (row?.baseline) returned.append(node('p', '同档参考（非随机） ' +
-      ratio(row.baseline.rate, row.baseline.returned, row.baseline.eligible, '数据待齐'), 'hint'));
+    if (row?.measured) returned.append(node('p', '实付 ' + amount(row.paid_usd) + '，毛利 ' + grossLabel(row)),
+      node('p', contactNet(row), 'hint'));
     returned.append(button('查看追踪', () => selectZone('effects', 'contact_effect', true)));
     get('zone-overview-cards').replaceChildren(emailFunnel(funnel, true), contacts, grants, returned);
   }
   function showContactEffects(data, funnel) {
+    const mature = effectPeriod === 'mature';
+    if (mature) data = {...data, ...data.mature_view};
     const row = data.summary;
     const panel = board('联系后，客户回来了吗？',
-      '按实际联系时间起算 ' + data.days + ' 天。未联系同档参考为非随机比较。', 'zone-contact-report');
+      (mature ? '仅统计联系后满 ' + data.days + ' 天的完整窗口' : '从首次联系起累计') +
+      '，订单截至 ' + shanghaiTime(data.orders_through) + '（北京时间）。', 'zone-contact-report');
     if (data.email_receipts_missing) {
       panel.append(node('p', data.status === 'waiting' ? '邮件回执证据缺口，联系效果待核。' :
         '邮件回执证据缺口，显示上次完整的联系效果。', 'zone-callout'));
@@ -1860,32 +1897,16 @@
       }
     }
     const focus = effectChannel ? contactNames[effectChannel] || label(effectChannel) : '全部渠道';
-    panel.append(node('p', data.observation_date
-      ? '订单截止 ' + data.observation_date + ' / 更新时间 ' + shanghaiTime(data.updated_at) + '（北京时间）'
-      : '数据待齐，等待首次统计。', 'hint'));
-    const compared = focus + '有 ' + count(row.mature) + ' 位成熟样本，' +
-      count(row.returned) + ' 位客户回购，回购率 ' + percent(row.return_rate) + '。';
-    const conclusion = row.mature ? compared : focus + '暂无覆盖完整的成熟样本。';
-    const mailConclusion = funnel?.counts?.accepted ? ' 已满窗邮件受理 ' + count(funnel.counts.accepted) +
-      ' 封，送达 ' + count(funnel.counts.delivered) + ' 封，' + count(funnel.counts.clicked) + ' 位客户点击。' : '';
-    panel.append(node('p', conclusion + mailConclusion, 'zone-callout'));
-    const metrics = node('div', undefined, 'zone-grid zone-effect-kpis');
-    for (const [title, text, note, tone] of [
-      ['回购率', ratio(row.return_rate, row.returned, row.mature, metricState(row)), '成熟且订单覆盖完整', 'violet'],
-      ['用券率', ratio(row.coupon_rate, row.coupon_used, row.coupon_eligible, row.coupon_missing ? '数据待齐' : metricState(row)), '有可匹配券的成熟客户', 'sky'],
-      ['用券并付款（人数）', row.coupon_eligible ? count(row.coupon_paid) : '—', '按首次联系渠道归因的客户', 'amber'],
-      ['回购实付 USD', row.paid_usd == null ? (row.unknown_amount_orders ? '数据待齐' : metricState(row)) : amount(row.paid_usd), '同笔有效订单只统计一次', 'ok'],
-    ]) {
-      const card = node('div', undefined, 'phase-kpi');
-      card.dataset.tone = tone;
-      card.append(node('span', title), node('strong', text), node('small', note));
-      metrics.append(card);
-    }
+    const conclusion = row.measured ? focus + '已联系的 ' + count(row.measured) + ' 人中，' +
+      count(row.returned) + ' 人下单，实付 ' + amount(row.paid_usd) + '。' :
+      mature ? '暂无完整的满窗样本，可切回截至目前查看已实现结果。' : '暂无订单快照已覆盖的联系。';
+    panel.append(node('p', conclusion, 'zone-callout'), realizedCards(row, row.measured, '已联系'),
+      node('p', contactNet(row), 'hint'));
     const guide = node('details', undefined, 'phase-guide');
-    guide.append(node('summary', '这块怎么读？'), node('p', '同一末购周期由首次联系渠道归因。邮件后的 WhatsApp 补打单独计人。回购按有效 FC27 订单计算。'),
+    guide.append(node('summary', '这块怎么读？'), node('p', '同一末购周期由首次联系渠道归因。邮件后的 WhatsApp 补打单独计人。回购按有效 FC27 订单计算，不限用券。累计统计到订单快照截止，满窗只统计所选天数内的订单。参考组取同档同阶段未联系客户，无法排除人群差异。'),
       node('p', '渠道卡的用券付款统计首次联系归到该渠道、且用券付款的客户人数。邮件漏斗统计每封邮件的原券批次，按券计。首次联系来自 WhatsApp 的客户后来用邮件对应的券付款，该券可计入邮件漏斗，客户会计入 WhatsApp 渠道卡。'),
       node('p', '漏斗的受理和送达按封计，打开和点击按客户去重。各步使用实际回执，付款也可直接在商城完成。'));
-    if (funnel?.counts?.accepted) {
+    if (mature && funnel?.counts?.accepted) {
       guide.append(node('p', '当前范围内，' + count(funnel.counts.accepted) + ' 封已满窗邮件中，有 ' +
         count(funnel.counts.pending_register) + ' 封发给待注册客户，' + count(funnel.counts.registered) + ' 封对应的券已到账。'));
       const automatic = data.channels?.find(row => row.channel === 'email_auto');
@@ -1894,16 +1915,17 @@
           ' 张券付款，自动邮件渠道卡有 ' + count(automatic.coupon_paid) + ' 位客户用券付款。'));
       }
     }
-    panel.append(metrics, node('p', '观察中 ' + count(row.observing) + ' / 数据待齐 ' + count(row.missing) +
+    panel.append(node('p', '用券率 ' + ratio(row.coupon_rate, row.coupon_used, row.coupon_eligible) +
+      ' / 用券并付款 ' + count(row.coupon_paid) + ' 人 / ' + data.days + ' 天内仍在观察 ' + count(row.observing) + ' / 数据待齐 ' + count(row.missing) +
       ' / 用券数据待核 ' + count(row.coupon_missing) + ' / 金额未知 ' + count(row.unknown_amount_orders) + ' 单', 'hint'),
       node('p', '未联系同档参考（非随机） ' + ratio(row.baseline.rate, row.baseline.returned, row.baseline.eligible, '数据待齐')),
       compareContactChannels(data));
     if (effectChannel === 'email_auto') panel.append(emailFunnel(funnel));
     panel.append(guide);
-    const columns = ['成熟样本', '回购率', '未联系同档（非随机）', '用券率', '用券并付款', '回购实付 USD', '覆盖状态'];
-    const stats = item => [count(item.mature), ratio(item.return_rate, item.returned, item.mature, metricState(item)),
+    const columns = [mature ? '成熟样本' : '已联系', '下单人数', '回购率', '未联系同档（非随机）', '用券率', '用券并付款', '回购实付 USD', '毛利 USD', '覆盖状态'];
+    const stats = item => [count(item.measured), item.measured ? count(item.returned) : '—', ratio(item.return_rate, item.returned, item.measured, metricState(item)),
       ratio(item.baseline.rate, item.baseline.returned, item.baseline.eligible), percent(item.coupon_rate),
-      item.coupon_eligible ? count(item.coupon_paid) : '—', amount(item.paid_usd),
+      item.coupon_eligible ? count(item.coupon_paid) : '—', amount(item.paid_usd), grossLabel(item),
       [item.observing ? '观察中 ' + count(item.observing) : '', item.missing ? '数据待齐 ' + count(item.missing) : ''].filter(Boolean).join(' / ') || '—'];
     const weekly = board('按联系周追踪', '联系周从北京时间周一开始。');
     if (data.weeks.length) {
@@ -1923,6 +1945,7 @@
     content.replaceChildren(panel, weekly, breakdown);
   }
   let effectChannel = '';
+  let effectPeriod = 'realized';
   let effectFields = () => ({days: 14});
   let selectEffectChannel;
   function focusEffectChannel(channel) {
@@ -1934,7 +1957,10 @@
   }
   function setupEffects() {
     const form = node('form', undefined, 'phase-form phase-board');
-    control(form, '联系后窗口', 'days', 'text', '14', [7, 14, 30].map(days => [String(days), days + ' 天']));
+    const period = control(form, '统计方式', 'period', 'text', effectPeriod,
+      [['realized', '截至目前'], ['mature', '仅看满窗']]);
+    period.onchange = () => load();
+    control(form, '满窗与漏斗天数', 'days', 'text', '14', [7, 14, 30].map(days => [String(days), days + ' 天']));
     const tier = control(form, '价值档', 'tier', 'text', '',
       [['', '全部'], ...tiers.map(key => [key, label(key)]), ['mid', '中档（$100–499.99）'], ['unverified', label('unverified')]]);
     const midTier = tier.querySelector('option[value="mid"]');
@@ -1959,7 +1985,8 @@
       return choicesByChannel.get(channel);
     };
     effectFields = () => {
-      const fields = Object.fromEntries([...new FormData(form)].filter(([, value]) => value !== ''));
+      effectPeriod = period.value;
+      const fields = Object.fromEntries([...new FormData(form)].filter(([name, value]) => name !== 'period' && value !== ''));
       if (effectChannel) fields.channel = effectChannel;
       return fields;
     };
@@ -2118,33 +2145,42 @@
     const form = node('form', undefined, 'phase-form');
     const cutoff = control(form, '截至日期（上海）', 'as_of', 'date', data.as_of);
     const period = control(form, '观察窗口', 'period', 'text', data.period,
-      [['realized', '截至该日已实现差额'], ['mature', '满 30 天窗口']]);
+      [['realized', '截至该日累计'], ['mature', '满 30 天窗口']]);
     formRun(form, '更新结果', () => {
       midDate = cutoff.value;
       midPeriod = period.value;
       load();
     });
-    const readable = data.differences.filter(row => row.repurchase_rate_difference !== null);
-    const conclusion = readable.length ? readable.map(row => {
-      const points = row.repurchase_rate_difference * 100;
-      return midBand(row.band) + ' 发送组回购率差 ' + (points > 0 ? '+' : '') + points.toFixed(2) + ' 个百分点';
-    }).join('，') + '。' : '当前窗口还没有可并排比较的发送组和对照组。';
-    const pct = value => value == null ? '—' : mailRateFormat.format(value);
+    const action = data.contacted;
+    const treatment = data.groups[0];
+    const controlGroup = data.groups[1];
+    const net = (diff, group) => netEffect(diff.repurchase_rate_difference, diff.gross_usd_per_member_difference,
+      group.enrolled, true);
+    const conclusion = action.enrolled ? '已发券或待注册的 ' + count(action.enrolled) + ' 人中，' +
+      count(action.returned) + ' 人在发券后下单，实付 ' + amount(action.paid_usd) + '。'
+      : '当前范围暂无可统计的发券记录。';
     const guide = node('details', undefined, 'phase-guide');
-    guide.append(node('summary', '这块怎么读'), node('p',
-      '分母是原入组人数，失败、临发前复购或后来被活动占位的人仍计在原组。送达按 Mamba 回执。' +
-      '截至日期口径累计每人前 30 天内已实现的订单，满 30 天口径只统计到期样本。' +
-      '人均毛利用同单实收扣采购成本。缺成本只展示已核覆盖，毛利差额待核。'));
-    card.append(form, node('p', conclusion), node('p', '订单来源截止 ' + shanghaiTime(data.orders_through), 'hint'),
-      table(['子档与组别', '入组人数', '到账信送达', '回购率', '人均订单毛利', '用券且付款', '缺成本订单', '成本覆盖'],
-        data.items.map(row => [midBand(row.band) + ' ' + (row.arm === 'control' ? '对照' : '发送'),
-          count(row.enrolled), count(row.delivered), pct(row.repurchase_rate),
-          row.gross_usd_per_member == null && row.covered_gross_usd_per_member != null
-            ? '仅已核 ' + amount(row.covered_gross_usd_per_member) : amount(row.gross_usd_per_member),
-          count(row.paid_coupon_orders), count(row.missing_cost_orders), pct(row.cost_coverage)]), 'mid 入组和效果', true),
-      table(['子档', '人均毛利差', '按发送组人数折算的毛利差'],
-        data.differences.map(row => [midBand(row.band), amount(row.gross_usd_per_member_difference),
-          amount(row.realized_gross_usd_difference)]), 'mid 毛利差额', true), guide);
+    guide.append(node('summary', '这块怎么读？'), node('p',
+      '主卡从发券动作算起，不限用券。小字从随机入组算起，按原发送组和对照组比较，保留未发券和发券前已下单的人。' +
+      '累计统计到截止时间，满窗只看入组后完整的前 30 天。送达按 Mamba 回执。缺成本只展示已核毛利，人均毛利差待核。'));
+    card.append(form, node('p', '订单截至 ' + shanghaiTime(data.orders_through) + '（北京时间）', 'hint'),
+      node('p', conclusion, 'zone-callout'), realizedCards(action, action.enrolled, '已发券或待注册'),
+      node('p', net(data.difference, controlGroup), 'hint'),
+      node('p', '随机入组后，发送组 ' + count(treatment.returned) + '/' + count(treatment.enrolled) +
+        ' 人下单，对照组 ' + count(controlGroup.returned) + '/' + count(controlGroup.enrolled) + ' 人下单。' +
+        '订单窗口覆盖不全 ' + count(treatment.window_unavailable + controlGroup.window_unavailable) + ' 人。'), guide);
+    for (const diff of data.differences) {
+      const rows = data.items.filter(row => row.band === diff.band);
+      card.append(node('h4', midBand(diff.band)), node('p', net(diff, rows.find(row => row.arm === 'control')), 'hint'),
+        table(['组别', '入组人数', '下单人数', '实付金额', '毛利', '回购率', '人均毛利', '送达', '用券且付款', '缺成本订单', '成本覆盖'],
+          rows.map(row => [row.arm === 'control' ? '对照' : '发送', count(row.enrolled), count(row.returned),
+            amount(row.paid_usd), grossLabel(row), percent(row.repurchase_rate),
+            row.gross_usd_per_member == null && row.covered_gross_usd_per_member != null
+              ? '仅已核 ' + amount(row.covered_gross_usd_per_member) : amount(row.gross_usd_per_member),
+            count(row.delivered), count(row.paid_coupon_orders), count(row.missing_cost_orders), percent(row.cost_coverage)]),
+          midBand(diff.band) + ' 入组和效果', true),
+        node('p', '按发送组人数折算毛利差 ' + amount(diff.realized_gross_usd_difference), 'hint'));
+    }
     content.replaceChildren(card);
   }
 

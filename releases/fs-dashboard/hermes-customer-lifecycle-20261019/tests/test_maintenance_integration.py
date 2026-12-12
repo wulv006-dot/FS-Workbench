@@ -371,6 +371,33 @@ class Integration(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'maintenance_email_revision'):
             mail.save('admin', 0, True, 220, reason='stale revision')
 
+    def test_mid_realized_counts_only_post_grant_orders_but_compares_original_arms(self):
+        from maintenance_mid_effects import measure
+
+        self.now = datetime(2026, 12, 5, 10, tzinfo=SH)
+        start = self.now - timedelta(days=40)
+        grant = self.now - timedelta(days=35)
+        def member(customer, arm, at=None, enrolled=start):
+            return dict(band='200-499', arm=arm, customer_id=customer, batch=None,
+                        enrolled_at=enrolled.isoformat(), action_at=at and at.isoformat())
+        members = [member('a', 'treatment', grant), member('b', 'control'),
+                   member('c', 'treatment'), member('d', 'treatment', self.now, self.now)]
+        self.source.current = self.now.replace(hour=0)
+        self.source.orders = [dict(order(key, who), paid_at=at.isoformat(), amount_usd='50',
+                                   amount_rmb='350', status_format='已完成')
+                              for key, who, at in [('early', 'a', start + timedelta(days=1)),
+                                                   ('late', 'a', self.now - timedelta(days=2)),
+                                                   ('held', 'c', grant)]]
+        with patch('maintenance_mid_effects.audit_costs', return_value=(
+                {key: {'costCny': 280} for key in ('early', 'late', 'held')}, {}, 'fixture')):
+            result = measure(self.service, members, ['200-499'], self.now.date(), 'realized', self.now)
+        self.assertEqual((1, '50.00', '10.00'), tuple(result['contacted'][key] for key in
+                         ('returned', 'paid_usd', 'gross_usd')))
+        self.assertEqual(1, result['items'][0]['window_unavailable'])
+        self.assertEqual('150.00', result['items'][0]['paid_usd'])
+        self.assertAlmostEqual(2/3, result['difference']['repurchase_rate_difference'])
+        self.assertEqual('10.00', result['difference']['gross_usd_per_member_difference'])
+
     def test_mid_rules_run_automatically_with_remaining_mail_slots_and_fixed_holdout(self):
         from maintenance_email import MambaOutbox
         from maintenance_mid import assignment
@@ -447,6 +474,7 @@ class Integration(unittest.TestCase):
         with patch('maintenance_mid_effects.audit_costs',
                    return_value=({'control-paid': {'costCny': 280}, 'treatment-paid': {'costCny': 490}}, {}, 'fixture')):
             mature = mid.effects('2027-01-05', 'mature')
+        self.assertEqual(('100.00', '30.00'), (mature['contacted']['paid_usd'], mature['contacted']['gross_usd']))
         items = {(row['band'], row['arm']): row for row in mature['items']}
         control = items['200-499', 'control']
         treatment = items['200-499', 'treatment']
@@ -698,6 +726,24 @@ class Integration(unittest.TestCase):
             db.executemany('INSERT INTO events VALUES (?,?,?,?,?)',
                            ((f'{provider_batch}-{i}', provider_batch, address, status, int(when.timestamp()))
                             for i, (status, when) in enumerate(events)))
+
+    def test_automatic_mail_counts_valid_orders_after_contact_even_without_prior_order_history(self):
+        ledger = self.receipt_ledger()
+        self.create()
+        batch = 'FCSM_' + '8'*32
+        self.receipt_grant('customer-A', batch, self.now)
+        self.receipt_send(ledger, batch, self.now)
+        self.source.orders = [
+            dict(order('first'), paid_at=(self.now + timedelta(hours=1)).isoformat(), amount_usd='25'),
+            dict(order('late'), paid_at=(self.now + timedelta(days=8)).isoformat(), amount_usd='10'),
+            dict(order('test'), paid_at=(self.now + timedelta(days=2)).isoformat(), test_order=True)]
+        self.tick(10, run=False)
+        with patch('maintenance_mid_effects.audit_costs', return_value=({}, {}, None)):
+            self.service.update_effects()
+        result = self.service.contact_effect_view(7, {'channel': 'email_auto'})
+        row = result['summary']
+        self.assertEqual((1, '35.00', 2, None), (row['returned'], row['paid_usd'], row['missing_cost_orders'], row['gross_usd']))
+        self.assertEqual(0, result['mature_view']['summary']['returned'])
 
     def test_first_contact_owns_repeat_purchase_and_later_whatsapp_is_counted_separately(self):
         store = Store(self.path.parent / 'auto-effects-store')
@@ -1304,11 +1350,12 @@ class Integration(unittest.TestCase):
                             contacted_at=self.now.isoformat(), request_id=request_id))
         paid = (self.now + timedelta(days=3)).isoformat()
         self.source.orders.extend([
-            dict(order('return'), paid_at=paid, amount_usd='25.50'),
+            dict(order('return'), paid_at=paid, amount_usd='25.50', amount_rmb='178.5', status_format='已完成'),
             dict(order('cancelled', valid=False), paid_at=paid, amount_usd='200.00'),
         ])
         self.tick(9, run=False)
-        self.service.update_effects()
+        with patch('maintenance_mid_effects.audit_costs', return_value=({'return': {'costCny': 140}}, {}, 'fixture')):
+            self.service.update_effects()
         query = dict(mode=['hermes'], structure=['customer_tracking'], view=['phase_contact_effect'])
         with self.assertRaises(PermissionError):
             controller.get('guest', query)
@@ -1321,8 +1368,12 @@ class Integration(unittest.TestCase):
         self.assertEqual(1, result['summary']['baseline']['eligible'])
         _, immature = controller.get('admin', dict(query, days=['14']))
         self.assertEqual(1, immature['summary']['observing'])
-        self.assertIsNone(immature['summary']['paid_usd'])
-        self.assertIsNone(immature['summary']['return_rate'])
+        for row in [immature['summary'], *immature['items'], *immature['weeks'], *immature['channels']]:
+            self.assertEqual((1, 1.0, '25.50', '5.50'), (row['returned'], row['return_rate'], row['paid_usd'], row['gross_usd']))
+            self.assertEqual(1, row['baseline']['eligible'])
+            self.assertEqual('5.50', row['gross_usd_per_member_difference'])
+        self.assertIsNone(immature['mature_view']['summary']['paid_usd'])
+        self.assertIsNone(immature['mature_view']['summary']['return_rate'])
 
     def test_weekly_outreach_sources_deduplicate_and_keep_below_pool_customers_out_of_grants(self):
         self.source.orders.extend([

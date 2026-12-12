@@ -168,6 +168,18 @@ class LedgerTest(unittest.TestCase):
         self.assertIsNone(self.ledger.claim(second, NOW))
         self.assertEqual('customer_quota', self.ledger.entry(second)['result']['reason'])
 
+    def test_pending_registration_rechecks_at_five_minutes_one_hour_then_six_hours(self):
+        entry = self.approved()
+        self.ledger.claim(entry, NOW)
+        receipt = dict(state='pending_register', job_id='job')
+        self.ledger.result(entry, 'dispatching', receipt, NOW)
+        for age, interval in [(0, 5), (60, 60), (1440, 60), (1500, 360)]:
+            at = NOW + timedelta(minutes=age)
+            self.ledger.result(entry, 'pending_register', receipt, at, reconciled=True)
+            due = at + timedelta(minutes=interval)
+            self.assertFalse(self.ledger.reconcile_queue(due - timedelta(seconds=1)))
+            self.assertEqual(1, len(self.ledger.reconcile_queue(due)))
+
     def test_pending_register_without_job_releases_at_exactly_30_days(self):
         first = self.approved('a')
         self.ledger.claim(first, NOW)

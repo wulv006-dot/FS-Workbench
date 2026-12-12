@@ -7,6 +7,7 @@ import json
 from customer_segments import SHANGHAI, is_repeat, load_config
 from maintenance_email import AUTO_MODES, MODE, coupon_receipts_available, read_coupon_activity
 from maintenance_ledger import marks
+from maintenance_mid_effects import available_costs, dollars, gross, numeric
 from maintenance_review import CouponIndex, canonical, coupon_time, digest, email_key
 from maintenance_stages import FOLLOW_UP, GID, day_end, latest_fc_order_keys, payment
 
@@ -128,12 +129,12 @@ def refresh_contact_effects(maintenance, facts, now):
         previous = db.execute('SELECT body FROM maintenance_contact_outcomes WHERE days=7').fetchone()
     receipts = {row['id']: dict(at=row['at'].isoformat(), events={
         kind: occurred.isoformat() for kind, occurred in sends[row['id']]['events'].items()}) for row in automatic}
-    fingerprint = digest(['contact_effect_receipts_v2', list(facts.token), now.astimezone(SHANGHAI).date().isoformat(),
+    fingerprint = digest(['contact_effect_realized_v3', list(facts.token), now.astimezone(SHANGHAI).date().isoformat(),
                           [event['id'] for event in raw], [list(row) for row in grants], receipts])
     if previous and json.loads(previous['body']).get('fingerprint') == fingerprint:
         return
     start = min((event['at'] for event in raw), default=facts.cutoff) - timedelta(seconds=1)
-    end = min(max((event['at'] + timedelta(days=max(WINDOWS)) for event in raw), default=start), facts.cutoff)
+    end = min(now, facts.cutoff)
     logs = []
     try:
         while start < end:
@@ -158,10 +159,15 @@ def refresh_contact_effects(maintenance, facts, now):
     for event in raw:
         recorded[event['customer']].append(event['at'])
     cohorts = {}
+    costs, overrides, cost_source = available_costs() if events else ({}, {}, None)
+    context = (facts, now, indexed, owner_index, matches, recorded, cohorts, config,
+               maintenance.config_path, costs, overrides)
+    realized = contact_samples(events, None, *context)
     stored = []
     for days in WINDOWS:
-        samples = contact_samples(events, days, facts, now, indexed, owner_index, matches, recorded,
-                                  cohorts, config, maintenance.config_path)
+        samples = contact_samples(events, days, *context)
+        for sample, current in zip(samples, realized):
+            sample['realized'] = current
         email = {}
         for batch, event in mail.items():
             at = event['at']
@@ -178,6 +184,7 @@ def refresh_contact_effects(maintenance, facts, now):
                                 **receipts[batch])
         value = dict(days=days, samples=samples, updated_at=now.astimezone(timezone.utc).isoformat(),
                      observation_date=facts.day.isoformat(), revision=list(facts.token),
+                     orders_through=min(now, facts.cutoff).isoformat(), cost_generated_at=cost_source,
                      email=email, coupon_paid_through=facts.cutoff.astimezone(timezone.utc).isoformat(),
                      email_receipts_as_of=now.astimezone(timezone.utc).isoformat(),
                      fingerprint=fingerprint if logs is not None else None)
@@ -186,7 +193,7 @@ def refresh_contact_effects(maintenance, facts, now):
         db.executemany('INSERT OR REPLACE INTO maintenance_contact_outcomes VALUES(?,?)', stored)
 
 
-def baseline(event, end, facts, recorded, cohorts, config, config_path):
+def baseline(event, end, facts, recorded, cohorts, config, config_path, indexed, costs, overrides, mature_only):
     snap = event['snapshot']
     if snap['stage'] not in FOLLOW_UP:
         return None
@@ -204,22 +211,33 @@ def baseline(event, end, facts, recorded, cohorts, config, config_path):
             cohorts[key] = None
     if cohorts[key] is None:
         return None
-    result = {}
+    candidates = []
     for customer, row in cohorts[key].items():
         if (row['tier'], row['stage']) != (snap['tier'], snap['stage']) or row.get('email_conflict'):
             continue
         if facts.email_conflict(customer, row.get('email')) or any(at < end for at in recorded[customer]):
             continue
-        orders = facts.customer_orders(customer)
-        result[customer] = bool(returns(orders, event['at'], end))
+        candidates.append(customer)
+    # Read each reference customer's history once across contacts and windows.
+    unseen = set(candidates).difference(indexed)
+    if unseen:
+        indexed.update({customer: [] for customer in unseen})
+        for order in facts.effect_orders(unseen, set()):
+            indexed[order['customer_id']].append(order)
+    result = {}
+    for customer in candidates:
+        paid = returns(indexed[customer], event['at'], end, mature_only)
+        values = [gross(order, costs, overrides) for order in paid.values()]
+        # False denotes no return. A paid order with unknown cost is still a return.
+        result[customer] = (None if None in values else str(sum(values))) if paid else False
     return result
 
 
-def returns(orders, at, end):
-    paid = [row for row in orders if row['valid']]
+def returns(orders, at, end, mature_only):
+    paid = [row for row in orders if row['valid'] and not row.get('test_order')]
     first = min((payment(row) for row in paid), default=None)
     return {row['order_key']: row for row in paid if str(row['gid']) == GID
-            and at <= payment(row) < end and is_repeat(first, payment(row))}
+            and at <= payment(row) < end and (not mature_only or is_repeat(first, payment(row)))}
 
 
 def coupon_outcome(customer, at, end, owner_index, grants, paid_order_numbers):
@@ -237,25 +255,30 @@ def coupon_outcome(customer, at, end, owner_index, grants, paid_order_numbers):
     return True, bool(uses), any(str(log.get('order_no')) in paid_order_numbers for log in uses)
 
 
-def contact_samples(events, days, facts, now, orders, owner_index, grants, recorded, cohorts, config, path):
-    horizon = timedelta(days=days)
+def contact_samples(events, days, facts, now, orders, owner_index, grants, recorded, cohorts, config,
+                    path, costs, overrides):
     samples = []
     attributed = set()
     for event in reversed(events):
         customer, at = event['customer'], event['at']
-        end = at + horizon
+        end = at + timedelta(days=days) if days else min(facts.cutoff, now)
         row = {key: event[key] for key in ('customer', 'tier', 'channel', 'week')}
+        covered = at < end and facts.covered(at, end)
         row['status'] = ('observing' if end > now else 'missing'
-                         if not event['snapshot'] or not facts.covered(at, end) else 'ready')
-        if row['status'] == 'ready':
-            paid = returns(orders[customer], at, end)
+                         if not event['snapshot'] or not covered else 'ready')
+        if row['status'] == 'ready' or (not days and at < end):
+            paid = returns(orders[customer], at, end, bool(days))
             unique = [order for key, order in paid.items() if key not in attributed]
             attributed.update(paid)
-            values = [order.get('amount_usd') for order in unique]
+            values = [numeric(order.get('amount_usd')) for order in unique]
+            profits = [gross(order, costs, overrides) for order in unique]
             eligible, used, used_paid = contact_coupon(event, end, owner_index, orders, grants)
-            row.update(returned=bool(paid), amount=str(sum((Decimal(str(v)) for v in values if v is not None), Decimal(0))),
-                       unknown_amount=values.count(None), coupon=eligible, used=used, used_paid=used_paid,
-                       baseline=baseline(event, end, facts, recorded, cohorts, config, path))
+            reference = baseline(event, end, facts, recorded, cohorts, config, path, orders,
+                                 costs, overrides, bool(days)) if event['snapshot'] and covered else None
+            row.update(returned=bool(paid), amount=str(sum(v for v in values if v is not None)),
+                       gross=str(sum(v for v in profits if v is not None)), orders=len(unique),
+                       missing_cost=profits.count(None), unknown_amount=values.count(None),
+                       coupon=eligible, used=used, used_paid=used_paid, baseline=reference)
         samples.append(row)
     return samples
 
@@ -271,29 +294,42 @@ def contact_coupon(event, end, owner_index, orders, grants):
     return coupon_outcome(customer, at, end, owner_index, matching, paid)
 
 
-def summarize(samples):
-    mature = [row for row in samples if row['status'] == 'ready']
-    customers = {row['customer'] for row in mature}
-    returned = {row['customer'] for row in mature if row['returned']}
-    coupons = {row['customer'] for row in mature if row['coupon']}
-    used = {row['customer'] for row in mature if row['used']}
-    paid = {row['customer'] for row in mature if row['used_paid']}
+def summarize(samples, *, mature_only):
+    mature_count = len({row['customer'] for row in samples if row['status'] == 'ready'})
+    observed = samples if mature_only else [row.get('realized', row) for row in samples]
+    counted = [row for row in observed if 'returned' in row]
+    customers = {row['customer'] for row in counted}
+    returned = {row['customer'] for row in counted if row['returned']}
+    coupons = {row['customer'] for row in counted if row['coupon']}
+    used = {row['customer'] for row in counted if row['used']}
+    paid = {row['customer'] for row in counted if row['used_paid']}
     comparison = {}
-    for row in mature:
+    for row in counted:
         # Samples are newest first, so each reference customer uses the oldest
         # matching anchor in the selected period.
         comparison.update(row['baseline'] or {})
-    unknown = sum(row['unknown_amount'] for row in mature)
-    missing_coupons = len({row['customer'] for row in mature if row['coupon'] is None})
-    return dict(samples=len({row['customer'] for row in samples}), mature=len(customers),
+    unknown = sum(row['unknown_amount'] for row in counted)
+    missing_coupons = len({row['customer'] for row in counted if row['coupon'] is None})
+    missing_cost = sum(row.get('missing_cost', 0) for row in counted)
+    orders = sum(row.get('orders', 0) for row in counted)
+    profit = sum((Decimal(row['gross']) for row in counted if 'gross' in row), Decimal())
+    known = counted and all('gross' in row for row in counted)
+    reference_returns = [value for value in comparison.values() if value is not False]
+    difference = None
+    if known and not missing_cost and comparison and None not in reference_returns:
+        difference = profit / len(customers) - sum(map(Decimal, reference_returns), Decimal()) / len(comparison)
+    return dict(samples=len({row['customer'] for row in samples}), mature=mature_count, measured=len(customers),
                 observing=sum(row['status'] == 'observing' for row in samples),
                 missing=sum(row['status'] == 'missing' for row in samples),
                 returned=len(returned), return_rate=len(returned)/len(customers) if customers else None,
-                paid_usd=f"{sum(Decimal(row['amount']) for row in mature):.2f}" if mature and not unknown else None,
+                paid_usd=f"{sum(Decimal(row['amount']) for row in counted):.2f}" if counted and not unknown else None,
+                orders=orders, missing_cost_orders=missing_cost,
+                gross_usd=dollars(profit) if known and (not missing_cost or orders > missing_cost) else None,
+                gross_usd_per_member_difference=dollars(difference) if difference is not None else None,
                 unknown_amount_orders=unknown, coupon_eligible=len(coupons), coupon_missing=missing_coupons,
                 coupon_used=len(used), coupon_paid=len(paid), coupon_rate=len(used)/len(coupons) if coupons else None,
-                baseline=dict(method='non_random', eligible=len(comparison), returned=sum(comparison.values()),
-                              rate=sum(comparison.values())/len(comparison) if comparison else None))
+                baseline=dict(method='non_random', eligible=len(comparison), returned=len(reference_returns),
+                              rate=len(reference_returns)/len(comparison) if comparison else None))
 
 
 def read_contact_effects(db, days, filters):
@@ -302,7 +338,7 @@ def read_contact_effects(db, days, filters):
     missing = not coupon_receipts_available()
     if not row or (missing and not result.get('email_receipts_as_of')):
         return dict(status='waiting', days=days, items=[], weeks=[], channels=[],
-                    email_auto_whatsapp_followup=None, summary=None if missing else summarize([]),
+                    email_auto_whatsapp_followup=None, summary=None if missing else summarize([], mature_only=False),
                     email_receipts_missing=missing)
     result.pop('fingerprint', None)
     items, weeks, channels = defaultdict(list), defaultdict(list), defaultdict(list)
@@ -321,11 +357,17 @@ def read_contact_effects(db, days, filters):
     result.pop('coupon_paid_through', None)
     followup = len({row['customer'] for row in email.values() if row.get('mature') and row['whatsapp_followup']
                     and selected_cohort(row['tier'], row['week'], filters)}) if email is not None else None
-    return dict(result, status='partial' if missing else 'ready', summary=summarize(selected), email_receipts_missing=missing,
-                email_auto_whatsapp_followup=followup,
-                channels=[dict(channel=channel, **summarize(rows)) for channel, rows in sorted(channels.items())],
-                items=[dict(channel=k[0], tier=k[1], **summarize(rows)) for k, rows in sorted(items.items())],
-                weeks=[dict(week=week, **summarize(rows)) for week, rows in sorted(weeks.items())])
+
+    def report(mature_only):
+        def stats(rows):
+            return summarize(rows, mature_only=mature_only)
+        return dict(summary=stats(selected),
+                    channels=[dict(channel=channel, **stats(rows)) for channel, rows in sorted(channels.items())],
+                    items=[dict(channel=k[0], tier=k[1], **stats(rows)) for k, rows in sorted(items.items())],
+                    weeks=[dict(week=week, **stats(rows)) for week, rows in sorted(weeks.items())])
+
+    return dict(result, status='partial' if missing else 'ready', email_receipts_missing=missing,
+                email_auto_whatsapp_followup=followup, mature_view=report(True), **report(False))
 
 
 def read_email_funnel(db, days, filters, now, *, current_week=False):
