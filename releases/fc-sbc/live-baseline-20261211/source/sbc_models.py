@@ -45,6 +45,22 @@ def model_set_id(row):
     return ids[0]
 
 
+def is_combo(model):
+    return str(model.get("title") or "").startswith("[SBC + ") and "K Coins] " in model["title"]
+
+
+def expiry_key(model):
+    """组合只使用独立期次和截止时间，避免被普通 SBC 改价与换期匹配。"""
+    if not is_combo(model):
+        return model_set_id(model), None
+    pairs = {r["key"]: str(r["value"]) for r in _extend(model)}
+    sid = pairs.get("combo_issue", "")
+    from sbc_db import parse_time
+    if not sid.isdigit() or not parse_time(pairs.get("combo_until")) or model_set_id(model):
+        raise ValueError("组合缺少有效期次或截止时间")
+    return sid, pairs["combo_until"]
+
+
 @dataclass
 class Match:
     mid: int | None
@@ -86,6 +102,8 @@ def match_listings(client, models, rows):
     current_ids = {sbc_set_id(row) for row in rows} - {None}
     selected_names = Counter(normalize_title(row.title) for row in rows if row.selected)
     for model in models:
+        if is_combo(model):
+            continue
         mid = int(model.get("id") or 0)
         if not mid:
             continue

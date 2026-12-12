@@ -1,0 +1,46 @@
+// Run with node --test. No network, Admin login, or writes.
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const {plan, defaults} = require('../source/combo_rules.js');
+const tiers = {PS:{100:'3.98',200:'7.96',300:'11.94'}, XBOX:{100:'4.26',200:'8.52',300:'12.78'}, PC:{100:'4.45',200:'8.90',300:'13.35'}};
+const row=(sid,p)=>({sid,mid:100+Number(sid),title:'SBC '+sid, prices:{PS:'1.87310',XBOX:'1.8614',PC:p}});
+const data={site:266,tiers,rows:[row('1','2.10451'),row('2','1.99999'),row('3','4'),row('4','2')]};
+
+test('highest platform, raw prices, exact breakpoints and three display groups',()=>{
+  const v=plan(data,defaults());
+  assert.deepEqual(v.rows.map(r=>r.k),[100,200,0,100]);
+  assert.deepEqual(v.shop.map(x=>x.sid),['1','2','4','3','1','2','4']);
+  assert.equal(v.shop[0].title,'[SBC + 100K Coins] SBC 1');
+  assert.deepEqual(v.shop[0].totals,{PS:'5.85',XBOX:'6.12',PC:'6.55'});
+  assert.equal(v.shop[6].title,'SBC 4');
+  assert.match(v.shop[1].description,/200,000 additional/);
+});
+
+test('same issue locks, next issue resets, global edits spare manual choices',()=>{
+  const policy=defaults(), {anchors}=plan(data,policy);
+  policy.overrides={'1':300,'3':0};
+  policy.bands[0].k=100;
+  const changed={...data,rows:[...data.rows.map(x=>({...x,prices:{...x.prices,PC:'6'}})),{...row('9','5'),mid:101}]};
+  const result=plan(changed,policy,anchors);
+  assert.deepEqual(result.rows.map(x=>x.k),[300,100,0,100,0]);
+  assert.equal(result.rows[1].totals.PC,'10.45');
+  assert.equal(result.rows[4].manual,false);
+});
+test('unavailable sources excluded, never invent prices or extra offers',()=>{
+  const v=plan({...data,tiers:{...tiers,PC:{100:'4.45'}},rows:[...data.rows,{issue:'停售'}]},defaults());
+  assert.equal(v.combos.length,2);
+  assert.match(v.rows[1].issue,/实价/);
+  assert.equal(v.shop.length,6);
+  assert.throws(()=>plan({...data,site:1},defaults()));
+  assert.throws(()=>plan(data,{...defaults(),bands:[{below:'3',k:100},{below:'2',k:200}]}));
+  assert.throws(()=>plan(data,{...defaults(),factor:'0'}));
+});
+test('round only final amount, display savings only against actual separate prices',()=>{
+  const sample={...data,rows:[row('1','2.105')]};
+  const normal=plan(sample,defaults()).combos[0];
+  assert.equal(normal.totals.PC,'6.56');
+  assert.equal(normal.savings.PC,0);
+  const offer=plan(sample,{...defaults(),service:'0.8',factor:'0.9'}).combos[0];
+  assert.equal(offer.totals.PC,'5.52');
+  assert.equal(offer.savings.PC,15);
+});

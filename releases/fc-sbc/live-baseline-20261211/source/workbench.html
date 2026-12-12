@@ -150,7 +150,7 @@ main .ops h2{margin:0;font-size:17px;line-height:1.55;letter-spacing:.01em}
  main.prepend(tabs,board);
  const cycle=document.createElement('span');
  cycle.id='sb-cycle';el('state').parentNode.append(cycle);
- const panes={home:'维护总览',list:'采集与上架',prices:'价格监控',tools:'Packs 与水印',bundles:'Bundle',auto:'自动维护',records:'运行记录'};
+ const panes={home:'维护总览',list:'采集与上架',combo:'SBC 金币组合',prices:'价格监控',tools:'Packs 与水印',bundles:'Bundle',auto:'自动维护',records:'运行记录'};
  const states={renew:'待换期',new:'待上架',expired:'已到期',check:'待核对',hold:'保持停售',live:'在售'};
  const colors={renew:'accent',new:'accent',expired:'warn',check:'warn',hold:'muted',live:'ok'};
  const num=n=>n>0?Number(n).toLocaleString('en-US'):'—';
@@ -170,6 +170,7 @@ main .ops h2{margin:0;font-size:17px;line-height:1.55;letter-spacing:.01em}
    tabs.querySelectorAll('button').forEach(b=>b.setAttribute('aria-pressed',b.dataset.view===view));
    main.querySelectorAll('[data-pane]').forEach(p=>p.hidden=p.dataset.pane!==view);
    board.hidden=!['home','prices'].includes(view);
+   if(view==='combo')document.dispatchEvent(new Event('show-combo'));
    if(view==='bundles')document.dispatchEvent(new Event('show-bundles'));
    if(board.hidden)return;
    const options=view==='prices'?{'':'全部在售','alert':'仅异常',gap:'缺资料',icons:'仅 Icons'}:{'':'全部状态',todo:'待处理',...states,player:'球员奖励'};

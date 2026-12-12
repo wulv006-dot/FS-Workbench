@@ -1,0 +1,170 @@
+"""SBC + Coins • MMOEXP 只读快照。没有新增、改价或调度入口。"""
+from collections import Counter, defaultdict
+from datetime import timedelta
+from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
+from urllib.parse import urlparse
+
+import sbc_db
+import sbc_models
+import uploader
+
+AREAS = {"PS": 21587, "XBOX": 21585, "PC": 21589}
+
+
+def paid_prices(row, pid, aid):
+    identity = dict(id=pid, site_id=266, aid=aid, gid=1327, cid=9623,
+                    mid=41217957, unit="K", status=1)
+    if any(str(row.get(k)) != str(v) for k, v in identity.items()):
+        raise ValueError("主站金币商品身份或在售状态异常")
+    more = row["more"]
+    columns = [more[k] for k in ("gold", "price", "give")]
+    if not all(isinstance(c, list) and c for c in columns) or len(set(map(len, columns))) != 1:
+        raise ValueError("金币档位与价格、赠币未对齐")
+    seen, result = set(), {}
+    for k, raw, bonus in zip(*columns):
+        amount = int(str(k))
+        if amount in seen or amount <= 0:
+            raise ValueError("金币数量无效或重复")
+        seen.add(amount)
+        # 只展示承诺交付量与购买量一致的实价档，不从 100K 外推或自行处理赠币。
+        if str(bonus) != "0":
+            continue
+        try:
+            price = Decimal(str(raw))
+        except InvalidOperation:
+            continue
+        if price.is_finite() and price > 0:
+            result[amount] = format(price, "f")
+    return result
+
+
+def catalog_rows(models, goods, catalog):
+    active = defaultdict(list)
+    for g in goods:
+        if (str(g.get("site_id")) == "266" and str(g.get("gid")) == "1327"
+                and str(g.get("status")) == "1" and g.get("is_put") in (1, "1", None)):
+            active[int(g["mid"])].append(g)
+    result = []
+    for model in models:
+        if sbc_models.is_combo(model):
+            continue
+        mid = int(model["id"])
+        if str(model.get("status")) != "1" and mid not in active:
+            continue
+        title = model["title"].strip()
+        sid = sbc_models.model_set_id(model) if isinstance(model.get("more"), dict) else None
+        item = catalog.items.get(sid, {})
+        deadline = catalog.deadline(sid)
+        updated = sbc_db.parse_time(item.get("updated_at"), default_zone=sbc_db.BEIJING)
+        url = model.get("full_url") or ""
+        parsed = urlparse(url)
+        if parsed.scheme != "https" or parsed.netloc != "b2c-static.p2pah.cn" or not parsed.path.startswith("/images/"):
+            url = ""
+        issues = []
+        if str(model.get("status")) != "1" or sbc_models.manual_off(sid, title):
+            issues.append("停售状态待核对")
+        if not sid or not item or not deadline or deadline <= catalog.now:
+            issues.append("期次无效或已截止")
+        elif uploader.sbc_listing_title_key(title) != uploader.sbc_listing_title_key(item["name"]):
+            issues.append("挑战名称与期次不一致")
+        elif not updated or catalog.now - updated > timedelta(hours=catalog.max_age_hours):
+            issues.append("8001 数据过期")
+        if not url:
+            issues.append("缺商品图")
+        prices, pids = {}, {}
+        for platform, aid in AREAS.items():
+            found = [g for g in active[mid] if str(g["aid"]) == str(aid)]
+            if len(found) != 1:
+                issues.append(platform + (" 缺在售价" if not found else " 多个在售商品"))
+                continue
+            g = found[0]
+            try:
+                price = Decimal(str(g.get("price")))
+            except InvalidOperation:
+                price = None
+            if (not price or not price.is_finite() or price <= 0 or str(g.get("num")) != "1"
+                    or str(g["cid"]) != str(model["cid"]) or not int(g.get("id") or 0)):
+                issues.append(platform + " 商品或单价异常")
+                continue
+            prices[platform] = format(price, "f")
+            pids[platform] = int(g["id"])
+        result.append(dict(mid=mid, sid=sid, title=title, cid=int(model["cid"]), image=url,
+                           prices=prices, pids=pids, issue=" · ".join(issues),
+                           expires=deadline.astimezone(sbc_db.BEIJING).isoformat() if deadline else ""))
+    counts = Counter(x["sid"] for x in result)
+    for x in result:
+        if x["sid"] and counts[x["sid"]] > 1:
+            x["issue"] = "同一期次存在多个模型"
+    return result
+
+
+def report(now, paid=None, shipping=None):
+    """只接受上游已核实的组合整单和发货明细。None 表示未接入，不能作零销量。
+    paid.items 的 k 为下单时每份额外金币数，不能用现有策略回算。
+    """
+    def unique(rows, key):
+        result = {}
+        for row in rows or ():
+            if row["site"] != 266:
+                continue
+            if not row[key] or result.setdefault(row[key], row) != row:
+                raise ValueError("组合订单或发货明细身份冲突")
+        return result.values()
+
+    orders = unique(paid, "order")
+    lines = unique(shipping, "id")
+    today = now.astimezone(sbc_db.BEIJING).replace(hour=0, minute=0, second=0, microsecond=0)
+    output = {}
+    for period, days in (("今日", 1), ("昨日", 2), ("近 7 天", 7), ("近 30 天", 30)):
+        start = today - timedelta(days=days - 1)
+        end = today if period == "昨日" else now + timedelta(microseconds=1)
+        selected = [x for x in orders if start <= x["paid_at"] < end]
+        shipped = [x for x in lines if start <= x["traded_at"] < end]
+        metrics = dict(orders=None, usd=None, average=None, coins=None, gross=None, gaps=None)
+        if paid is not None:
+            sales = sum((Decimal(x["usd"]) for x in selected), Decimal(0))
+            coins = sum(i["k"] * i["quantity"] for x in selected for i in x["items"])
+            metrics.update(orders=len(selected), usd=format(sales, ".2f"), coins=coins)
+            if selected:
+                metrics["average"] = str((sales / len(selected)).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP))
+        if shipping is not None:
+            metrics["gaps"] = sum(x.get("cost_cny") is None or x.get("sales_cny") is None for x in shipped)
+            if shipped and not metrics["gaps"]:
+                gross = sum(Decimal(x["sales_cny"]) - Decimal(x["cost_cny"]) for x in shipped)
+                metrics["gross"] = format(gross, ".2f")
+        output[period] = metrics
+    return output
+
+
+def snapshot(client, models, goods, max_age_hours):
+    """沿用主站金币商品映射与既有 Admin 身份，只读各平台指定数量的真实档位。"""
+    import sys
+    if "/opt/fc27-cloud-browser" not in sys.path:
+        sys.path.insert(0, "/opt/fc27-cloud-browser")
+    from fc_purchase_rate import PRODUCTS
+
+    catalog = sbc_db.Catalog.fetch(trigger=False, log=lambda _: None, max_age_hours=max_age_hours)
+    rows = catalog_rows(models, goods, catalog)
+    tiers = {}
+    for platform, aid in AREAS.items():
+        pid, mapped = PRODUCTS[platform]
+        if aid != mapped:
+            raise ValueError("平台与金币商品映射不一致")
+        reply = client._json("GET", "/admin/goods.Goods/edit", params={"id": pid})
+        if str(reply.get("code")) != "1":
+            raise ValueError(platform + " 金币价表读取失败")
+        tiers[platform] = paid_prices(reply["data"]["row"], pid, aid)
+    trials = []
+    for m in models:
+        if not sbc_models.is_combo(m) or str(m.get("status")) != "1":
+            continue
+        live = [g for g in goods if str(g["mid"]) == str(m["id"]) and str(g["site_id"]) == "266"
+                and str(g["status"]) == "1" and g.get("is_put") in (1, "1", None)]
+        prices = {}
+        for key, aid in AREAS.items():
+            hits = [g for g in live if str(g["aid"]) == str(aid)]
+            if len(hits) == 1:
+                prices[key] = str(hits[0]["price"])
+        trials.append(dict(title=m["title"], mid=int(m["id"]), prices=prices))
+    return dict(ok=True, site=266, rows=rows, tiers=tiers, report=report(catalog.now), trials=trials,
+                at=catalog.now.astimezone(sbc_db.BEIJING).isoformat(timespec="seconds"))
