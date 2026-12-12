@@ -174,6 +174,17 @@ class ManualCurveCycle(TestCase):
         self.assertFalse(self.jobs)
         self.assertEqual(self.submit()['job_key'], accepted['job_key'])
 
+    def test_midnight_hold_ends_after_refresh_even_without_a_scheduled_midnight_slot(self):
+        at = self.now.replace(hour=16)
+        for minute, expected in ((9, False), (18, True), (44, True)):
+            with self.subTest(minute=minute):
+                decision = runtime.margin_band_round(at.replace(minute=minute), [2, 6, 9, 13, 17, 21],
+                                                     manual=True, automatic=False)
+                self.assertEqual(decision['is_decision_round'], expected)
+        self.assertFalse(runtime.margin_band_round(at, [2, 6])['is_decision_round'])
+        self.assertFalse(runtime.margin_band_round(at - timedelta(hours=1), [2, 6], manual=True,
+                                                  evaluated_at=at.replace(minute=4))['is_decision_round'])
+
     def test_manual_cost_history_is_available_without_consuming_the_scheduled_decision(self):
         self.now = self.now.replace(hour=5)
         self.run_cycle(self.submit())

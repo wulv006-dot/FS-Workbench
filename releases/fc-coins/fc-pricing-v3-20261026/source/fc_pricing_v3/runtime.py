@@ -1416,7 +1416,7 @@ def margin_band_round(now, schedule_hours, history=(), *, automatic=True, manual
     starts = [hour.replace(hour=value) for value in schedule_hours]
     slot = max((value for value in starts if value <= hour), default=max(starts) - timedelta(days=1))
     slot_start = slot.isoformat()
-    if ((local.hour == 0 and (0 not in schedule_hours or local.minute < 15))
+    if ((local.hour == 0 and (local.minute < 15 or (not manual and 0 not in schedule_hours)))
             or (evaluated_at is not None and _margin_band_discount_refresh(evaluated_at))):
         return dict(is_decision_round=False, slot_start=slot_start, retry=False)
     if manual:
