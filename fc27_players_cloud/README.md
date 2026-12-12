@@ -26,7 +26,7 @@ Coins自然跟随入口是[当前player_sync_job.py](../releases/fc-coins/fc-pri
 
 - **身份校验**：必须 FUTBIN ID 唯一命中且模型 `Version` 与数据站一致；缺 FUTBIN ID、重复 ID 或版本不匹配时只记录冲突不写入。
 - **模型保存**：在共享写价锁内重读 Admin 当前模型，按后台“仅保存模型”的完整表单提交已审核的属性、标题与图标，核对价格、系数、折扣、推荐、标签、上下架和属性读回。球员库 PS、PC 行情变化不影响审核。
-- **动态更新取图**：配置采集代理后，动态更新从第一个请求就使用该代理；代理每次请求换出口 IP，页面和图片各自跨出口重试最多 10 次，单个出口被站点拒绝或限流只算一次失败，不会跳过其余球员。运行环境提供 Scrapling 时优先用它的 HTTP Fetcher（curl_cffi 引擎）访问，失败再回退标准库通道，`FUTGG_SCRAPLING_ENABLED=0` 可关闭。两条 HTTP 通道都耗尽时，若镜像内有 Chrome，再起一次真实浏览器（Scrapling StealthyFetcher，自动处理站点验证页）取同一张卡，单轮最多 6 次浏览器启动，`FUTGG_SCRAPLING_STEALTH=0` 可关闭；浏览器通道需要可写的 `HOME` 和至少 256MB 的 `/tmp`。仅在代理不可达或直连冷却时停止本轮取图。已上传的完整卡图仍可复用。每次模型提交保留全部原生属性，并读回核对版本、球员类型及属性。
+- **动态更新取图**：配置采集代理后，动态更新从第一个请求就使用该代理；代理每次请求换出口 IP，页面和图片各自跨出口重试最多 10 次，单个出口被站点拒绝或限流只算一次失败，不会跳过其余球员。运行环境提供 Scrapling 时优先用它的 HTTP Fetcher（curl_cffi 引擎）访问，失败再回退标准库通道，`FUTGG_SCRAPLING_ENABLED=0` 可关闭。两条 HTTP 通道都耗尽时，若镜像内有 Chrome，再起一次真实浏览器（Scrapling StealthyFetcher，自动处理站点验证页）取同一张卡，单轮最多 6 次浏览器启动，`FUTGG_SCRAPLING_STEALTH=0` 可关闭；代理本身不可达（`FUTGG_PROXY_UNAVAILABLE`）时不起浏览器，仍按原逻辑停止本轮。浏览器通道需要可写的 `HOME` 和至少 256MB 的 `/tmp`。仅在代理不可达或直连冷却时停止本轮取图。已上传的完整卡图仍可复用。每次模型提交保留全部原生属性，并读回核对版本、球员类型及属性。
 - **本地历史资料**：每日定时任务清理超过 14 天的旧快照、候选明细、已结束的历史任务、过期计划和临时图片。保留当前快照、未决任务和引用的素材。动态卡图绑定成功并读回后删除本次本地暂存文件。可用 `python -m player_web.cli clean-player-history --dry-run` 预查。
 - **自动与手动**：支持每日北京时间 `03:00` 自动直接写回并更新卡图（CLI `python -m player_web.cli run-dynamic-updates` 或 `DYNAMIC_UPDATE_SCHEDULER_ENABLED=true` 进程内调度，均受 `DYNAMIC_UPDATES_WRITE_ENABLED` 与 `STOP_WRITES` 守卫），以及手动「立即检查变更（只读）→ 勾选确认 → 执行更新」，每轮留存回执并支持 CSV 导出。
 - **手动审核**：有待更新项的差异清单从检查完成起保留 24 小时。同一账号刷新或重新打开页面时可继续审核，页面显示北京时间截止。后台写入前核对球员库和实际模型，变化超出已审核范围的项目跳过并记录原因。

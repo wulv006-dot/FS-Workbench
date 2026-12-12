@@ -422,6 +422,22 @@ class DynamicUpdateTests(unittest.TestCase):
         self.assertEqual(raised.exception.events, (
             "代理 · 球员页面 · HTTP 403", "代理 · 球员页面 · 浏览器通道 · HTTP 403"))
 
+    def test_unreachable_proxy_keeps_the_stop_signal_without_a_browser(self):
+        from player_web import futgg_cards
+
+        down = futgg_cards.CardFetchError("FUTGG_PROXY_UNAVAILABLE", ("FUTGG_PROXY_UNAVAILABLE",))
+        with patch.dict(os.environ, {"FUTGG_PROXY": "http://proxy.test"}), \
+             patch.object(futgg_cards, "_scrapling_enabled", return_value=False), \
+             patch.object(futgg_cards, "_proxy_opener", return_value="OPENER"), \
+             patch.object(futgg_cards, "_proxy_image", side_effect=down), \
+             patch.object(futgg_cards, "_stealth_enabled", return_value=True), \
+             patch.object(futgg_cards, "_stealth_image") as stealth:
+            with self.assertRaises(futgg_cards.CardFetchError) as raised:
+                futgg_cards.fetch_dynamic_card_image("123", "456")
+        self.assertEqual(str(raised.exception), "FUTGG_PROXY_UNAVAILABLE")
+        self.assertEqual(raised.exception.events, ("FUTGG_PROXY_UNAVAILABLE",))
+        stealth.assert_not_called()
+
     def test_stealth_channel_can_be_disabled(self):
         from player_web import futgg_cards
 

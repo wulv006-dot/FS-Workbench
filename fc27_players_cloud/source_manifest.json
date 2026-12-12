@@ -50,7 +50,7 @@
     "player_web/direct_model_import.py": "c3648e2a9331bf7b972b9b2bf6d9098d00b789ae0b064149d28ecdfa116ea08c",
     "player_web/direct_model_payload.py": "5a187611e572a4c6edc13ad893b5f5a82083f2edd4af03be703d6572678fdde3",
     "player_web/card_images.py": "2ebf6e3beb332f2fe2af48691d8773054bd8ab2c40b1c9eac053143501d7b82c",
-    "player_web/futgg_cards.py": "e96c2c452e7345bc77bf522405f5fb3416caf593ef42b9355b2e94799c4e781b",
+    "player_web/futgg_cards.py": "e59e9232aa9fa0e12cfa662cd28b69994ed23c0edb91cc00db272b59a5e0d6fb",
     "player_web/dynamic_update_service.py": "eed7e1e7f38294e9e0dac5446a399b1dc1c35691939e94315345a3880f3cf0c8",
     "player_web/static/updates.html": "de0cec308f83096158385424526fa28d00a95a18fd98122f103dcba6247e9db6",
     "player_web/static/updates.js": "2d7339b1307046b8a871ca1ef95d2b3bf69842ba8e1f82861b928658cdb6c792",

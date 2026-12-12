@@ -412,7 +412,9 @@ def fetch_dynamic_card_image(player_id: str, resource_id: str) -> tuple[bytes, t
         try:
             return _proxy_image(_proxy_opener(proxy), entry, player_id, card, prefix)
         except CardFetchError as exc:
-            if not _stealth_enabled():
+            # A dead proxy also breaks the browser; keep FUTGG_PROXY_UNAVAILABLE
+            # so the caller stops the round instead of retrying every card.
+            if str(exc) == "FUTGG_PROXY_UNAVAILABLE" or not _stealth_enabled():
                 raise
             try:
                 return _stealth_image(entry, player_id, card, proxy, ())
