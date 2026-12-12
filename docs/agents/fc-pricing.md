@@ -18,7 +18,7 @@ FC 自动改价及必要依赖属于 P0 核心常驻链路，豁免全局节省�
 <!-- fc-three-platform-current-20261110 -->
 ## FC27 Coins 当前定价：三平台独立、两段全球价（2026-11-14）
 
-候选变更（2026-12-08）在两段单价上按各档赠币和最终分值检查倒挂，并尝试调整 100K、1000K 美元尾数。开关文件为 `/etc/fc27-cloud/v6-price-perception.json`，顶层键 `PS`、`XBOX`、`PC` 各自取 `off`（默认）、`shadow`、`live`。自然轮和授权手动补跑均在本轮采集时读取。手动补跑默认使用当前计划正式决策，`observe_only=true` 仅观察。详见[补跑、互斥和实价归属](../planning/fs-fc-admin-es-20261112/HERMES-V61-CONTRACT.md#手动补跑与实价归属)。决策的 `curve_selection.<平台>.price_perception` 记录新旧 15 档、两段预测毛利、倒挂差额及取整方向。有写入时，原 operation 的 bundle 保存写入平台决策，其他平台的观察结果位于 `nonwriting_price_perception`。无写入轮查 strategy_decisions。见[三天抽样与双锚限制](../planning/fc-price-perception-20261208/REPLAY.md)。
+候选变更（2026-12-08）在两段单价上按各档赠币和分币舍入前的锚点推导价检查倒挂，并尝试调整 100K、1000K 美元尾数。开关文件为 `/etc/fc27-cloud/v6-price-perception.json`，顶层键 `PS`、`XBOX`、`PC` 各自取 `off`（默认）、`shadow`、`live`。自然轮和授权手动补跑均在本轮采集时读取。手动补跑默认使用当前计划正式决策，`observe_only=true` 仅观察。详见[补跑、互斥和实价归属](../planning/fs-fc-admin-es-20261112/HERMES-V61-CONTRACT.md#手动补跑与实价归属)。决策的 `curve_selection.<平台>.price_perception` 记录新旧 15 档、两段预测毛利、倒挂差额及取整方向。有写入时，原 operation 的 bundle 保存写入平台决策，其他平台的观察结果位于 `nonwriting_price_perception`。无写入轮查 strategy_decisions。见[三天抽样与双锚限制](../planning/fc-price-perception-20261208/REPLAY.md)。 倒挂部分改善规则见 [V6.1 定价合同](../planning/fs-fc-admin-es-20261112/HERMES-V61-CONTRACT.md#倒挂部分改善)。`inversion_unresolved` 仍计入报警轮数，是否采纳须核对模式、`would_apply_live`、最终价表及读回。
 
 使用 `fc27_curve_v6` 的计划遵循[FC27 V6.1 经营与执行合同](../../docs/planning/fs-fc-admin-es-20261112/HERMES-V61-CONTRACT.md)。PS、Xbox、PC 分别核算优惠、成本、价格、试验及实际效果。各平台全球统一价，主站 MMOEXP 为基准，继承同一商品模型的站点跟随主站。SBC、Players、Packs、捆绑包和进化继续读取请求平台的实际 Coins 美元 rate。
 

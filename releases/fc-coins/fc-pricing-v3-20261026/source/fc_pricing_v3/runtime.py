@@ -1844,7 +1844,7 @@ def _freeze_price_perception(entry, inputs_for, proof, mode, margin_band, *, sch
     from coin_all_sync_job import curve_price_insurance
     from .curve_strategy_v6 import band_anchors
     from .price_curve import COIN_BAND_ANCHORS, compile_curve, curve_key
-    from .price_perception_v6 import price_inversions, price_perception
+    from .price_perception_v6 import price_inversions, price_perception, smaller_boundary_gap
     from .pricing_proof_v6 import PROVEN
 
     frozen = entry['temporary_cost_protection']
@@ -1869,7 +1869,10 @@ def _freeze_price_perception(entry, inputs_for, proof, mode, margin_band, *, sch
         candidate = compile_curve(old, dict(anchor_prices_usd=anchors), entry['editor_contract'])
         if candidate.get('compilation_status') != 'EDITOR_CANDIDATE':
             return None, candidate['gaps']
-        if price_inversions(candidate['tiers']):
+        remaining = price_inversions(candidate['tiers'])
+        if remaining and not (audit.get('gap') == 'inversion_unresolved'
+                              and remaining == audit['new_inversions']
+                              and smaller_boundary_gap(audit['old_inversions'], remaining)):
             return None, ['inversion_after_native_compile']
         try:
             checked_insurance = curve_price_insurance(current, candidate, entry['price_insurance'])
@@ -1900,8 +1903,8 @@ def _freeze_price_perception(entry, inputs_for, proof, mode, margin_band, *, sch
     unresolved = bool(audit['old_inversions'] and (not proven or audit['new_inversions']))
     if unresolved:
         audit['gap'] = 'inversion_unresolved'
-    # An unresolved inversion is recorded for monitoring only. The original decision
-    # keeps its write: holding a stale price would cost more than a residual gap.
+    # Keep the alert even for a proven partial improvement. Without proof
+    # the original decision remains in force.
     audit.update(mode=mode, would_apply_live=bool(proven and eligible), locked_bands=sorted(locked))
     frozen['preference']['price_perception'] = audit
     if mode != 'live':
