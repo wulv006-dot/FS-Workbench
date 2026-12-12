@@ -52,6 +52,91 @@ class FakeAdmin:
             self.models[mid]["more"] = more
 
 
+class ComboAutomationTest(unittest.TestCase):
+    def setUp(self):
+        import sbc_auto
+        import sbc_trial
+        from unittest.mock import Mock
+        self.run_auto = sbc_auto.run
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        app = self.app = Mock(OUTPUT_DIR=Path(tmp.name))
+        app._auto_settings_load.return_value.data = {"sbc_db_max_age_hours":3}
+        self.row = dict(mid=22, sid="55", cid=9971, title="Pick (1 of 2)(Repeatable:3;1-day Refresh)",
+                        expires="2099-01-01T00:00:00+08:00", prices=dict(PS="1", XBOX="1", PC="1"),
+                        issue="", image="https://b2c-static.p2pah.cn/images/pick.png")
+        data = dict(site=266, rows=[self.row], tiers={p: {200: "7"} for p in sbc_trial.AREAS})
+        snapshot = patch("sbc_combo.snapshot", return_value=data)
+        snapshot.start()
+        self.addCleanup(snapshot.stop)
+        plan = self.plan = sbc_trial.offer(data, "55")
+        self.row.update(combo_mid=31, trial_k=200)
+        self.model = dict(id=31, title=plan["title"], status=1, cid=9971, gid=1327,
+                          more={"extend": [dict(key="combo_issue", value="55"),
+                                           dict(key="combo_until", value=plan["expires"])]})
+        app._all_models.return_value = [self.model]
+        self.goods = [dict(id=i, mid=31, gid=1327, cid=9971, site_id=266, title=plan["title"],
+                           aid=aid, num=1, status=1, price=8, unit_price=8, discount=100)
+                      for i, aid in enumerate(sbc_trial.AREAS.values(), 1)]
+        app._paged_goods.return_value = self.goods
+        self.receipt = app.OUTPUT_DIR / "sbc-combo-55.json"
+        self.receipt.write_text(json.dumps(dict(plan=plan, mid=31, goods=dict(PS=1, XBOX=2, PC=3),
+                                                events=[[0,"verified"]])), encoding="utf-8")
+        c = self.c = app.SESSION.client
+        c.get_goods.side_effect = lambda pid: dict(self.goods[pid - 1])
+        c.get_model.return_value = {"code":1, "data":{"row":self.model}}
+        def edit(pid, unit_price):
+            self.goods[pid - 1].update(price=unit_price, unit_price=unit_price)
+            return {"code":1}
+        c.edit_goods_price.side_effect = edit
+
+    def test_only_changed_platform_with_locked_quantity_and_readback(self):
+        self.row["prices"]["PC"] = "4.125"
+        self.assertEqual(self.run_auto(self.app, discover=False, dry_run=True)["changed"], 1)
+        self.c.edit_goods_price.assert_not_called()
+        result = self.run_auto(self.app, discover=False)
+        self.assertTrue(result["ok"], result)
+        self.c.edit_goods_price.assert_called_once_with(3, unit_price="11.13")
+        self.assertGreaterEqual(self.c.get_goods.call_count, 2)
+        self.assertEqual(self.run_auto(self.app, discover=False)["changed"], 0)
+
+    def test_unknown_never_replayed_and_wrong_site_blocks(self):
+        self.row["prices"]["PS"] = "1.2"
+        self.goods[2]["site_id"] = 0
+        self.assertFalse(self.run_auto(self.app, discover=True)["ok"])
+        self.c.edit_goods_price.assert_not_called()
+        self.goods[2]["site_id"] = 266
+        self.c.edit_goods_price.side_effect = TimeoutError("unknown")
+        self.assertFalse(self.run_auto(self.app, discover=False)["ok"])
+        self.assertFalse(self.run_auto(self.app, discover=False)["ok"])
+        self.c.edit_goods_price.assert_called_once()
+        self.goods[0].update(price="8.20", unit_price="8.20")
+        self.assertTrue(self.run_auto(self.app, discover=False)["ok"])
+
+    def test_discovery_does_not_reopen_manual_stops_or_reuse_receipt(self):
+        self.row.pop("combo_mid")
+        self.row.pop("trial_k")
+        self.model["status"] = 0
+        with patch("sbc_auto.render") as render, patch("sbc_trial.publish") as publish:
+            self.run_auto(self.app, discover=True)
+            self.app._all_models.return_value = []
+            self.run_auto(self.app, discover=True)
+            self.receipt.unlink()
+            self.run_auto(self.app, discover=False)
+            publish.assert_not_called()
+            render.side_effect = lambda url, path: path.write_bytes(b"rendered")
+            result = self.run_auto(self.app, discover=True)
+            self.assertTrue(result["ok"], result)
+            publish.assert_called_once()
+            self.assertFalse(publish.call_args.args[2].exists())
+
+    def test_regular_payload_preserves_pick_and_strips_schedule(self):
+        import uploader
+        body = uploader.build_add_payload(row(55, self.row["title"]), gid=1327, cid=9971,
+                                          top_cid=2, price=Decimal("1"), icon_id=12, icon_url="")
+        self.assertEqual(body["title"], "Pick (1 of 2)")
+
+
 class ComboTest(unittest.TestCase):
     def test_rollout_uses_source_category_and_short_names_without_losing_pick_count(self):
         import sbc_trial
@@ -173,6 +258,11 @@ class ComboTest(unittest.TestCase):
                                       {"key": "combo_until", "value": "2027-01-01T05:12:00+08:00"}]})
         self.assertEqual(sbc_trial.existing(None, [model], dict(sid="55", title="[SBC + 100K Coins] Matchups")), [955])
         self.assertEqual(sbc_trial.existing(None, [model], dict(sid="66", title="[SBC + 200K Coins] Matchups")), [955])
+        model["more"]["extend"][1]["value"] = "2020-01-01T00:00:00+08:00"
+        new = dict(sid="66", title="[SBC + 200K Coins] Matchups", expires="2099-01-01T00:00:00+08:00")
+        self.assertEqual(sbc_trial.existing(None, [model], new), [])
+        self.assertEqual(sbc_trial.existing(None, [model], dict(new, sid="55")), [955])
+        self.assertEqual(sbc_trial.existing(None, [dict(model, status=1)], new), [955])
 
     def test_combo_is_separate_and_expires_with_source(self):
         import sbc_combo
@@ -597,6 +687,10 @@ class ModelTest(unittest.TestCase):
             result = webapp.do_delist({"dry_run": True})
         self.assertEqual((result["delisted"], result["kept"]), (1, 1))
         self.assertEqual(result["details"][0]["mid"], 74)
+        self.admin.model(76, "Ordinary product")
+        with patch.object(sbc_db.Catalog, "fetch", side_effect=sbc_db.CatalogUnavailable("offline")):
+            expiry = webapp.do_delist({"dry_run": True}, combos_only=True)
+        self.assertEqual([r["mid"] for r in expiry["details"]], [74])
 
     def test_精确下架区分同名两期并保留保护名单与未知截止(self):
         for mid, name, set_id in [(80, "Marquee Matchups", 43), (81, "Marquee Matchups", 44),

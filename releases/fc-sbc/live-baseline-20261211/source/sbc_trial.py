@@ -1,5 +1,8 @@
 """MMOEXP 主站 SBC 金币组合。按原期次执行，不向页面暴露写入接口。"""
 import json
+from datetime import datetime, timezone
+
+from sbc_db import parse_time
 import hashlib
 from decimal import Decimal, ROUND_HALF_UP
 
@@ -41,7 +44,12 @@ def existing(client, models, plan):
         if not sbc_models.is_combo(model):
             continue
         detail = model if isinstance(model.get("more"), dict) and "extend" in model["more"] else sbc_models.read_model(client, int(model["id"]))
-        sid, _ = sbc_models.expiry_key(detail)
+        sid, until = sbc_models.expiry_key(detail)
+        # 仅允许已关闭、已截止的旧期同名模型留档。同一期即便换档也不能重建。
+        now = datetime.now(timezone.utc)
+        if (sid != plan["sid"] and str(model.get("status")) == "0" and parse_time(until) <= now
+                and plan.get("expires") and parse_time(plan["expires"]) > now):
+            continue
         if sid == plan["sid"] or strip_repeat_suffix(model["title"]) == plan["title"]:
             found.append(int(model["id"]))
     return found
@@ -137,8 +145,10 @@ def publish(app, sid, image, expected, *, image_sha, resume_mid=None):
             raise ValueError("缺少附件 ID")
         note("image:accepted", icon=icon)
         body = payload(plan, icon, info.get("url") or info.get("full_url") or "")
+        previous_ids = {int(m["id"]) for m in models}
         perform("model", client.add_model, body)
-        found = [m for m in app._all_models(9625) if m["title"] == plan["title"]]
+        found = [m for m in app._all_models(9625)
+                 if m["title"] == plan["title"] and int(m["id"]) not in previous_ids]
         if len(found) != 1:
             raise ValueError("新增模型未唯一读回")
         mid = int(found[0]["id"])
