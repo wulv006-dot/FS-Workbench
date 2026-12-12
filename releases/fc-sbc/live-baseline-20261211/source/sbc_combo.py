@@ -93,7 +93,8 @@ def catalog_rows(models, goods, catalog, *, client=None):
                 continue
             prices[platform] = format(price, "f")
             pids[platform] = int(g["id"])
-        result.append(dict(mid=mid, sid=sid, title=title, cid=int(model["cid"]), image=url,
+        result.append(dict(mid=mid, sid=sid, title=title, combo_name=uploader.strip_repeat_suffix(title),
+                           cid=int(model["cid"]), image=url,
                            prices=prices, pids=pids, issue=" · ".join(issues),
                            expires=deadline.astimezone(sbc_db.BEIJING).isoformat() if deadline else ""))
     counts = Counter(x["sid"] for x in result)
@@ -171,7 +172,7 @@ def snapshot(client, models, goods, max_age_hours):
             if len(hits) == 1:
                 prices[key] = str(hits[0]["price"])
         trials.append(dict(title=m["title"], mid=int(m["id"]), prices=prices))
-        # 试卖数量是当期的人工选择，Admin 调整普通版价格后也不跨档。
+        # 已在售组合按期次锁档，兼容精简前的模型标题。
         detail = m if isinstance(m.get("more"), dict) and "extend" in m["more"] else sbc_models.read_model(client, int(m["id"]))
         try:
             sid, _ = sbc_models.expiry_key(detail)
@@ -179,7 +180,11 @@ def snapshot(client, models, goods, max_age_hours):
         except (ValueError, IndexError):
             continue
         for row in rows:
-            if row["sid"] == sid and m["title"] == f"[SBC + {k}K Coins] " + row["title"]:
-                row["trial_k"] = k
+            if row["sid"] != sid:
+                continue
+            if ("combo_mid" in row or uploader.strip_repeat_suffix(m["title"]) != f"[SBC + {k}K Coins] " + row["combo_name"]):
+                row["issue"] = "同一期次存在多个组合或组合标题不匹配"
+                continue
+            row.update(trial_k=k, combo_mid=int(m["id"]))
     return dict(ok=True, site=266, rows=rows, tiers=tiers, report=report(catalog.now), trials=trials,
                 at=catalog.now.astimezone(sbc_db.BEIJING).isoformat(timespec="seconds"))

@@ -12,6 +12,13 @@ test('live trial quantity survives opening a fresh preview after an Admin price 
   assert.equal(plan(d,{...defaults(),overrides:{'1':300}}).combos[0].k,300);
 });
 
+test('short storefront title retains the actual pick condition',()=>{
+  const testRow={...row('3','1.94'),title:'Pick (1 of 2)(Repeatable:3;1-day Refresh)',combo_name:'Pick (1 of 2)'};
+  const v=plan({...data,rows:[testRow]},defaults());
+  assert.equal(v.combos[0].title,'[SBC + 200K Coins] Pick (1 of 2)');
+  assert.doesNotMatch(v.combos[0].description,/Repeatable/);
+});
+
 test('highest platform, raw prices, exact breakpoints and three display groups',()=>{
   const v=plan(data,defaults());
   assert.deepEqual(v.rows.map(r=>r.k),[100,200,0,100]);

@@ -78,9 +78,10 @@
     $('meta').textContent='MMOEXP 主站  ·  北京时间 '+time(data.at)+'  ·  '+(offline?'离线快照':'只读取数')+'，调整仅本页有效';
     const trials=data.trials||[];
     $('live').hidden=!trials.length;
-    $('live').innerHTML='<b>当前试卖 · Admin 实价</b><p>下方调整只改变试算结果，不会修改这些商品。</p>'+
+    const expanded=$('live').querySelector('details')?.open??(trials.length<=3);
+    $('live').innerHTML='<details'+(expanded?' open':'')+'><summary>在售组合 · '+trials.length+' 款 · 查看 Admin 实价</summary><p>下方调整只改变试算结果，不会修改这些商品。</p>'+
       trials.map(x=>'<div class="cc-line"><b>'+esc(x.title)+'</b><span>'+platforms.map(p=>
-        label(p)+' '+(x.prices[p]?'$'+esc(x.prices[p]):'待核对')).join('　')+'</span></div>').join('');
+        label(p)+' '+(x.prices[p]?'$'+esc(x.prices[p]):'待核对')).join('　')+'</span></div>').join('')+'</details>';
     const levels=[...new Set(v.combos.map(x=>x.k))].sort((a,b)=>b-a);
     $('tiers').innerHTML='<span>本次核对 <b>'+v.rows.length+'</b> 款 SBC　策略试算 <strong>'+v.combos.length+' 款组合</strong> · '+v.combos.length*3+' 条平台商品</span><div class="cc-actions">'+
       levels.map(k=>'<small>'+k+'K × '+v.combos.filter(x=>x.k===k).length+'</small>').join('')+'</div>';
@@ -109,7 +110,7 @@
       el.innerHTML='<div class="cc-art"></div><div class="cc-body"><div class="cc-name">'+esc(r.title)+'</div>'+
         (r.issue?'<p>'+esc(r.issue)+'</p>':'<div class="cc-price">'+all(p=>price(r,p))+'</div>')+
         '<div class="cc-line"><span class="cc-rank">'+(tab==='shop'?'#'+r.rank+'　':'')+
-        (r.combo?'<small>'+r.k+'K</small>':r.issue?'待核对':'普通版')+(r.manual?' 人工指定':r.trial_k?' 试卖锁档':'')+' · Set '+esc(r.sid||'—')+
+        (r.combo?'<small>'+r.k+'K</small>':r.issue?'待核对':'普通版')+(r.manual?' 人工指定':r.trial_k?' 本期锁档':'')+' · Set '+esc(r.sid||'—')+
         '</span><button data-index="'+r.index+'" data-original="'+(!r.combo)+'">查看详情</button></div></div>';
       grid.append(el);art(el.firstChild,r);
     }
@@ -140,7 +141,7 @@
         (combo?'<span>'+row.k+'K 金币</span>'+all(p=>'<span>$'+data.tiers[p][row.k]+'</span>')+
         '<span>组合售价</span>'+all(p=>'<b>$'+combo.totals[p]+'</b>'):'')+'</div>'+
         (combo?'<p>（原 SBC × '+policy.service+' ＋ 金币）× '+policy.factor+'，最后四舍五入到美分。</p>':'')+
-        '<div class="cc-line"><label>本期选择 <select id="cc-manual"><option value="">'+(row.trial_k?'沿用试卖 '+row.trial_k+'K':'跟随策略')+'</option><option value="0">取消捆绑</option>'+
+        '<div class="cc-line"><label>本期选择 <select id="cc-manual"><option value="">'+(row.trial_k?'沿用在售 '+row.trial_k+'K':'跟随策略')+'</option><option value="0">取消捆绑</option>'+
         choices(row.k)+'</select></label><button class="cc-primary" id="cc-save">应用到预览</button></div>':'')+
       (r.combo?'<div class="cc-actions"><button id="cc-original">查看原商品</button>'+(offline?'<button id="cc-artfile">下载方形商品图</button>':'')+'</div>':combo?'<button id="cc-pair">查看对应组合</button>':'')+'<p id="cc-info" role="status"></p>');
     art($('picture'),r);
