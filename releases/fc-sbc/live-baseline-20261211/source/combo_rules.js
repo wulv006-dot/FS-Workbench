@@ -59,8 +59,9 @@ const ComboRules = (() => {
       item.totals=totals;
       item.savings=savings;
       paired.push(single);
-      combos.push({...item,combo:true,title:'[SBC + '+item.k+'K Coins] '+item.title,
-        description:'Full completion of '+item.title+' plus '+(item.k*1000).toLocaleString('en-US')+
+      const name=item.combo_name||item.title;
+      combos.push({...item,combo:true,title:'[SBC + '+item.k+'K Coins] '+name,
+        description:'Full completion of '+name+' plus '+(item.k*1000).toLocaleString('en-US')+
           ' additional FC 27 Coins per purchase. The additional coins are yours to keep after the SBC is completed.'});
       return item;
     });

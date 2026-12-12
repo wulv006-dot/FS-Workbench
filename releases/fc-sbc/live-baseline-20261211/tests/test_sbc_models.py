@@ -53,6 +53,27 @@ class FakeAdmin:
 
 
 class ComboTest(unittest.TestCase):
+    def test_rollout_uses_source_category_and_short_names_without_losing_pick_count(self):
+        import sbc_trial
+        raw = dict(mid=222, cid=10203, sid="257", title="Pick (1 of 2)(Repeatable:3;1-day Refresh)",
+                   issue="", image="https://img/test", expires="2027-01-01T00:00:00+08:00",
+                   prices=dict(PS="1", XBOX="1.9", PC="1.99999"))
+        data = dict(site=266, rows=[raw], tiers={p: {200:"7.50",100:"4.01"} for p in sbc_trial.AREAS})
+        plan = sbc_trial.offer(data, "257")
+        self.assertEqual(plan["title"], "[SBC + 200K Coins] Pick (1 of 2)")
+        self.assertEqual(plan["prices"]["PC"], "9.50")
+        self.assertEqual(sbc_trial.payload(plan, 910, "picture")["cid"], 10203)
+        raw["prices"]["PC"] = "2"
+        self.assertEqual(sbc_trial.offer(data, "257")["k"], 100)
+        raw["prices"]["PC"] = "4"
+        self.assertIsNone(sbc_trial.offer(data, "257"))
+        raw.update(trial_k=100, title="Matchups(Non-repeatable)")
+        self.assertEqual(sbc_trial.offer(data, "257")["title"], "[SBC + 100K Coins] Matchups")
+        raw["issue"] = "同一期次重复"
+        with self.assertRaises(ValueError):
+            sbc_trial.offer(data, "257")
+
+
     def test_two_phase_listing_checks_prices_before_enable_and_never_replays(self):
         import sbc_trial
         import hashlib
@@ -63,7 +84,7 @@ class ComboTest(unittest.TestCase):
                     prices=dict(PS="2.8", XBOX="2.8", PC="3.4567"), issue="")],
                     tiers={p: {100: v} for p, v in zip(sbc_trial.AREAS, ["3.98", "4.26", "4.45"])})
         expected = {"PS": "6.78", "XBOX": "7.06", "PC": "7.91"}
-        for fail in (False, True, "resume"):
+        for fail in (False, True, "resume", "other_writer"):
             app = Mock()
             client = app.SESSION.client
             models, goods = [], []
@@ -103,38 +124,55 @@ class ComboTest(unittest.TestCase):
                 app.OUTPUT_DIR = Path(tmp)
                 path = Path(tmp) / "card.png"
                 path.write_bytes(b"test")
-                trial = (*sbc_trial.TRIALS["253"][:3], hashlib.sha256(b"test").hexdigest())
-                with patch.dict(sbc_trial.TRIALS, {"253": trial}):
-                    if fail == "resume":
-                        original = app._paged_goods.side_effect
-                        def partial(**kw):
-                            return goods[:1] if goods else []
-                        app._paged_goods.side_effect = partial
-                        with patch("time.sleep"), self.assertRaises(ValueError):
-                            sbc_trial.publish(app, "253", path, expected)
-                        app._paged_goods.side_effect = original
-                        data["rows"][0]["prices"]["PS"] = "2.7"
-                        with self.assertRaises(ValueError):
-                            sbc_trial.publish(app, "253", path, expected, resume_mid=95)
-                        expected["PS"] = "6.68"
-                        result = sbc_trial.publish(app, "253", path, expected, resume_mid=95)
-                        self.assertEqual(result["events"][-1][-1], "verified")
-                        self.assertEqual(result["initial_prices"]["PS"], "6.78")
-                        self.assertEqual(result["plan"]["prices"]["PS"], "6.68")
-                        with self.assertRaises(ValueError):
-                            sbc_trial.publish(app, "253", path, expected, resume_mid=95)
-                    elif fail:
-                        with self.assertRaises(TimeoutError):
-                            sbc_trial.publish(app, "253", path, expected)
-                        client.edit_model_status.assert_not_called()
-                    else:
-                        result = sbc_trial.publish(app, "253", path, expected)
-                        self.assertEqual(result["events"][-1][-1], "verified")
-                    with self.assertRaises(ValueError):
-                        sbc_trial.publish(app, "253", path, expected)
-                    client.add_model.assert_called_once()
-                    client.shelves.assert_called_once()
+                def run(**opts):
+                    plan = dict(sbc_trial.offer(data, "253"), prices=expected)
+                    return sbc_trial.publish(app, "253", path, plan,
+                                             image_sha=hashlib.sha256(b"test").hexdigest(), **opts)
 
+                if fail == "other_writer":
+                    (Path(tmp) / "sbc-combo-253.pricing").touch()
+                    with self.assertRaises(FileExistsError):
+                        run()
+                    client.edit_goods_price.assert_not_called()
+                    client.edit_model_status.assert_not_called()
+                elif fail == "resume":
+                    original = app._paged_goods.side_effect
+                    def partial(**kw):
+                        return goods[:1] if goods else []
+                    app._paged_goods.side_effect = partial
+                    with patch("time.sleep"), self.assertRaises(ValueError):
+                        run()
+                    app._paged_goods.side_effect = original
+                    data["rows"][0]["prices"]["PS"] = "2.7"
+                    with self.assertRaises(ValueError):
+                        run(resume_mid=95)
+                    expected["PS"] = "6.68"
+                    result = run(resume_mid=95)
+                    self.assertEqual(result["events"][-1][-1], "verified")
+                    self.assertEqual(result["initial_prices"]["PS"], "6.78")
+                    self.assertEqual(result["plan"]["prices"]["PS"], "6.68")
+                    with self.assertRaises(ValueError):
+                        run(resume_mid=95)
+                elif fail:
+                    with self.assertRaises(TimeoutError):
+                        run()
+                    client.edit_model_status.assert_not_called()
+                else:
+                    result = run()
+                    self.assertEqual(result["events"][-1][-1], "verified")
+                with self.assertRaises(ValueError):
+                    run()
+                client.add_model.assert_called_once()
+                client.shelves.assert_called_once()
+
+
+    def test_relisting_cannot_bypass_same_issue_with_a_shorter_or_different_title(self):
+        import sbc_trial
+        model = dict(id=955, status=0, title="[SBC + 200K Coins] Matchups(Non-repeatable)",
+                     more={"extend": [{"key": "combo_issue", "value": "55"},
+                                      {"key": "combo_until", "value": "2027-01-01T05:12:00+08:00"}]})
+        self.assertEqual(sbc_trial.existing(None, [model], dict(sid="55", title="[SBC + 100K Coins] Matchups")), [955])
+        self.assertEqual(sbc_trial.existing(None, [model], dict(sid="66", title="[SBC + 200K Coins] Matchups")), [955])
 
     def test_combo_is_separate_and_expires_with_source(self):
         import sbc_combo

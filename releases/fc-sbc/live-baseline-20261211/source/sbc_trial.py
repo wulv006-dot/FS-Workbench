@@ -1,40 +1,56 @@
-"""两款试卖的操作边界。只用于管理者手工执行，不在维护台暴露写入路由。"""
+"""MMOEXP 主站 SBC 金币组合。按原期次执行，不向页面暴露写入接口。"""
+import json
+import hashlib
 from decimal import Decimal, ROUND_HALF_UP
 
+import sbc_models
 from sbc_combo import AREAS
-from uploader import build_add_payload
+from uploader import build_add_payload, strip_repeat_suffix, SBC_LISTING_CIDS
 from workbook import SbcRow
-
-TRIALS = {
-    "245": (46029677, "3x 80+ Upgrade", 200, "2f384ba6348833733468db69d8728d3bd2b28de48a675730a0f2a741695445e0"),
-    "253": (45296325, "Marquee Matchups(Non-repeatable)", 100, "e32e30ef312ca04e38f6efe2a9052f89fe4afe7f55a1b8274a13b8e664ec7f2d"),
-}
 
 
 def offer(data, sid):
-    mid, name, k, _ = TRIALS[sid]
     rows = [r for r in data["rows"] if r["sid"] == sid]
-    if data["site"] != 266 or len(rows) != 1 or rows[0]["issue"]:
-        raise ValueError("试卖原商品或期次未通过核对")
+    if not sid or not sid.isascii() or not sid.isdigit() or data["site"] != 266 or len(rows) != 1 or rows[0]["issue"]:
+        raise ValueError("组合原商品或期次未通过核对")
     row = rows[0]
-    if (row["mid"], row["cid"], row["title"]) != (mid, 9971, name):
-        raise ValueError("试卖原模型不匹配")
+    name = strip_repeat_suffix(row["title"])
+    if not name or row["cid"] not in SBC_LISTING_CIDS or not row["mid"]:
+        raise ValueError("原商品身份不完整")
+    high = max(Decimal(row["prices"][p]) for p in AREAS)
+    k = row.get("trial_k", 200 if high < 2 else 100 if high < 4 else 0)
+    if not k:
+        return None
     title = f"[SBC + {k}K Coins] {name}"
-    if any(r["title"] == title for r in data.get("trials", [])):
-        raise ValueError("组合已在售")
     prices = {}
     for platform in AREAS:
+        if k not in data["tiers"][platform]:
+            raise ValueError(f"{platform} 缺少 {k}K 金币实价")
         amount = Decimal(row["prices"][platform]) + Decimal(data["tiers"][platform][k])
         prices[platform] = str(amount.quantize(Decimal("0.01"), rounding=ROUND_HALF_UP))
-    return dict(title=title, sid=sid, expires=row["expires"], prices=prices,
+    return dict(title=title, sid=sid, expires=row["expires"], prices=prices, k=k, cid=row["cid"],
+                source_mid=row["mid"], source_image=row.get("image"),
                 description=f"Full completion of {name} plus {k * 1000:,} additional FC 27 Coins per purchase. "
                             "The additional coins are yours to keep after the SBC is completed.")
 
 
+def existing(client, models, plan):
+    """包含停售组合，防止因改名、换档或人工关停而重复上架。"""
+    found = []
+    for model in models:
+        if not sbc_models.is_combo(model):
+            continue
+        detail = model if isinstance(model.get("more"), dict) and "extend" in model["more"] else sbc_models.read_model(client, int(model["id"]))
+        sid, _ = sbc_models.expiry_key(detail)
+        if sid == plan["sid"] or strip_repeat_suffix(model["title"]) == plan["title"]:
+            found.append(int(model["id"]))
+    return found
+
+
 def payload(plan, icon, url):
-    row = SbcRow(title=plan["title"], description=plan["description"], enabled=0, cid=9971,
+    row = SbcRow(title=plan["title"], description=plan["description"], enabled=0, cid=plan["cid"],
                  extend=f"combo_issue={plan['sid']},combo_until={plan['expires']}")
-    body = build_add_payload(row, gid=1327, cid=9971, top_cid=2, price=max(map(Decimal, plan["prices"].values())),
+    body = build_add_payload(row, gid=1327, cid=plan["cid"], top_cid=2, price=max(map(Decimal, plan["prices"].values())),
                              icon_id=icon, icon_url=url)
     body["sort"] = 1001
     return body
@@ -43,17 +59,17 @@ def payload(plan, icon, url):
 def verify_goods(rows, mid, plan, *, staged=False):
     # Admin 为每个平台自动生成 0 ALL 模板。只对 266 真实商品行核价和写价。
     if any(str(g["site_id"]) not in ("0", "266") for g in rows):
-        raise ValueError("试卖出现其他实际站点")
+        raise ValueError("组合出现其他实际站点")
     rows = [g for g in rows if str(g["site_id"]) == "266"]
     if len(rows) != len(AREAS):
-        raise ValueError("试卖商品行数不符")
+        raise ValueError("组合商品行数不符")
     result = {}
     for platform, aid in AREAS.items():
         matches = [g for g in rows if str(g["aid"]) == str(aid)]
         if len(matches) != 1:
-            raise ValueError("试卖商品平台缺失或重复")
+            raise ValueError("组合商品平台缺失或重复")
         g = matches[0]
-        identity = dict(gid=1327, cid=9971, mid=mid, site_id=266, num=1, title=plan["title"])
+        identity = dict(gid=1327, cid=plan["cid"], mid=mid, site_id=266, num=1, title=plan["title"])
         if (any(str(g.get(k)) != str(v) for k, v in identity.items()) or Decimal(str(g["discount"])) != 100
                 or int(g["id"]) <= 0 or not staged and int(g["status"]) != 1):
             raise ValueError(f"{platform} 组合商品身份、状态或折扣不符")
@@ -67,26 +83,27 @@ def verify_goods(rows, mid, plan, *, staged=False):
         raise ValueError("重复商品")
     return result
 
-def publish(app, sid, image, expected, *, resume_mid=None):
-    """执行已核对的单款试卖。任何中断均保留原回执，禁止自动重放。"""
-    import hashlib
+def publish(app, sid, image, expected, *, image_sha, resume_mid=None):
+    """执行已核对的单款组合。任何中断均保留原回执，禁止自动重放。"""
     import time
     import sbc_combo
-    import sbc_models
 
     client = app.SESSION.client
     receipt = app.OUTPUT_DIR / f"sbc-combo-{sid}.json"
+    if not sid.isascii() or not sid.isdigit():
+        raise ValueError("期次无效")
     if receipt.exists() and resume_mid is None:
         raise ValueError("已有操作，请先核对原回执")
-    if hashlib.sha256(image.read_bytes()).hexdigest() != TRIALS[sid][3]:
+    if hashlib.sha256(image.read_bytes()).hexdigest() != image_sha:
         raise ValueError("组合图片与已审核的预览不一致")
     models = app._all_models(9625)
     live = sbc_combo.snapshot(client, models, app._paged_goods(cid=9625, site_id=266),
                               app._auto_settings_load().data["sbc_db_max_age_hours"])
     plan = offer(live, sid)
-    if plan["prices"] != expected:
-        raise ValueError("试卖价格变化，请重新核对当前报价")
-    if resume_mid is None and any(m["title"] == plan["title"] for m in models):
+    if not plan or plan != expected:
+        raise ValueError("组合价格变化，请重新核对当前报价")
+    matches = existing(client, models, plan)
+    if resume_mid is None and matches:
         raise ValueError("该组合已经存在，不能重复创建")
     state = {"plan": plan, "events": []}
 
@@ -103,10 +120,8 @@ def publish(app, sid, image, expected, *, resume_mid=None):
         note(name + ":accepted")
 
     if resume_mid is not None:
-        import json
         state = json.loads(receipt.read_text(encoding="utf-8"))
-        matches = [int(m["id"]) for m in models if m["title"] == plan["title"]]
-        if (matches != [resume_mid] or state["mid"] != resume_mid or dict(state["plan"], prices=expected) != plan
+        if (matches != [resume_mid] or state["mid"] != resume_mid or dict(state["plan"], prices=plan["prices"]) != plan
                 or state["events"][-1][-1] != "shelves:accepted" or "goods" in state):
             raise ValueError("原回执或模型不符合继续核价条件")
         state["initial_prices"] = state["plan"]["prices"]
@@ -133,7 +148,7 @@ def publish(app, sid, image, expected, *, resume_mid=None):
         m = sbc_models.read_model(client, mid)
         if (any(str(m[k]) != str(body[k]) for k in ("gid", "cid", "title", "icon", "desc"))
                 or int(m["status"]) != status or sbc_models.expiry_key(m) != (sid, plan["expires"])):
-            raise ValueError("试卖模型读回不符")
+            raise ValueError("组合模型读回不符")
 
     check_model(0)
     if resume_mid is None:
@@ -147,9 +162,11 @@ def publish(app, sid, image, expected, *, resume_mid=None):
             break
         time.sleep(5)
     staged = verify_goods(rows, mid, plan, staged=True)
-    if resume_mid is not None:
-        # 即使两个操作员同时读到同一份回执，也只有一人可以进入改价阶段。
-        receipt.with_suffix(".resume").touch(exist_ok=False)
+    # 首次与续办必须争用同一个独占文件。原操作已经开始写价后不得重入。
+    receipt.with_suffix(".pricing").touch(exist_ok=False)
+    latest = json.loads(receipt.read_text(encoding="utf-8"))
+    if latest["events"] != state["events"] or latest["mid"] != mid or latest["events"][-1][-1] != "shelves:accepted":
+        raise ValueError("原回执已变化，停止核价")
     note("shelves:found", goods={p: int(g["id"]) for p, g in staged.items()})
     check_model(0)
     for platform, g in staged.items():
