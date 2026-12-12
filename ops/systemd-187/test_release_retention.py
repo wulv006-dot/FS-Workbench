@@ -17,6 +17,21 @@ class Retention(unittest.TestCase):
         self.addCleanup(home.cleanup)
         self.root = Path(home.name).resolve()
 
+    def test_all_cleanup_groups_keep_fc_original_evidence(self):
+        import release_retention as cleanup
+        import time
+        files = []
+        for name in ('executions/original.json', 'requests/original.json', 'v3/control.sqlite3',
+                     'v3/authorizations/original.json', 'state/price-writer.lock'):
+            path = self.root / 'var/lib/fc27-cloud' / name
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_bytes(b'original')
+            files.append(path)
+        for group in ('stage', 'monitor', 'backup', 'd4'):
+            cleanup.clean(self.root, group, time.time() + 90 * cleanup.DAY, apply=True)
+        for path in files:
+            self.assertEqual(path.read_bytes(), b'original')
+
     def test_marketing_keeps_current_two_previous_and_unrecognized_data(self):
         releases = self.root / 'releases'
         versions = []

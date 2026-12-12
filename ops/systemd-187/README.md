@@ -32,6 +32,24 @@ cgroup v1 的 `memory.swappiness=0` 只约束 cgroup 内存回收。全局内存
 
 ## 发布文件与日志保留
 
+- 187 清理永久排除 `/var/lib/fc27-cloud/`，包括 executions、requests、v3 及其下的审计、授权、原操作和锁。03:47 任务不管理 Docker 镜像。手动清理须从现役启动脚本、定时任务和 Dockerfile 的 FROM 逐级核对依赖，保留按需启动及 `--rm` 的镜像。禁止仅按容器引用数或可回收状态删镜像。
+- FC 必保 `fc27-cloud-session:1`（执行、原单对账、恢复、预览、球员同步、清缓存）、其基座 `fc27-cloud-auth:1`、`fc27-cloud-browser:2`、`fc27-cloud-cost:1`。核销前运行以下只读函数，向 `check_fc_images` 传入候选标签或 ID。核销后不带参数复核四个受保护的 ID。缺失依赖或命中保护时停止该批清理。其他自建候选须先离机导出并核对原 ID、层哈希和归档校验值。
+
+```sh
+check_fc_images() (
+    set -eu
+    protected=$(docker image inspect -f '{{.Id}}' fc27-cloud-session:1 fc27-cloud-auth:1 fc27-cloud-browser:2 fc27-cloud-cost:1) || exit 1
+    printf '%s\n' "$protected"
+    for candidate do
+        id=$(docker image inspect -f '{{.Id}}' -- "$candidate") || exit 1
+        if printf '%s\n' "$protected" | grep -Fxq "$id"; then
+            echo "FC protected image $candidate $id" >&2
+            exit 1
+        fi
+    done
+)
+```
+
 - 营销日报在既有采集锁内完成 current 切换后，保留当前导出和最近两版。页面程序变更前后的导出额外保留 7 天。仅处理已知结构，weekly 软链的目标不随导出删除。
 - 在 187 把 `release_retention.py` 装入 `/usr/local/sbin`，将同目录的 `fs-release-retention.service` 和 `.timer` 安装到 `/etc/systemd/system`。只启动 timer。每天 03:47 低优先级使用导航发布锁。命令 `/opt/python39/bin/python3 -B /usr/local/sbin/release_retention.py` 默认预览，`--group stage|monitor|backup|d4` 分批选择，`--apply` 才执行。
 - 导航和 FS 暂存根据已应用的发布日志、清单与候选文件哈希核销。监控暂存要求成功回执与源码哈希。只清超过 7 天的可核对程序和静态资源。导航的两套回退目录按目标路径保留至少两个有完整文件的历史版本，任一目标还需要时保留整批。保留日志、清单、回滚工具、配置、未核销材料和业务数据。正式静态目录及监控 outbox 不在范围内。
