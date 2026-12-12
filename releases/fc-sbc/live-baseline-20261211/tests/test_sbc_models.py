@@ -67,6 +67,125 @@ class ModelTest(unittest.TestCase):
         with_session.start()
         self.addCleanup(with_session.stop)
 
+    def test_marquee_does_not_reopen_from_ambiguous_or_unexpired_data(self):
+        from datetime import timedelta
+        from sbc_models import check_marquee, match_listings
+        self.admin.model(80, "Marquee Matchups", 41)
+        self.admin.models[80].update(status=0, is_put=1, gid=1327)
+        choices = [row(44), row(45)]
+        matches = match_listings(self.admin, self.admin.models.values(), choices)
+        self.assertFalse(any(m.change for m in matches.values()))
+        now = datetime.now(timezone.utc)
+        for days, age in [(1, 0), (-1, 5)]:
+            catalog = sbc_db.Catalog([
+                dict(set_id=41, name="Marquee Matchups", updated_at=now.isoformat(),
+                     time_left=(now + timedelta(days=days)).isoformat()),
+                dict(set_id=44, name="Marquee Matchups", updated_at=(now - timedelta(hours=age)).isoformat(),
+                     time_left=(now + timedelta(days=7)).isoformat())], now=now, max_age_hours=3)
+            with self.assertRaises(ValueError):
+                check_marquee(catalog, "41", "44")
+        for sid, name in [(3, "Intro to Upgrade SBCs"), (10, "League &amp; Nation Advanced"),
+                          (153, "Gallery Milestone SBC")]:
+            candidate = row(sid, name)
+            hold = match_listings(self.admin, [], [candidate])[id(candidate)]
+            self.assertFalse(hold.change)
+            self.assertIn("停售", hold.message)
+
+    def test_overview_read_only_distinguishes_missing_set_from_bad_price(self):
+        from sbc_board import overview
+        now = datetime.now(timezone.utc)
+        cat = sbc_db.Catalog([dict(set_id=44, name="New", updated_at=now.isoformat(),
+                                    time_left="2099-10-04 00:00:00", ps_price=33000)],
+                             now=now, max_age_hours=3)
+        self.admin.model(81, "Protected")
+        goods = [repricer.row_from_api(dict(id=aid, mid=81, site_id=266, aid=aid, price="2.25"))
+                 for aid in (21585, 21587, 21589)]
+        path = self.root / "monitor.json"
+        args = (self.admin, cat, list(self.admin.models.values()), goods,
+                {"min_coins": 10000, "delist_protect": ["Pro*"]}, path)
+        report = overview(*args)
+        self.assertFalse(path.exists())
+        self.assertEqual((report["gaps"], report["alerts"], report["monitored"]), (1, 0, 1))
+        self.assertIn("下架保护", report["rows"][-1]["reason"])
+        self.assertEqual(report["rows"][0]["state"], "new")
+        goods.pop()
+        self.assertEqual(overview(*args, record=True)["alerts"], 1)
+        self.assertTrue(path.exists())
+        self.assertFalse(self.admin.edits)
+
+    def test_pc_listing_no_console_substitution(self):
+        card = row(45, "Test SBC")
+        self.assertIsNone(card.effective_price(Decimal(".001"), pc=True))
+        card.coins_pc = 30000
+        self.assertEqual(card.effective_price(Decimal(".001"), Decimal(1), Decimal(0), pc=True),
+                         Decimal("30.00"))
+
+    def test_art_priority_matches_manual_upload_then_verified_card_then_original(self):
+        import sbc_art
+        candidate = row(44, "New")
+        candidate.icon_path = self.root / "manual.png"
+        candidate.icon_path.write_bytes(b"manual")
+        entry = dict(name="New", reward_type="player", reward_rating=86, reward_version="Showdown",
+                     reward_img="https://cdn3.futbin.com/content/fifa27/img/players/p123.png")
+        source = dict(resource_id=123, playerid=1, futbin_id=22, rating=86, rare_type_name="Showdown")
+        with patch.object(sbc_art.Catalog, "fetch", return_value=SimpleNamespace(items={"44": entry})), \
+                patch.object(sbc_art, "player_rows", return_value=[source]), \
+                patch.object(sbc_art, "render", return_value=(b"verified", (440, 540), "card")) as render:
+            def prepare():
+                sbc_art.prepare([candidate], self.root, self.root / "raw", 3, lambda msg: None)
+            prepare()
+            self.assertEqual(candidate.icon_path.read_bytes(), b"manual")
+            render.assert_not_called()
+            candidate.icon_path = None
+            prepare()
+            self.assertEqual(candidate.icon_path.read_bytes(), b"verified")
+            render.side_effect = ValueError("no art")
+            candidate.icon_path = None
+            prepare()
+            self.assertIsNone(candidate.icon_path)
+            self.assertEqual(candidate.icon_url, "https://example.invalid/icon.png")
+
+    def test_art_requires_unique_reward_card(self):
+        from sbc_art import reward_card
+        item = {"reward_type": "player", "reward_rating": 86, "reward_version": "Seriea Potm",
+                "reward_img": "https://cdn3.futbin.com/content/fifa27/img/players/p50567.png?w=485"}
+        player = {"resource_id": 50567, "playerid": 321, "rating": 86, "rare_type_name": "Serie A POTM",
+                  "futbin_id": 243}
+        self.assertEqual(reward_card(item, [player]), player)
+        for candidates in ([player, player], [dict(player, rating=81)],
+                           [dict(player, rare_type_name="Rare")], [dict(player, resource_id=123)]):
+            self.assertIsNone(reward_card(item, candidates))
+
+    def test_platform_monitor_never_borrows_console_cost(self):
+        from sbc_board import prices
+        goods = [repricer.row_from_api({"aid": aid, "price": "3.61"}, rate=Decimal("0.00004"))
+                 for aid in (21589, 21585, 21587)]
+        baseline = {}
+        first = prices(goods, {"ps_price": 17000}, "44", {}, baseline, 100)
+        self.assertEqual([entry["coins"] for entry in first], [17000, 17000, None])
+        self.assertIn("缺挑战成本", first[-1]["issue"])
+        second = prices(goods, {"ps_price": 21000, "pc_price": 100000}, "44", baseline, {}, 15000)
+        self.assertEqual(second[-1]["coins"], 100000)
+        self.assertIn("低于", second[-1]["issue"])
+        self.assertIn("未变", second[0]["issue"])
+        self.assertNotIn("未变", prices(goods, {"ps_price": 21000}, "45", baseline, {}, 15000)[0]["issue"])
+
+    def test_only_packs_can_write_even_with_explicit_target(self):
+        self.session.goods_rows = [repricer.row_from_api(
+            {"id": cid, "mid": cid, "cid": cid, "status": 1, "price": 1, "discount": 80})
+            for cid in (9971, 10203, 10931, 0, 10255)]
+        calls = []
+        self.admin.edit_goods_price = lambda gid, **kw: calls.append((gid, kw)) or {"code": 1}
+        result = webapp.do_reprice({"items": [{"goods_id": r.goods_id, "price": "3.00"}
+                                              for r in self.session.goods_rows]})
+        self.assertEqual(calls, [(10255, {"unit_price": "3.00", "discount": None})])
+        self.assertEqual(result["changed"], 1)
+        self.assertFalse(webapp.do_reprice({"items": [{"goods_id": 10931, "price": "1.00"}]})["ok"])
+        self.assertEqual(len(calls), 1)
+        with patch.object(webapp, "do_reprice", return_value={"ok": True}) as write:
+            webapp._step_reprice()
+            write.assert_called_once_with({"items": [{"goods_id": 10255}]})
+
     def test_在售的同名新一期沿用原模型并保存金币数(self):
         self.admin.model(80, "Marquee Matchups(Non-repeatable)", 41)
         self.session.rows = [row(44)]
@@ -96,7 +215,8 @@ class ModelTest(unittest.TestCase):
         self.assertEqual([settings.coins_for(model_id=mid, title="") for mid in (80, 81, 82, 83)],
                          [23000, 17000, None, 26000])
 
-    def test_回读不一致停止后续步骤并仅核对原操作(self):
+    @patch.object(webapp.sbc_art, "prepare")
+    def test_回读不一致停止后续步骤并仅核对原操作(self, prepare):
         self.admin.model(80, "Marquee Matchups", 41)
         self.session.rows = [row(44), row(45, "Another SBC")]
         with patch.object(webapp, "_price_inputs", return_value=(None, Decimal("0.001"))), \
@@ -142,3 +262,27 @@ class ModelTest(unittest.TestCase):
         self.assertEqual((result["delisted"], result["kept"]), (2, 3))
         self.assertEqual({entry["mid"] for entry in result["details"] if entry.get("will_delist")}, {80, 84})
         self.assertIn("20:00:00+08:00", next(entry for entry in result["details"] if entry["mid"] == 80)["detail"])
+
+    def test_reopen_only_proven_new_marquee_once(self):
+        self.admin.model(80, "Marquee Matchups(Non-repeatable)", 41)
+        self.admin.models[80].update(status=0, is_put=1, gid=1327)
+        self.admin.model(81, "Intro to Upgrade SBCs", 3)
+        self.admin.models[81]["status"] = 0
+        self.session.rows = [row(44), row(3, "Intro to Upgrade SBCs")]
+        statuses = []
+        def edit(mid, status):
+            self.assertEqual(self.admin.models[mid]["more"]["extend"][-1]["value"], "44")
+            self.admin.models[mid]["status"] = status
+            statuses.append((mid, status))
+        self.admin.edit_model_status = edit
+        now = datetime.now(timezone.utc)
+        from datetime import timedelta
+        catalog = sbc_db.Catalog([dict(set_id=k, name="Marquee Matchups", updated_at=now.isoformat(),
+                                       time_left=(now+timedelta(days=d)).isoformat(), ps_price=21000)
+                                  for k,d in [(41,-1),(44,3)]], now=now, max_age_hours=3)
+        with patch.object(webapp, "_price_inputs", return_value=(None, Decimal("0.001"))), patch.object(
+                webapp,"OUTPUT_DIR",self.root), patch.object(sbc_db.Catalog,"fetch",return_value=catalog):
+            self.assertTrue(webapp.do_execute({})["ok"])
+            self.assertTrue(webapp.do_execute({})["ok"])
+        self.assertEqual(statuses, [(80, 1)])
+        self.assertEqual(self.admin.models[81]["status"], 0)

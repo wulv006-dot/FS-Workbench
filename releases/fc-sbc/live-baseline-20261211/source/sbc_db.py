@@ -62,6 +62,7 @@ class Catalog:
 
     def __init__(self, items, *, now, max_age_hours):
         self.now = now
+        self.max_age_hours = max_age_hours
         self.items = {}
         updates = []
         for item in items:

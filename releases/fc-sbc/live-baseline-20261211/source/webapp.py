@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""FC27 SBC 上架工具 —— 本地网页界面。
+"""FC27 SBC 维护台 —— 本地网页界面。
 
 为什么不用 tkinter：本机 Python 是精简版，**没有 tkinter**（无 Lib/tkinter、无 tcl/tk），
 桌面版会直接崩。改用纯标准库的本地 HTTP 服务 + 单页界面，任何 Python 3.10+ 都能跑，
@@ -66,6 +66,8 @@ import auto_flow  # noqa: E402
 import iconfix  # noqa: E402
 import pricing  # noqa: E402
 import repricer  # noqa: E402
+import sbc_art  # noqa: E402
+import sbc_board  # noqa: E402
 import sbc_db  # noqa: E402
 import sbc_models  # noqa: E402
 import watermark  # noqa: E402
@@ -83,7 +85,7 @@ HISTORY_PATH = OUTPUT_DIR / "sbc_history.json"
 DEFAULT_XLSX = OUTPUT_DIR / "SBC导入表.xlsx"
 # 改价设置（金币数 / 加成）持久化在这里
 REPRICE_SETTINGS = OUTPUT_DIR / "repricer_settings.json"
-# ⑥ 自动化（定时采集改价 / 自动下架）的设置与运行留痕
+# ⑥ 自动化（定时商品维护 / 自动下架）的设置与运行留痕
 AUTO_SETTINGS = OUTPUT_DIR / "auto_settings.json"
 # 云端部署时的 URL 前缀（如 /dashboard/fc27-sbc）。本地为空。
 # 所有路由先剥掉这个前缀再匹配；前端 JS 用 BASE 变量拼 API 地址。
@@ -159,7 +161,6 @@ class Session:
         # 改价：设置 + 最近一次拉到的在售行
         self.reprice_settings = repricer.Settings(REPRICE_SETTINGS)
         self.goods_rows: list[repricer.GoodsRow] = []
-        self.sbc_coins_ready: set[int] = set()
 
     def log(self, message: str) -> None:
         """打一条操作日志。**每条都带 HH:MM:SS 时间戳**（2026-10-15 用户要求）——
@@ -804,7 +805,7 @@ def do_fetch_rates(body: dict) -> dict:
     # 2026-09-29 收敛：⑤ 面板**只剩一个取价按钮**，且恒定传 `force=true`
     # （用户要求把「按 MMOEXP 带出每金币价」和「强制刷新最新价」合成一个）。
     # 界面那边**不再存在**"可能给你缓存值、却看起来像最新价"的入口。
-    # 参数保留是因为 ③ 计价面板 / 其它调用方仍可能要缓存 —— 而且断网时
+    # 参数保留是因为 新模型初始价格面板 / 其它调用方仍可能要缓存 —— 而且断网时
     # `fetch_coin_prices` 还是会退回缓存，那时 `from_cache=true` 必须如实上报（见下）。
     force = bool(body.get("force"))
     # `overwrite_own=true` = 「连那些被单独设过的行也一起覆盖」。
@@ -1252,26 +1253,9 @@ def do_reprice(body: dict) -> dict:
 
     settings = SESSION.reprice_settings
     try:
-        sbc_markup = _positive_markup(body.get("markup"), settings.markup, "SBC 加成")
         pack_markup = _positive_markup(body.get("pack_markup"), settings.pack_markup, "Pack 加成")
     except BadInput as exc:
         return {"ok": False, "error": str(exc)}
-
-    # 手续费：和 /api/settings/save 同一个口径 —— 乱填就报错，不静默降级成旧值。
-    # 原来这行写在下面的逐行循环里、且用 _dec(..., 当前值)，填错会被悄悄换掉。
-    #
-    # ⚠️ 这里解析出来的是**全局**值。逐产品设过覆盖的那些行**不**用它 ——
-    #    见下面循环里的 use_fee。这条只在前端没传具体目标价、要后端自己算时才走。
-    raw_fee = body.get("fee")
-    if raw_fee in (None, ""):
-        fee = settings.fee
-    else:
-        try:
-            fee = Decimal(str(raw_fee).strip())
-        except (InvalidOperation, TypeError, ValueError):
-            return {"ok": False, "error": f"手续费不是数字：{raw_fee!r}"}
-        if fee < 0:
-            return {"ok": False, "error": f"手续费不能为负：{fee}"}
 
     items = body.get("items")
     if not isinstance(items, list) or not items:
@@ -1279,7 +1263,8 @@ def do_reprice(body: dict) -> dict:
 
     by_id = {r.goods_id: r for r in SESSION.goods_rows}
     # 允许前端直接传目标价；否则按 (金币 × 每金币价) × 加成 算
-    plan: list[tuple[int, Decimal, str, bool]] = []
+    plan: list[tuple[int, Decimal, str]] = []
+    delegated = pack_requested = False
     skipped: list[str] = []
     for item in items:
         if not isinstance(item, dict):
@@ -1293,6 +1278,11 @@ def do_reprice(body: dict) -> dict:
         if row is None:
             skipped.append(f"行 {gid_row} 不在本次拉取结果里，跳过")
             continue
+        if row.kind != "Packs":
+            delegated = True
+            skipped.append(f"{row.title} / {row.area}：FS 仅改 Packs，SBC 由 Admin 管理")
+            continue
+        pack_requested = True
         if not row.live:
             skipped.append(f"{row.title} / {row.area}：状态未亮，按要求跳过")
             continue
@@ -1323,62 +1313,34 @@ def do_reprice(body: dict) -> dict:
                 skipped.append(f"{row.title} / {row.area}：没有每金币价，跳过"
                                f"（先在界面上「按 MMOEXP 带出」或手填）")
                 continue
-            # 手续费按类目 + 按行：
-            #   · 类目不是 SBC -> 压根不加（Packs / 未知都恒为 0）
-            #   · 这行被**单独设过**手续费 -> 用它自己的（row.fee 就是解析好的覆盖值）
-            #   · 否则 -> 用本次传进来的全局值
-            # 不加区分的话，表格里明明显示 0.30 的行，后端会按全局 0.24 算，
-            # 你确认的价和提交的价就是两个数。
-            if repricer.fee_applies(row.kind):
-                use_fee = row.fee if row.fee_own else fee
-            else:
-                use_fee = None
-            # 加成同理（2026-10-06 起逐行可覆盖）：
-            #   · 这行被**单独设过**加成 -> 用它自己的（row.markup 是解析好的覆盖值）
-            #   · 否则 -> 用本次传进来的全局值（用户可能刚在顶部框改过，比行上的新）
-            # 不加区分的话，表格里显示 1.5 的行后端会按全局 1.3 算，
-            # 你确认的价和提交的价就是两个数 —— 和 fee 那个坑一模一样。
-            default_markup = pack_markup if row.kind == "Packs" else sbc_markup
-            use_markup = row.markup if row.markup_own else default_markup
-            target = repricer.compute_target(
-                coins_int, per_coin, markup=use_markup, fee=use_fee,
-            )
+            use_markup = row.markup if row.markup_own else pack_markup
+            target = repricer.compute_target(coins_int, per_coin, markup=use_markup, fee=None)
             if target is None:
                 skipped.append(f"{row.title} / {row.area}：目标价算不出来，跳过")
                 continue
 
-        # Pack 保留折扣，目标价只与「每个价格」比较。
-        is_pack = row.kind == "Packs"
-        need_discount_fix = not is_pack and row.discount != 100
-        current_price = repricer._dec(row.raw.get("unit_price")) if is_pack else row.price
-        if not need_discount_fix and current_price is not None and target == current_price:
-            skipped.append(f"{row.title} / {row.area}：价格未变（{current_price}），跳过")
+        if target == repricer._dec(row.raw.get("unit_price")):
+            skipped.append(f"{row.title} / {row.area}：价格未变（{target}），跳过")
             continue
-        plan.append((gid_row, target, f"{row.title} / {row.area}", need_discount_fix))
+        plan.append((gid_row, target, f"{row.title} / {row.area}"))
 
     if not plan:
-        SESSION.log("没有需要改价的行")
+        if delegated and not pack_requested:
+            return {"ok": False, "error": "SBC 价格由 Admin 管理，FS 仅允许 Packs 改价",
+                    "changed": 0, "skipped": skipped, "detail": []}
+        SESSION.log("没有需要改价的 Packs")
         return {"ok": True, "changed": 0, "skipped": skipped, "detail": []}
 
     detail: list[dict] = []
     changed = 0
-    # 「权限不够」是**整体性**失败（不是某一行的数据问题），而且重试与改参数都没用
-    # —— 实测 27 行会一模一样地失败 27 次，把后端白打一遍。
-    # 所以第一次撞上就立刻停下，只报一次，并把还没试过的行如实标出来。
     blocked: str | None = None
-    for gid_row, target, label, need_discount_fix in plan:
+    for gid_row, target, label in plan:
         if blocked:
             detail.append({"goods_id": gid_row, "label": label, "price": str(target),
                            "ok": False, "error": "未尝试（前一行已被后台拒绝，已整体中止）"})
             continue
         try:
-            # ⚠️ 写「每个价格(unit_price)」，不是「单价(price)」——
-            #    写单价会被后端反算折扣（87.05/147.74 那批就是 这么来的）。
-            #    仅非 Pack 沿用先恢复折扣再改价的顺序。
-            env = SESSION.client.edit_goods_price(
-                gid_row, unit_price=str(target),
-                discount=("100" if need_discount_fix else None),
-            )
+            env = SESSION.client.edit_goods_price(gid_row, unit_price=str(target), discount=None)
         except ac.AdminPermissionError as exc:
             blocked = str(exc)
             SESSION.log(f"改价整体中止（权限不足）：{blocked}")
@@ -1442,6 +1404,8 @@ def do_fetch(body: dict) -> dict:
     # 「每道闸各挡掉多少」要带回界面 —— 筛选是串联的，只看得到"采到几个"
     # 的话，用户取消了一道闸却发现没效果时无从下手（2026-09-29 的真实困惑）。
     result["stats"] = stats
+    result["message"] = ("8001 不可用，已切换备用源" if stats.get("fallback_reason") else
+                         ("8001 数据站" if stats.get("source") == "db" else "备用源"))
     # 「和列表对齐」的结果也要带回界面：删了哪些行、收编了哪些行 ——
     # 自动删行不告诉用户才是最糟的（他会以为工具偷偷弄丢了他的数据）。
     result["sync"] = sync
@@ -2297,6 +2261,7 @@ def _plan_now(body: dict):
 
     rows = SESSION.rows
     _, per_coin = _price_inputs(body)
+    pc = int(body.get("aid") or pricing.DEFAULT_AREA_AID) == 21589
     sbc_markup = _positive_markup(body.get("markup"), pricing.DEFAULT_MARKUP, "SBC 加成")
     pack_markup = _positive_markup(body.get("pack_markup", body.get("markup")),
                                    pricing.DEFAULT_MARKUP, "Pack 加成")
@@ -2312,6 +2277,8 @@ def _plan_now(body: dict):
     sbc_rows = [row for row in rows if row.cid in uploader.SBC_LISTING_CIDS]
     matches = (sbc_models.match_listings(SESSION.client, _all_models(ac.CID_SBC), sbc_rows)
                if sbc_rows else {})
+    sbc_art.prepare([r for r in sbc_rows if id(r) not in matches], ICON_DIR, RAW_ICON_DIR,
+                    _auto_settings_load().data["sbc_db_max_age_hours"], SESSION.log)
     pack_index = {}
     if skip_existing and wb.PACKS_PRICE_CIDS.intersection(groups):
         pack_index = uploader.build_title_index(
@@ -2321,11 +2288,20 @@ def _plan_now(body: dict):
     plan = Plan()
     for row in sbc_rows:
         match = matches.get(id(row))
+        if match and match.reopen:
+            try:
+                catalog = sbc_db.Catalog.fetch(trigger=False, log=SESSION.log,
+                                               max_age_hours=_auto_settings_load().data["sbc_db_max_age_hours"])
+                sbc_models.check_marquee(catalog, match.change_from, wb.sbc_set_id(row))
+            except ValueError as exc:
+                match.change = False
+                match.message = f"保留停售：{exc}"
+                SESSION.log(f"Marquee Matchups {match.message}")
         if match:
             row.model_id = match.mid
             row.status = match.message
             row.include = False
-            row.price_usd = row.effective_price(per_coin, sbc_markup, base_fee)
+            row.price_usd = row.effective_price(per_coin, sbc_markup, base_fee, pc=pc)
             plan.duplicates.append(row)
     plans: dict[int, tuple[Uploader, Plan]] = {}
     # 同名新行先按已有类目顺序规划，避免在同一轮重复建模。
@@ -2340,7 +2316,7 @@ def _plan_now(body: dict):
             markup=pack_markup if cid in wb.PACKS_PRICE_CIDS else sbc_markup,
             base_fee=base_fee,
             skip_existing=skip_existing,
-            planned_sbc_titles=planned_sbc_titles,
+            planned_sbc_titles=planned_sbc_titles, pc=pc,
         )
         plans[cid] = (up, part)
         plan.ready.extend(part.ready)
@@ -2368,11 +2344,12 @@ def _plan_summary(plan, rows) -> dict:
 
 def do_preview(body: dict) -> dict:
     _ensure_rows(body)
-    rows, plans, plan, _ = _plan_now(body)
+    rows, plans, plan, changes = _plan_now(body)
     info = _plan_summary(plan, rows)
+    info["changes"] = len(changes)
     SESSION.log(
         f"预览：共 {info['total']} 行，勾选 {info['selected']} 条 → "
-        f"可新增 {info['selected_ready']}、已存在 {info['selected_duplicate']}；"
+        f"可新增 {info['selected_ready']}、已匹配 {info['selected_duplicate']}，期次更新 {len(changes)}；"
         f"（全部行中无效 {info['invalid']}）"
     )
     return {"ok": True, **_list_state(), **info}
@@ -2448,7 +2425,11 @@ def do_execute(body: dict) -> dict:
         writes.reconcile()
         rows, plans, plan, changes = _plan_now(body)
         for row, match in changes:
-            writes.apply(row, match)
+            catalog = None
+            if match.reopen:
+                catalog = sbc_db.Catalog.fetch(trigger=False, log=SESSION.log,
+                                               max_age_hours=_auto_settings_load().data["sbc_db_max_age_hours"])
+            writes.apply(row, match, catalog)
     except (RuntimeError, ValueError, OSError) as exc:
         SESSION.log(f"SBC 上架已停止：{exc}")
         result = {"ok": False, "error": str(exc), "created": 0, "shelved": 0}
@@ -2456,7 +2437,7 @@ def do_execute(body: dict) -> dict:
             result["state"] = "unknown"
         return result
     info = _plan_summary(plan, rows)
-    set_id_result = {"fixed": len(changes)}
+    set_id_result = {"fixed": len(changes), "reopened": sum(m.reopen for _, m in changes)}
 
     # 只处理「勾选 且 规划为可新增」的行，并按 cid 分组（每组一个 Uploader / 一个类目）
     todo_by_cid: dict[int, list[wb.SbcRow]] = {}
@@ -2562,7 +2543,7 @@ class Handler(BaseHTTPRequestHandler):
     def do_GET(self) -> None:  # noqa: N802
         path = _route_path(urlparse(self.path).path)
         if path == "/health":
-            return self._json({"ok": True, "version": "sbc-security-20261015",
+            return self._json({"ok": True, "version": "sbc-workbench-20261212",
                                "busy": SESSION.busy, "running": AUTOMATION.status()["running"]})
         if not self._authorized(write=path not in ("/", "/index.html", "/api/status", "/api/auto")):
             return
@@ -2590,6 +2571,12 @@ class Handler(BaseHTTPRequestHandler):
                 "selected": SESSION.selected_count(),
                 "dirty": SESSION.dirty,
             })
+        if path == "/api/workbench":
+            try:
+                return self._json(maintenance_overview())
+            except Exception as exc:
+                SESSION.log(f"SBC 核对失败：{exc}")
+                return self._json({"ok": False, "error": "未能完整读取 8001 或 Admin，请查看运行记录。"})
         if path == "/api/rows":
             return self._json({"ok": True, **_list_state(),
                                "count": len(SESSION.rows), "dirty": SESSION.dirty,
@@ -2685,6 +2672,8 @@ class Handler(BaseHTTPRequestHandler):
                         "unit_price_per_1k": str(coin.unit_price_per_1k),
                         "price_per_100k": str(coin.price_per_100k)}
             return run(pricing_call)
+        if path == "/api/reward-preview":
+            return run(reward_preview, body)
         if path == "/api/readonly":
             return run(do_readonly_check)
         if path == "/api/goods":
@@ -2761,6 +2750,33 @@ class Handler(BaseHTTPRequestHandler):
 
 def _auto_settings_load() -> auto_flow.AutoSettings:
     return auto_flow.AutoSettings(AUTO_SETTINGS).load()
+
+
+def reward_preview(body):
+    sid = str(body.get("sid") or "")
+    catalog = sbc_db.Catalog.fetch(trigger=False, log=SESSION.log,
+                                   max_age_hours=_auto_settings_load().data["sbc_db_max_age_hours"])
+    item = catalog.items.get(sid, {})
+    if sbc_art.reward_id(item):
+        try:
+            card = sbc_art.reward_card(item, sbc_art.player_rows())
+            if card:
+                data, size, source = sbc_art.render(card)
+                return {"ok": True, "image": base64.b64encode(data).decode("ascii"),
+                        "size": size, "source": source}
+        except Exception as exc:
+            SESSION.log(f"SBC {sid} 预览图失败：{type(exc).__name__}")
+    return {"ok": False, "error": "没有可确认的同卡成品图或合成素材，保留原图源。"}
+
+
+def maintenance_overview(*, record=False):
+    settings = _auto_settings_load().data
+    catalog = sbc_db.Catalog.fetch(trigger=False, log=SESSION.log,
+                                   max_age_hours=settings["sbc_db_max_age_hours"])
+    models = _all_models(ac.CID_SBC)
+    goods = _build_rows(_paged_goods(cid=ac.CID_SBC, site_id=266))
+    return sbc_board.overview(SESSION.client, catalog, models, goods, settings,
+                              OUTPUT_DIR / "sbc_monitor.json", record=record)
 
 
 def _step_fetch_sbc() -> dict:
@@ -2853,27 +2869,35 @@ def _step_fetch_rates() -> dict:
 
 def _step_fill_coins() -> dict:
     """⑦ 按 SBC 模型 set_id 填金币。没有 set_id 的模型沿用标题匹配。"""
-    SESSION.sbc_coins_ready.clear()
     items = sbc_models.collected_coins(SESSION.client, SESSION.rows, SESSION.goods_rows, SESSION.log)
     if not items:
         return {"ok": True, "filled": 0, "message": "没有匹配到任何采集金币价"}
     result = do_save_settings({"items": items})
     if result.get("ok"):
-        SESSION.sbc_coins_ready.update(item["model_id"] for item in items if "title" not in item)
         result["filled"] = len(items)
         result["message"] = f"已写入 {len(items)} 条本轮匹配的金币数"
     return result
 
 
 def _step_reprice() -> dict:
-    """⑧ 改价：SBC 使用本轮按模型匹配的金币数，Packs 沿用原流程。"""
+    """只向 Packs 提交改价。"""
     if not SESSION.goods_rows:
         return {"ok": False, "error": "还没有拉取后台现价，改不了"}
     items = [{"goods_id": row.goods_id} for row in SESSION.goods_rows
-             if row.kind != "SBC" or row.model_id in SESSION.sbc_coins_ready]
+             if row.kind == "Packs"]
     if not items:
-        return {"ok": True, "updated": 0, "message": "本时段没有匹配到采集金币价的在售商品"}
+        return {"ok": True, "updated": 0, "message": "本轮没有在售 Packs"}
     return do_reprice({"items": items})
+
+
+def _step_monitor():
+    # 监控故障单独记录，不能阻断原有 Packs 改价或过期下架。
+    try:
+        result = maintenance_overview(record=True)
+        return {"ok": True, "message": f"MMOEXP 核对 {result['monitored']} 个模型，{result['alerts']} 个异常，{result['gaps']} 个缺资料"}
+    except Exception as exc:
+        SESSION.log(f"价格监控不可用：{exc}")
+        return {"ok": True, "warning": True, "message": "价格监控未完成，请查运行记录"}
 
 
 def _step_delist() -> dict:
@@ -2916,6 +2940,7 @@ AUTOMATION.bind({
     "fetch_rates": _step_fetch_rates,
     "fill_coins": _step_fill_coins,
     "reprice": _step_reprice,
+    "monitor": _step_monitor,
     "delist": _step_delist,
     "log": SESSION.log,
     "session": SESSION,
@@ -2928,7 +2953,7 @@ PAGE = (
     '<head>\n'
     '<meta charset="utf-8">\n'
     '<meta name="viewport" content="width=device-width, initial-scale=1">\n'
-    '<title>FC27 SBC 上架工具</title>\n'
+    '<title>FC27 SBC 维护台</title>\n'
     '<style>\n'
     '  :root {\n'
     '    --bg:#f5f7fa; --card:#ffffff; --line:#dde3ea; --text:#16202c;\n'
@@ -3071,22 +3096,22 @@ PAGE = (
     '</head>\n'
     '<body>\n'
     '<header>\n'
-    '  <h1>FC27 SBC 上架工具</h1>\n'
+    '  <h1>FC27 SBC 维护台</h1>\n'
     '  <span id="state" class="badge">未登录</span>\n'
     '  <span class="hint" id="scope"></span>\n'
     '  <span style="flex:1"></span>\n'
     '</header>\n'
     '\n'
     '<main>\n'
-    '  <div class="card">\n'
-    '    <h2>① 后台会话</h2>\n'
+    '  <div data-pane="records" hidden class="card">\n'
+    '    <h2>Admin 连接</h2>\n'
     '    <p class="hint">后台会话由 FS 统一管理，当前状态见顶部指示。</p>\n'
     '    <button onclick="api(\'/api/readonly\',{}).then(show)">后台只读检查</button>\n'
     '  </div>\n'
     '\n'
-    '  <div class="split">\n'
+    '  <div data-pane="list" hidden class="split">\n'
     '    <div class="card">\n'
-    '      <h2>② 采集 SBC / Packs</h2>\n'
+    '      <h2>采集商品</h2>\n'
     '      <div class="row">\n'
     '        <label>金币价下限</label><input id="min_coins" class="w-sm" value="10000">\n'
     '      </div>\n'
@@ -3106,18 +3131,11 @@ PAGE = (
     '        <button class="primary" onclick="doFetch()">开始采集 SBC</button>\n'
     '        <button class="primary" onclick="doFetchPacks()">采集 Packs（FUTGenie）</button>\n'
     '      </div>\n'
-    '      <div class="hint">SBC 按自动化设置选择来源，按 set_id 同步，主机金币价须高于下限。<br>\n'
-    '        <b>Packs 源 = futgenie.gg</b>：只收列表页<b>右上角有倒计时</b>的 pack\n'
-    '        （还在架上架中的），进详情页采<b>全名</b>与<b>精确金币价</b>，\n'
-    '        归 <b>10255 In-Game Packs</b>（上架不收手续费）。<br>\n'
-    '        采集同时会和采集站<b>对齐</b>：已下架的行删掉、还在架的行刷新 ——\n'
-    '        SBC 按期次刷新，Packs 继续按原规则同步。<br>\n'
-    '        图标会自动修复：下载后<b>自动裁掉透明边、放大到 400×400 并锐化</b>，\n'
-    '        原始图另存在 cache/icons_raw 不动。</div>\n'
+    '      <div class="hint">SBC 按 Set ID 同步。Packs 从 FUTGenie 读取限时商品。</div>\n'
     '    </div>\n'
     '\n'
     '    <div class="card">\n'
-    '      <h2>③ 计价</h2>\n'
+    '      <h2>新模型初始价格</h2>\n'
     '      <div class="row">\n'
     '        <label>游戏区服</label>\n'
     '        <select id="area"></select>\n'
@@ -3127,17 +3145,17 @@ PAGE = (
     '        <label>金币单价</label><input id="unit_price" class="w-md"><span class="hint">USD / 1K 金币</span>\n'
     '      </div>\n'
     '      <div class="row">\n'
-    '        <label for="markup">SBC 加成</label><input id="markup" class="w-sm">\n'
+    '        <label for="markup">SBC 初始加成</label><input id="markup" class="w-sm">\n'
     '        <label for="pack_markup">Pack 加成</label><input id="pack_markup" class="w-sm">\n'
     '        <label>固定手续费</label><input id="base_fee" class="w-sm">\n'
     '        <label><input type="checkbox" id="skip_existing" checked> 跳过已存在（SBC 始终去重）</label>\n'
     '      </div>\n'
-    '      <div class="hint">单价 = (金币 × 每金币价 + 手续费) × 加成，价源：mmoexp.com/ajax/goods</div>\n'
+    '      <div class="hint">仅用于新增模型。已有 SBC 售价由 Admin 脚本维护。</div>\n'
     '    </div>\n'
     '  </div>\n'
     '\n'
-    '  <div class="card">\n'
-    '    <h2>④ 上架 · 可逐条勾选 / 改标题 / 换图 / 删除</h2>\n'
+    '  <div data-pane="list" hidden class="card">\n'
+    '    <h2>核对上架清单</h2>\n'
     '    <div class="row">\n'
     '      <label>导入表</label><input id="import_path" class="w-lg">\n'
     '      <button onclick="reloadRows()">重新载入</button>\n'
@@ -3153,20 +3171,15 @@ PAGE = (
     '      <span class="hint" id="counts">未载入</span>\n'
     '      <span style="flex:1"></span>\n'
     '      <button onclick="doPreview()">预览（不改后台）</button>\n'
-    '      <button class="danger" onclick="doExecute()">上架已勾选</button>\n'
+    '      <button class="danger" onclick="doExecute()">执行上架与换期</button>\n'
     '    </div>\n'
-    '    <div class="hint" style="margin-bottom:6px">\n'
-    '      只有 <b>勾选</b> 的行会被上架；点「改标题/图」可改产品名称和图片，点「删除」把这条从列表去掉。\n'
-    '      改完记得点「保存改动」写回导入表（覆盖前会自动备份一份）。<br>\n'
-    '      图片在采集时会<b>自动修复</b>；想按新尺寸重做一遍就点「一键修复图片」（始终从原始图重算，不会越修越糊）。<br>\n'
-    '      给<b>已经在架上的商品</b>换带水印的图，不在这一节 —— 见 ⑤ 按区改价里的「<b>一键添加水印</b>」。\n'
-    '    </div>\n'
+    '    <div class="hint">新球员奖励优先取同卡成品图，再尝试合成。保存仅更新导入表。执行会实际上架或换期。</div>\n'
     '    <div class="hint" id="plan"></div>\n'
     '    <div class="scroll" style="margin-top:10px">\n'
     '      <table class="grid">\n'
     '        <thead><tr>\n'
     '          <th><input type="checkbox" id="check_all" onclick="selectAll(this.checked)" title="全选 / 全不选"></th>\n'
-    '          <th>图</th><th>产品名称</th><th>金币价</th><th>单价</th>\n'
+    '          <th>图</th><th>产品名称</th><th>主机 / PC 金币</th><th>初始价</th>\n'
     '          <th>状态</th><th>模型 ID</th><th>操作</th>\n'
     '        </tr></thead>\n'
     '        <tbody id="rows"><tr><td colspan="8" class="hint">还没有数据，先「重新载入」或采集</td></tr></tbody>\n'
@@ -3174,25 +3187,20 @@ PAGE = (
     '    </div>\n'
     '  </div>\n'
     '\n'
-    '  <div class="card">\n'
-    '    <h2>⑤ 按区改价 · SBC / Packs</h2>\n'
+    '  <div data-pane="tools" hidden class="card">\n'
+    '    <h2>在售图片与 Packs 改价</h2>\n'
     '    <div class="row">\n'
-    '      <label for="rp_markup">SBC 加成</label>\n'
-    '      <input id="rp_markup" class="w-sm" value="1.1" onchange="rpMarkupChanged()" title="SBC 默认加成。可在表格中逐行覆盖。">\n'
+    '      <input id="rp_markup" type="hidden" value="1.1">\n'
     '      <label for="rp_pack_markup">Pack 加成</label>\n'
     '      <input id="rp_pack_markup" class="w-sm" value="1.1" onchange="rpMarkupChanged()" title="Pack 默认加成。可在表格中逐行覆盖。">\n'
-    '      <label title="这是**全局**值。表格里每一行 SBC 都能单独覆盖它。">手续费<span class="hint">全局</span></label>\n'
-    '      <input id="rp_fee" class="w-sm" value="0.24" onchange="rpFeeChanged()"\n'
-    '             title="**全局**每份固定手续费：所有没在表格里单独设过的 SBC 都用它；Packs 恒计 0。想给某一个 SBC 单独定，直接改表格里「手续费」列那一格。">\n'
+    '      <input id="rp_fee" type="hidden" value="0.24">\n'
     '      <label>站点</label>\n'
     '      <select id="rp_site" title="后台在售表按站点铺开：一个产品 × 18 站点 × 3 区服 = 54 行，所以必须选定站点">\n'
     '        <option value="0">0 ALL（改价用）</option>\n'
     '      </select>\n'
     '      <label>类目</label>\n'
     '      <select id="rp_mode">\n'
-    '        <option value="all">SBC + Packs（9625 / 9629，含底下所有叶子）</option>\n'
-    '        <option value="sbc">只要 SBC（9625，含 SBC Players / Upgrade）</option>\n'
-    '        <option value="pack">只要 Packs（9629，含 In-Game Packs）</option>\n'
+    '        <option value="pack">Packs · 改价及水印</option><option value="sbc">SBC · 仅图片及保护</option>\n'
     '      </select>\n'
     '      <button id="rp_load" class="primary" onclick="rpLoad()">拉取后台各区现价</button>\n'
     '      <button id="rp_wm" class="primary" onclick="rpWatermark()"\n'
@@ -3201,46 +3209,9 @@ PAGE = (
     '· **只处理勾选的行**；按「模型」去重 —— 模型图是全站点共用的，勾同一模型的 3 行只处理 1 次。\n'
     '· 已经加过印的会被跳过（工具认自己上次传上去的那个附件 id），不会叠第二层。\n'
     '· 后台会顺手把这些模型的「上架时间」刷成当前时刻 —— 后台自己在界面里改图也一样。">一键添加水印</button>\n'
-    '      <button onclick="rpSaveSettings()">保存金币数/每金币价/手续费/加成</button>\n'
+    '      <button onclick="rpSaveSettings()">保存 Packs 参数</button>\n'
     '    </div>\n'
-    '    <div class="hint" style="margin-bottom:6px">\n'
-    '      价格口径（<b>SBC 与 Packs 不一样</b>）：\n'
-    '      <br>\n'
-    '      · <b>SBC</b>：<b>目标价 = (金币数 × 每金币价 + 手续费) × 加成</b>\n'
-    '      <br>\n'
-    '      · <b>Packs</b>：<b>目标价 = (金币数 × 每金币价) × 加成</b>（不收手续费）\n'
-    '      <br>\n'
-    '      手续费默认 <b>0.24</b>，在乘法之后、加成之前加 —— 是 <code>(金币×每金币价 + 0.24) × 加成</code>，\n'
-    '      不是 <code>金币×每金币价×加成 + 0.24</code>。\n'
-    '      <br>\n'
-    '      <b>手续费可以逐行改</b>：顶部那个框是 <b>全局值</b>（所有没单独设过的 SBC 都用它），\n'
-    '      表格里「手续费」列 <b>每一行 SBC 都能单独覆盖</b> —— 改哪行就哪行生效，旁边会标 <b>「已单独设」</b>；\n'
-    '      把那一格清空 = 取消单独设置，回落全局值。<b>Packs 恒不计手续费</b>，那一格不可编辑。\n'
-    '      <br>\n'
-    '      <b>加成也可以逐行改</b>：顶部按 SBC 和 Pack 分别设置默认加成，表格里「加成」列\n'
-    '      <b>每一行都能单独覆盖</b>（SBC 和 Pack 都支持单独设置）。\n'
-    '      改哪行就哪行生效，旁边会标 <b>「已单独设」</b>；把那一格清空 = 取消单独设置，回落到对应类目的默认加成。\n'
-    '      <b>加成必须大于 0</b>，不想加成请填 <b>1</b>。\n'
-    '      <br>\n'
-    '      <b>金币数</b>：该 SBC 在游戏里要花多少金币（点「用采集的金币价」按产品名带出，Packs 没有 futbin 数据需手填）。\n'
-    '      <br>\n'
-    '      <b>每金币价</b>：金币的市场单价。点 <b>「按 MMOEXP 取回最新每金币价」</b> 按区服自动填\n'
-    '      （和 ③ 计价面板同一个来源；<b>每次点都真联网取最新，不读缓存</b>），\n'
-    '      也可以逐行手改；两者都可保存。\n'
-    '      <br>\n'
-    '      表格里现价下面那行是<b>后台当前合多少每金币</b>（= 现价 ÷ 每份数量 ÷ 金币数），\n'
-    '      <b>只用于对比</b> —— 拿它当输入的话金币数会被约掉，所以不参与计算。\n'
-    '      <br>\n'
-    '      <b>只列出状态亮的行</b>（状态灭的已直接隐藏，日志里会写隐藏了几条）。\n'
-    '      站点默认 <b>0 ALL</b>（与后台页面一致）：每个产品只出 3 行（PC / Xbox / PS5）。\n'
-    '      选具体站点则改该站点自己的价格；选「全部站点」会把 18 个站点铺开 —— 同一产品会出现 54 行，看起来像重复，一般不用。\n'
-    '      <br>\n'
-    '      <b>图片列</b> 显示的是这个产品<b>当前挂在后台</b>的那张图（就是这个模型前台在用的图）。\n'
-    '      <b>勾选</b>要处理的行，再点 <b>「一键添加水印」</b>：工具把图抓下来叠上 MMOEXP 水印，\n'
-    '      再<b>写回产品模型</b> —— <b>前台真的会换图</b>（不是只换本地那份）。\n'
-    '      同一模型的多行会显示同一张图（模型图<b>全站点共用</b>），所以勾 3 行也只处理 1 次；\n'
-    '      已经加过印的会自动跳过，<b>不会叠第二层</b>。\n'
-    '    </div>\n'
+    '    <div class="hint">SBC 仅维护图片和下架保护。Packs 按金币数 × 每金币价 × 加成计算，保留现有折扣。</div>\n'
     '    <div class="row">\n'
     '      <button id="rp_getrate" class="primary" onclick="rpFetchRates()"\n'
     '              title="按区服（PS5 / Xbox / PC）从 MMOEXP 取**最新**每金币价，填进「每金币价」列并重算目标价。\n'
@@ -3252,7 +3223,7 @@ PAGE = (
     '      <button onclick="rpPermCheck()" title="只读检查：当前登录账号的角色里有没有改价要用的权限节点（goods/goods/edit）。改价报 401 时先点这个。">权限自检</button>\n'
     '      <span style="flex:1"></span>\n'
     '      <span class="hint" id="rp_counts">未拉取</span>\n'
-    '      <button class="danger" onclick="rpApply()">改价（只改亮的行）</button>\n'
+    '      <button class="danger" onclick="rpApply()">提交 Packs 改价</button>\n'
     '    </div>\n'
     '    <div class="hint" id="rp_plan"></div>\n'
     '    <div class="scroll" style="margin-top:10px">\n'
@@ -3267,21 +3238,22 @@ PAGE = (
     '          <th>每份数量</th><th>现价<br><span class="th-sub">反推每金币价</span></th>\n'
     '          <th>金币数<br><span class="th-sub">可填可存</span></th>\n'
     '          <th>每金币价<br><span class="th-sub">可填可存</span></th>\n'
-    '          <th>手续费<br><span class="th-sub">SBC 可逐行改</span></th>\n'
+    '          <th>手续费<br><span class="th-sub">Packs 免收</span></th>\n'
     '          <th>加成<br><span class="th-sub">可逐行改</span></th><th>目标价</th>\n'
     '        </tr></thead>\n'
     '        <tbody id="rp_rows"><tr><td colspan="13" class="hint">还没有数据，先「拉取后台各区现价」</td></tr></tbody>\n'
     '      </table>\n'
     '    </div>\n'
     '\n'
-    '    <div class="card">\n'
-    '      <h2>⑥ 自动化 · 定时采集改价 / 自动下架</h2>\n'
+    '  </div>\n'
+    '    <div data-pane="auto" hidden class="card">\n'
+    '      <h2>定时维护与到期下架</h2>\n'
     '      <div class="auto-grid">\n'
     '        <div class="auto-box" id="auto_pipeline_box">\n'
     '          <div class="auto-head">\n'
     '            <label class="auto-toggle" title="点击开关"><input type="checkbox" id="auto_enabled" onchange="autoSave({enabled: this.checked})">\n'
     '              <span class="auto-slider"></span></label>\n'
-    '            <b>自动采集改价</b>\n'
+    '            <b>自动维护</b>\n'
     '            <span class="auto-state" id="auto_pipeline_state">已停用</span>\n'
     '          </div>\n'
     '          <div class="row">\n'
@@ -3294,25 +3266,19 @@ PAGE = (
     '          <div class="row">\n'
     '            <label for="auto_sbc_source">SBC 来源</label>\n'
     '            <select id="auto_sbc_source" onchange="autoSave({sbc_source: this.value})">\n'
-    '              <option value="legacy">现有来源 + 数据站对比</option><option value="db">SBC 数据站</option>\n'
+    '              <option value="legacy">备用源 + 数据站对比</option><option value="db">8001 数据站（主源）</option>\n'
     '            </select>\n'
     '            <label for="auto_sbc_db_age">数据站有效期（小时）</label>\n'
     '            <input type="number" id="auto_sbc_db_age" min="1" max="24" step="1" value="3" class="w-xs" onchange="autoSave({sbc_db_max_age_hours: this.value})">\n'
     '          </div>\n'
     '          <div class="row">\n'
     '            <label>上架计价</label>\n'
-    '            <label class="hint-inline" for="auto_markup">SBC 加成</label><input id="auto_markup" class="w-xs" placeholder="默认 1.1" onchange="autoSave({markup: this.value})">\n'
+    '            <label class="hint-inline" for="auto_markup">SBC 初始加成</label><input id="auto_markup" class="w-xs" placeholder="默认 1.1" onchange="autoSave({markup: this.value})">\n'
     '            <label class="hint-inline" for="auto_pack_markup">Pack 加成</label><input id="auto_pack_markup" class="w-xs" placeholder="默认 1.1" onchange="autoSave({pack_markup: this.value})">\n'
     '            <label class="hint-inline">手续费</label><input id="auto_fee" class="w-xs" placeholder="默认 0.24" onchange="autoSave({fee: this.value})">\n'
     '          </div>\n'
     '          <div class="auto-steps" id="auto_steps"></div>\n'
-    '          <div class="hint">到点自动执行整条链：<b>① 采集 SBC→ ② 采集 Packs（FUTGenie）→\n'
-    '            ③ 上架 → ④ 拉取后台各区现价 → ⑤ 一键添加水印 → ⑥ 按 MMOEXP 取回最新每金币价 →\n'
-    '            ⑦ 用采集的金币价 → ⑧ 改价</b>。\n'
-    '            上架先匹配 set_id，同名新一期符合条件时沿用原在售模型。\n'
-    '            <b>水印只加本轮新上架的那几个模型</b>（台账幂等，已加印的自动跳过）；\n'
-    '            取每金币价<b>不覆盖</b>你单独手改过的行；改价只动「状态亮的」行。\n'
-    '            你正在用工具时（面板忙）会自动推迟，不会抢锁。</div>\n'
+    '          <div class="hint">采集 → 上架与换期 → 新品水印 → 更新 Packs 价格 → 监控 SBC。在售 SBC 由 Admin 改价。</div>\n'
     '        </div>\n'
     '        <div class="auto-box" id="auto_delist_box">\n'
     '          <div class="auto-head">\n'
@@ -3347,7 +3313,7 @@ PAGE = (
     '              <b>最近运行</b> <span id="auto_hist_sum">（还没有记录）</span>\n'
     '            </summary>\n'
     '            <div id="auto_hist" class="auto-steps" style="margin-top:6px"><span class="hint">还没有运行历史</span></div>\n'
-    '            <div class="hint">采集改价 / 自动下架各算一轮；页面日志只保留最近 600 条，更早的就看这里。</div>\n'
+    '            <div class="hint">商品维护 / 自动下架各算一轮；页面日志只保留最近 600 条，更早的就看这里。</div>\n'
     '          </details>\n'
     '          <div class="hint">有 set_id 的 SBC 按数据站的精确截止时间下架。\n'
     '            无 set_id 的 SBC 和 Packs 继续按导入表标题核对，忽略重复规则后缀。\n'
@@ -3357,9 +3323,8 @@ PAGE = (
     '        </div>\n'
     '      </div>\n'
     '    </div>\n'
-    '  </div>\n'
     '\n'
-    '  <div class="card">\n'
+    '  <div data-pane="records" hidden class="card">\n'
     '    <h2>操作日志</h2>\n'
     '    <pre id="log"></pre>\n'
     '  </div>\n'
@@ -3452,7 +3417,7 @@ PAGE = (
     "  if (typeof data.selected_ready === 'number') {\n"
     "    document.getElementById('plan').textContent =\n"
     '      `已勾选 ${data.selected} / 共 ${data.count ?? data.total} 条 → ` +\n'
-    '      `可新增 ${data.selected_ready}、后台已存在 ${data.selected_duplicate}；` +\n'
+    '      `可新增 ${data.selected_ready}，已匹配 ${data.selected_duplicate}，其中期次更新 ${data.changes ?? data.set_id?.fixed ?? 0}；` +\n'
     '      `(全部行中可新增 ${data.ready}、已存在 ${data.duplicates}、无效 ${data.invalid})`;\n'
     '  }\n'
     '  if (data.rows) renderRows(data.rows);\n'
@@ -3507,7 +3472,7 @@ PAGE = (
     '      <td><input type="checkbox" ${r.selected ? \'checked\' : \'\'} onchange="toggleRow(\'${uid}\', this.checked)"></td>\n'
     '      <td>${thumb}</td>\n'
     '      <td>${esc(r.title)}${r.remark ? \' <span class="hint">\' + esc(r.remark) + \'</span>\' : \'\'}${r.local_icon ? \' <span class="hint">·本机图</span>\' : \'\'}</td>\n'
-    "      <td>${r.coins ?? ''}</td>\n"
+    "      <td>${r.coins ?? '—'} / ${r.coins_pc ?? '—'}</td>\n"
     "      <td>${r.price ? '$' + esc(r.price) : ''}</td>\n"
     '      <td class="${statusClass(r.status)}">${esc(r.status)}</td>\n'
     '      <td>${esc(r.model_id)}</td>\n'
@@ -3696,11 +3661,11 @@ PAGE = (
     "  const badge = document.getElementById('state');\n"
     "  if (status.portal_role !== 'admin') {\n"
     "    badge.textContent = '只读访问 · 操作仅限现有管理员';\n"
-    "    document.querySelectorAll('button,input,select,textarea').forEach(el => { el.disabled = true; });\n"
+    "    document.querySelectorAll('[data-pane] button,[data-pane] input,[data-pane] select,[data-pane] textarea').forEach(el => { el.disabled = true; });\n"
     '    return;\n'
     '  }\n'
     '  if (status.logged_in) {\n'
-    "    badge.textContent = status.remembered ? '已登录（已记住，重启免登录）' : '已登录（会话仅在内存）';\n"
+    "    badge.textContent = status.remembered ? '已登录（已记住，重启免登录）' : 'Admin 已连接';\n"
     '  } else {\n'
     "    badge.textContent = status.remembered ? '未登录（有保存的登录态）' : '未登录';\n"
     '  }\n'
@@ -3803,7 +3768,7 @@ PAGE = (
     "      lines.push('（同名的不同期次按 set_id 分别记录。）');\n"
     '    }\n'
     '    if (lines.length) {\n'
-    "      alert(`扫描 ${s.scanned ?? '?'} 个 SBC，通过 ${s.passed ?? data.added ?? 0} 个（Players ${s.players ?? 0} / 其余 ${s.upgrades ?? 0}）。\\n\\n` + lines.join('\\n'));\n"
+    "      alert(`${data.message}　扫描 ${s.scanned ?? '?'} 个 SBC，通过 ${s.passed ?? data.added ?? 0} 个（Players ${s.players ?? 0} / 其余 ${s.upgrades ?? 0}）。\\n\\n` + lines.join('\\n'));\n"
     '    }\n'
     '  }\n'
     '}\n'
@@ -3862,7 +3827,7 @@ PAGE = (
     "    alert('一条都没勾选。先在上面的表格里勾选要上架的 SBC。');\n"
     '    return;\n'
     '  }\n'
-    "  if (!confirm('即将对【已勾选】的 SBC 执行：新增产品模型 + 站点全选(17) + 服务区全选(3)。\\n' +\n"
+    "  if (!confirm('即将对【已勾选】的 SBC 执行：新增模型并上架，更新匹配的期次。符合条件的 Marquee Matchups 新一期会恢复销售。\\n' +\n"
     "               '上架后商品会对顾客可见、可下单。\\n\\n确定继续吗？')) return;\n"
     "  show(await api('/api/execute', priceBody()));\n"
     '}\n'
@@ -4043,6 +4008,7 @@ PAGE = (
     '// 逐行加成（表格「加成」列）就靠这一行生效；读全局框的话，用户单独给某一行\n'
     '// 设了 1.5，画面上显示 1.5、算出来却是全局 1.3，你确认的价和提交的价就是两个数。\n'
     'function rpRecalcOne(row) {\n'
+    '  if (row.kind !== "Packs") { row.target = null; return; }\n'
     '  const coins = rpNum(row.coins);\n'
     '  const rate = rpNum(row.rate);\n'
     '  const markup = rpMarkupOf(row);\n'
@@ -4409,19 +4375,20 @@ PAGE = (
     '      <td>${siteTag}</td>\n'
     '      <td>${esc(r.area)}</td>\n'
     "      <td>${r.num ?? '—'}</td>\n"
-    '      <td>${esc(price)}<br><span class="hint">${implied || \'—\'}</span></td>\n'
+    '      ${r.kind !== "Packs" ? "<td colspan=6>Admin 维护价格 " + rpProtectCell(r) + "</td>" : `<td>${esc(price)}<br><span class="hint">${implied || \'—\'}</span></td>\n'
     '      <td><input class="w-sm" value="${esc(r.coins ?? \'\')}" placeholder="金币"\n'
     '           onchange="rpSetCoins(${r.goods_id}, this.value)"></td>\n'
     '      <td>${rateCell}</td>\n'
     '      <td>${feeCell}</td>\n'
     '      <td>${markupCell}</td>\n'
-    "      <td><b>${esc(r.target || '—')}</b>${rpProtectCell(r)}</td>\n"
+    "      <td><b>${esc(r.target || '—')}</b>${rpProtectCell(r)}</td>`}\n"
     '    </tr>`;\n'
     "  }).join('');\n"
     '}\n'
     '\n'
     'function rpPlan() {\n'
     '  const sel = GGOODS.filter(r => RP_SEL.has(r.goods_id));\n'
+    '  if (GGOODS.some(r => r.kind !== "Packs")) { document.getElementById("rp_plan").textContent = "已选 " + sel.length + " 行 · 仅维护图片和下架保护"; return; }\n'
     '  const ready = sel.filter(r => r.target);\n'
     '  const missing = sel.filter(r => !r.target);\n'
     '  const lackRate = missing.filter(r => rpNum(r.rate) === null).length;\n'
@@ -4608,10 +4575,11 @@ PAGE = (
     '  const noRate = GGOODS.filter(r => r.coins && rpNum(r.rate) === null).length;\n'
     '  alert(`按标题匹配到 ${hit} 行的金币数。` +\n'
     "        (noRate ? `\\n\\n还有 ${noRate} 行缺「每金币价」，点「按 MMOEXP 取回最新每金币价」就能出目标价。` : '') +\n"
-    '        `\\n\\n点「保存金币数/每金币价/手续费/加成」可持久化。`);\n'
+    '        `\\n\\n点「保存 Packs 参数」可持久化。`);\n'
     '}\n'
     '\n'
     'async function rpSaveSettings() {\n'
+    '  if (GGOODS.some(r => r.kind !== "Packs")) return;\n'
     "  const markup = document.getElementById('rp_markup').value;\n"
     "  const pack_markup = document.getElementById('rp_pack_markup').value;\n"
     '  // fee 也要一并落盘 —— 只发 markup/coins/rate 的话，改了手续费点保存会「存了个寂寞」\n'
@@ -4678,7 +4646,7 @@ PAGE = (
     '  if (ownMarkupN) {\n'
     '    tail += `\\n\\n有 ${ownMarkupN} 行的**加成**是单独设的（表格「加成」列标着「已单独设」），` +\n'
     '            `改顶部对应类目的加成不会动它们。\\n` +\n'
-    '            `   要让某一行跟着全局走：把那一格清空再点「保存金币数/每金币价/手续费/加成」。`;\n'
+    '            `   要让某一行跟着全局走：把那一格清空再点「保存 Packs 参数」。`;\n'
     '  }\n'
     '  alert(`已保存（SBC 加成 ${d.markup}，Pack 加成 ${d.pack_markup}，全局手续费 ${d.fee}，`\n'
     '        + `${d.saved} 条金币数、${d.rate_rows || 0} 条单独设的每金币价`\n'
@@ -4687,7 +4655,7 @@ PAGE = (
     '}\n'
     '\n'
     'async function rpApply() {\n'
-    '  const sel = GGOODS.filter(r => RP_SEL.has(r.goods_id) && r.live && r.target);\n'
+    '  const sel = GGOODS.filter(r => r.kind === "Packs" && RP_SEL.has(r.goods_id) && r.live && r.target);\n'
     '  if (!sel.length) {\n'
     '    const picked = GGOODS.filter(r => RP_SEL.has(r.goods_id) && r.live);\n'
     "    let why = '没有可改价的行。';\n"
@@ -4803,7 +4771,7 @@ PAGE = (
     '  if (!record) { box.innerHTML = \'<div class="hint" style="margin:0">还没有运行记录</div>\'; return; }\n'
     '  const steps = (record.steps || []).map(s => ({\n'
     "    name: s.name, detail: s.detail || '',\n"
-    "    state: s.ok ? 'ok' : 'fail'\n"
+    "    state: s.warning ? 'fail' : s.ok ? 'ok' : 'fail'\n"
     '  }));\n'
     '  const lines = [];\n'
     '  steps.forEach(s => lines.push(_autoStepRow(s)));\n'
@@ -4851,7 +4819,7 @@ PAGE = (
     "  document.getElementById('auto_enabled').checked = !!st.enabled;\n"
     "  document.getElementById('auto_schedule_anchor').value = st.schedule_anchor || '02:30';\n"
     "  document.getElementById('auto_schedule_interval').value = st.schedule_interval_hours ?? 4;\n"
-    "  document.getElementById('auto_sbc_source').value = st.sbc_source || 'legacy';\n"
+    "  document.getElementById('auto_sbc_source').value = st.sbc_source || 'db';\n"
     "  document.getElementById('auto_sbc_db_age').value = st.sbc_db_max_age_hours ?? 3;\n"
     "  document.getElementById('auto_markup').value = st.markup || '';\n"
     "  document.getElementById('auto_pack_markup').value = st.pack_markup ?? st.markup ?? '';\n"
@@ -4876,7 +4844,7 @@ PAGE = (
     '  // 收起时摘要行就够用：条数 + 最近一次的类型/时间/结果\n'
     '  const lastRow = rows[rows.length - 1];\n'
     '  if (sum) {\n'
-    "    const kind = lastRow.kind === 'delist' ? '自动下架' : '采集改价';\n"
+    "    const kind = lastRow.kind === 'delist' ? '自动下架' : '商品维护';\n"
     "    const when = String(lastRow.started_at || '').slice(0, 14) || '—';\n"
     "    const detail = (lastRow.steps || []).map(function (x) { return x.detail; }).filter(Boolean).join('；');\n"
     "    sum.textContent = '（' + rows.length + ' 条）最近：' + (lastRow.ok ? '✅' : '❌') + ' ' + kind + ' · ' + when\n"
@@ -4884,7 +4852,7 @@ PAGE = (
     "      + (detail ? ' · ' + detail.slice(0, 40) : '') + '\u3000— 点这里展开/收起';\n"
     '  }\n'
     '  box.innerHTML = rows.slice().reverse().map(function (r) {\n'
-    "    const kind = r.kind === 'delist' ? '自动下架' : '采集改价';\n"
+    "    const kind = r.kind === 'delist' ? '自动下架' : '商品维护';\n"
     "    const when = String(r.started_at || '').slice(0, 14) || '—';\n"
     "    const detail = (r.steps || []).map(function (x) { return x.detail; }).filter(Boolean).join('；');\n"
     "    const tail = (r.trigger === 'auto' ? '（定时）' : '（手动）');\n"
@@ -4894,6 +4862,7 @@ PAGE = (
     '}\n'
     '\n'
     'function autoRender(data) {\n'
+    '  document.dispatchEvent(new CustomEvent("sbc-schedule", {detail:data}));\n'
     '  const st = data.settings || {};\n'
     '  const running = data.running;\n'
     '  // 状态徽标\n'
@@ -4908,9 +4877,9 @@ PAGE = (
     "    : (st.delist_enabled ? `已启用 · 下次 ${data.next_delist || '—'}` : '已停用');\n"
     '  // 时间线\n'
     '  const last = data.last_pipeline || {};\n'
-    "  _renderSteps('auto_steps', running && running !== 'delist' ? { ...last, running: true } : last);\n"
+    "  _renderSteps('auto_steps', running && running !== 'delist' ? { ...last, running: true } : data.last_pipeline);\n"
     '  const lastD = data.last_delist || {};\n'
-    "  _renderSteps('auto_delist_steps', running === 'delist' ? { ...lastD, running: true } : lastD);\n"
+    "  _renderSteps('auto_delist_steps', running === 'delist' ? { ...lastD, running: true } : data.last_delist);\n"
     '  _renderHistory(data.history || []);\n'
     '}\n'
     '\n'
@@ -4925,7 +4894,7 @@ PAGE = (
     "    const rec = autoWasRunning === 'delist' ? data.last_delist : data.last_pipeline;\n"
     '    if (rec) {\n'
     '      const failed = (rec.steps || []).filter(s => !s.ok);\n'
-    "      alert(`自动化（${autoWasRunning === 'delist' ? '自动下架' : '采集改价'}）${rec.ok ? '全部完成' : '中途失败'}：\\n` +\n"
+    "      alert(`自动化（${autoWasRunning === 'delist' ? '自动下架' : '商品维护'}）${rec.ok ? '全部完成' : '中途失败'}：\\n` +\n"
     "        (rec.steps || []).map(s => `${s.ok ? '✓' : '✗'} ${s.name}${s.detail ? ' —— ' + s.detail : ''}`).join('\\n') +\n"
     "        (failed.length ? `\\n\\n失败原因见操作日志。` : ''));\n"
     '    }\n'
@@ -4949,7 +4918,7 @@ PAGE = (
     'async function autoRun(kind) {\n'
     "  if (!confirm(kind === 'delist'\n"
     "    ? '立即核对 SBC 截止与其余商品的导入表状态，并执行下架？\\n（保护名单继续生效）'\n"
-    "    : '立即跑一整轮：采集 → 上架 → 拉现价 → 水印 → 取每金币价 → 用采集金币价 → 改价？\\n（全程可能需要几分钟）')) return;\n"
+    "    : '立即跑一整轮：采集 → 上架 → 拉现价 → 水印 → 取每金币价 → Packs 改价 → SBC 只读监控？\\n（全程可能需要几分钟）')) return;\n"
     "  const data = await api('/api/auto/run', { kind });\n"
     '  if (data.ok) { autoWasRunning = kind; autoPoll(); }\n'
     '}\n'
@@ -4973,6 +4942,7 @@ PAGE = (
 # 云端部署：把 URL 前缀注入前端（本地 BASE_PREFIX 为空串，注入后是 ""）。
 # 前端所有 API 调用都经 `BASE + path` 拼接，路由侧用 _route_path() 剥前缀，两边对齐。
 PAGE = PAGE.replace("__BASE_PREFIX__", json.dumps(BASE_PREFIX))
+PAGE = PAGE.replace("</body>", (APP_DIR / "workbench.html").read_text(encoding="utf-8") + "</body>")
 
 
 def main() -> None:
@@ -5002,7 +4972,7 @@ def main() -> None:
     print("=" * 58)
     print()
 
-    # ⑥ 自动化调度（定时采集改价 / 自动下架）
+    # ⑥ 自动化调度（定时商品维护 / 自动下架）
     AUTOMATION.start()
 
     # 可选：恢复上次「记住的登录状态」（默认没有这个文件，就照常要求登录）

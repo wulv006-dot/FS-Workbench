@@ -146,6 +146,7 @@ class SbcRow:
         per_coin: Decimal,
         markup: Decimal = DEFAULT_MARKUP,
         base_fee: Decimal = BASE_FEE,
+        *, pc: bool = False,
     ) -> Optional[Decimal]:
         """优先使用表内单价；否则按 (金币 × 每金币价格 + 0.24) × 加成 计算。
 
@@ -160,11 +161,12 @@ class SbcRow:
 
         if self.price_usd is not None:
             return Decimal(self.price_usd).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
-        if self.coins is None:
+        coins = self.coins_pc if pc and self.cid not in PACKS_PRICE_CIDS else self.coins
+        if coins is None or (pc and self.cid not in PACKS_PRICE_CIDS and coins <= 0):
             return None
         fee = Decimal("0") if self.cid in PACKS_PRICE_CIDS else Decimal(str(base_fee))
         value = (
-            Decimal(str(self.coins)) * Decimal(str(per_coin)) + fee
+            Decimal(str(coins)) * Decimal(str(per_coin)) + fee
         ) * Decimal(str(markup))
         value = value.quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
         if value < PRICE_FLOOR:
