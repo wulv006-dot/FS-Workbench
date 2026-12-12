@@ -164,6 +164,102 @@ class ModelImageTests(unittest.TestCase):
             self.assertEqual(image.convert('RGBA').getextrema()[3], (200, 200))
         self.assertEqual(self.backend.writes, [])
 
+
+    @staticmethod
+    def card():
+        return {"FUTBIN ID": "400000", "playerid": "123", "resource_id": "456", "name": "Example",
+                "Rating": 90, "Position": "CM++", "AlternativePositions": "CM, CDM, RM", "Version": "Cup",
+                "PAC": 81, "SHO": 83, "PAS": 88, "DRI": 90, "DEF": 70, "PHY": 78}
+
+    def test_dynamic_composition_continues_with_original_even_when_route_paused(self):
+        from player_web.dynamic_update_service import _fetch_and_upload_image
+        from player_web.futgg_cards import CardFetchError
+        item = dict(source_row=self.card(), futbin_id="400000", image_refresh_planned=True,
+                    title_after="Example/90/CM++/Cup/Signature")
+        live = {"icon": 19, "_format": {"icon_format": "https://b2c-static.p2pah.cn/images/a.png"}}
+        original = Image.new("RGBA", (538, 662), "navy")
+        with patch("player_web.dynamic_update_service.fetch_dynamic_card_image",
+                   side_effect=CardFetchError("FUTGG_PROXY_UNAVAILABLE", ("proxy",))) as fetch, \
+             patch("player_web.card_composition._download", return_value=original), \
+             patch("player_web.dynamic_update_service.upload_image", return_value={"attachment_id": 42}) as upload:
+            for paused in ("", "FUTGG_PROXY_UNAVAILABLE"):
+                result = _fetch_and_upload_image(self.settings, self.backend, "run", item, live, paused)
+                self.assertEqual(result["attachment_id"], 42)
+                self.assertEqual(result["fetch_events"][-1], "CARD_COMPOSED_ADMIN")
+                self.assertEqual(result["fetch_failure"], "FUTGG_PROXY_UNAVAILABLE")
+                self.assertLessEqual(result["size"], 100000)
+        fetch.assert_called_once_with("123", "456")
+        self.assertEqual(upload.call_count, 2)
+
+    def test_selected_missing_icon_previews_composed_card_without_writes(self):
+        from player_web.model_image_service import create_auto_batch, stage_auto_image
+        card = {**self.card(), "futbin_id": 400000, "image": "https://cdn3.futbin.com/content/fifa27/img/players/p456.png"}
+        db = SimpleNamespace(list_players=lambda **kw: SimpleNamespace(items=[card], total=1),
+                             get_card=lambda fid: card)
+        with patch("player_web.model_image_service.player_client", return_value=db), \
+             patch("player_web.card_composition.player_client", return_value=db), \
+             patch("player_web.model_image_service.fetch_card_image", return_value=(b"invalid", ())), \
+             patch("player_web.card_composition._download", return_value=Image.new("RGBA", (300, 350), "blue")):
+            batch = create_auto_batch(self.settings, self.repo, self.backend, "operator", self.snapshot, [300000])
+            row = stage_auto_image(self.settings, self.backend, "operator", batch["batch_id"], 300000)
+            self.assertEqual(row["status"], "matched", row)
+            self.assertEqual(row["fetch_events"][-1], "CARD_COMPOSED_SOURCE")
+            self.assertTrue(prepare_image_plan(self.settings, self.repo, self.backend, "operator", batch["batch_id"]))
+        self.assertFalse(self.backend.writes)
+
+    def new_item(self):
+        plan = self.repo.save_plan("operator", {"scope_ids": ["400000"], "kind": "new_cards"})
+        item = {"futbin_id": "400000", "payload": {"icon": 0, "title": "Example/90/CM++/Cup",
+                "_format": {"icon_format": ""}}, "source_sha256": "abc", "auto_image": self.card()}
+        return self.execution(plan), item
+
+    def test_new_card_composes_and_reuses_upload_without_mutating_plan(self):
+        from player_web.direct_model_import import _with_card
+        execution, item = self.new_item()
+        art = {**item["auto_image"], "futbin_id": 400000,
+               "image": "https://cdn3.futbin.com/content/fifa27/img/players/p456.png"}
+        with patch("player_web.direct_model_import.fetch_dynamic_card_image",
+                   side_effect=StateError("FUTGG_CARD_NOT_FOUND")) as fetch, \
+             patch("player_web.card_composition._source_card", return_value=art), \
+             patch("player_web.card_composition._download", return_value=Image.new("RGBA", (300, 350), "blue")), \
+             patch("player_web.direct_model_import.upload_image", return_value={"attachment_id": 12345}) as upload:
+            for _ in range(2):
+                result = _with_card(self.settings, self.repo, self.backend, execution, item, None)
+                self.assertEqual(result["payload"]["icon"], 12345)
+                self.assertEqual(item["payload"]["icon"], 0)
+        fetch.assert_called_once_with("123", "456")
+        upload.assert_called_once()
+        self.assertFalse(upload.call_args.args[1].exists())
+        event = self.repo.get_execution(execution, "operator")["events"][-1]
+        self.assertEqual(event["detail"]["fetch_events"][-1], "CARD_COMPOSED_SOURCE")
+
+    def test_new_card_mismatched_art_is_skipped_not_bound(self):
+        from player_web.direct_model_import import _with_card
+        execution, item = self.new_item()
+        with patch("player_web.direct_model_import.fetch_dynamic_card_image", side_effect=StateError("FUTGG_HTTP_ERROR")), \
+             patch("player_web.card_composition.player_client") as db, \
+             patch("player_web.direct_model_import.upload_image") as upload:
+            db.return_value.get_card.return_value = {"futbin_id": 400000, "resource_id": 457, "playerid": 123}
+            self.assertIs(_with_card(self.settings, self.repo, self.backend, execution, item, None), item)
+            upload.assert_not_called()
+        event = self.repo.get_execution(execution, "operator")["events"][-1]
+        self.assertEqual(event["status"], "skipped")
+        self.assertIn("CARD_ART_MISMATCH", event["detail"]["fetch_events"])
+
+    def test_new_card_uploaded_unknown_does_not_replay_or_compose(self):
+        from player_web.direct_model_import import _with_card
+        from player_web.media_client import ImageUploadError
+        execution, item = self.new_item()
+        with patch("player_web.direct_model_import.fetch_dynamic_card_image", return_value=(png(), ())) as fetch, \
+             patch("player_web.card_composition._compose") as compose, \
+             patch("player_web.direct_model_import.upload_image", side_effect=ImageUploadError("IMAGE_UPLOAD_UNKNOWN")) as upload:
+            for _ in range(2):
+                with self.assertRaisesRegex(StateError, "IMAGE_UPLOAD_UNKNOWN"):
+                    _with_card(self.settings, self.repo, self.backend, execution, item, None)
+        compose.assert_not_called()
+        fetch.assert_called_once()
+        upload.assert_called_once()
+
     def test_duplicate_basename_and_case_duplicate_rejected(self):
         for names in [('400000.png', '400000.png'), ('400000.png', '400000.PNG'), ('400000.png', '400000.webp')]:
             with self.assertRaisesRegex(StateError, 'IMAGE_DUPLICATE_FILENAME'):

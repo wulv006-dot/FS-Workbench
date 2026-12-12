@@ -23,6 +23,12 @@
   };
 
   const errorText = {
+    CARD_COMPOSED_ADMIN: "已用同卡原图合成",
+    CARD_COMPOSED_SOURCE: "已用球员库肖像合成",
+    CARD_FIELDS_INCOMPLETE: "合图所需的评分、位置或属性不完整",
+    CARD_ART_UNAVAILABLE: "同卡肖像暂不可用，待补图",
+    CARD_FONT_UNAVAILABLE: "合图字体不可用",
+    CARD_ART_MISMATCH: "合图素材与球员卡身份不一致",
     AWAITING_FULL_CARD: "等待完整卡图，属性和图标均未提交。",
     AUTH_REQUIRED: "请先连接或登录后台账号。",
     WRITE_DISABLED: "当前环境未开启动态更新写入开关或存在停写标记（STOP_WRITES）。",
@@ -531,7 +537,8 @@
               node("td", it.status ?? ""),
               node("td", iconText),
               node("td", [changeSummary, it.reason ? labelConflict(it.reason) : "",
-                it.image_result?.attempted && it.image_result.status === "fetch_failed" ? (it.image_result.fetch_events || []).join("；") : ""].filter(Boolean).join("；") || "—")
+                ...(it.image_result?.fetch_events || []).filter(code => it.image_result.status === "fetch_failed" ||
+                  String(code).startsWith("CARD_COMPOSED_")).map(code => errorText[code] || code)].filter(Boolean).join("；") || "—")
             );
             tbody.append(tr);
           }

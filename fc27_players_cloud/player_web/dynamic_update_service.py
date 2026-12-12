@@ -25,7 +25,7 @@ from 球员维护工具.player_database import PlayerDatabaseError
 from 球员维护工具.selection import extract_player_futbin_id
 from 球员维护工具.transformer import EN_HEADERS, RAW_HEADERS, RAW_TO_EN
 
-from .card_images import encode_card_image
+from .card_composition import obtain_card
 from .client_factory import player_client
 from .collection import collection_lock
 from .direct_model_payload import ATTRIBUTE_COLUMNS, _equivalent, _missing, _number, _selected, _text, _values
@@ -805,20 +805,17 @@ def _fetch_and_upload_image(
     client: Any,
     execution_id: str,
     item: Mapping[str, Any],
+    live: Mapping[str, Any],
+    paused: str = "",
 ) -> dict[str, Any]:
-    """获取 FUT.GG 完整卡图、压缩为 PNG/WebP 并单次 POST 上传。"""
+    """成品优先，取图失败时用同卡素材合成，上传只发一次。"""
     if not item.get("image_refresh_planned"):
         return {"attempted": False, "status": "disabled"}
-    player_id = str(item.get("player_id") or "")
-    resource_id = str(item.get("resource_id") or "")
-    if not player_id or not resource_id:
-        return {"attempted": False, "status": "ea_id_missing", "reason": "EA_CARD_ID_MISSING"}
     try:
-        raw_bytes, events = fetch_dynamic_card_image(player_id, resource_id)
-        encoded, (width, height) = encode_card_image(raw_bytes, "png", settings.image_output_format)
-    except (CardFetchError, StateError) as exc:
-        events = exc.events if isinstance(exc, CardFetchError) else []
-        return {"attempted": True, "status": "fetch_failed", "reason": str(exc), "fetch_events": events}
+        encoded, (width, height), events, failure = obtain_card(
+            settings, item["source_row"], item["title_after"], fetch_dynamic_card_image, live=live, paused=paused)
+    except CardFetchError as exc:
+        return {"attempted": True, "status": "fetch_failed", "reason": str(exc), "fetch_events": exc.events}
 
     staging_dir = settings.data_root / "dynamic_updates" / execution_id
     staging_dir.mkdir(parents=True, exist_ok=True)
@@ -832,7 +829,7 @@ def _fetch_and_upload_image(
             "attempted": True,
             "status": "upload_precheck_failed",
             "reason": str(exc),
-            "fetch_events": events,
+            "fetch_failure": failure, "fetch_events": events,
         }
     except ImageUploadError as exc:
         # 已发出上传 POST 但结果未知：向上抛出并锁任务，不重传
@@ -846,7 +843,7 @@ def _fetch_and_upload_image(
         "width": width,
         "height": height,
         "sha256": sha256,
-        "fetch_events": events,
+        "fetch_failure": failure, "fetch_events": events,
     }
 
 
@@ -977,15 +974,12 @@ def execute_dynamic_update_plan(
             image_result = (recovered_images or {}).get(model_id)
             if image_result is None and uploaded_only:
                 image_result = {"attempted": False, "status": "awaiting_card", "reason": "AWAITING_FULL_CARD"}
-            if image_result is None and image_access_error and item.get("image_refresh_planned"):
-                image_result = {"attempted": False, "status": "fetch_failed", "reason": "AWAITING_FULL_CARD", "fetch_events": [image_access_error]}
             if image_result is None:
-                image_result = _fetch_and_upload_image(settings, client, execution_id, item)
-                # A rotating proxy loses one exit, not the whole batch: keep trying
-                # the remaining cards on fresh exits. Only cooldown/unreachable
-                # channels stop the round.
-                if image_result.get("reason") in {"FUTGG_DIRECT_BLOCKED", "FUTGG_PAUSED", "FUTGG_PROXY_UNAVAILABLE"}:
-                    image_access_error = image_result["reason"]
+                image_result = _fetch_and_upload_image(settings, client, execution_id, item, live_before, image_access_error)
+                # Pause only the unavailable channel. Each remaining card still has its own artwork.
+                failure = image_result.get("fetch_failure") or image_result.get("reason")
+                if failure in {"FUTGG_DIRECT_BLOCKED", "FUTGG_PAUSED", "FUTGG_PROXY_UNAVAILABLE"}:
+                    image_access_error = failure
         except ImageUploadError as exc:
             unknown_count += 1
             repository.set_execution_item(execution_id, model_id, "unknown",
