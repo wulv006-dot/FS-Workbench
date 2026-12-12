@@ -5122,6 +5122,8 @@ class Integration(unittest.TestCase):
             pinned = self.service.source.read(self.now)
             self.assertEqual('high', pinned.stage_cohort(pinned.day, config)['customer-A']['tier'])
             latest = self.service.source.read(self.now, latest=True)
+            self.assertEqual({'customer-A': 'admin:266:future'},
+                             latest.latest_fc_order_keys({'customer-A'}, self.now))
             self.assertEqual({}, latest.stage_cohort(latest.day, config))
             recent = dict(latest.customer_groups(paid_window=(
                 datetime(2026, 10, 1, tzinfo=SH), datetime(2026, 10, 2, tzinfo=SH))))

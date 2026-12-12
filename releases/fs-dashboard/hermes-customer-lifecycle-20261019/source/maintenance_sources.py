@@ -649,7 +649,7 @@ class ProjectionFacts(Coverage):
         # visible in the current revision can veto outreach before the next day.
         with self.snapshot() as db:
             orders = latest_fc_order_keys(
-                self.identities.order(row) for batch in self._order_customer_batches(customers) for row in db.execute(
+                self.identities.order(dict(row)) for batch in self._order_customer_batches(customers) for row in db.execute(
                     'SELECT customer_id,order_key,paid_at FROM orders '
                     f'WHERE site=? AND gid=? AND valid=1 AND customer_id IN ({marks(batch)})', (SITE, GID, *batch))
                 if payment(row) <= at)
