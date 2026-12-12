@@ -994,7 +994,7 @@
     },
     {
       "id": "fc.marketing.retention-email",
-      "revision": "retention-email-20261211",
+      "revision": "retention-email-limit-20261212",
       "layer": "current",
       "status": "effective",
       "modules": [
@@ -1009,10 +1009,11 @@
       "source": {
         "path": "knowledge/customer-tracking/RETENTION-EMAIL.md",
         "hash_basis": "utf8_lf",
-        "sha256": "ca5cf015e1cb5d9ddec5f420c19f593abf8f118c748c08e595f260f61c8ebf99"
+        "sha256": "b01c2ac1908376184f8c3f131d68db7e1d7dff54e23c23383eb0e2bb9cf05db0"
       },
       "supersedes": [
-        "fc.marketing.retention-email@retention-email-20261209"
+        "fc.marketing.retention-email@retention-email-20261209",
+        "fc.marketing.retention-email@retention-email-20261211"
       ],
       "provenance": [
         {
@@ -1038,8 +1039,15 @@
           "date": "2026-12-11",
           "path": "docs/planning/customer-retention-upgrade-20261206/PLAN.md",
           "decision": "吴律确认群发显示名统一为 MMOEXP，按名单用途选择邮箱，并确定发送时段、草稿校对和回执补录时点。"
+        },
+        {
+          "kind": "direct_user",
+          "date": "2026-12-12",
+          "url": "https://github.com/wulv006-dot/FS-Workbench/pull/1614",
+          "decision": "吴律直接把自动邮件日上限由 180 提到 220（配置修订 20）；日上限以吴律当次决定为准，健康线红灯自动停发，绿黄灯作调整参考。"
         }
-      ]
+      ],
+      "knowledge_updated_at": "2026-12-12"
     },
     {
       "id": "fs.procurement.inputs",
@@ -1388,7 +1396,7 @@
     },
     {
       "id": "fs.customer.lifecycle",
-      "revision": "fc27-overall-maintenance-20261212",
+      "revision": "fc27-high-tier-coupons-20261212",
       "layer": "current",
       "status": "effective",
       "modules": [
@@ -1402,7 +1410,7 @@
       "source_commit": null,
       "source": {
         "path": "knowledge/customer-tracking/BUYER-ID-CANDIDATES.md",
-        "sha256": "9c8d3a1bb2394fafa451d0440d421a2db42f9b55eb8c723ae513d341601e1c13",
+        "sha256": "920c7380e1987eed28dabf10d300b7476508b05bb859e7670855ae9b45cbceb9",
         "hash_basis": "utf8_lf",
         "selector": {
           "start": "## 当前取数与维护",
@@ -1416,7 +1424,8 @@
         "fs.customer.lifecycle@buyer-candidates-20261110-v1",
         "fs.customer.lifecycle@users-v4-maintenance-20261125-v1",
         "fs.customer.lifecycle@fc27-mid-rpg-maintenance-20261209",
-        "fs.customer.lifecycle@fc27-maintenance-groups-20261209"
+        "fs.customer.lifecycle@fc27-maintenance-groups-20261209",
+        "fs.customer.lifecycle@fc27-overall-maintenance-20261212"
       ],
       "provenance": [
         {
@@ -1499,6 +1508,12 @@
           "kind": "project_contract",
           "date": "2026-12-12",
           "path": "docs/planning/users-cohort-maintenance-20261124/PHASE2-MAINTENANCE.md"
+        },
+        {
+          "kind": "direct_user",
+          "date": "2026-11-24",
+          "path": "docs/planning/users-cohort-maintenance-20261124/PHASE2-MAINTENANCE.md",
+          "decision": "吴律确认超高、高两档的沉默只预警，流失与长期流失分别用 1541/1539、1545/1543；12/12 读回生产规则快照一致后补入现行知识。"
         }
       ],
       "effective_at_basis": "2026-11-25 用户确认现行口径同步",
@@ -2723,11 +2738,11 @@
         "fs.procurement.inputs": "fc27-procurement-cost-20261202",
         "fs.learning.methods": "fs-learning-protocols-20261202",
         "fs.project.execution": "fs-public-project-20261202",
-        "fs.customer.lifecycle": "fc27-overall-maintenance-20261212",
+        "fs.customer.lifecycle": "fc27-high-tier-coupons-20261212",
         "fc.marketing.attribution": "fc27-mail-effects-20261209",
         "fs.product.identity": "d4-matched-gear-20261209",
         "fc.reporting.business": "fc27-coin-profit-metrics-20261211",
-        "fc.marketing.retention-email": "retention-email-20261211"
+        "fc.marketing.retention-email": "retention-email-limit-20261212"
       },
       "knowledge_updated_at": "2026-12-11"
     },
