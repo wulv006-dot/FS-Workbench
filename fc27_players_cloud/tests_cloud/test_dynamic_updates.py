@@ -436,7 +436,8 @@ class DynamicUpdateTests(unittest.TestCase):
             self.assertTrue(all(futgg_cards._stealth_launch()
                                 for _ in range(futgg_cards.STEALTH_MAX_LAUNCHES)))
             self.assertFalse(futgg_cards._stealth_launch())
-        stale = {"launches": futgg_cards.STEALTH_MAX_LAUNCHES, "since": 0.0}
+        stale = {"launches": futgg_cards.STEALTH_MAX_LAUNCHES,
+                 "since": time.monotonic() - futgg_cards.STEALTH_WINDOW_SECONDS - 1}
         with patch.object(futgg_cards, "_stealth_budget", stale):
             self.assertTrue(futgg_cards._stealth_launch())
 
