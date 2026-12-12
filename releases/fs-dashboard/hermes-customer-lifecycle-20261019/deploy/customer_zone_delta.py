@@ -180,6 +180,8 @@ IDENTITY_TARGETS = {f'source/{name}.py': f'/opt/fs-hermes-fc/{name}.py' for name
     'maintenance_service', 'maintenance_sources', 'maintenance_ledger', 'maintenance_mid', 'vip_maintenance',
     'maintenance_mail_recovery', 'tracking_controller', 'maintenance_email', 'maintenance_reminders')}
 SCOPES = {IDENTITY_SCOPE: (IDENTITY_TARGETS, set()),
+          'customer-zone-alias-followup-20261212': ({
+              'source/maintenance_service.py': TARGETS['source/maintenance_service.py']}, set()),
           'customer-zone-stock-slots-20261212': ({
               'source/maintenance_service.py': TARGETS['source/maintenance_service.py']}, set()),
           OVERALL_SCOPE: (OVERALL_TARGETS, set()),

@@ -167,9 +167,16 @@ def store_case_link(db, customer, case_id, status):
         db.execute('INSERT INTO maintenance_cases VALUES(?,?,?)', (customer, case_id, status))
 
 
+def case_bindings(db, customer):
+    aliases = customer.get('identity_link', {}).get('source_customer_ids', (customer['customer_id'],))
+    return {row['customer_id']: row for row in db.execute(
+        f'SELECT customer_id,case_id,status FROM maintenance_cases WHERE customer_id IN ({marks(aliases)})', aliases)}
+
+
 def case_binding(db, customer, *, entering_stage=False, case_index=None):
     ident = customer['customer_id']
-    prior = db.execute('SELECT case_id,status FROM maintenance_cases WHERE customer_id=?', (ident,)).fetchone()
+    bindings = case_bindings(db, customer)
+    prior = bindings.get(ident)
     if customer.get('email_conflict'):
         return None, 'pending_identity', [], [], 'email_conflict'
     if not valid_email(customer['email']):
@@ -182,7 +189,7 @@ def case_binding(db, customer, *, entering_stage=False, case_index=None):
         reason = 'email_case_conflict'
     elif len(exact) > 1:
         reason = 'multiple_open_cases'
-    if prior and prior['status'] == 'pending_identity':
+    if any(binding['status'] == 'pending_identity' for binding in bindings.values()):
         return None, 'pending_identity', exact, conflicts, reason
     ambiguous = bool(conflicts or len(exact) > 1)
     if prior is None and not ambiguous and exact and customer.get('identity_link'):
@@ -193,7 +200,7 @@ def case_binding(db, customer, *, entering_stage=False, case_index=None):
         return prior['case_id'], 'linked', exact, conflicts, None
     if prior and prior['status'] == 'linked':
         resolution = db.execute("SELECT after_json FROM maintenance_changes WHERE action='case_link' "
-                                'AND subject=? ORDER BY rowid DESC LIMIT 1', (ident,)).fetchone()
+                                f'AND subject IN ({marks(bindings)}) ORDER BY rowid DESC LIMIT 1', tuple(bindings)).fetchone()
         if resolution:
             selected = json.loads(resolution['after_json'])
             if (selected['case_id'] in exact and prior['case_id'] in (None, selected['case_id'])
@@ -762,7 +769,6 @@ class Maintenance:
             entries = {r['batch']: r for r in db.execute("""
                 SELECT e.*,v.body AS customer FROM maintenance_entries e JOIN maintenance_events v ON e.event_id=v.id
                 WHERE length(e.batch)>0 AND (e.state='issued' OR e.state='pending_register')""")}
-            cases = index_case_identities(db)
             candidates = []
             latest = {r['customer']:r for r in sorted(sent, key=lambda r: r['at'])}
             for cid, notice in latest.items():
@@ -774,8 +780,7 @@ class Maintenance:
                     continue
                 customer = json.loads(row['customer'])
                 if (customer.get('email_conflict') or email_key(customer.get('email')) != email_key(row['email'])
-                        or customer.get('stage') not in ('silent','lost','long_lost')
-                        or case_binding(db, customer, entering_stage=True, case_index=cases)[1] == 'pending_identity'):
+                        or customer.get('stage') not in ('silent','lost','long_lost')):
                     continue
                 entry = entry_view(row)
                 terms = coupon_terms(entry['rule_body'])
@@ -791,10 +796,24 @@ class Maintenance:
         if not candidates:
             return result
         facts = self.facts(latest=True)
+        owner = facts.canonical_customer
         keys = facts.latest_fc_order_keys({r['customer_id'] for r in candidates}, at)
         owners = facts.exact_customers({email_key(r['email']) for r in candidates})
-        candidates = [r for r in candidates if keys.get(r['customer_id']) == r['last_order_key']
-                      and owners.get(email_key(r['email'])) == r['customer_id']]
+        history = {owner(cid): when for cid, when in sorted(history.items(), key=lambda item: item[1])}
+        chosen = {owner(cid): batch for cid, batch in chosen.items()}
+        with self.ledger.db() as db:
+            cases = index_case_identities(db)
+            eligible = []
+            for row in candidates:
+                cid, batch, sent_at = row['customer_id'], row['batch'], row['sent']
+                person = owner(cid)
+                if (keys.get(cid) != row['last_order_key'] or owners.get(email_key(row['email'])) != person
+                        or chosen.get(person, batch) != batch or (person in history and history[person] >= sent_at)):
+                    continue
+                identity = dict(json.loads(entries[batch]['customer']), identity_link=facts.identity_evidence(cid))
+                if case_binding(db, identity, entering_stage=True, case_index=cases)[1] != 'pending_identity':
+                    eligible.append(row)
+            candidates = eligible
         if not candidates:
             return result
         begin = min(r['sent'] for r in candidates)
@@ -812,7 +831,7 @@ class Maintenance:
                 continue
             if row['expiry'] and row['expiry'] > at:
                 ready.append(row)
-        ready.sort(key=lambda r:(r['customer_id'] not in chosen, r['tier'] != 'ultra', r['expiry'], r['batch']))
+        ready.sort(key=lambda r:(owner(r['customer_id']) not in chosen, r['tier'] != 'ultra', r['expiry'], r['batch']))
         self.outreach.enrich(ready, at)
         # Contact reads can take several seconds. Recheck opt-outs before exposing the list.
         current = read_coupon_activity(suppressions=True)
@@ -820,23 +839,25 @@ class Maintenance:
             return dict(result, email_auto_available=False)
         used = {cid for cid, when in history.items() if when.astimezone(SHANGHAI).date() == day}
         with self.ledger.db(write=True) as db:
-            chosen = dict(db.execute('SELECT customer_id,batch FROM maintenance_whatsapp_daily WHERE day=?',
-                                     (day.isoformat(),)))
+            chosen = {owner(cid): batch for cid, batch in db.execute(
+                'SELECT customer_id,batch FROM maintenance_whatsapp_daily WHERE day=?', (day.isoformat(),))}
             for row in ready:
                 cid, batch = row['customer_id'], row.pop('batch')
-                if (row['channel'] != 'whatsapp' or cid in used or chosen.get(cid, batch) != batch
+                person = owner(cid)
+                if (row['channel'] != 'whatsapp' or person in used or chosen.get(person, batch) != batch
                         or email_key(row['email']) in current['suppressed']):
                     continue
-                if cid not in chosen:
+                if person not in chosen:
                     if len(used.union(chosen)) >= WHATSAPP_DAILY_LIMIT:
                         continue
                     db.execute('INSERT INTO maintenance_whatsapp_daily VALUES(?,?,?)', (day.isoformat(), cid, batch))
-                    chosen[cid] = batch
-                if sources is not None and cid not in sources:
+                    chosen[person] = batch
+                source = (sources.get(cid) or sources.get(person)) if sources is not None else None
+                if sources is not None and source is None:
                     continue
                 if any(row[k] != v for k, v in filters.items() if k != 'email_auto_filter'):
                     continue
-                row['sources'] = sources[cid]['sources'] if sources is not None else []
+                row['sources'] = source['sources'] if source is not None else []
                 row['expires_at'] = row.pop('expiry').isoformat()
                 row['strategy_zh'] = '只提醒原券，不另发券'
                 row['subject'] = ''
@@ -1442,13 +1463,20 @@ class Maintenance:
             ident = value or create_case(db, customer, at)
             # One stored owner per case. An existing alias owner retains its original link.
             linked = db.execute('SELECT customer_id FROM maintenance_cases WHERE case_id=?', (ident,)).fetchone()
+            pending = [dict(link) for link in case_bindings(db, customer).values()
+                       if link['customer_id'] != customer_id and link['status'] == 'pending_identity']
             store_case_link(db, customer_id, None if linked and linked['customer_id'] != customer_id else ident, 'linked')
+            for link in pending:
+                owner = link['customer_id']
+                db.execute("UPDATE maintenance_cases SET status='linked',case_id=? WHERE customer_id=?",
+                           (ident if link['case_id'] == ident else None, owner))
             after = {'selected': value, 'case_id': ident}
             resolution = dict(after, candidates=[exact if value else [ident], conflicts])
             if customer.get('identity_link'):
                 resolution['identity_link'] = customer['identity_link']
             db.execute('INSERT INTO maintenance_changes VALUES(?,?,?,?,?,?,?)',
-                       (request_id, actor, 'case_link', customer_id, 'null', canonical(resolution), stamp(at)))
+                       (request_id, actor, 'case_link', customer_id, canonical(pending) if pending else 'null',
+                        canonical(resolution), stamp(at)))
             return after
 
     def dispatched_view(self, day):

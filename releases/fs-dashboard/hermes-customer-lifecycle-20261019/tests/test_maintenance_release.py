@@ -107,6 +107,11 @@ class MaintenanceRelease(unittest.TestCase):
         self.assertEqual({'source/maintenance_service.py': '/opt/fs-hermes-fc/maintenance_service.py'}, targets)
         self.assertFalse(new_files)
 
+    def test_alias_followup_scope_only_replaces_the_existing_maintenance_program(self):
+        targets, new_files = delta.SCOPES['customer-zone-alias-followup-20261212']
+        self.assertEqual({'source/maintenance_service.py': '/opt/fs-hermes-fc/maintenance_service.py'}, targets)
+        self.assertFalse(new_files)
+
     def test_campaign_ga4_update_requires_three_installed_files(self):
         targets, new_files = delta.SCOPES['customer-zone-campaign-ga4-update-20261211']
         self.assertEqual({
