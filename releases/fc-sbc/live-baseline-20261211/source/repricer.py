@@ -436,6 +436,7 @@ class GoodsRow:
             # 光看 cid 数字分不出这行是 Upgrade 还是 SBC Players。
             "cid_name": cid_label(self.cid),
             "price": str(self.price) if self.price is not None else "",
+            "unit_price": str(self.raw.get("unit_price") if self.raw.get("unit_price") is not None else ""),
             "num": self.num,
             "discount": self.discount,
             "min_qty": self.min_qty,

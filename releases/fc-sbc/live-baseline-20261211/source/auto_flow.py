@@ -159,6 +159,8 @@ class AutoSettings:
                         value = Decimal(text)
                     except InvalidOperation:
                         raise ValueError(f"{label}应为数字，收到 {raw!r}") from None
+                    if key == "fee" and (not value.is_finite() or value < 0):
+                        raise ValueError("SBC 固定费用须为非负数字")
                     if key != "fee" and (not value.is_finite() or value <= 0):
                         raise ValueError(f"{label}必须大于 0")
                 if text != self.data[key]:

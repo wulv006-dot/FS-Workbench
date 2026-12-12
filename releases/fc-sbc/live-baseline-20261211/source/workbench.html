@@ -57,6 +57,72 @@ main button:focus-visible,main input:focus-visible,main select:focus-visible{out
  body main{padding:10px}body>header{padding:12px;gap:8px}
  main .card{padding:12px}#board .sb-bar{gap:9px}#sb-time{width:100%}
 }
+
+main .ops .card{padding:20px 22px;margin:0 0 16px}
+main .ops h2{margin:0;font-size:17px;line-height:1.55;letter-spacing:.01em}
+.ops :is(.line,.fields,.actions){display:flex;align-items:center;flex-wrap:wrap;gap:10px}
+.ops .line{justify-content:space-between;gap:12px 24px}
+.ops .fields{margin:16px 0 10px;align-items:end;gap:12px 20px}
+.ops .actions{margin:10px 0}
+.ops .fields>label:not(:has([type=checkbox])){display:grid;gap:5px;flex:1;min-width:132px}
+.ops .fields>label input:not([type=checkbox]),.ops .fields>label select{width:100%;min-width:0}
+.ops :is(input:not([type=checkbox]),select,button,textarea){font:inherit;font-size:13px;border-radius:7px;padding:8px 12px;min-height:36px}
+.ops input[type=checkbox]{accent-color:var(--accent);width:16px;height:16px;vertical-align:middle}
+.ops .card p,.ops small,.ops #dirty,.ops #rp_counts,.ops #counts,.ops #listing-summary{display:block;font-weight:400;color:var(--muted);font-size:13px;margin:5px 0;line-height:1.7}
+.ops #listing-summary{display:inline;margin-left:14px}
+.ops :is(.explain,#plan:not(:empty),#rp_plan:not(:empty)){padding:10px 14px;background:var(--fs-brand-soft,#edf1ff);color:var(--accent);border-radius:8px;font-size:13px;margin:14px 0}
+.ops :is(.divider,details){border-top:1px solid var(--line);padding-top:12px;margin-top:14px}
+.ops summary{font-weight:600;cursor:pointer;color:var(--accent);padding:3px 0}
+.ops #schedule-text{font-size:14px;color:var(--accent)}
+.ops :is(.auto-step,.auto-state,.auto-step .d){background:none;color:var(--muted);border:0;font-size:13px;text-align:left;line-height:1.7}
+.ops .auto-step{padding:9px 0;border-bottom:1px solid var(--line);gap:10px}
+.ops .auto-step .d{overflow-wrap:anywhere;max-width:58%}
+.ops :is(.auto-step.ok,.auto-state.on){color:var(--ok)}
+.ops .auto-step.fail{color:var(--danger)}
+.ops .auto-step.run{color:var(--warn)}
+.ops .scroll{margin-top:12px;max-height:62vh;border:1px solid var(--line);border-radius:9px}
+.ops table.grid{width:100%;font-size:13px}
+.ops .grid :is(td,th){text-align:left;vertical-align:middle;padding:10px 12px;color:var(--text);border:0;border-bottom:1px solid var(--line)}
+.ops .grid th{background:var(--bg);font-weight:500;color:var(--muted);white-space:nowrap}
+.ops .grid td small{font-size:12px;margin:2px 0;white-space:normal}
+.ops .grid td input:not([type=checkbox]){width:98px;padding:6px 8px;min-height:32px}
+.ops .pack-name{display:flex;align-items:center;gap:10px;min-width:180px;white-space:normal}
+.ops .pack-name .rp-pic{width:40px;height:52px;object-fit:contain;flex:none}
+.ops .grid .rp-mini{font-size:11px;min-height:0;padding:1px 6px}
+.ops .grid .price-change{color:var(--accent)}
+#pack-control .fields>label{max-width:190px}
+#pack-control .fields{align-items:end}
+.bundle-row{display:grid;grid-template-columns:minmax(170px,1.35fr) repeat(3,1fr) auto;gap:14px;align-items:center;border-top:1px solid var(--line);padding:16px 0}
+.bundle-row small{display:block;margin:4px 0;color:var(--muted)}
+.bundle-row .actions{flex-wrap:wrap}
+#bundle-policy,#bundle-note{color:var(--accent)}
+#bundle-editor .fields{margin-block:8px}
+#bundle-editor .fields label{max-width:330px}
+#bundle-log p{overflow-wrap:anywhere}
+@media(max-width:1050px){.bundle-row{grid-template-columns:repeat(3,minmax(0,1fr));overflow-wrap:anywhere;gap:8px}
+.bundle-row>div:first-child,.bundle-row>div:last-child{grid-column:1/-1}}
+#pack-table.image-only th:nth-child(n+4){display:none}
+.ops textarea{width:100%}
+.ops button:disabled{cursor:not-allowed;opacity:.55}
+.ops #log{white-space:pre-wrap;overflow-wrap:anywhere}
+@media(max-width:750px){
+ main .ops .card{padding:14px}
+ .ops .fields{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px}
+ .ops .fields>label:not(:has([type=checkbox])){min-width:0}
+ .ops .fields button{padding-inline:6px}
+ .ops .actions{gap:7px}
+ .ops .actions button{padding-inline:9px}
+ .ops .auto-step{align-items:start;flex-wrap:wrap}
+ .ops .auto-step .d{max-width:100%}
+ .ops #listing-summary{display:block;margin-left:0}
+ .ops #pack-table,.ops #pack-table tbody{display:block}
+ .ops #pack-table thead{display:none}
+ .ops #pack-table tr{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px;padding:14px;border-bottom:1px solid var(--line)}
+ .ops #pack-table td{border:0;padding:0;white-space:normal}
+ .ops #pack-table td:nth-child(2){grid-column:1/-1;grid-row:1}
+ .ops #pack-table td[data-label]::before{content:attr(data-label);display:block;color:var(--muted);font-size:12px;margin-bottom:4px}
+ .ops #pack-table .pack-name{min-width:0}
+}
 </style>
 <div id="sb-tabs" role="group" aria-label="维护模块"></div>
 <section id="board">
@@ -67,7 +133,7 @@ main button:focus-visible,main input:focus-visible,main select:focus-visible{out
       <span id="sb-time"></span>
       <input id="sb-query" type="search" placeholder="名称或 ID" aria-label="搜索名称、Set ID 或模型 ID">
       <select id="sb-filter" aria-label="筛选清单"></select>
-      <button id="sb-reload">刷新核对</button>
+      <button id="sb-reload">立即核对</button>
     </div>
     <div id="sb-result" aria-live="polite" class="sb-list"></div>
     <div id="sb-note" class="pad"></div>
@@ -84,7 +150,7 @@ main button:focus-visible,main input:focus-visible,main select:focus-visible{out
  main.prepend(tabs,board);
  const cycle=document.createElement('span');
  cycle.id='sb-cycle';el('state').parentNode.append(cycle);
- const panes={home:'维护总览',list:'采集与上架',prices:'价格监控',tools:'图片与 Packs',auto:'自动化',records:'运行记录'};
+ const panes={home:'维护总览',list:'采集与上架',prices:'价格监控',tools:'Packs 与水印',bundles:'Bundle',auto:'自动维护',records:'运行记录'};
  const states={renew:'待换期',new:'待上架',expired:'已到期',check:'待核对',hold:'保持停售',live:'在售'};
  const colors={renew:'accent',new:'accent',expired:'warn',check:'warn',hold:'muted',live:'ok'};
  const num=n=>n>0?Number(n).toLocaleString('en-US'):'—';
@@ -104,6 +170,7 @@ main button:focus-visible,main input:focus-visible,main select:focus-visible{out
    tabs.querySelectorAll('button').forEach(b=>b.setAttribute('aria-pressed',b.dataset.view===view));
    main.querySelectorAll('[data-pane]').forEach(p=>p.hidden=p.dataset.pane!==view);
    board.hidden=!['home','prices'].includes(view);
+   if(view==='bundles')document.dispatchEvent(new Event('show-bundles'));
    if(board.hidden)return;
    const options=view==='prices'?{'':'全部在售','alert':'仅异常',gap:'缺资料',icons:'仅 Icons'}:{'':'全部状态',todo:'待处理',...states,player:'球员奖励'};
    filter.innerHTML=Object.entries(options).map(([v,n])=>'<option value="'+v+'">'+n+'</option>').join('');
@@ -114,7 +181,7 @@ main button:focus-visible,main input:focus-visible,main select:focus-visible{out
    const prices=view==='prices', f=filter.value;
    stats.hidden=prices||!data;
    el('sb-title').textContent=prices?'MMOEXP 在售价核对':'维护清单';
-   el('sb-note').textContent=prices?'Admin 负责全部 SBC 调价。按平台核对美元售价、挑战成本及最近记录的金币折算价。成本变化但售价至少 4 小时未变会提示复查，不能据此判定脚本故障。':'时间为北京时间。主机成本用于 PS 和 Xbox。PC 缺价会单独提示。球员图片只在新上架时自动补充。';
+   el('sb-note').textContent=prices?'SBC 由 Admin 调价。默认每 4 小时核对一次，打开页面读取最近报告。成本变化且售价至少 4 小时未变时提示复查。':'时间为北京时间。主机成本用于 PS 和 Xbox。PC 缺价会单独提示。球员图片只在新上架时自动补充。';
    if(!data){result.innerHTML='<div class="notice">'+esc(error||'正在读取 8001 与 Admin 在售数据…')+'</div>';return}
    const all=data.rows, todo=r=>['new','renew','check','expired'].includes(r.state);
    const cards=[['匹配在售',all.filter(r=>r.state==='live').length,'live','ok'],['待处理',all.filter(todo).length,'todo','warn'],['价格异常',data.alerts,'alert','danger'],['保持停售',all.filter(r=>r.state==='hold').length,'hold','muted']];
@@ -127,9 +194,9 @@ main button:focus-visible,main input:focus-visible,main select:focus-visible{out
    const cols=prices?['商品 / Set ID','PS · USD','Xbox · USD','PC · USD','监控结果']:['挑战 / Set ID','维护状态','主机金币','PC 金币','截止时间','下一步'];
    function cells(r){
      const category=({10931:'Icons',10203:'Players',9971:'Upgrade'})[r.cid]||'SBC';
-     const title='<b>'+esc(r.title)+'</b><small class="sub">'+category+'　Set '+esc(r.sid||'—')+(r.mid?'　模型 '+esc(r.mid):'')+'</small>';
+     const title='<b>'+esc(r.title)+'</b><small class="sub">'+category+'　'+(r.sid?'Set ID '+esc(r.sid):'缺 Set ID')+(r.mid?'　模型 '+esc(r.mid):'')+'</small>';
      const tag=(text,color)=>'<span class="tag" style="color:var(--'+color+')">'+esc(text)+'</span>';
-     if(prices)return [title,...r.quotes.map(q=>(q.price?'$'+esc(q.price):'—')+'<small class="sub">'+num(q.coins)+' 金币</small>'+(q.issue?tag(q.issue,'warn'):'')),r.alert?tag('价格需核对','warn'):r.gap?tag('缺资料','muted'):tag('未发现异常','ok')];
+     if(prices)return [title,...r.quotes.map(q=>(q.price?'$'+esc(q.price):'—')+'<small class="sub">'+num(q.coins)+' 金币</small>'+(q.issue?tag(q.issue,'warn'):'')),r.alert?tag('价格需核对','warn'):r.gap?tag(r.sid?'资料不全':'缺 Set ID','muted'):tag('未发现异常','ok')];
      const action=(r.state==="renew"?"核验后换期 ":"")+r.reason||(!r.image?'后台缺图':r.alert?'核对价格':r.gap?'成本缺失':'自动维护中');
      return [title,tag(states[r.state],colors[r.state]),num(r.ps),num(r.pc),esc(r.end||'—'),
        (r.alert||r.gap?'<button class="link" data-price="'+esc(r.mid)+'">'+esc(action)+'</button>':esc(action))+
@@ -138,17 +205,17 @@ main button:focus-visible,main input:focus-visible,main select:focus-visible{out
    }
    result.innerHTML=rows.length?'<table><thead><tr>'+cols.map(c=>'<th>'+c+'</th>').join('')+'</tr></thead><tbody>'+rows.map(r=>'<tr>'+cells(r).map((c,i)=>'<td'+(i?' data-name="'+cols[i]+'"':'')+'>'+c+'</td>').join('')+'</tr>').join('')+'</tbody></table>':'<div class="notice">没有符合当前条件的记录</div>';
  }
- async function load(){
+ async function load(manual=false){
    if(loading)return;
    loading=refresh.disabled=true;refresh.textContent='核对中…';error='';data=null;el('sb-time').textContent='';render();
    try{
-     const res=await fetch(BASE+'/api/workbench',{cache:'no-store'}), d=await res.json();
+     const res=await fetch(BASE+'/api/workbench'+(manual===true?'?refresh=1':''),{cache:'no-store'}), d=await res.json();
      if(!d.ok)throw Error(d.error||'读取失败');data=d;
-   }catch(e){error='核对未完成，请刷新重试。'+e.message}
-   finally{loading=refresh.disabled=false;refresh.textContent='刷新核对';render()}
+   }catch(e){data=null;error='核对未完成，请刷新重试。'+e.message}
+   finally{loading=refresh.disabled=false;refresh.textContent='立即核对';render()}
  }
  stats.onclick=e=>{const id=e.target.closest('button')?.dataset.id;if(id)go(id==='alert'?'prices':'home',filter.value===id?'':id)};
- filter.onchange=query.oninput=render;refresh.onclick=load;
+ filter.onchange=query.oninput=render;refresh.onclick=()=>load(true);
  const modal=el('sb-art'),picture=el('sb-picture');
  el('sb-close').onclick=()=>modal.close();
  result.onclick=async e=>{
@@ -167,17 +234,6 @@ main button:focus-visible,main input:focus-visible,main select:focus-visible{out
    }catch(err){if(modal.dataset.sid===preview)picture.textContent=err.message}
    finally{e.target.disabled=false}
  };
- const mode=el('rp_mode');
- function modeChanged(){
-   const sbc=mode.value==='sbc';
-   const tools=mode.closest('[data-pane]');
-   tools.querySelectorAll('button[onclick="rpSaveSettings()"],label[for="rp_pack_markup"],#rp_pack_markup').forEach(n=>n.hidden=sbc);
-   el('rp_getrate').closest('.row').hidden=sbc;
-   GGOODS=[];RP_SEL.clear();renderRp();el('rp_plan').textContent='';
- }
- mode.onchange=modeChanged;
- const historyBox=el('auto_hist').closest('details');
- el('log').before(historyBox);historyBox.open=true;
  go('home');load();
 })();
 </script>

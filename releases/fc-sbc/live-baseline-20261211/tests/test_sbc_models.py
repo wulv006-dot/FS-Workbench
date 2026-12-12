@@ -62,6 +62,11 @@ class ModelTest(unittest.TestCase):
         session.client = self.admin
         session.reprice_settings = repricer.Settings(self.root / "pricing.json")
         self.session = session
+        bundle_config = self.root / "bundle-config.json"
+        bundle_config.write_text('{"bundles":[]}')
+        binding = patch.object(webapp, "BUNDLE_CONFIG", bundle_config)
+        binding.start()
+        self.addCleanup(binding.stop)
         with_session = patch.multiple(webapp, SESSION=session, AUTO_SETTINGS=self.root / "auto.json",
                                       DELIST_RECEIPTS=self.root / "delist.json")
         with_session.start()
@@ -112,6 +117,33 @@ class ModelTest(unittest.TestCase):
         self.assertEqual(overview(*args, record=True)["alerts"], 1)
         self.assertTrue(path.exists())
         self.assertFalse(self.admin.edits)
+
+    def test_new_listing_defaults_match_schedule_without_changing_pack_repricing(self):
+        settings = webapp._auto_settings_load()
+        settings.update({"markup": "1.2", "pack_markup": "1", "fee": "0.18"})
+        settings.save()
+        self.session.reprice_settings.pack_markup = Decimal("1.09")
+        self.assertEqual(webapp.listing_defaults(), {"markup": "1.2", "pack_markup": "1", "base_fee": "0.18"})
+        self.session.rows = [row(41, "SBC", 20000), SbcRow(title="Pack", cid=10255,
+                             sbc_id="fg999", coins=20000, icon_url="https://example.invalid/pack.png")]
+        with patch.object(webapp, "_price_inputs", return_value=(None, Decimal(".001"))), \
+                patch.object(webapp.sbc_art, "prepare"):
+            webapp._plan_now({})
+            self.assertEqual([r.price_usd for r in self.session.rows], [Decimal("24.22"), Decimal("20")])
+        self.assertEqual(self.session.reprice_settings.pack_markup, Decimal("1.09"))
+
+    def test_monitor_reuses_report_until_scheduled_or_explicit_refresh(self):
+        with patch.object(webapp, "OUTPUT_DIR", self.root), patch.object(webapp.sbc_db.Catalog, "fetch"), \
+                patch.object(webapp, "_all_models"), patch.object(webapp, "_paged_goods"), \
+                patch.object(webapp.sbc_board, "overview", return_value={"ok": True, "rows": []}) as scan:
+            webapp.maintenance_overview()
+            webapp.maintenance_overview()
+            self.assertEqual(scan.call_count, 1)
+            webapp.maintenance_overview(record=True)
+            webapp.maintenance_overview()
+            self.assertEqual(scan.call_count, 2)
+            webapp.maintenance_overview(refresh=True)
+            self.assertEqual(scan.call_count, 3)
 
     def test_pc_listing_no_console_substitution(self):
         card = row(45, "Test SBC")
@@ -169,6 +201,39 @@ class ModelTest(unittest.TestCase):
         self.assertIn("低于", second[-1]["issue"])
         self.assertIn("未变", second[0]["issue"])
         self.assertNotIn("未变", prices(goods, {"ps_price": 21000}, "45", baseline, {}, 15000)[0]["issue"])
+
+    def test_bundle_inventory_does_not_replace_pack_editing_scope(self):
+        raw = [{"id": i, "mid": i, "aid": 21587, "cid": 10255, "status": 1,
+                "site_id": site, "price": "2.19"} for i, site in [(100, 0), (101, 0), (102, 266)]]
+        previous = self.session.goods_rows
+        with patch.object(webapp, "bundle_ids", return_value={101, 102}), \
+                patch.object(webapp, "_paged_goods", return_value=raw):
+            inventory = webapp.bundle_inventory()
+        self.assertEqual(set(inventory["products"]), {101})
+        self.assertEqual(inventory["products"][101]["price"], "2.19")
+        self.assertIs(previous, self.session.goods_rows)
+
+    def test_bundle_exclusion_tracks_product_ids_and_rechecks_at_write(self):
+        config = self.root / "bundles.json"
+        self.session.goods_rows = [repricer.row_from_api(
+            {"id": i, "mid": i, "cid": 10255, "title": "Same name", "status": 1, "price": 1})
+            for i in (101, 102)]
+        calls = []
+        self.admin.edit_goods_price = lambda gid, **kw: calls.append(gid) or {"code": 1}
+        with patch.object(webapp, "BUNDLE_CONFIG", config):
+            config.write_text('{"bundles":[{"products":{"ps":101}}]}')
+            self.assertEqual([r["bundle"] for r in webapp.goods_view(self.session.goods_rows)], [True, False])
+            with patch.object(webapp, "do_reprice", return_value={"ok": True}) as write:
+                webapp._step_reprice()
+                write.assert_called_once_with({"items": [{"goods_id": 102}]})
+            config.write_text('{"bundles":[{"products":{"pc":102}}]}')
+            result = webapp.do_reprice({"items": [{"goods_id": 102, "price": "3.00"}]})
+            self.assertFalse(result["ok"])
+            self.assertIn("Bundle", result["error"])
+            self.assertFalse(calls)
+            config.write_text('{}')
+            with self.assertRaises(ValueError):
+                webapp.bundle_ids()
 
     def test_only_packs_can_write_even_with_explicit_target(self):
         self.session.goods_rows = [repricer.row_from_api(

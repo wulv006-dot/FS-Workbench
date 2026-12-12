@@ -384,6 +384,7 @@ def _row_payload(row: wb.SbcRow) -> dict:
         "coins_pc": row.coins_pc,
         "price": str(row.price_usd) if row.price_usd is not None else "",
         "sbc_id": row.sbc_id,
+        "set_id": wb.sbc_set_id(row) if row.cid in uploader.SBC_LISTING_CIDS else None,
         "model_id": row.model_id or "",
         "futbin": row.futbin_url,
         "include": row.include,
@@ -783,7 +784,37 @@ def _goods_audit(
     SESSION.goods_rows = rows
     titles = len({r.title for r in rows})
     SESSION.log(f"共 {len(rows)} 条在售行 / {titles} 个产品（全部为亮的行）")
-    return [r.to_dict() for r in rows]
+    return goods_view(rows)
+
+
+BUNDLE_CONFIG = Path("/opt/fc27-pack-bundles/data/config.json")
+
+
+def bundle_ids():
+    """只读取独立 Bundle 服务原子发布的商品绑定，不以标题猜测归属。"""
+    config = json.loads(BUNDLE_CONFIG.read_text(encoding="utf-8"))
+    if not isinstance(config.get("bundles"), list):
+        raise ValueError("Bundle 绑定清单无效，暂停 Packs 改价")
+    return {int(pid) for item in config["bundles"]
+            for pid in (item.get("products") or {}).values() if pid}
+
+
+def goods_view(rows):
+    bound = bundle_ids() if any(r.kind == "Packs" for r in rows) else set()
+    rates = SESSION.reprice_settings.aid_rates()
+    return [{**r.to_dict(), "platform_rate": str(rates.get(r.aid, "")),
+             "bundle": r.goods_id in bound} for r in rows]
+
+
+def bundle_inventory():
+    # 单独读取，不能覆盖用户正在核价或定时任务使用的 SESSION.goods_rows。
+    if not SESSION.logged_in:
+        return {"ok": False, "error": "Admin 尚未连接"}
+    bound = bundle_ids()
+    rows = _build_rows(_paged_goods(cid=repricer.CID_PACKS, site_id=repricer.SITE_ALL))
+    return {"ok": True, "products": {
+        r.goods_id: {"live": r.live, "title": r.title, "aid": r.aid, "price": str(r.price) if r.price is not None else None}
+        for r in rows if r.goods_id in bound and r.site_id == repricer.SITE_ALL}}
 
 
 def do_fetch_rates(body: dict) -> dict:
@@ -871,7 +902,9 @@ def do_fetch_rates(body: dict) -> dict:
     # 具体逻辑在 repricer.clear_own_rates（纯函数，已离线钉住）。
     cleared: list[str] = []
     if overwrite_own:
-        cleared = repricer.clear_own_rates(settings, SESSION.goods_rows)
+        bound = bundle_ids()
+        cleared = repricer.clear_own_rates(settings, [
+            row for row in SESSION.goods_rows if row.kind == "Packs" and row.goods_id not in bound])
 
     settings.save()
 
@@ -977,7 +1010,7 @@ def do_goods_list(body: dict) -> dict:
                             f"（{repricer.summarize_titles(dead)}）")
         SESSION.goods_rows = rows
         SESSION.log(f"模型 {mid_int} 在售行 {len(rows)} 条（site={site_id}）")
-        return {"ok": True, "rows": [r.to_dict() for r in rows],
+        return {"ok": True, "rows": goods_view(rows),
                 "count": len(rows), "scope": "single"}
 
     kind = str(body.get("kind") or "all").strip().lower()
@@ -1162,12 +1195,8 @@ def do_save_settings(body: dict) -> dict:
     settings.set_markup(sbc_markup)
     settings.pack_markup = pack_markup
     settings.save()
-    SESSION.log(f"已保存改价设置：{saved} 条金币数，"
-                f"逐产品每金币价 {rate_rows} 条（只算被单独设过的），"
-                f"逐行手续费覆盖 {fee_rows} 条，"
-                f"逐行加成覆盖 {markup_rows} 条，"
-                f"SBC 加成 {settings.markup}，Pack 加成 {settings.pack_markup}，"
-                f"全局 SBC 手续费 {settings.fee}（Packs 不计）")
+    SESSION.log(f"已保存 {saved} 条商品设置，单品金币价 {rate_rows} 条，"
+                f"单品系数 {markup_rows} 条，在售 Packs 默认系数 {settings.pack_markup}")
     return {"ok": True, "saved": saved, "rate_rows": rate_rows, "fee_rows": fee_rows,
             "markup_rows": markup_rows,
             "markup": str(settings.markup), "pack_markup": str(settings.pack_markup),
@@ -1264,6 +1293,7 @@ def do_reprice(body: dict) -> dict:
     by_id = {r.goods_id: r for r in SESSION.goods_rows}
     # 允许前端直接传目标价；否则按 (金币 × 每金币价) × 加成 算
     plan: list[tuple[int, Decimal, str]] = []
+    bound = bundle_ids()
     delegated = pack_requested = False
     skipped: list[str] = []
     for item in items:
@@ -1282,6 +1312,9 @@ def do_reprice(body: dict) -> dict:
             delegated = True
             skipped.append(f"{row.title} / {row.area}：FS 仅改 Packs，SBC 由 Admin 管理")
             continue
+        if gid_row in bound:
+            return {"ok": False, "error": f"商品 {gid_row} 已绑定 Bundle，请到 Bundle 页改价",
+                    "changed": 0, "skipped": skipped, "detail": []}
         pack_requested = True
         if not row.live:
             skipped.append(f"{row.title} / {row.area}：状态未亮，按要求跳过")
@@ -2251,6 +2284,13 @@ def _ensure_rows(body: dict) -> None:
         do_reload(body)
 
 
+def listing_defaults():
+    settings = _auto_settings_load().data
+    return {"markup": settings["markup"] or str(pricing.DEFAULT_MARKUP),
+            "pack_markup": settings["pack_markup"] or str(pricing.DEFAULT_MARKUP),
+            "base_fee": settings["fee"] or str(pricing.BASE_FEE)}
+
+
 def _plan_now(body: dict):
     """预览 / 上架共用的规划。
 
@@ -2262,10 +2302,12 @@ def _plan_now(body: dict):
     rows = SESSION.rows
     _, per_coin = _price_inputs(body)
     pc = int(body.get("aid") or pricing.DEFAULT_AREA_AID) == 21589
-    sbc_markup = _positive_markup(body.get("markup"), pricing.DEFAULT_MARKUP, "SBC 加成")
-    pack_markup = _positive_markup(body.get("pack_markup", body.get("markup")),
-                                   pricing.DEFAULT_MARKUP, "Pack 加成")
-    base_fee = _strict_dec(body.get("base_fee"), str(pricing.BASE_FEE), "固定手续费")
+    defaults = listing_defaults()
+    sbc_markup = _positive_markup(body.get("markup"), Decimal(defaults["markup"]), "SBC 上架系数")
+    pack_markup = _positive_markup(body.get("pack_markup"), Decimal(defaults["pack_markup"]), "Packs 上架系数")
+    base_fee = _strict_dec(body.get("base_fee"), defaults["base_fee"], "SBC 固定费用")
+    if not base_fee.is_finite() or base_fee < 0:
+        raise BadInput("SBC 固定费用须为非负数字")
     skip_existing = bool(body.get("skip_existing", True))
 
     groups: dict[int, list[wb.SbcRow]] = {}
@@ -2543,7 +2585,7 @@ class Handler(BaseHTTPRequestHandler):
     def do_GET(self) -> None:  # noqa: N802
         path = _route_path(urlparse(self.path).path)
         if path == "/health":
-            return self._json({"ok": True, "version": "sbc-workbench-20261212",
+            return self._json({"ok": True, "version": "sbc-packs-bundles-20261212",
                                "busy": SESSION.busy, "running": AUTOMATION.status()["running"]})
         if not self._authorized(write=path not in ("/", "/index.html", "/api/status", "/api/auto")):
             return
@@ -2559,8 +2601,7 @@ class Handler(BaseHTTPRequestHandler):
                 "scope": SESSION.last_scope,
                 "areas": [{"aid": a, "name": n} for a, n in pricing.AREA_AIDS.items()],
                 "default_aid": pricing.DEFAULT_AREA_AID,
-                "markup": str(pricing.DEFAULT_MARKUP),
-                "base_fee": str(pricing.BASE_FEE),
+                **listing_defaults(),
                 # ⑤ 改价面板自己的口径（与 ③ 的 markup/base_fee 分开存）
                 "reprice_markup": str(SESSION.reprice_settings.markup),
                 "reprice_pack_markup": str(SESSION.reprice_settings.pack_markup),
@@ -2571,9 +2612,14 @@ class Handler(BaseHTTPRequestHandler):
                 "selected": SESSION.selected_count(),
                 "dirty": SESSION.dirty,
             })
+        if path == "/api/bundle-inventory":
+            try:
+                return self._json(bundle_inventory())
+            except Exception as exc:
+                return self._json({"ok": False, "error": str(exc)})
         if path == "/api/workbench":
             try:
-                return self._json(maintenance_overview())
+                return self._json(maintenance_overview(refresh=parse_qs(urlparse(self.path).query).get("refresh") == ["1"]))
             except Exception as exc:
                 SESSION.log(f"SBC 核对失败：{exc}")
                 return self._json({"ok": False, "error": "未能完整读取 8001 或 Admin，请查看运行记录。"})
@@ -2769,14 +2815,29 @@ def reward_preview(body):
     return {"ok": False, "error": "没有可确认的同卡成品图或合成素材，保留原图源。"}
 
 
-def maintenance_overview(*, record=False):
-    settings = _auto_settings_load().data
-    catalog = sbc_db.Catalog.fetch(trigger=False, log=SESSION.log,
-                                   max_age_hours=settings["sbc_db_max_age_hours"])
-    models = _all_models(ac.CID_SBC)
-    goods = _build_rows(_paged_goods(cid=ac.CID_SBC, site_id=266))
-    return sbc_board.overview(SESSION.client, catalog, models, goods, settings,
-                              OUTPUT_DIR / "sbc_monitor.json", record=record)
+_overview_lock = threading.Lock()
+
+
+def maintenance_overview(*, record=False, refresh=False):
+    """定时维护产生报告。切换标签或重开页面只读最近报告，人工可主动核对。"""
+    path = OUTPUT_DIR / "sbc_overview.json"
+    with _overview_lock:
+        if not record and not refresh and path.is_file() and 0 <= time.time() - path.stat().st_mtime < 4 * 3600:
+            try:
+                return json.loads(path.read_text(encoding="utf-8"))
+            except (OSError, ValueError):
+                pass
+        settings = _auto_settings_load().data
+        catalog = sbc_db.Catalog.fetch(trigger=False, log=SESSION.log,
+                                       max_age_hours=settings["sbc_db_max_age_hours"])
+        models = _all_models(ac.CID_SBC)
+        goods = _build_rows(_paged_goods(cid=ac.CID_SBC, site_id=266))
+        report = sbc_board.overview(SESSION.client, catalog, models, goods, settings,
+                                    OUTPUT_DIR / "sbc_monitor.json", record=record)
+        pending = path.with_suffix(".tmp")
+        pending.write_text(json.dumps(report, ensure_ascii=False), encoding="utf-8")
+        pending.replace(path)
+        return report
 
 
 def _step_fetch_sbc() -> dict:
@@ -2791,15 +2852,11 @@ def _step_fetch_packs() -> dict:
 
 def _step_execute() -> dict:
     """③ 上架新模型，按 set_id 识别已有模型并处理同名换期。"""
-    st = _auto_settings_load()
-    body = {"markup": st.data["markup"], "pack_markup": st.data["pack_markup"]}
-    if st.data.get("fee"):
-        body["base_fee"] = st.data["fee"]
-    return do_execute(body)
+    return do_execute({})
 
 
 def _step_pull_goods() -> dict:
-    """③ 拉取后台各区现价（站点 0 ALL、全类目）。"""
+    """③ 读取在售商品（站点 0 ALL、全类目）。"""
     return do_goods_list({"kind": "all", "site": "0"})
 
 
@@ -2869,7 +2926,9 @@ def _step_fetch_rates() -> dict:
 
 def _step_fill_coins() -> dict:
     """⑦ 按 SBC 模型 set_id 填金币。没有 set_id 的模型沿用标题匹配。"""
-    items = sbc_models.collected_coins(SESSION.client, SESSION.rows, SESSION.goods_rows, SESSION.log)
+    bound = bundle_ids()
+    goods = [r for r in SESSION.goods_rows if r.goods_id not in bound]
+    items = sbc_models.collected_coins(SESSION.client, SESSION.rows, goods, SESSION.log)
     if not items:
         return {"ok": True, "filled": 0, "message": "没有匹配到任何采集金币价"}
     result = do_save_settings({"items": items})
@@ -2883,8 +2942,9 @@ def _step_reprice() -> dict:
     """只向 Packs 提交改价。"""
     if not SESSION.goods_rows:
         return {"ok": False, "error": "还没有拉取后台现价，改不了"}
+    bound = bundle_ids()
     items = [{"goods_id": row.goods_id} for row in SESSION.goods_rows
-             if row.kind == "Packs"]
+             if row.kind == "Packs" and row.goods_id not in bound]
     if not items:
         return {"ok": True, "updated": 0, "message": "本轮没有在售 Packs"}
     return do_reprice({"items": items})
@@ -3103,231 +3163,7 @@ PAGE = (
     '</header>\n'
     '\n'
     '<main>\n'
-    '  <div data-pane="records" hidden class="card">\n'
-    '    <h2>Admin 连接</h2>\n'
-    '    <p class="hint">后台会话由 FS 统一管理，当前状态见顶部指示。</p>\n'
-    '    <button onclick="api(\'/api/readonly\',{}).then(show)">后台只读检查</button>\n'
-    '  </div>\n'
-    '\n'
-    '  <div data-pane="list" hidden class="split">\n'
-    '    <div class="card">\n'
-    '      <h2>采集商品</h2>\n'
-    '      <div class="row">\n'
-    '        <label>金币价下限</label><input id="min_coins" class="w-sm" value="10000">\n'
-    '      </div>\n'
-    '      <div class="row">\n'
-    '        <label><input type="checkbox" id="append" checked> 追加到已有表</label>\n'
-    '        <label><input type="checkbox" id="sync_live" checked>\n'
-    '          和采集站对齐（删掉已下架的旧行、刷新在架行的金币价）</label>\n'
-    '      </div>\n'
-    '      <div class="row">\n'
-    '        <label><input type="checkbox" id="fill_text">\n'
-    '          自动填产品摘要/描述（默认留空，勾选后沿用旧规则）</label>\n'
-    '      </div>\n'
-    '      <div class="row">\n'
-    '        <label>输出文件</label><input id="xlsx" class="w-lg">\n'
-    '      </div>\n'
-    '      <div class="row">\n'
-    '        <button class="primary" onclick="doFetch()">开始采集 SBC</button>\n'
-    '        <button class="primary" onclick="doFetchPacks()">采集 Packs（FUTGenie）</button>\n'
-    '      </div>\n'
-    '      <div class="hint">SBC 按 Set ID 同步。Packs 从 FUTGenie 读取限时商品。</div>\n'
-    '    </div>\n'
-    '\n'
-    '    <div class="card">\n'
-    '      <h2>新模型初始价格</h2>\n'
-    '      <div class="row">\n'
-    '        <label>游戏区服</label>\n'
-    '        <select id="area"></select>\n'
-    '        <button onclick="refreshPrice()">按 MMOEXP 刷新</button>\n'
-    '      </div>\n'
-    '      <div class="row">\n'
-    '        <label>金币单价</label><input id="unit_price" class="w-md"><span class="hint">USD / 1K 金币</span>\n'
-    '      </div>\n'
-    '      <div class="row">\n'
-    '        <label for="markup">SBC 初始加成</label><input id="markup" class="w-sm">\n'
-    '        <label for="pack_markup">Pack 加成</label><input id="pack_markup" class="w-sm">\n'
-    '        <label>固定手续费</label><input id="base_fee" class="w-sm">\n'
-    '        <label><input type="checkbox" id="skip_existing" checked> 跳过已存在（SBC 始终去重）</label>\n'
-    '      </div>\n'
-    '      <div class="hint">仅用于新增模型。已有 SBC 售价由 Admin 脚本维护。</div>\n'
-    '    </div>\n'
-    '  </div>\n'
-    '\n'
-    '  <div data-pane="list" hidden class="card">\n'
-    '    <h2>核对上架清单</h2>\n'
-    '    <div class="row">\n'
-    '      <label>导入表</label><input id="import_path" class="w-lg">\n'
-    '      <button onclick="reloadRows()">重新载入</button>\n'
-    '      <button onclick="downloadTable()">下载表格</button>\n'
-    '      <button id="fix_btn" onclick="fixIcons()" title="裁掉透明边 → 放大到 400×400 → 去噪锐化。可反复点，始终从原始图重算。">一键修复图片</button>\n'
-    '      <button id="prune_btn" onclick="pruneItemScore()" title="按当前 futbin 列表判定类型，删掉导入表里「只有 Item Score」的历史行（改写前自动备份）。">清理 Item Score 行</button>\n'
-    '      <button id="save_btn" class="primary" onclick="saveRows()" disabled>保存改动</button>\n'
-    '      <span class="hint" id="dirty"></span>\n'
-    '    </div>\n'
-    '    <div class="row">\n'
-    '      <button onclick="selectAll(true)">全选</button>\n'
-    '      <button onclick="selectAll(false)">全不选</button>\n'
-    '      <span class="hint" id="counts">未载入</span>\n'
-    '      <span style="flex:1"></span>\n'
-    '      <button onclick="doPreview()">预览（不改后台）</button>\n'
-    '      <button class="danger" onclick="doExecute()">执行上架与换期</button>\n'
-    '    </div>\n'
-    '    <div class="hint">新球员奖励优先取同卡成品图，再尝试合成。保存仅更新导入表。执行会实际上架或换期。</div>\n'
-    '    <div class="hint" id="plan"></div>\n'
-    '    <div class="scroll" style="margin-top:10px">\n'
-    '      <table class="grid">\n'
-    '        <thead><tr>\n'
-    '          <th><input type="checkbox" id="check_all" onclick="selectAll(this.checked)" title="全选 / 全不选"></th>\n'
-    '          <th>图</th><th>产品名称</th><th>主机 / PC 金币</th><th>初始价</th>\n'
-    '          <th>状态</th><th>模型 ID</th><th>操作</th>\n'
-    '        </tr></thead>\n'
-    '        <tbody id="rows"><tr><td colspan="8" class="hint">还没有数据，先「重新载入」或采集</td></tr></tbody>\n'
-    '      </table>\n'
-    '    </div>\n'
-    '  </div>\n'
-    '\n'
-    '  <div data-pane="tools" hidden class="card">\n'
-    '    <h2>在售图片与 Packs 改价</h2>\n'
-    '    <div class="row">\n'
-    '      <input id="rp_markup" type="hidden" value="1.1">\n'
-    '      <label for="rp_pack_markup">Pack 加成</label>\n'
-    '      <input id="rp_pack_markup" class="w-sm" value="1.1" onchange="rpMarkupChanged()" title="Pack 默认加成。可在表格中逐行覆盖。">\n'
-    '      <input id="rp_fee" type="hidden" value="0.24">\n'
-    '      <label>站点</label>\n'
-    '      <select id="rp_site" title="后台在售表按站点铺开：一个产品 × 18 站点 × 3 区服 = 54 行，所以必须选定站点">\n'
-    '        <option value="0">0 ALL（改价用）</option>\n'
-    '      </select>\n'
-    '      <label>类目</label>\n'
-    '      <select id="rp_mode">\n'
-    '        <option value="pack">Packs · 改价及水印</option><option value="sbc">SBC · 仅图片及保护</option>\n'
-    '      </select>\n'
-    '      <button id="rp_load" class="primary" onclick="rpLoad()">拉取后台各区现价</button>\n'
-    '      <button id="rp_wm" class="primary" onclick="rpWatermark()"\n'
-    '              title="把**勾选行**的后台商品图抓下来、叠上 MMOEXP 水印、写回产品模型（真的换前台那张图）。\n'
-    '· 入口就是后台的：产品管理 → 产品模型管理 → 游戏 1327 FC27 → 类目 9625/9629 → 编辑 → 图标。\n'
-    '· **只处理勾选的行**；按「模型」去重 —— 模型图是全站点共用的，勾同一模型的 3 行只处理 1 次。\n'
-    '· 已经加过印的会被跳过（工具认自己上次传上去的那个附件 id），不会叠第二层。\n'
-    '· 后台会顺手把这些模型的「上架时间」刷成当前时刻 —— 后台自己在界面里改图也一样。">一键添加水印</button>\n'
-    '      <button onclick="rpSaveSettings()">保存 Packs 参数</button>\n'
-    '    </div>\n'
-    '    <div class="hint">SBC 仅维护图片和下架保护。Packs 按金币数 × 每金币价 × 加成计算，保留现有折扣。</div>\n'
-    '    <div class="row">\n'
-    '      <button id="rp_getrate" class="primary" onclick="rpFetchRates()"\n'
-    '              title="按区服（PS5 / Xbox / PC）从 MMOEXP 取**最新**每金币价，填进「每金币价」列并重算目标价。\n'
-    '· 每次点击都真联网，**不读 30 分钟缓存** —— 所以拿到的就是当前的行情。\n'
-    '· 你手改过的行不会被覆盖；若那些值其实是被老版本「保存」冻住的，弹窗里选「确定」可连它们一起覆盖。\n'
-    '· 断网时会退回上次取到的价，并在弹窗里写明「联网失败 + 那是哪次取的」—— 绝不拿旧价冒充最新价。">按 MMOEXP 取回最新每金币价</button>\n'
-    '      <button onclick="rpFillCoins()" title="把采集结果里同名的金币价填到各行的金币数输入框">用采集的金币价</button>\n'
-    '      <button onclick="rpRecalc()">重算目标价</button>\n'
-    '      <button onclick="rpPermCheck()" title="只读检查：当前登录账号的角色里有没有改价要用的权限节点（goods/goods/edit）。改价报 401 时先点这个。">权限自检</button>\n'
-    '      <span style="flex:1"></span>\n'
-    '      <span class="hint" id="rp_counts">未拉取</span>\n'
-    '      <button class="danger" onclick="rpApply()">提交 Packs 改价</button>\n'
-    '    </div>\n'
-    '    <div class="hint" id="rp_plan"></div>\n'
-    '    <div class="scroll" style="margin-top:10px">\n'
-    '      <table class="grid">\n'
-    '        <thead><tr>\n'
-    '          <th><input type="checkbox" id="rp_all" onclick="rpSelectAll(this.checked)" title="全选 / 全不选"></th>\n'
-    '          <th>产品名称</th>\n'
-    '          <th>图片<br><span class="th-sub">后台现图</span></th>\n'
-    '          <th>类目<br><span class="th-sub">cid</span></th>\n'
-    '          <th>站点<br><span class="th-sub">site_id</span></th>\n'
-    '          <th>区服</th>\n'
-    '          <th>每份数量</th><th>现价<br><span class="th-sub">反推每金币价</span></th>\n'
-    '          <th>金币数<br><span class="th-sub">可填可存</span></th>\n'
-    '          <th>每金币价<br><span class="th-sub">可填可存</span></th>\n'
-    '          <th>手续费<br><span class="th-sub">Packs 免收</span></th>\n'
-    '          <th>加成<br><span class="th-sub">可逐行改</span></th><th>目标价</th>\n'
-    '        </tr></thead>\n'
-    '        <tbody id="rp_rows"><tr><td colspan="13" class="hint">还没有数据，先「拉取后台各区现价」</td></tr></tbody>\n'
-    '      </table>\n'
-    '    </div>\n'
-    '\n'
-    '  </div>\n'
-    '    <div data-pane="auto" hidden class="card">\n'
-    '      <h2>定时维护与到期下架</h2>\n'
-    '      <div class="auto-grid">\n'
-    '        <div class="auto-box" id="auto_pipeline_box">\n'
-    '          <div class="auto-head">\n'
-    '            <label class="auto-toggle" title="点击开关"><input type="checkbox" id="auto_enabled" onchange="autoSave({enabled: this.checked})">\n'
-    '              <span class="auto-slider"></span></label>\n'
-    '            <b>自动维护</b>\n'
-    '            <span class="auto-state" id="auto_pipeline_state">已停用</span>\n'
-    '          </div>\n'
-    '          <div class="row">\n'
-    '            <label for="auto_schedule_anchor">北京时间锚点</label>\n'
-    '            <input type="time" id="auto_schedule_anchor" value="02:30" class="w-sm" onchange="autoSave({schedule_anchor: this.value})">\n'
-    '            <label for="auto_schedule_interval">间隔（小时）</label>\n'
-    '            <input type="number" id="auto_schedule_interval" min="1" max="24" step="1" value="4" class="w-xs" onchange="autoSave({schedule_interval_hours: this.value})">\n'
-    '            <button onclick="autoRun(\'pipeline\')">立即运行一轮</button>\n'
-    '          </div>\n'
-    '          <div class="row">\n'
-    '            <label for="auto_sbc_source">SBC 来源</label>\n'
-    '            <select id="auto_sbc_source" onchange="autoSave({sbc_source: this.value})">\n'
-    '              <option value="legacy">备用源 + 数据站对比</option><option value="db">8001 数据站（主源）</option>\n'
-    '            </select>\n'
-    '            <label for="auto_sbc_db_age">数据站有效期（小时）</label>\n'
-    '            <input type="number" id="auto_sbc_db_age" min="1" max="24" step="1" value="3" class="w-xs" onchange="autoSave({sbc_db_max_age_hours: this.value})">\n'
-    '          </div>\n'
-    '          <div class="row">\n'
-    '            <label>上架计价</label>\n'
-    '            <label class="hint-inline" for="auto_markup">SBC 初始加成</label><input id="auto_markup" class="w-xs" placeholder="默认 1.1" onchange="autoSave({markup: this.value})">\n'
-    '            <label class="hint-inline" for="auto_pack_markup">Pack 加成</label><input id="auto_pack_markup" class="w-xs" placeholder="默认 1.1" onchange="autoSave({pack_markup: this.value})">\n'
-    '            <label class="hint-inline">手续费</label><input id="auto_fee" class="w-xs" placeholder="默认 0.24" onchange="autoSave({fee: this.value})">\n'
-    '          </div>\n'
-    '          <div class="auto-steps" id="auto_steps"></div>\n'
-    '          <div class="hint">采集 → 上架与换期 → 新品水印 → 更新 Packs 价格 → 监控 SBC。在售 SBC 由 Admin 改价。</div>\n'
-    '        </div>\n'
-    '        <div class="auto-box" id="auto_delist_box">\n'
-    '          <div class="auto-head">\n'
-    '            <label class="auto-toggle" title="点击开关"><input type="checkbox" id="auto_delist_enabled" onchange="autoSave({delist_enabled: this.checked})">\n'
-    '              <span class="auto-slider"></span></label>\n'
-    '            <b>自动下架</b>\n'
-    '            <span class="auto-state" id="auto_delist_state">已停用</span>\n'
-    '          </div>\n'
-    '          <div class="row">\n'
-    '            <span class="hint">同一时段内，流水线成功后执行</span>\n'
-    '            <button onclick="delistDryRun()">预览（不下架）</button>\n'
-    '            <button onclick="autoRun(\'delist\')">立即比对下架</button>\n'
-    '          </div>\n'
-    '          <div class="row" style="align-items:flex-start">\n'
-    '            <label title="每行一个标题，支持 * 通配；写在这里的模型永不自动下架">永不自动下架</label>\n'
-    '            <textarea id="auto_delist_protect" rows="3" class="w-lg"\n'
-    '                      placeholder="每行一个标题，支持 * 通配（例：ManCity11-* / Premium Season Pass）"\n'
-    '                      onchange="autoSave({delist_protect: this.value})"></textarea>\n'
-    '          </div>\n'
-    '          <div class="row">\n'
-    '            <label>添加</label>\n'
-    '            <input id="auto_protect_new" class="w-md"\n'
-    '                   placeholder="商品标题（支持 * 通配，如 ManCity11-* ）"\n'
-    '                   onkeydown="if(event.key===\'Enter\'){event.preventDefault();autoProtectAdd();}">\n'
-    '            <button onclick="autoProtectAdd()">加入名单</button>\n'
-    '            <span class="hint" id="auto_protect_count"></span>\n'
-    '          </div>\n'
-    '          <div class="auto-steps" id="auto_delist_steps"></div>\n'
-    '          <!-- 最近运行历史：页面日志只留 600 行（约半天）就被冲掉了，回看昨天的执行结果靠这里 -->\n'
-    '          <details style="margin-top:10px">\n'
-    '            <summary class="hint" style="cursor:pointer;user-select:none">\n'
-    '              <b>最近运行</b> <span id="auto_hist_sum">（还没有记录）</span>\n'
-    '            </summary>\n'
-    '            <div id="auto_hist" class="auto-steps" style="margin-top:6px"><span class="hint">还没有运行历史</span></div>\n'
-    '            <div class="hint">商品维护 / 自动下架各算一轮；页面日志只保留最近 600 条，更早的就看这里。</div>\n'
-    '          </details>\n'
-    '          <div class="hint">有 set_id 的 SBC 按数据站的精确截止时间下架。\n'
-    '            无 set_id 的 SBC 和 Packs 继续按导入表标题核对，忽略重复规则后缀。\n'
-    '            <b>手工建的商品请写进上面的「永不自动下架」</b>；\n'
-    '            模型列表没拉全时拒绝执行；每个下架都会回读核对。<br>\n'
-    '            点「预览（不下架）」可以先看名单再决定 —— 预览一个字节都不写后台。</div>\n'
-    '        </div>\n'
-    '      </div>\n'
-    '    </div>\n'
-    '\n'
-    '  <div data-pane="records" hidden class="card">\n'
-    '    <h2>操作日志</h2>\n'
-    '    <pre id="log"></pre>\n'
-    '  </div>\n'
+    '__OPERATIONS__\n'
     '</main>\n'
     '\n'
     '<div class="mask" id="mask">\n'
@@ -3459,7 +3295,7 @@ PAGE = (
     '  ROWS = rows || [];\n'
     "  const body = document.getElementById('rows');\n"
     '  if (!ROWS.length) {\n'
-    '    body.innerHTML = \'<tr><td colspan="8" class="hint">没有数据，先「重新载入」或采集</td></tr>\';\n'
+    '    body.innerHTML = \'<tr><td colspan="8" class="hint">清单为空。请读取上次清单或采集商品。</td></tr>\';\n'
     '    updateCounts(0);\n'
     '    return;\n'
     '  }\n'
@@ -3471,7 +3307,7 @@ PAGE = (
     '    return `<tr class="${r.selected ? \'\' : \'sel-off\'}">\n'
     '      <td><input type="checkbox" ${r.selected ? \'checked\' : \'\'} onchange="toggleRow(\'${uid}\', this.checked)"></td>\n'
     '      <td>${thumb}</td>\n'
-    '      <td>${esc(r.title)}${r.remark ? \' <span class="hint">\' + esc(r.remark) + \'</span>\' : \'\'}${r.local_icon ? \' <span class="hint">·本机图</span>\' : \'\'}</td>\n'
+    '      <td>${esc(r.title)}${r.set_id ? `<small>Set ID ${esc(r.set_id)}</small>` : ""}${r.remark ? \' <span class="hint">\' + esc(r.remark) + \'</span>\' : \'\'}${r.local_icon ? \' <span class="hint">·本机图</span>\' : \'\'}</td>\n'
     "      <td>${r.coins ?? '—'} / ${r.coins_pc ?? '—'}</td>\n"
     "      <td>${r.price ? '$' + esc(r.price) : ''}</td>\n"
     '      <td class="${statusClass(r.status)}">${esc(r.status)}</td>\n'
@@ -3660,10 +3496,12 @@ PAGE = (
     '  } catch (e) { return; }\n'
     "  const badge = document.getElementById('state');\n"
     "  if (status.portal_role !== 'admin') {\n"
+    "    byId('bundle-note').closest('section').dataset.admin='no';\n"
     "    badge.textContent = '只读访问 · 操作仅限现有管理员';\n"
     "    document.querySelectorAll('[data-pane] button,[data-pane] input,[data-pane] select,[data-pane] textarea').forEach(el => { el.disabled = true; });\n"
     '    return;\n'
     '  }\n'
+    "  byId('bundle-note').closest('section').dataset.admin='yes';\n"
     '  if (status.logged_in) {\n'
     "    badge.textContent = status.remembered ? '已登录（已记住，重启免登录）' : 'Admin 已连接';\n"
     '  } else {\n'
@@ -3672,30 +3510,14 @@ PAGE = (
     "  badge.className = 'badge' + (status.logged_in ? ' on' : '');\n"
     "  const sel = document.getElementById('area');\n"
     '  if (!sel.options.length) {\n'
-    "    status.areas.forEach(a => sel.add(new Option(a.aid + ' ' + a.name, a.aid)));\n"
+    "    status.areas.forEach(a => sel.add(new Option(({21587:'PS',21589:'PC',21585:'Xbox'})[a.aid]||a.name, a.aid)));\n"
     '    sel.value = status.default_aid;\n'
-    "    document.getElementById('markup').value = status.markup;\n"
-    "    document.getElementById('pack_markup').value = status.markup;\n"
-    "    document.getElementById('base_fee').value = status.base_fee;\n"
+    '    listingDefaults = {markup:status.markup,pack_markup:status.pack_markup,base_fee:status.base_fee}; useDefaults();\n'
     "    document.getElementById('xlsx').value = status.default_xlsx;\n"
     "    document.getElementById('import_path').value = status.rows_path || status.default_xlsx;\n"
     '  }\n'
     "  if (status.scope) document.getElementById('scope').textContent = status.scope.split('\\n')[0];\n"
-    '  // ⑤ 面板的「加成 / 全局手续费」也要跟服务端对齐。\n'
-    '  // 之前这两个框是写死的 1.1 / 0.24：保存过 1.2 之后一刷新页面就变回 1.1，\n'
-    '  // 而表格里每行显示的是**服务端解析出来的生效值** —— 两边对不上，\n'
-    '  // 用户会以为「保存没生效」（改全局手续费尤其明显）。\n'
-    '  // 只在**初始化那一次**回填，之后不覆盖 —— 用户可能正在改。\n'
-    '  if (!RP_CFG_SYNCED && status.reprice_fee != null) {\n'
-    '    RP_CFG_SYNCED = true;\n'
-    "    const mkBox = document.getElementById('rp_markup');\n"
-    "    const packMkBox = document.getElementById('rp_pack_markup');\n"
-    "    const feeBox = document.getElementById('rp_fee');\n"
-    '    if (mkBox) mkBox.value = status.reprice_markup;\n'
-    '    if (packMkBox) packMkBox.value = status.reprice_pack_markup;\n'
-    '    if (feeBox) feeBox.value = status.reprice_fee;\n'
-    '  }\n'
-    '  // 服务端的"未保存"状态是权威的，轮询时同步一下按钮\n'
+    "  if (!RP_CFG_SYNCED && status.reprice_pack_markup != null) { byId('rp_pack_markup').value=status.reprice_pack_markup; RP_CFG_SYNCED=true; }\n"
     "  if (typeof status.dirty === 'boolean') setDirty(status.dirty);\n"
     '  // 登录后自动补一次站点下拉（只补一次，避免轮询反复重建）\n'
     '  if (status.logged_in && !SITES_LOADED) {\n'
@@ -3789,7 +3611,7 @@ PAGE = (
     '    const y = data.sync || {};\n'
     '    const lines = [];\n'
     "    lines.push(`FUTGenie 列表 ${s.scanned + s.no_time ?? '?'} 个 pack，右上角有倒计时的 ${s.scanned ?? '?'} 个，采到金币价的 ${s.passed ?? data.added ?? 0} 个。`);\n"
-    '    if (s.no_time) lines.push(`跳过（无倒计时，不在架上架中） ${s.no_time} 个`);\n'
+    '    if (s.no_time) lines.push(`跳过（无在售倒计时） ${s.no_time} 个`);\n'
     '    if (s.no_price) lines.push(`跳过（详情里拿不到金币价） ${s.no_price} 个`);\n'
     '    if (s.detail_error) lines.push(`详情抓取失败 ${s.detail_error} 个`);\n'
     '    if (y.dropped && y.dropped.length) {\n'
@@ -3824,10 +3646,10 @@ PAGE = (
     '\n'
     'async function doExecute() {\n'
     '  if (ROWS.length && !ROWS.some(r => r.selected)) {\n'
-    "    alert('一条都没勾选。先在上面的表格里勾选要上架的 SBC。');\n"
+    "    alert('请先勾选要上架或换期的商品。');\n"
     '    return;\n'
     '  }\n'
-    "  if (!confirm('即将对【已勾选】的 SBC 执行：新增模型并上架，更新匹配的期次。符合条件的 Marquee Matchups 新一期会恢复销售。\\n' +\n"
+    "  if (!confirm('确认上架勾选的新品并更新匹配的 SBC 期次？符合条件的 Marquee Matchups 新一期会恢复销售。\\n' +\n"
     "               '上架后商品会对顾客可见、可下单。\\n\\n确定继续吗？')) return;\n"
     "  show(await api('/api/execute', priceBody()));\n"
     '}\n'
@@ -3856,191 +3678,17 @@ PAGE = (
     '// 一键添加水印正在跑：避免连点两下（第二下会在刚加好的图上再叠一层）。\n'
     'let RP_WM_BUSY = false;\n'
     '\n'
-    'function rpNum(v) { const n = parseFloat(v); return isFinite(n) ? n : null; }\n'
-    '\n'
-    '// 每金币价通常小到 1e-4 量级，用 8 位小数显示（与后端 implied_per_coin 同口径）\n'
-    'function rpRate(v) {\n'
-    '  const n = rpNum(v);\n'
-    "  return n === null ? '' : String(n);\n"
-    '}\n'
-    '\n'
-    '// 由「现价 ÷ num ÷ 金币数」反推后台当前合多少每金币 —— 纯对比展示\n'
-    'function rpImplied(r) {\n'
-    '  const price = rpNum(r.price), num = rpNum(r.num) || 1, coins = rpNum(r.coins);\n'
-    "  if (price === null || coins === null || coins === 0) return '';\n"
-    '  return (price / (num || 1) / coins).toFixed(8);\n'
-    '}\n'
-    '\n'
-    '// 本行实际用到的固定手续费：只有 SBC 加，Packs 恒为 0（与后端 fee_applies 同规则）\n'
-    "function rpFeeApplies(r) { return r.kind === 'SBC'; }\n"
-    '\n'
-    '// 这一行的手续费是不是「被单独设过」（服务端持久化的，或本次会话在表格里改的）。\n'
-    '// 和 rpRateIsOwn 一样的用途：改**全局**手续费时只该刷新没被单独设过的行。\n'
-    'function rpFeeIsOwn(r) {\n'
-    '  if (!rpFeeApplies(r)) return false;\n'
-    '  return !!(r.fee_own || r.fee_edited);\n'
-    '}\n'
-    '\n'
-    '// 本行**实际**用的手续费：\n'
-    '//   被单独设过 / 表格里填了值 -> 用那一格的值\n'
-    '//   否则                     -> 回落顶部那个全局框（空则 0.24）\n'
-    '// 注意这是「生效值」，与后端 GoodsRow.fee_applied 同一口径。\n'
-    'function rpFeeOf(r) {\n'
-    '  if (!rpFeeApplies(r)) return 0;\n'
-    '  const own = rpNum(r.fee);\n'
-    '  if (own !== null) return own;\n'
-    "  const f = rpNum(document.getElementById('rp_fee').value);\n"
-    '  return f === null ? 0.24 : f;\n'
-    '}\n'
-    '\n'
-    '// 改「全局手续费」：只有**没被单独设过**的 SBC 行跟着变。\n'
-    '// 单独设过的行（fee_own / fee_edited）必须原样留着 —— 否则用户给某个 SBC\n'
-    '// 特意定的费会被顺手冲掉，而且他自己不会发现。\n'
-    'function rpFeeChanged() {\n'
-    "  const v = document.getElementById('rp_fee').value;\n"
-    '  GGOODS.forEach(r => {\n'
-    '    if (rpFeeApplies(r) && !rpFeeIsOwn(r)) r.fee = v;\n'
-    '    rpRecalcOne(r);\n'
-    '  });\n'
-    '  renderRp(); rpPlan();\n'
-    '}\n'
-    '\n'
-    '// —— 加成（逐行可覆盖，2026-10-06 起）——\n'
-    '// 与手续费同一套机制，只有两点不同：\n'
-    '//   ① 加成**不分类目**：SBC / Packs 都乘它，所以这里没有 rpFeeApplies 那种判断；\n'
-    '//   ② 合法值必须 > 0（0 会让目标价直接变 0 = 白送），后端也是这么拦的。\n'
-    '//\n'
-    '// 这一行的加成是不是「被单独设过」（服务端持久化的，或本次会话在表格里改的）。\n'
-    '// 和 rpFeeIsOwn 一样：改**全局**加成时只该刷新没被单独设过的行。\n'
-    'function rpMarkupIsOwn(r) { return !!(r.markup_own || r.markup_edited); }\n'
-    '\n'
-    'function rpMarkupInput(kind) {\n'
-    "  return document.getElementById(kind === 'Packs' ? 'rp_pack_markup' : 'rp_markup').value;\n"
-    '}\n'
-    '\n'
-    'function rpGlobalMarkup(kind) {\n'
-    '  const text = rpMarkupInput(kind).trim();\n'
-    "  return text === '' ? 1.1 : rpNum(text);\n"
-    '}\n'
-    '\n'
-    'function rpMarkupOf(r) {\n'
-    "  if (rpMarkupIsOwn(r) && String(r.markup ?? '').trim() !== '') return rpNum(r.markup);\n"
-    '  return rpGlobalMarkup(r.kind);\n'
-    '}\n'
-    '\n'
-    'function rpSyncDefaultMarkups() {\n'
-    '  GGOODS.forEach(r => {\n'
-    '    if (!rpMarkupIsOwn(r)) r.markup = rpMarkupInput(r.kind);\n'
-    '  });\n'
-    '}\n'
-    '\n'
-    'function rpMarkupChanged() {\n'
-    '  rpSyncDefaultMarkups();\n'
-    '  rpRecalc();\n'
-    '}\n'
-    'function rpSelectAll(on) {\n'
-    '  RP_SEL = new Set();\n'
-    '  if (on) GGOODS.forEach(r => { if (r.live) RP_SEL.add(r.goods_id); });\n'
-    '  renderRp();\n'
-    '}\n'
-    '\n'
-    'function rpToggle(id, on) {\n'
-    '  if (on) RP_SEL.add(id); else RP_SEL.delete(id);\n'
-    '  renderRp();\n'
-    '}\n'
-    '\n'
-    'function rpSetCoins(id, v) {\n'
-    '  const row = GGOODS.find(r => r.goods_id === id);\n'
-    '  if (row) { row.coins = v; rpRecalcOne(row); }\n'
-    '  renderRp();\n'
-    '}\n'
-    '\n'
-    'function rpSetRate(id, v) {\n'
-    '  const row = GGOODS.find(r => r.goods_id === id);\n'
-    '  if (row) {\n'
-    '    row.rate = v;\n'
-    '    // 本次会话手改过 —— 之后的「按 MMOEXP 带出」不许把它盖掉\n'
-    '    row.rate_edited = true;\n'
-    '    rpRecalcOne(row);\n'
-    '  }\n'
-    '  renderRp();\n'
-    '}\n'
-    '\n'
-    '// 逐行改手续费。清空（空串）不是「当成 0」，而是「取消单独设置、回落全局值」——\n'
-    '// 这是两个完全不同的定价结果，所以这里原样保留空串，由 rpFeeOf 去回落。\n'
-    'function rpSetFee(id, v) {\n'
-    '  const row = GGOODS.find(r => r.goods_id === id);\n'
-    '  if (row) {\n'
-    '    row.fee = v;\n'
-    '    // 本次会话手改过 —— 之后改全局手续费不许把它盖掉\n'
-    '    row.fee_edited = true;\n'
-    '    rpRecalcOne(row);\n'
-    '  }\n'
-    '  renderRp(); rpPlan();\n'
-    '}\n'
-    '\n'
-    '// 逐行改加成。清空（空串）不是「当成 0」，而是「取消单独设置、回落全局值」——\n'
-    '// 与 rpSetFee 同一口径：这里原样保留空串，由 rpMarkupOf 去回落。\n'
-    '// （加成填 0 本身是非法值，后端会拒；清空才是"取消覆盖"。）\n'
-    'function rpSetMarkup(id, v) {\n'
-    '  const row = GGOODS.find(r => r.goods_id === id);\n'
-    '  if (row) {\n'
-    '    row.markup = v;\n'
-    '    // 本次会话手改过 —— 之后改全局加成不许把它盖掉\n'
-    '    row.markup_edited = true;\n'
-    '    rpRecalcOne(row);\n'
-    '  }\n'
-    '  renderRp(); rpPlan();\n'
-    '}\n'
-    '\n'
-    '// 这一行的每金币价是不是「用户自己的值」（手改的），而不是 MMOEXP 带出的默认值。\n'
-    '//   rate_own    —— 服务端记录的：逐产品手改过（持久化的）\n'
-    '//   rate_edited —— 本次会话里在表格里改过（还没保存）\n'
-    '// 两者取或。重新带出行情时，自己的值不动，带出的值才刷新。\n'
-    'function rpRateIsOwn(r) { return !!(r.rate_own || r.rate_edited); }\n'
-    '\n'
-    '// SBC  : 目标价 = (金币数 × 每金币价 + 手续费) × 加成\n'
-    '// Packs: 目标价 = (金币数 × 每金币价)          × 加成      ← 手续费恒为 0\n'
-    '// 注意用的是 r.rate（外部给的市场每金币价），**不是** r.per_coin（那是反推的对比值）。\n'
-    '// 拿 per_coin 当输入会让金币数在公式里被约掉，这是之前「重算没反应」的根因。\n'
-    '//\n'
-    '// 加成走 rpMarkupOf(row) —— **不是**直接读顶部那个全局框。\n'
-    '// 逐行加成（表格「加成」列）就靠这一行生效；读全局框的话，用户单独给某一行\n'
-    '// 设了 1.5，画面上显示 1.5、算出来却是全局 1.3，你确认的价和提交的价就是两个数。\n'
-    'function rpRecalcOne(row) {\n'
-    '  if (row.kind !== "Packs") { row.target = null; return; }\n'
-    '  const coins = rpNum(row.coins);\n'
-    '  const rate = rpNum(row.rate);\n'
-    '  const markup = rpMarkupOf(row);\n'
-    '  // ⚠️ **绝对不要**在这里写 `row.markup = String(markup)`。\n'
-    '  //    那一格存的是**用户填的原文**（可能是空串 = "取消单独设置"），\n'
-    '  //    写回生效值就把空串冲成了全局值 —— 保存时发出去的是 "1.1" 而不是 ""，\n'
-    '  //    后端于是给它存下一个 1.1 的覆盖值，这一行就永久冻在 1.1 上，\n'
-    '  //    之后再改全局加成它都不动了（和 rate 被"保存"冻住是同一个病）。\n'
-    '  //    手续费那边是靠"只写 fee_applied、不碰 fee"绕开的，这里同理：\n'
-    '  //    生效值由 rpMarkupOf() 现算，输入框读 r.markup 原文，两者各管一头。\n'
-    '  row.fee_applied = String(rpFeeOf(row));\n'
-    "  if (coins === null || rate === null || markup === null || markup <= 0) { row.target = ''; return; }\n"
-    '  // 手续费在乘法之后、加成之前加\n'
-    '  row.target = ((coins * rate + rpFeeOf(row)) * markup).toFixed(2);\n'
-    '}\n'
-    '\n'
-    'function rpRecalc() {\n'
-    '  GGOODS.forEach(r => rpRecalcOne(r));\n'
-    '  renderRp();\n'
-    '  rpPlan();\n'
-    '}\n'
-    '\n'
+    '__PACKS_SCRIPT__\n'
     'async function rpLoadSites() {\n'
     '  try {\n'
     "    const d = await api('/api/sites', {});\n"
     '    if (!d.ok) return;\n'
     "    const sel = document.getElementById('rp_site');\n"
     "    const cur = sel.value || '0';\n"
-    '    sel.innerHTML = \'<option value="0">0 ALL（改价用）</option>\' +\n'
+    '    sel.innerHTML = \'<option value="0">全站模板</option>\' +\n'
     '      (d.sites || []).filter(s => s.id !== 0)\n'
     '        .map(s => `<option value="${s.id}">${s.id} · ${esc(s.name)}</option>`).join(\'\') +\n'
-    '      \'<option value="all">全部站点（慢，会重复）</option>\';\n'
+    '      \'<option value="all">全部站点</option>\';\n'
     '    sel.value = cur;\n'
     '  } catch (e) { /* 静默：站点列表拿不到不影响手填 */ }\n'
     '}\n'
@@ -4056,66 +3704,11 @@ PAGE = (
     '  }\n'
     "  if (!d.ok) { alert(d.error || '权限自检失败'); return; }\n"
     '\n'
-    "  let msg = `账号：${d.username}（${d.nickname || '—'}）\\n` +\n"
-    "            `是否超级管理员：${d.super ? '是（不受权限节点限制）' : '否'}\\n` +\n"
-    '            `角色被授予的规则节点：${d.rule_count} 个\\n\\n`;\n'
-    '  (d.checks || []).forEach(c => {\n'
-    "    msg += `${c.has ? '✅' : '❌'} ${c.rule}\\n` +\n"
-    '           `     用途：${c.what}\\n` +\n'
-    "           (c.has ? (c.why ? `     说明：${c.why}\\n` : '')\n"
-    '                  : `     该去哪勾：${c.where}\\n`);\n'
-    '  });\n'
-    "  msg += '\\n';\n"
-    '  if (d.can_reprice) {\n'
-    "    msg += '结论：改价权限齐全。若仍报 401，请把弹窗里的原始报文发出来。';\n"
-    '  } else {\n'
-    "    msg += '结论：缺上面的 ❌ 节点，所以改价会一直 401。\\n\\n' +\n"
-    "           '改价要的是 goods/goods/edit（就是「产品管理」页行内那个「编辑」按钮）。\\n' +\n"
-    "           '让有最高权限的同事在「权限管理 → 菜单规则」里给「产品管理」授权「编辑」，\\n' +\n"
-    "           '或者直接换一个 super 账号登录本工具 —— 后者代码一行都不用改。\\n\\n' +\n"
-    "           '⚠️ 若在权限管理里**找不到**「编辑」这一项：说明后台规则表里没建，\\n' +\n"
-    "           '   那就只能让最高权限账号补建，或换 super 账号。';\n"
-    '  }\n'
+    "  const msg = (d.can_reprice?'已具备 Packs 改价权限。':'当前账号缺少改价权限。')+\n"
+    "    '\\n'+(d.checks||[]).map(c=>(c.has?'已授权 ':'未授权 ')+c.what+' · '+c.rule).join('\\n');\n"
     '  alert(msg);\n'
     '}\n'
     '\n'
-    'async function rpLoad() {\n'
-    "  const btn = document.getElementById('rp_load');\n"
-    "  btn.disabled = true; btn.textContent = '拉取中…';\n"
-    '  try {\n'
-    "    const kind = document.getElementById('rp_mode').value;\n"
-    "    const site = document.getElementById('rp_site').value;\n"
-    "    const d = await api('/api/goods', { kind, site });\n"
-    "    if (!d.ok) { alert(d.error || '拉取失败'); return; }\n"
-    '    GGOODS = d.rows || [];\n'
-    '    rpSyncDefaultMarkups();\n'
-    '    RP_SEL = new Set();\n'
-    '    GGOODS.forEach(r => rpRecalcOne(r));\n'
-    '    renderRp(); rpPlan();\n'
-    '    // 图片列：现问一遍后台。fresh=true —— 重新拉了就该反映后台**现在**的图，\n'
-    '    // 而不是上一次拉取时缓存的那张（别人可能已经改过图了）。\n'
-    '    rpLoadIcons(GGOODS.map(r => r.model_id), { fresh: true });\n'
-    "    const sbc = GGOODS.filter(r => r.kind === 'SBC').length;\n"
-    "    const pack = GGOODS.filter(r => r.kind === 'Packs').length;\n"
-    '    const titles = new Set(GGOODS.map(r => r.title)).size;\n'
-    '    // 「几个模型」这一项对水印很关键：模型图按模型共用，勾 3 行往往只对应 1 个模型。\n'
-    '    const models = new Set(GGOODS.map(r => r.model_id).filter(Boolean)).size;\n'
-    '    const noRate = GGOODS.filter(r => rpNum(r.rate) === null).length;\n'
-    "    document.getElementById('rp_counts').textContent =\n"
-    '      `${titles} 个产品 / ${GGOODS.length} 行（SBC ${sbc} / Packs ${pack}，${models} 个模型）` +\n'
-    "      (noRate ? ` · ${noRate} 行缺每金币价` : '');\n"
-    '    // 一行都没拿到每金币价时，直说下一步该干嘛，别让人对着「—」猜\n'
-    '    if (noRate === GGOODS.length && GGOODS.length) {\n'
-    "      alert('已拉到在售行，但还没有「每金币价」，所以目标价算不出来。\\n\\n' +\n"
-    "            '点「按 MMOEXP 取回最新每金币价」自动填，或直接在表格里手填。');\n"
-    '    }\n'
-    '  } finally {\n'
-    "    btn.disabled = false; btn.textContent = '拉取后台各区现价';\n"
-    '  }\n'
-    '}\n'
-    '\n'
-    '// 拉一批模型的现图（按模型去重，只问还没问过的）。\n'
-    '// ⚠️ 别在 renderRp() 里调它 —— renderRp 在改一个格子时就会跑一遍。\n'
     'async function rpLoadIcons(mids, opts) {\n'
     '  if (opts && opts.fresh) RP_ICON = {};\n'
     '  const need = [...new Set(mids)].filter(m => m && !(m in RP_ICON));\n'
@@ -4153,37 +3746,11 @@ PAGE = (
     '//    不写清楚，用户会以为"我只改了这 3 行"。\n'
     'async function rpWatermark() {\n'
     '  if (RP_WM_BUSY) return;\n'
-    '  if (!GGOODS.length) {\n'
-    "    alert('表格里还没有行。\\n\\n先点「拉取后台各区现价」把在售商品拉出来，再勾选要处理的商品行。');\n"
-    '    return;\n'
-    '  }\n'
-    '  const sel = GGOODS.filter(r => RP_SEL.has(r.goods_id));\n'
-    '  if (!sel.length) {\n'
-    "    alert('还没有勾选任何行。\\n\\n这个按钮**只处理勾选的行** —— 先在上面的表格里勾选要换图的商品，' +\n"
-    "          '再点「一键添加水印」。');\n"
-    '    return;\n'
-    '  }\n'
+    '  const sel = visiblePacks.filter(r => RP_SEL.has(r.goods_id));\n'
     '  const mids = [...new Set(sel.map(r => r.model_id).filter(Boolean))];\n'
-    '  if (!mids.length) {\n'
-    "    alert('勾选的行里没有模型 ID，换不了图。\\n\\n这个按钮改的是「产品模型」上的图标，' +\n"
-    "          '行上没有模型 ID 就没地方写。');\n"
-    '    return;\n'
-    '  }\n'
-    '\n'
-    '  const already = mids.filter(m => (RP_ICON[m] || {}).watermarked).length;\n'
-    "  let msg = '把勾选行的**后台商品图**抓下来、叠上 MMOEXP 水印，再写回产品模型。\\n' +\n"
-    "            '（入口就是后台的：产品管理 → 产品模型管理 → 编辑 → 图标）\\n\\n' +\n"
-    '            `勾选 ${sel.length} 行 → 涉及 ${mids.length} 个产品模型。\\n\\n` +\n'
-    '            `⚠️ 模型图是**全站点共用**的：这 ${mids.length} 个模型在**所有站点、所有区服**` +\n'
-    "            '的在售行都会一起换图。\\n' +\n"
-    "            '⚠️ 后台会把这些模型的「上架时间」刷成当前时刻（后台自己在界面里改图也一样）。\\n' +\n"
-    "            '⚠️ 前台**真的会换图**，不是只换工具里那份。\\n';\n"
-    "  msg += 'ℹ️ 水印位置按类目分：SBC 一套、Packs 一套（2026-10-10 指定的两个落点）。\\n';\n"
-    '  if (already) {\n'
-    '    msg += `\\n其中 ${already} 个模型显示「已加印」—— 服务端会把它们跳过，不会叠第二层。\\n`;\n'
-    '  }\n'
-    "  if (!confirm(msg + '\\n继续吗？')) return;\n"
-    '\n'
+    "  if (!mids.length) return alert('请先勾选有模型 ID 的商品。');\n"
+    '  const already = mids.filter(m => RP_ICON[m]?.watermarked).length;\n'
+    '  if (!confirm(`确认给 ${mids.length} 个模型添加 MMOEXP 水印？其中 ${already} 个已标记水印，将跳过。\\n所有站点和平台会共用新图，Admin 会刷新上架时间。`)) return;\n'
     "  const btn = document.getElementById('rp_wm');\n"
     '  RP_WM_BUSY = true;\n'
     "  btn.disabled = true; btn.textContent = '加水印中…';\n"
@@ -4211,7 +3778,7 @@ PAGE = (
     "          `跳过 ${d.skipped} 个，失败 ${d.failed} 个。\\n\\n` + shown.join('\\n') + more);\n"
     '  } finally {\n'
     '    RP_WM_BUSY = false;\n'
-    "    btn.disabled = false; btn.textContent = '一键添加水印';\n"
+    "    btn.disabled = false; btn.textContent = '为勾选商品添加水印';\n"
     '  }\n'
     '}\n'
     '\n'
@@ -4238,19 +3805,20 @@ PAGE = (
     'function rpProtectCell(r) {\n'
     "  if (!r.title) return '';\n"
     '  if (rpIsProtected(r.title)) {\n'
-    '    return \' <span class="rp-pic-tag done" title="已在「永不自动下架」名单里，自动下架不会动它">🚫 不下架</span>\';\n'
+    '    return \' <span class="rp-pic-tag done" title="已在「永不自动下架」名单里，自动下架不会动它">已保护</span>\';\n'
     '  }\n'
-    '  return ` <button class="rp-mini" data-t="${esc(r.title)}" title="把这个商品加入「永不自动下架」名单 —— 自动下架永远不会灭它"\n'
-    '    onclick="rpProtect(this.dataset.t)">🚫</button>`;\n'
+    '  return ` <button class="rp-mini" data-t="${esc(r.title)}" title="加入下架保护名单"\n'
+    '    onclick="rpProtect(this.dataset.t)">加入保护</button>`;\n'
     '}\n'
     '\n'
     '// 把某个商品加进「永不自动下架」名单（服务端存 list，前端只是追加）\n'
     'async function rpProtect(title) {\n'
     '  if (!title) return;\n'
     "  if (rpIsProtected(title)) { alert('这个商品已经在「永不自动下架」名单里了。'); return; }\n"
-    "  if (!confirm('把「' + title + '」加入「永不自动下架」名单？\\n\\n加了之后：自动下架**永远不会**灭它。')) return;\n"
+    "  if (!confirm('把「' + title + '」加入「永不自动下架」名单？\\n\\n加入后，自动下架将跳过该商品。')) return;\n"
     "  const cur = await fetch(BASE + '/api/auto').then(r => r.json()).catch(() => null);\n"
-    '  const list = (((cur && cur.ok && cur.settings && cur.settings.delist_protect) || []).slice());\n'
+    "  if (!cur?.ok || !Array.isArray(cur.settings?.delist_protect)) return alert('无法读取保护名单，本次未保存。');\n"
+    '  const list = cur.settings.delist_protect.slice();\n'
     '  if (!list.some(x => normTitle(x) === normTitle(title))) list.push(title);\n'
     "  const data = await api('/api/auto/save', { delist_protect: list });\n"
     '  if (!data || !data.ok) return;\n'
@@ -4288,262 +3856,6 @@ PAGE = (
     "  if (el) el.textContent = RP_PROTECT.length ? `名单 ${RP_PROTECT.length} 条` : '名单为空';\n"
     '}\n'
     '\n'
-    'function renderRp() {\n'
-    "  const tb = document.getElementById('rp_rows');\n"
-    '  if (!GGOODS.length) {\n'
-    '    tb.innerHTML = \'<tr><td colspan="13" class="hint">没有匹配的在售行</td></tr>\';\n'
-    '    return;\n'
-    '  }\n'
-    '  tb.innerHTML = GGOODS.map(r => {\n'
-    "    const checked = RP_SEL.has(r.goods_id) ? 'checked' : '';\n"
-    '    // 图片列：这个模型**当前挂在后台**的图（就是前台在卖的那张）。\n'
-    '    // 同一个模型的多行会显示同一张图 —— 这是**有意的**：它就是在讲\n'
-    '    // "这几行共用一张图，加一次水印它们一起变"。\n'
-    '    const info = r.model_id ? RP_ICON[r.model_id] : null;\n'
-    '    let picCell;\n'
-    '    if (!r.model_id) {\n'
-    '      picCell = \'<span class="hint">无模型</span>\';\n'
-    '    } else if (!info) {\n'
-    '      picCell = \'<span class="hint">…</span>\';\n'
-    '    } else if (info.unknown) {\n'
-    '      picCell = \'<span class="hint" title="在 SBC / Packs 的模型列表里没找到这个 mid，读不到它的图">?</span>\';\n'
-    '    } else if (!info.url) {\n'
-    '      picCell = \'<span class="hint">无图</span>\';\n'
-    '    } else {\n'
-    '      picCell = \'<div class="rp-pic-cell">\' +\n'
-    '        `<img class="rp-pic" src="${esc(info.url)}" alt="" loading="lazy"` +\n'
-    '        ` title="${esc(info.title || r.title)} —— 点「一键添加水印」会换掉这张">` +\n'
-    '        (info.watermarked\n'
-    '          ? \'<span class="rp-pic-tag done">已加印</span>\'\n'
-    '          : \'<span class="rp-pic-tag">未加印</span>\') +\n'
-    "        '</div>';\n"
-    '    }\n'
-    '    const implied = rpImplied(r);\n'
-    "    const price = r.price ? r.price : '—';\n"
-    '    // 类目：粗体是**定价口径**（SBC / Packs），小字是**具体类目**（cid + 名字）。\n'
-    '    // 两个都要显示：SBC 父类目 9625 底下现在有 9971 Upgrade 和 10203 SBC Players\n'
-    '    // 两个叶子，光看 cid 数字没人分得清；而定价/手续费只看 kind，所以也不能只显示名字。\n'
-    "    const cidTail = `${r.cid ?? ''}${r.cid_name ? ' ' + r.cid_name : ''}`.trim();\n"
-    '    const kindTag = r.kind\n'
-    '      ? `<span style="font-weight:600">${esc(r.kind)}</span><br><span class="hint">${esc(cidTail)}</span>`\n'
-    '      : `<span class="hint">${esc(cidTail) || \'—\'}</span>`;\n'
-    '    const siteTag = (r.site_id === 0 || r.site_id === null)\n'
-    "      ? '<b>ALL</b>' : String(r.site_id ?? '—');\n"
-    '    // 每金币价：单独设过的行加蓝底 + 标记 —— 让用户一眼看出"这行不会跟着行情走"。\n'
-    '    // 这正是 2026-09-29「强制刷新后 PC 价还是旧值」那个问题的可视化解药：\n'
-    '    // 以前的表格看不出哪些行被逐产品值挡住了，用户只能看到"点了没反应"。\n'
-    '    //\n'
-    '    // r.rate_auto（服务端算的：自己的值恰好等于某个区服默认价）多半是老版本「保存」\n'
-    '    // 冻下来的，单独用红底标「疑似被冻住」—— 但**只标不动**，改不改由用户点确认决定。\n'
-    '    const rateOwn = rpRateIsOwn(r);\n'
-    '    const frozen = rateOwn && r.rate_auto;\n'
-    "    const rateCls = r.rate ? ('w-md' + (rateOwn ? ' own' : '') + (frozen ? ' frozen' : ''))\n"
-    "                           : 'w-md need';\n"
-    '    const rateCell = `<input class="${rateCls}" value="${esc(r.rate ?? \'\')}" placeholder="每金币价"\n'
-    '           title="目标价里的「每金币价」。点上面「按 MMOEXP 取回最新每金币价」自动填，也可手改。${rateOwn ? \'⚠️ 这一行被单独设过，取最新价时默认不会覆盖它 —— 想让它跟着行情走，清空这一格再点「保存」，或点「按 MMOEXP 取回最新每金币价」在弹窗里选「确定」。\' : \'\'}${frozen ? \' 这一格的值和区服默认价一模一样，很可能是老版本「保存」把自动带出的值冻住了。\' : \'\'}"\n'
-    '           onchange="rpSetRate(${r.goods_id}, this.value)">` +\n'
-    '      (rateOwn\n'
-    '        ? \'<br><span class="hint">已单独设\' +\n'
-    '          (frozen ? \' <span class="frozen-tag">·疑似被冻住</span>\' : \'\') + \'</span>\'\n'
-    "        : '');\n"
-    '    // 手续费：SBC 给一个**可逐行编辑**的格子。值就是这一行的生效值；\n'
-    '    // 单独设过的打「已单独设」标记（改全局手续费时它不会被冲掉）。\n'
-    '    // 清空那一格 = 取消单独设置，回落顶部全局值 —— placeholder 里写着回落目标，方便看。\n'
-    '    const feeOwn = rpFeeIsOwn(r);\n'
-    '    const feeCell = rpFeeApplies(r)\n'
-    '      ? `<input class="w-sm${feeOwn ? \' own\' : \'\'}" value="${esc(r.fee)}"\n'
-    '           placeholder="${esc(String(rpFeeOf(r)))}"\n'
-    '           title="这一行的手续费。改它就只改这一行；清空 = 取消单独设置，回落顶部的全局值"\n'
-    '           onchange="rpSetFee(${r.goods_id}, this.value)">` +\n'
-    '        (feeOwn ? \'<br><span class="hint">已单独设</span>\' : \'\')\n'
-    '      : (r.kind ? \'<span class="hint">不计</span>\' : \'<span class="hint">?</span>\');\n'
-    '    // 加成：**每一行**都能单独改（不像手续费只有 SBC 那一格可编辑 —— 加成不分类目，\n'
-    '    // Packs 也乘它）。单独设过的打「已单独设」标记，改全局加成时不会被冲掉。\n'
-    '    // 清空那一格 = 取消单独设置，回落顶部全局加成 —— placeholder 里写着回落目标。\n'
-    '    const markupOwn = rpMarkupIsOwn(r);\n'
-    '    const markupCell = `<input class="w-sm${markupOwn ? \' own\' : \'\'}" value="${esc(r.markup ?? \'\')}"\n'
-    '           placeholder="${esc(String(rpMarkupOf(r)))}"\n'
-    '           title="这一行的加成（价格倍数）。改它就只改这一行；清空 = 取消单独设置，回落顶部的全局加成。&#10;目标价 = (金币数 × 每金币价 + 手续费) × 加成（Packs 不含手续费）。必须大于 0，不加成请填 1。"\n'
-    '           onchange="rpSetMarkup(${r.goods_id}, this.value)">` +\n'
-    '      (markupOwn ? \'<br><span class="hint">已单独设</span>\' : \'\');\n'
-    '    return `<tr>\n'
-    '      <td><input type="checkbox" ${checked}\n'
-    '           onchange="rpToggle(${r.goods_id}, this.checked)"></td>\n'
-    '      <td>${esc(r.title)}</td>\n'
-    '      <td>${picCell}</td>\n'
-    '      <td>${kindTag}</td>\n'
-    '      <td>${siteTag}</td>\n'
-    '      <td>${esc(r.area)}</td>\n'
-    "      <td>${r.num ?? '—'}</td>\n"
-    '      ${r.kind !== "Packs" ? "<td colspan=6>Admin 维护价格 " + rpProtectCell(r) + "</td>" : `<td>${esc(price)}<br><span class="hint">${implied || \'—\'}</span></td>\n'
-    '      <td><input class="w-sm" value="${esc(r.coins ?? \'\')}" placeholder="金币"\n'
-    '           onchange="rpSetCoins(${r.goods_id}, this.value)"></td>\n'
-    '      <td>${rateCell}</td>\n'
-    '      <td>${feeCell}</td>\n'
-    '      <td>${markupCell}</td>\n'
-    "      <td><b>${esc(r.target || '—')}</b>${rpProtectCell(r)}</td>`}\n"
-    '    </tr>`;\n'
-    "  }).join('');\n"
-    '}\n'
-    '\n'
-    'function rpPlan() {\n'
-    '  const sel = GGOODS.filter(r => RP_SEL.has(r.goods_id));\n'
-    '  if (GGOODS.some(r => r.kind !== "Packs")) { document.getElementById("rp_plan").textContent = "已选 " + sel.length + " 行 · 仅维护图片和下架保护"; return; }\n'
-    '  const ready = sel.filter(r => r.target);\n'
-    '  const missing = sel.filter(r => !r.target);\n'
-    '  const lackRate = missing.filter(r => rpNum(r.rate) === null).length;\n'
-    '  const lackCoins = missing.length - lackRate;\n'
-    '  const sbcN = sel.filter(r => rpFeeApplies(r)).length;\n'
-    '  const packN = sel.length - sbcN;\n'
-    '  const ownFee = sel.filter(r => rpFeeIsOwn(r)).length;\n'
-    "  const globalFee = rpNum(document.getElementById('rp_fee').value) ?? 0.24;\n"
-    '  // 每金币价里"自己的值"有几行、其中几行看着就是被"保存"冻下来的。\n'
-    '  // 这两句是给「强制刷新后价不变」那个问题兜底的可见性 —— 不报出来，\n'
-    '  // 用户永远不知道点了没反应是因为表格里躺着 11 行自己设过的价。\n'
-    '  const ownRateN = sel.filter(r => rpRateIsOwn(r)).length;\n'
-    '  const frozenN = sel.filter(r => rpRateIsOwn(r) && r.rate_auto).length;\n'
-    "  let tail = '';\n"
-    '  if (lackRate) tail += `；${lackRate} 行缺每金币价`;\n'
-    '  if (lackCoins) tail += `；${lackCoins} 行缺金币数`;\n'
-    "  let rateNote = '';\n"
-    '  if (frozenN) {\n'
-    '    rateNote = ` · ⚠️ ${frozenN} 行每金币价疑似被冻住（点「按 MMOEXP 取回最新每金币价」→ 选「确定」可清掉）`;\n'
-    '  } else if (ownRateN) {\n'
-    '    rateNote = ` · ${ownRateN} 行每金币价单独设过，不跟行情走`;\n'
-    '  }\n'
-    '  // 加成也报一句：单独设过的行不跟顶部全局框走，不报出来用户会以为"改了没反应"。\n'
-    '  const ownMarkupN = sel.filter(r => rpMarkupIsOwn(r)).length;\n'
-    "  const sbcMarkup = rpGlobalMarkup('SBC') ?? '无效';\n"
-    "  const packMarkup = rpGlobalMarkup('Packs') ?? '无效';\n"
-    "  const markupNote = ' · SBC 加成 ' + sbcMarkup + ' / Pack 加成 ' + packMarkup\n"
-    "    + (ownMarkupN ? '（' + ownMarkupN + ' 行使用单独设置）' : '');\n"
-    "  document.getElementById('rp_plan').textContent =\n"
-    '    `已勾选 ${sel.length} 行（其中可改价 ${ready.length} 行）` +\n'
-    '    ` · SBC ${sbcN} 行含手续费（${ownFee} 行单独设、${sbcN - ownFee} 行用全局 ${globalFee}），` +\n'
-    '    `Packs ${packN} 行不计` +\n'
-    "    (tail ? tail + '，会被跳过' : '') + markupNote + rateNote;\n"
-    '}\n'
-    '\n'
-    '// 取回**最新**每金币价并带进表格。\n'
-    '//\n'
-    '// ⚠️ 这里**只有一条路，而且永远 force**（跳过 30 分钟缓存）—— 2026-09-29 用户要求\n'
-    '// 把「按 MMOEXP 带出每金币价」和「强制刷新最新价」合成一个按钮。\n'
-    '//\n'
-    '// 为什么干脆不留"用缓存"这个选项：原来那个"带出"按钮默认读缓存，缓存命中时\n'
-    '// **根本不联网**却照样弹「已按 MMOEXP 取回 N 个区服」—— 用户据此当成最新价，\n'
-    '// 实测同一天 PC 就差了 5.5%。一个按钮如果会给出旧值、又长得像新值，它迟早骗人。\n'
-    '// 现在界面上没有任何"看起来像最新、其实是缓存"的入口 —— 点一次就是真联网取一次。\n'
-    '//\n'
-    '// 唯一会拿到旧值的情况是**联网失败**：那时服务端退回上次缓存，并在响应里给\n'
-    '// from_cache / source / warning。这里必须如实弹出来（写「联网失败，退回某次的价」），\n'
-    '// **绝不能**再说「已取回最新每金币价」—— 缓存不是错，错在不吭声。\n'
-    'async function rpFetchRates() {\n'
-    "  const btn = document.getElementById('rp_getrate');\n"
-    "  const orig = btn ? btn.textContent : '';\n"
-    "  if (btn) { btn.disabled = true; btn.textContent = '联网取最新价中…'; }\n"
-    '  try {\n'
-    '    if (!GGOODS.length) {\n'
-    "      alert('表格里还没有行。\\n\\n先点「拉取后台各区现价」把在售商品拉出来，' +\n"
-    "            '再点这个按钮取回每金币价 —— 行情是按区服套到那些行上的。');\n"
-    '      return;\n'
-    '    }\n'
-    '\n'
-    '    // 被「单独设过」的行默认不动。但这里必须**问一次**要不要连它们一起覆盖 ——\n'
-    '    // 因为这些值有两种来源，代码分不出来：\n'
-    '    //   ① 用户自己手填的       -> 覆盖了就丢了，得让用户自己决定；\n'
-    '    //   ② 老版本「保存」把**自动带出的区服默认值**一起存进 by_model/by_title 造成的\n'
-    '    //      -> 它的优先级高于区服默认值，于是这个产品的价**永远刷不动**\n'
-    '    //         （2026-09-29 用户报「强制刷新后 PC 价是 141，表格里不变」就是这个）。\n'
-    '    // 后端再给一个 rate_auto 线索（值恰好等于某个区服默认价），让用户敢下决心。\n'
-    '    let overwriteOwn = false;\n'
-    '    const ownRows = GGOODS.filter(r => rpRateIsOwn(r));\n'
-    '    if (ownRows.length) {\n'
-    '      const titles = [...new Set(ownRows.map(r => r.title))];\n'
-    '      const suspect = [...new Set(ownRows.filter(r => r.rate_auto).map(r => r.title))];\n'
-    '      const tail = suspect.length\n'
-    "        ? `\\n\\n其中 ${suspect.length} 个产品的值和**区服默认价完全一样**（${suspect.slice(0, 4).join('、')}` +\n"
-    '          `${suspect.length > 4 ? \' 等\' : \'\'}）—— 基本可以确定是老版本「保存」把自动带出的值存成了"手改值"，` +\n'
-    '          `正是它们挡住了新行情。`\n'
-    "        : '';\n"
-    '      overwriteOwn = confirm(\n'
-    '        `有 ${ownRows.length} 行（${titles.length} 个产品）的「每金币价」是**单独设过**的，` +\n'
-    '        `取最新价时默认不动它们：\\n\\n` +\n'
-    "        titles.slice(0, 10).map(t => '· ' + t).join('\\n') +\n"
-    "        (titles.length > 10 ? `\\n… 另外 ${titles.length - 10} 个` : '') +\n"
-    '        `\\n\\n要不要**连这些行一起覆盖**成最新行情？\\n` +\n'
-    '        `· 确定 = 覆盖（这些行的单独设置会被清掉，回到按区服默认值）\\n` +\n'
-    '        `· 取消 = 保留它们，只刷新其余行` + tail\n'
-    '      );\n'
-    '    }\n'
-    '\n'
-    '    // 恒定 force=true —— 见函数头注释：界面上不再有"读缓存"这条路。\n'
-    "    const d = await api('/api/rates', { force: true, overwrite_own: overwriteOwn });\n"
-    "    if (!d.ok) { alert(d.error || '取每金币价失败'); return; }\n"
-    '\n'
-    '    // 服务端已把默认值写进设置（by_aid）。这里负责把**表格里的行**跟着刷新。\n'
-    '    const byAid = {};\n'
-    '    (d.rates || []).forEach(x => { byAid[String(x.aid)] = x.per_coin; });\n'
-    '\n'
-    '    let updated = 0, filled = 0, kept = 0, noAid = 0, overwrote = 0;\n'
-    '    GGOODS.forEach(r => {\n'
-    '      const fresh = byAid[String(r.aid)];\n'
-    '      const own = rpRateIsOwn(r);\n'
-    '      // 「单独设过」的行只在**用户明确选了覆盖**（且这个区服真的取到新价）时才动。\n'
-    '      // 注意不能用 `own && !overwriteOwn` 之外的判断 —— 选了覆盖却还按 own 跳过，\n'
-    '      // 用户会觉得"点了确定还是没反应"（服务端那边已经清掉了逐产品值，两边会不一致）。\n'
-    '      if (own && !(overwriteOwn && fresh)) {\n'
-    '        kept++;                                  // 手改值，别动\n'
-    '      } else if (fresh) {\n'
-    '        if (own) overwrote++;                    // 原本单独设过，这次被盖掉了\n'
-    '        else if (r.rate) updated++; else filled++;   // 覆盖旧的带出值 / 补上空的\n'
-    '        r.rate = fresh;\n'
-    '        // 覆盖之后它就不再是"我的/单独设的值"了，两个标记都要清 ——\n'
-    '        // rate_edited 不清的话，下次「保存」又会被当成手改值发出去，重新冻一遍。\n'
-    '        r.rate_own = false;\n'
-    '        r.rate_edited = false;\n'
-    '        r.rate_auto = false;\n'
-    '      } else {\n'
-    '        noAid++;                                 // 这个区服没取到价\n'
-    '      }\n'
-    '      // 每行都要重算 —— 旧实现写成 `if (r.rate) return;`，\n'
-    '      // 结果「有值的行」连目标价都不重算，用户看到的就是「点了没反应」。\n'
-    '      rpRecalcOne(r);\n'
-    '    });\n'
-    '    renderRp(); rpPlan();\n'
-    '\n'
-    '    const n = (d.rates || []).length;\n'
-    "    const list = (d.rates || []).map(x => `${x.area}\u3000${x.per_coin}`).join('\\n');\n"
-    '    // from_cache 现在**只会**在联网失败时出现（服务端 except 分支退回缓存）。\n'
-    '    // 所以这里的措辞必须是"失败了、这是旧价"，而不是"已取回最新"。\n'
-    '    const head = d.from_cache\n'
-    "      ? `⚠️ 联网取最新价失败，退回「${d.source || '上次缓存'}」的 ${n} 个区服价`\n"
-    '      : `已按 MMOEXP 取回 ${n} 个区服的**最新**每金币价`;\n'
-    '    // 被挡住的行要**说清楚是哪几个**，否则用户只会看到"点了没反应"。\n'
-    '    const keptNote = kept\n'
-    '      ? `\\n\\n⚠️ 有 ${kept} 行被"单独设过"的每金币价挡住了，这次没动它们（表格里那几格是蓝底、标着「已单独设」）。` +\n'
-    '        `\\n   如果它们本该跟着行情走，重新点一次这个按钮，在弹窗里选「确定」就会连它们一起覆盖。`\n'
-    "      : '';\n"
-    '    alert(`${head}：\\n\\n${list}\\n\\n` +\n'
-    '          `表格里：更新 ${updated} 行、新填 ${filled} 行` +\n'
-    "          (overwrote ? `、覆盖了 ${overwrote} 行原本单独设过的` : '') +\n"
-    "          (noAid ? `、${noAid} 行没匹配到区服` : '') +\n"
-    '          `。\\n\\n目标价已重算。想留住这次的值，点「保存」。` +\n'
-    '          (d.cleared && d.cleared.length\n'
-    '            ? `\\n\\n已清掉 ${d.cleared.length} 个产品的"单独设置"，它们回到**按区服默认值**。`\n'
-    "            : '') +\n"
-    '          keptNote +\n'
-    "          (d.warning ? `\\n\\n⚠️ ${d.warning}` : ''));\n"
-    '  } finally {\n'
-    '    if (btn) { btn.disabled = false; btn.textContent = orig; }\n'
-    '  }\n'
-    '}\n'
-    '\n'
-    '// 标题归一化：剥掉 (Non-repeatable) 后缀 + 小写 + 压缩空白。\n'
-    '// ⚠️ 后台模型叫「TOTW Upgrade(Non-repeatable)」、采集表里叫「TOTW Upgrade」——\n'
-    '//    不归一化就一个都对不上（用户口径 2026-10-15）。\n'
-    '// 标题归一化：剥掉尾部「重复规则」括号后缀（与后端 uploader.strip_repeat_suffix 同口径）。\n'
-    '// (Non-repeatable) / (Repeatable:1;3-day Refresh) / （Repeatable: Unlimited）都算；\n'
-    '// 名字里不含 repeat 的括号（如 (Player Pick)）不动。\n'
     'function stripRepeatSuffix(t) {\n'
     "  let s = String(t || '').trim();\n"
     '  for (let i = 0; i < 5; i++) {\n'
@@ -4556,178 +3868,6 @@ PAGE = (
     '\n'
     'function normTitle(t) {\n'
     "  return stripRepeatSuffix(t).toLowerCase().replace(/\\s+/g, ' ').trim();\n"
-    '}\n'
-    '\n'
-    'async function rpFillCoins() {\n'
-    "  const d = await fetch(BASE + '/api/rows').then(r => r.json()).catch(() => null);\n"
-    '  if (!d || !d.ok || !d.rows || !d.rows.length) {\n'
-    "    alert('还没有采集数据。先去 ② 采集，或手工填写金币数。');\n"
-    '    return;\n'
-    '  }\n'
-    '  const byTitle = {};\n'
-    '  d.rows.forEach(r => { if (r.coins) byTitle[normTitle(r.title)] = r.coins; });\n'
-    '  let hit = 0;\n'
-    '  GGOODS.forEach(r => {\n'
-    '    const key = normTitle(r.title);\n'
-    '    if (byTitle[key]) { r.coins = byTitle[key]; rpRecalcOne(r); hit++; }\n'
-    '  });\n'
-    '  renderRp(); rpPlan();\n'
-    '  const noRate = GGOODS.filter(r => r.coins && rpNum(r.rate) === null).length;\n'
-    '  alert(`按标题匹配到 ${hit} 行的金币数。` +\n'
-    "        (noRate ? `\\n\\n还有 ${noRate} 行缺「每金币价」，点「按 MMOEXP 取回最新每金币价」就能出目标价。` : '') +\n"
-    '        `\\n\\n点「保存 Packs 参数」可持久化。`);\n'
-    '}\n'
-    '\n'
-    'async function rpSaveSettings() {\n'
-    '  if (GGOODS.some(r => r.kind !== "Packs")) return;\n'
-    "  const markup = document.getElementById('rp_markup').value;\n"
-    "  const pack_markup = document.getElementById('rp_pack_markup').value;\n"
-    '  // fee 也要一并落盘 —— 只发 markup/coins/rate 的话，改了手续费点保存会「存了个寂寞」\n'
-    "  const fee = document.getElementById('rp_fee').value;\n"
-    '  // ⚠️ rate / fee / markup 都**只发被单独设过的行**，绝不能无条件全发。\n'
-    '  //\n'
-    '  // 为什么（2026-09-29 用户报「点了强制刷新最新价，PC 价是 141 但下面不变」）：\n'
-    "  // 老版本这里写的是 `rate: r.rate || ''` —— 无条件全发。于是**每一行**（包括表格里\n"
-    '  // 自动带出来的区服默认价）都被写进 by_model / by_title，而这两级的优先级**高于**\n'
-    '  // by_aid。结果这些产品从此被判成"手改过"：\n'
-    '  //   · 「按 MMOEXP 带出 / 强制刷新」一律被 own_rate() 挡住（服务端日志表现：\n'
-    '  //     「已带出 3 个区服的每金币价…其中 0 行用上了默认值」）；\n'
-    '  //   · 行情怎么变，表格里那个价都不动 —— 就是用户看到的"点了没反应"。\n'
-    '  // 实测：11 个产品的 by_model[].rate 全是 0.0001324（= PS5/Xbox 默认值），\n'
-    "  // 而 by_aid['21589']（PC）是 0.000141，rate_for(mid, title, aid=21589) 却返回 0.0001324。\n"
-    '  //\n'
-    '  // 判据：rpRateIsOwn / rpFeeIsOwn（服务端 rate_own / fee_own + 本次会话\n'
-    '  // rate_edited / fee_edited）。**没带字段 = 后端一行都不动**。\n'
-    '  // 金币数不受影响：它是用户为每个产品填的，不存在"自动带出"这一层，所以照旧全发。\n'
-    '  //\n'
-    "  // 注：`rate: ''`（清空那一格）是**有意义的**——后端 set_rate(rate=None) 会把这行的\n"
-    '  //     逐产品值删掉、回落到按区服默认值。所以手填过的行想"解冻"，\n'
-    '  //     清空那一格再保存就行，不必非得重新联网取价。\n'
-    '  const items = GGOODS.map(r => {\n'
-    "    const it = { model_id: r.model_id, title: r.title, coins: r.coins || '' };\n"
-    "    if (rpRateIsOwn(r)) it.rate = r.rate || '';\n"
-    "    if (rpFeeIsOwn(r)) it.fee = (r.fee === null || r.fee === undefined) ? '' : String(r.fee);\n"
-    '    // 加成同理：只发**单独设过**的行。无条件全发的话，每点一次保存就把所有行\n'
-    '    // 钉死在当时的全局加成上，之后再改全局框就再也刷不动了 —— 和上面 rate 那个\n'
-    '    // 「价格被冻住」是同一个病，只是换了个字段。\n'
-    "    if (rpMarkupIsOwn(r)) it.markup = (r.markup === null || r.markup === undefined) ? '' : String(r.markup);\n"
-    '    return it;\n'
-    '  });\n'
-    "  const d = await api('/api/settings/save', { markup, pack_markup, fee, items });\n"
-    "  if (!d.ok) { alert(d.error || '保存失败'); return; }\n"
-    '\n'
-    '  // 保存后服务端就有这些行的"自己的值"了 —— 把服务端标记同步到本地。\n'
-    '  // 不同步的话同一批数据再点一次保存，rpRateIsOwn 还是只看 rate_edited，虽然也对，\n'
-    '  // 但刷新页面后标记会来回跳，看着像"没存上"。\n'
-    '  GGOODS.forEach(r => {\n'
-    '    if (rpRateIsOwn(r)) r.rate_own = true;\n'
-    '    if (rpFeeIsOwn(r)) r.fee_own = true;\n'
-    '    if (rpMarkupIsOwn(r)) {\n'
-    "      r.markup_own = String(r.markup ?? '').trim() !== '';\n"
-    '      r.markup_edited = false;\n'
-    '    }\n'
-    '  });\n'
-    '  rpMarkupChanged();\n'
-    '\n'
-    '  // 回执要说清「哪些行不会跟着行情走」—— 否则用户改完价就再也想不起这些蓝格子了。\n'
-    '  const ownRows = GGOODS.filter(r => rpRateIsOwn(r));\n'
-    '  const frozenN = GGOODS.filter(r => rpRateIsOwn(r) && r.rate_auto).length;\n'
-    '  // 单独设过加成的行也要报：它们同样"不跟全局框走"，用户改完全局加成发现这几行\n'
-    '  // 没动，会以为工具坏了（和每金币价那个「点了没反应」是同一类误会）。\n'
-    '  const ownMarkupN = GGOODS.filter(r => rpMarkupIsOwn(r)).length;\n'
-    '  let tail = frozenN\n'
-    '    ? `\\n\\n⚠️ 另有 ${frozenN} 行的每金币价和区服默认价一模一样，几乎可以肯定是老版本「保存」` +\n'
-    '      `把自动带出的值冻住了（表格里红底标着「疑似被冻住」）。\\n` +\n'
-    '      `   点「按 MMOEXP 取回最新每金币价」，在弹窗里选「确定」就能清掉它们、换成最新行情。`\n'
-    '    : (ownRows.length\n'
-    '        ? `\\n\\n有 ${ownRows.length} 行的每金币价是"单独设的"（表格里蓝底「已单独设」），` +\n'
-    '          `行情刷新默认不会动它们。`\n'
-    "        : '');\n"
-    '  if (ownMarkupN) {\n'
-    '    tail += `\\n\\n有 ${ownMarkupN} 行的**加成**是单独设的（表格「加成」列标着「已单独设」），` +\n'
-    '            `改顶部对应类目的加成不会动它们。\\n` +\n'
-    '            `   要让某一行跟着全局走：把那一格清空再点「保存 Packs 参数」。`;\n'
-    '  }\n'
-    '  alert(`已保存（SBC 加成 ${d.markup}，Pack 加成 ${d.pack_markup}，全局手续费 ${d.fee}，`\n'
-    '        + `${d.saved} 条金币数、${d.rate_rows || 0} 条单独设的每金币价`\n'
-    "        + (d.fee_rows ? `、${d.fee_rows} 行单独设的手续费` : '')\n"
-    "        + (d.markup_rows ? `、${d.markup_rows} 行单独设的加成` : '') + `）` + tail);\n"
-    '}\n'
-    '\n'
-    'async function rpApply() {\n'
-    '  const sel = GGOODS.filter(r => r.kind === "Packs" && RP_SEL.has(r.goods_id) && r.live && r.target);\n'
-    '  if (!sel.length) {\n'
-    '    const picked = GGOODS.filter(r => RP_SEL.has(r.goods_id) && r.live);\n'
-    "    let why = '没有可改价的行。';\n"
-    '    if (!picked.length) {\n'
-    "      why += '请先勾选要改的「亮」行。';\n"
-    '    } else {\n'
-    '      const noRate = picked.filter(r => rpNum(r.rate) === null).length;\n'
-    '      const noCoins = picked.filter(r => rpNum(r.coins) === null).length;\n'
-    "      why += '勾选的行还算不出目标价：';\n"
-    '      if (noRate) why += `\\n· ${noRate} 行缺「每金币价」（点「按 MMOEXP 带出」）`;\n'
-    '      if (noCoins) why += `\\n· ${noCoins} 行缺「金币数」（点「用采集的金币价」）`;\n'
-    '    }\n'
-    '    alert(why);\n'
-    '    return;\n'
-    '  }\n'
-    "  const lines = sel.slice(0, 12).map(r => `${r.title} / ${r.area}：${r.price || '—'} → ${r.target}`).join('\\n');\n"
-    "  const more = sel.length > 12 ? `\\n… 另外 ${sel.length - 12} 行` : '';\n"
-    '  if (!confirm(`即将改价 ${sel.length} 行（只改状态亮的）：\\n\\n${lines}${more}\\n\\n确定继续吗？`)) return;\n'
-    '  const items = sel.map(r => ({ goods_id: r.goods_id, price: r.target, coins: r.coins }));\n'
-    '  // fee 必须一起发：不发的话后端会回落到「已保存的」手续费，\n'
-    '  // 而上面弹窗里的目标价是按输入框里的值算的 —— 你确认的和真正提交的会是两个数。\n'
-    "  const d = await api('/api/reprice', {\n"
-    "    markup: document.getElementById('rp_markup').value,\n"
-    "    pack_markup: document.getElementById('rp_pack_markup').value,\n"
-    "    fee: document.getElementById('rp_fee').value,\n"
-    '    items\n'
-    '  });\n'
-    "  if (!d.ok) { alert(d.error || '改价失败'); return; }\n"
-    '\n'
-    '  let msg = `改价完成：成功 ${d.changed} / 共 ${d.total} 行`;\n'
-    '  if (d.blocked) {\n'
-    '    // 2026-09-28 更正：老代码走的是 goods.Goods/singleEdit —— 那是**错的门**\n'
-    '    // （不含 price；规则表里也没建该节点，日志记成「产品管理-Unknown(singleedit)」，\n'
-    '    //  非 super 恒 401）。现在的改价走 goods.Goods/edit（实测 code=1 修改成功），\n'
-    '    // 当前账号有 goods/goods/edit。\n'
-    '    //\n'
-    '    // 所以这里**不能**再照抄老文案说"你去勾单值编辑就好"—— 那是条死路。\n'
-    '    // 也不能反过来咬定"就是权限问题"：真撞上 401，先把实况查出来再说。\n'
-    '    msg = `⛔ 一行都没改成功。\\n\\n${d.error}\\n\\n` +\n'
-    '          `**这不是价格算错。** 改价打的是「产品管理」页行内「编辑」的接口\\n` +\n'
-    '          `（POST /admin/goods.Goods/edit），它要的是权限节点 goods/goods/edit。\\n` +\n'
-    '          `当前账号的这个节点没勾上，或者这个账号被后台拒了。\\n\\n` +\n'
-    '          `请点 ⑤ 面板的「权限自检」（只读）—— 它会直接告诉你：\\n` +\n'
-    '          `   账号是谁 / 是不是 super / goods/goods/edit 到底有没有。\\n` +\n'
-    '          `   · 显示 ❌ 没有 → 让有最高权限的同事在「权限管理 → 菜单规则」里\\n` +\n'
-    '          `     给「产品管理」授权「编辑」，或者直接用 super 账号登录本工具。\\n` +\n'
-    '          `   · 显示 ✅ 有 → 那就不是权限，把上面这段原文发我。\\n\\n` +\n'
-    '          `已中止，后面 ${(d.detail || []).filter(x => !x.ok).length - 1} 行没有再去打后台。`;\n'
-    '  }\n'
-    '  // ⚠️ 失败原因一定要弹出来。以前只弹「成功 0 / 共 27 行」，\n'
-    '  // 后端每行的错误（比如「You have no permission」）全在 d.detail 里没显示，\n'
-    '  // 用户只能来问人。\n'
-    '  const fails = (d.detail || []).filter(x => !x.ok);\n'
-    '  if (fails.length && !d.blocked) {\n'
-    '    const byReason = new Map();\n'
-    '    fails.forEach(x => {\n'
-    "      const why = (x.error || `后台 code=${x.code} ${x.msg || ''}`).trim();\n"
-    '      byReason.set(why, (byReason.get(why) || 0) + 1);\n'
-    '    });\n'
-    '    msg += `\\n\\n失败 ${fails.length} 行，原因：`;\n'
-    '    [...byReason.entries()].slice(0, 5).forEach(([why, n]) => {\n'
-    '      msg += `\\n· ${n} 行：${why}`;\n'
-    '    });\n'
-    "    const first = fails.slice(0, 5).map(x => `  ${x.label} → ${x.price}`).join('\\n');\n"
-    '    msg += `\\n\\n例如：\\n${first}`;\n'
-    '    if (fails.length > 5) msg += `\\n  … 另外 ${fails.length - 5} 行`;\n'
-    '  }\n'
-    '  if (d.skipped && d.skipped.length) {\n'
-    "    msg += `\\n\\n跳过 ${d.skipped.length} 行：\\n` + d.skipped.slice(0, 10).join('\\n');\n"
-    '  }\n'
-    '  alert(msg);\n'
-    '  rpLoad();\n'
     '}\n'
     '\n'
     '// ---------------------- 启动 ----------------------\n'
@@ -4770,7 +3910,7 @@ PAGE = (
     '  if (!box) return;\n'
     '  if (!record) { box.innerHTML = \'<div class="hint" style="margin:0">还没有运行记录</div>\'; return; }\n'
     '  const steps = (record.steps || []).map(s => ({\n'
-    "    name: s.name, detail: s.detail || '',\n"
+    "    name: stepLabel(s.name), detail: s.detail || '',\n"
     "    state: s.warning ? 'fail' : s.ok ? 'ok' : 'fail'\n"
     '  }));\n'
     '  const lines = [];\n'
@@ -4821,12 +3961,12 @@ PAGE = (
     "  document.getElementById('auto_schedule_interval').value = st.schedule_interval_hours ?? 4;\n"
     "  document.getElementById('auto_sbc_source').value = st.sbc_source || 'db';\n"
     "  document.getElementById('auto_sbc_db_age').value = st.sbc_db_max_age_hours ?? 3;\n"
-    "  document.getElementById('auto_markup').value = st.markup || '';\n"
-    "  document.getElementById('auto_pack_markup').value = st.pack_markup ?? st.markup ?? '';\n"
-    "  document.getElementById('auto_fee').value = st.fee || '';\n"
+    "  document.getElementById('auto_markup').value = st.markup || listingDefaults?.markup || '';\n"
+    "  document.getElementById('auto_pack_markup').value = st.pack_markup || listingDefaults?.pack_markup || '';\n"
+    "  document.getElementById('auto_fee').value = st.fee || listingDefaults?.base_fee || '';\n"
     "  document.getElementById('auto_delist_enabled').checked = !!st.delist_enabled;\n"
     "  document.getElementById('auto_delist_protect').value = (st.delist_protect || []).join('\\n');\n"
-    '  RP_PROTECT = (st.delist_protect || []).slice();   // ⑤ 表的「🚫 不下架」按钮要用\n'
+    '  RP_PROTECT = (st.delist_protect || []).slice();   // ⑤ 表的「已保护」按钮要用\n'
     '  rpProtectCount();\n'
     '  autoRender(data);\n'
     '}\n'
@@ -4912,7 +4052,7 @@ PAGE = (
     '    return;\n'
     '  }\n'
     "  const data = await api('/api/auto/save', patch);\n"
-    '  if (data.ok) { autoRender(data); show(data); }\n'
+    '  if (data.ok) { autoRender(data); show(data); } else { alert(data.error || "设置未保存"); await autoLoad(); }\n'
     '}\n'
     '\n'
     'async function autoRun(kind) {\n'
@@ -4942,6 +4082,9 @@ PAGE = (
 # 云端部署：把 URL 前缀注入前端（本地 BASE_PREFIX 为空串，注入后是 ""）。
 # 前端所有 API 调用都经 `BASE + path` 拼接，路由侧用 _route_path() 剥前缀，两边对齐。
 PAGE = PAGE.replace("__BASE_PREFIX__", json.dumps(BASE_PREFIX))
+PAGE = PAGE.replace("__OPERATIONS__", (APP_DIR / "operations.html").read_text(encoding="utf-8"))
+PAGE = PAGE.replace("__PACKS_SCRIPT__", "\n".join(
+    (APP_DIR / name).read_text(encoding="utf-8") for name in ("packs.js", "bundles.js")))
 PAGE = PAGE.replace("</body>", (APP_DIR / "workbench.html").read_text(encoding="utf-8") + "</body>")
 
 
