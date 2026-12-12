@@ -202,12 +202,37 @@ class ModelTest(unittest.TestCase):
         self.assertIn("未变", second[0]["issue"])
         self.assertNotIn("未变", prices(goods, {"ps_price": 21000}, "45", baseline, {}, 15000)[0]["issue"])
 
+    def test_bundle_removal_requires_confirmed_off_sale_bindings(self):
+        retired = {"id": "old", "title": "Old", "products": {"ps": 101, "pc": 102}}
+        other = {"id": "keep", "title": "Keep", "products": {"ps": 103},
+                 "players": [{"futbin_id": 3, "position": ""}, {"futbin_id": 4, "position": "ST"}]}
+        cfg = {"revision": 12, "settings": {"private": "not for export"}, "bundles": [retired, other]}
+        webapp.BUNDLE_CONFIG.write_text(json.dumps(cfg))
+        raw = [{"id": pid, "gid": 1327, "mid": 7, "title": "Old", "aid": aid, "cid": 10255,
+                "site_id": 0, "status": 0} for pid, aid in [(101, 21587), (102, 21589)]]
+        with patch.object(webapp, "_paged_goods", return_value=raw):
+            view = webapp.bundle_inventory()
+            self.assertEqual(view["removable"], ["old"])
+            self.assertNotIn("remaining", view)
+            plan = webapp.bundle_inventory("old")
+            self.assertEqual(plan["revision"], 12)
+            self.assertEqual(plan["remaining"], [other])
+            self.assertNotIn("settings", plan)
+            self.assertEqual(json.loads(webapp.BUNDLE_CONFIG.read_text()), cfg)
+            for mismatch in ({"status": 1}, {"status": None}, {"status": 2}, {"aid": 21585},
+                             {"title": "Another"}, {"site_id": 266}, {"gid": 1}, {"cid": 9971}):
+                with self.subTest(mismatch=mismatch), patch.dict(raw[1], mismatch):
+                    self.assertNotIn("remaining", webapp.bundle_inventory("old"))
+            raw.pop()
+            self.assertNotIn("remaining", webapp.bundle_inventory("old"))
+            self.assertNotIn("remaining", webapp.bundle_inventory("unknown"))
+
     def test_bundle_inventory_does_not_replace_pack_editing_scope(self):
         raw = [{"id": i, "mid": i, "aid": 21587, "cid": 10255, "status": 1,
                 "site_id": site, "price": "2.19"} for i, site in [(100, 0), (101, 0), (102, 266)]]
         previous = self.session.goods_rows
-        with patch.object(webapp, "bundle_ids", return_value={101, 102}), \
-                patch.object(webapp, "_paged_goods", return_value=raw):
+        webapp.BUNDLE_CONFIG.write_text('{"bundles":[{"id":"a","title":"A","products":{"ps":101,"pc":102}}]}')
+        with patch.object(webapp, "_paged_goods", return_value=raw):
             inventory = webapp.bundle_inventory()
         self.assertEqual(set(inventory["products"]), {101})
         self.assertEqual(inventory["products"][101]["price"], "2.19")
