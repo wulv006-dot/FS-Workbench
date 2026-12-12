@@ -6,6 +6,12 @@ const tiers = {PS:{100:'3.98',200:'7.96',300:'11.94'}, XBOX:{100:'4.26',200:'8.5
 const row=(sid,p)=>({sid,mid:100+Number(sid),title:'SBC '+sid, prices:{PS:'1.87310',XBOX:'1.8614',PC:p}});
 const data={site:266,tiers,rows:[row('1','2.10451'),row('2','1.99999'),row('3','4'),row('4','2')]};
 
+test('live trial quantity survives opening a fresh preview after an Admin price move',()=>{
+  const d={...data,rows:[{...row('1','1.2'),trial_k:100}]};
+  assert.equal(plan(d,defaults()).combos[0].k,100);
+  assert.equal(plan(d,{...defaults(),overrides:{'1':300}}).combos[0].k,300);
+});
+
 test('highest platform, raw prices, exact breakpoints and three display groups',()=>{
   const v=plan(data,defaults());
   assert.deepEqual(v.rows.map(r=>r.k),[100,200,0,100]);

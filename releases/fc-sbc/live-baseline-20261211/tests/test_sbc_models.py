@@ -63,7 +63,7 @@ class ComboTest(unittest.TestCase):
                     prices=dict(PS="2.8", XBOX="2.8", PC="3.4567"), issue="")],
                     tiers={p: {100: v} for p, v in zip(sbc_trial.AREAS, ["3.98", "4.26", "4.45"])})
         expected = {"PS": "6.78", "XBOX": "7.06", "PC": "7.91"}
-        for fail in (False, True):
+        for fail in (False, True, "resume"):
             app = Mock()
             client = app.SESSION.client
             models, goods = [], []
@@ -85,7 +85,7 @@ class ComboTest(unittest.TestCase):
             def reprice(gid, unit_price):
                 self.assertEqual(int(models[0]["status"]), 0)
                 goods[gid - 1].update(price=unit_price, unit_price=unit_price)
-                if fail:
+                if fail is True:
                     raise TimeoutError()
                 return {"code": 1}
 
@@ -105,7 +105,25 @@ class ComboTest(unittest.TestCase):
                 path.write_bytes(b"test")
                 trial = (*sbc_trial.TRIALS["253"][:3], hashlib.sha256(b"test").hexdigest())
                 with patch.dict(sbc_trial.TRIALS, {"253": trial}):
-                    if fail:
+                    if fail == "resume":
+                        original = app._paged_goods.side_effect
+                        def partial(**kw):
+                            return goods[:1] if goods else []
+                        app._paged_goods.side_effect = partial
+                        with patch("time.sleep"), self.assertRaises(ValueError):
+                            sbc_trial.publish(app, "253", path, expected)
+                        app._paged_goods.side_effect = original
+                        data["rows"][0]["prices"]["PS"] = "2.7"
+                        with self.assertRaises(ValueError):
+                            sbc_trial.publish(app, "253", path, expected, resume_mid=95)
+                        expected["PS"] = "6.68"
+                        result = sbc_trial.publish(app, "253", path, expected, resume_mid=95)
+                        self.assertEqual(result["events"][-1][-1], "verified")
+                        self.assertEqual(result["initial_prices"]["PS"], "6.78")
+                        self.assertEqual(result["plan"]["prices"]["PS"], "6.68")
+                        with self.assertRaises(ValueError):
+                            sbc_trial.publish(app, "253", path, expected, resume_mid=95)
+                    elif fail:
                         with self.assertRaises(TimeoutError):
                             sbc_trial.publish(app, "253", path, expected)
                         client.edit_model_status.assert_not_called()
@@ -136,6 +154,12 @@ class ComboTest(unittest.TestCase):
                       aid=aid, num=1, discount=100, price=plan["prices"][p],
                       unit_price=plan["prices"][p], status=1) for i, (p, aid) in enumerate(sbc_combo.AREAS.items(), 1)]
         self.assertEqual(len(verify_goods(goods, 57, plan)), 3)
+        templates = [dict(g, id=100 + g["id"], site_id=0) for g in goods]
+        self.assertEqual([g["id"] for g in verify_goods(templates + goods, 57, plan).values()], [1, 2, 3])
+        with self.assertRaises(ValueError):
+            verify_goods(templates + goods[:2], 57, plan)
+        with self.assertRaises(ValueError):
+            verify_goods(templates + goods + [dict(goods[0], site_id=38)], 57, plan)
         for bad in [goods[:2], goods + [dict(goods[0], site_id=1)], [dict(goods[0], price="1")] + goods[1:]]:
             with self.assertRaises(ValueError):
                 verify_goods(bad, 57, plan)
@@ -232,6 +256,11 @@ class ComboTest(unittest.TestCase):
         def check(rows, models=None):
             return sbc_combo.catalog_rows(models or [model], rows, catalog)
         self.assertEqual(check(goods)[0]["prices"]["PC"], "2.05")
+        client = FakeAdmin()
+        client.models[91] = model
+        for more in (None, {}):
+            found = sbc_combo.catalog_rows([dict(model, more=more)], goods, catalog, client=client)
+            self.assertEqual(found[0]["sid"], "17")
         self.assertFalse(check(goods)[0]["issue"])
         for rows in (goods[:2], goods + [dict(goods[0], id=93)],
                      goods[:2] + [dict(goods[2], site_id=0)], goods[:2] + [dict(goods[2], price=0)]):

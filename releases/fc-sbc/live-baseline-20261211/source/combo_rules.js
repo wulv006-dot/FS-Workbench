@@ -40,7 +40,7 @@ const ComboRules = (() => {
       item.anchor=anchor;
       const automatic=bands.find(b=>fixed(anchor)<b.ceiling)?.k??0;
       item.manual=Object.hasOwn(policy.overrides,id);
-      item.k=item.manual?policy.overrides[id]:automatic;
+      item.k=item.manual?policy.overrides[id]:(raw.trial_k??automatic);
       const single={...item,combo:false,totals:{}};
       for(const p of platforms)single.totals[p]=usd(fixed(raw.prices[p]));
       if(!item.k){standard.push(single);return item}
